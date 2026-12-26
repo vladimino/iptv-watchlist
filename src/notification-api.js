@@ -10,7 +10,7 @@
 //
 // AIR-1150 (ADR 0291 amendment 2): a notification is shown and counted for 14 days after it was created, read or not; an UNREAD one with an «Особо жду» reason stays until
 // it is read. The rule is derived at read time from `created_at`, `read_at` and the reasons. Rows are never deleted: the reconciling step needs them to not notify again.
-import {notRemoved,removalAware} from './film-removal.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames} from './notification-reconciler.js';

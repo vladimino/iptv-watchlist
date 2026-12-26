@@ -1,7 +1,7 @@
 // ADR 0285 (AIR-1047, AIR-1049): the owner's «Особо жду» preference. One table, `film_anticipation` (migration 0095), holds intent only and is no authority for any viewing fact.
 // Consumption is derived at read time and nothing deletes a consumed row but the next "on", "off" and the manual watched mark. While the table is absent every caller behaves as before.
 import {database,many,one} from './film-person-authority.js';
-import {notRemoved,removalAware} from './film-removal.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {madridDayKey} from './domain/orchestration-policy.js';
 
 export const ANTICIPATION_CONTRACT='anticipated/1';

@@ -5,7 +5,7 @@
 // Input is `readGuideWindow`; an `unavailable` answer writes nothing.
 // Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Person subscriptions and credits, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
-import {notRemoved,removalAware} from './film-removal.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
 import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscriptions.js';
 import {readPersonGate} from './canonical-person-reader.js';

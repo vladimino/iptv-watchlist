@@ -12,6 +12,7 @@
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
@@ -84,13 +85,16 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   const retired=scheme==='tmdb'?await one(db,RETIREMENT_SQL,[tmdbId]):null;
   if(retired)result={state:'retired'};
   else{
-   const rows=await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,tmdbId]);
+   // ADR 0311: the claim read also answers whether the Film is removed (`live`), so no read is added.
+   const rows=await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,tmdbId]));
    // ALL claims of the typed id are read and judged by the shared rule.
    const {state,owner}=typedClaimVerdict(rows);
    // ADR 0305: an absent movie id that a Film replaced with its successor still opens that Film.
    const replaced=state==='absent'&&scheme==='tmdb'&&!options?.replaced?await one(db,"SELECT e.value AS value FROM film_external_id d JOIN film_external_id e ON e.film_id=d.film_id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE d.scheme='tmdb_dead' AND d.value=? LIMIT 1",[tmdbId]):null;
    if(replaced)return catalogCanonicalFilmFromD1(env,String(replaced.value),{...options,replaced:true});
-   if(state!=='found')result={state};
+   // `removed` is its own verdict, never `absent`: an absent answer can lead to an admission.
+   if(state==='found'&&rows.some(row=>row.film_id===owner&&Number(row.live)===0))result={state:'removed'};
+   else if(state!=='found')result={state};
    else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};
    else result=options?.identityOnly?{state:'found'}:await canonicalFilmPage(env,db,owner,tmdbId,options,scheme);
   }
@@ -221,7 +225,8 @@ export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=n
 // navigation, display or source evidence, never this proof (ADR 0241 decision 10). Called only when the marker is open (the
 // caller reads the gate); another state throws before a statement. {state:'ok',filmId,tmdb,lid}|{state:'absent'|'conflict'|'retired'}.
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
-export async function catalogFilmIdentityBridge(env,id){
+// ADR 0311: `presentation` is set by a caller that shows or acts for the owner; it answers `removed` for a removed Film. The identity writers call without it.
+export async function catalogFilmIdentityBridge(env,id,{presentation=false}={}){
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  const tmdb=typeof id==='string'?/^tmdb_([1-9]\d{0,11})$/.exec(id):null;
@@ -230,10 +235,13 @@ export async function catalogFilmIdentityBridge(env,id){
  let found;
  try{
   const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
-  const claims=await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,value]);
+  const claims=presentation
+   ?await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,value]))
+   :await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,value]);
   const owner=claims.find(isOwn)?.film_id??null;
   if(claims.some(row=>!(isOwn(row)&&row.film_id===owner)))found={state:'conflict'};
   else if(owner===null)found={state:'absent'};
+  else if(claims.some(row=>Number(row.live)===0&&row.live!==undefined))found={state:'removed'};
   else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))found={state:'retired'};
   else{
    const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[owner]);
@@ -570,7 +578,7 @@ const REDIRECT_SOURCES_SQL="SELECT from_id FROM film_redirect WHERE from_id IN (
 // derived from RETIREMENT_SQL, the one retirement predicate (a retire of the movie id that no restore supersedes), so the bulk form can never drift from the single-id form
 const RETIRED_MOVIES_SQL=RETIREMENT_SQL.replace('SELECT 1 AS hit','SELECT r.movie_id').replace('r.movie_id=?','r.movie_id IN (SELECT value FROM json_each(?))').replace(' LIMIT 1','');
 if(RETIRED_MOVIES_SQL===RETIREMENT_SQL||!RETIRED_MOVIES_SQL.includes('json_each(?)')||RETIRED_MOVIES_SQL.includes('LIMIT')||!RETIRED_MOVIES_SQL.startsWith('SELECT r.movie_id'))throw new Error('RETIREMENT_SQL changed shape: update the bulk retirement read');
-const IDENTITY_ROWS_SQL="SELECT id,canonical_identity FROM film WHERE id IN (SELECT value FROM json_each(?))";
+const IDENTITY_ROWS_SQL="SELECT id,canonical_identity,"+notRemoved('film.id')+" AS live FROM film WHERE id IN (SELECT value FROM json_each(?))";
 export const IDENTITY_PROOF_STATEMENTS=Object.freeze({own:OWN_CLAIMS_SQL,other:OTHER_CLAIMS_SQL,redirects:REDIRECT_SOURCES_SQL,retired:RETIRED_MOVIES_SQL,film:IDENTITY_ROWS_SQL});
 export async function catalogFilmIdentityProofs(env,filmIds,options){
  const gate=await readAuthority(env);
@@ -582,7 +590,7 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
  try{
   for(let at=0;at<list.length;at+=IDENTITY_PROOF_CHUNK){
    const chunk=list.slice(at,at+IDENTITY_PROOF_CHUNK),bind=JSON.stringify(chunk);
-   const [own,other,redirects,films]=await Promise.all([many(db,OWN_CLAIMS_SQL,[bind]),many(db,OTHER_CLAIMS_SQL,[bind]),many(db,REDIRECT_SOURCES_SQL,[bind]),many(db,IDENTITY_ROWS_SQL,[bind])]);
+   const [own,other,redirects,films]=await Promise.all([many(db,OWN_CLAIMS_SQL,[bind]),many(db,OTHER_CLAIMS_SQL,[bind]),many(db,REDIRECT_SOURCES_SQL,[bind]),removalAware(sql=>many(db,sql(IDENTITY_ROWS_SQL),[bind]))]);
    const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
    const byFilm=new Map(),contested=new Set(other.map(row=>row.owner)),redirected=new Set(redirects.map(row=>row.from_id)),row=new Map(films.map(item=>[item.id,item]));
    for(const claim of own){if(!byFilm.has(claim.film_id))byFilm.set(claim.film_id,[]);byFilm.get(claim.film_id).push(claim);}
@@ -591,6 +599,8 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
    for(const id of chunk){
     if(!row.has(id)){out.set(id,{state:'not_found',reason:'film_not_found'});continue;}
     if(redirected.has(id)){out.set(id,{state:'redirected',reason:'redirect_source'});continue;}
+    // ADR 0311: a removed Film is proven for no reader of this proof (no link from a stored Event or a programme slot, no credit, no prediction input).
+    if(Number(row.get(id).live)===0){out.set(id,{state:'removed',reason:'film_removed'});continue;}
     const claims=byFilm.get(id)||[],trusted=name=>claims.filter(item=>item.scheme===name&&isOwn(item)).map(item=>String(item.value));
     const tmdb=trusted('tmdb'),tv=trusted('tmdb_tv'),lids=trusted('letterboxd');
     if(claims.some(item=>!isOwn(item))||tmdb.length>1||tv.length>1||(options?.lids!=='many'&&lids.length>1)){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
@@ -666,7 +676,7 @@ function startedDisplay(entry,original){
  const fallback=text(original);
  return {title:fallback,titleState:'title_missing',...(fallback?{titleFallback:{value:fallback,label:'original_title'}}:{})};
 }
-const STARTED_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
+const STARTED_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year,${notRemoved('f.id')} AS live FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
 export async function catalogStartedFilm(env,id,titleReader){
  const gate=await readAuthority(env),db=database(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
@@ -676,7 +686,7 @@ export async function catalogStartedFilm(env,id,titleReader){
  try{
   // The owner's append-only retirement ledger (as the film route reads it): a retire of the Film's movie id that no restore supersedes retires it, whatever Film row exists.
   if(bridge.tmdb)retired=await one(db,RETIREMENT_SQL,[bridge.tmdb]);
-  if(!retired)row=await one(db,STARTED_SQL,[bridge.filmId]);
+  if(!retired)row=await removalAware(sql=>one(db,sql(STARTED_SQL),[bridge.filmId]));
  }catch(error){throw failed('canonical_read_unavailable',error);}
  if(retired){
   const again=await readServedMarker(env);
@@ -706,7 +716,8 @@ export async function catalogStartedFilm(env,id,titleReader){
  const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  const originalTitle=typeof row.original_title==='string'&&row.original_title.trim()?row.original_title.trim():null;
- return {state:'found',generation:gate.generation,film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,originalTitle,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(bridge.tmdbTv?{tmdbTv:bridge.tmdbTv}:{}),...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
+ // ADR 0311: `removed` travels beside `found`, so an existing mark can still be cleared while a new one is refused.
+ return {state:'found',generation:gate.generation,...(Number(row.live)===0?{removed:true}:{}),film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,originalTitle,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(bridge.tmdbTv?{tmdbTv:bridge.tmdbTv}:{}),...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
 }
 // The title of one Film already admitted by catalogStartedFilm. Identity is not read again: a claim that moves after the admission cannot change this transition's film id, TMDB claim or witness.
 // The marker generation must still be the admission's, before and after the title read. A fence code is rethrown; any other title-reader failure leaves the admitted identity and stores no label.

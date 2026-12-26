@@ -2,7 +2,7 @@
 // Person proof pins (FILM_PROJECTION). Identity, cursor codec and membership digest are the canonical reader's own.
 // The caller holds the Person gate around the call (src/person-page-route.js: opening and closing read); no gate is read here a second time.
 import {database,failed,readBatch} from './film-person-authority.js';
-import {notRemoved,removalAware} from './film-removal.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {locatePerson} from './canonical-person-reader.js';
 import {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES} from './domain/canonical-person-read-model.js';
 

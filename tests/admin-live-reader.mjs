@@ -28,7 +28,6 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {declaredLanguage}=LocalizationResolution;',
   'const {currentGeneration,readDocument,readMembers}=PublishedEpg;',
   'const {loadSnapshotReviews,ownerText}=OwnerReview;',
-  'const {notRemoved,removalAware}=FilmRemoval;',
 ].join('\n'));
 const script = built.replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
   + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,CanonicalCatalogReader,FilmPersonAuthority};';

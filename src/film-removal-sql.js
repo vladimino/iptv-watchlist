@@ -1,0 +1,14 @@
+// AIR-1195 / ADR 0311: the condition a reader puts inside its own statement to leave removed Films out, so no read is added.
+// Pure, no imports: a Worker bundle scope takes this text itself (scripts/bundle-scope.mjs), so no scope needs a preamble or a load order for it.
+
+// `column` is the statement's Film id. It can also be selected as a column: 1 for a Film that is not removed.
+export const notRemoved=column=>`NOT EXISTS (SELECT 1 FROM film_removed rm WHERE rm.film_id=${column})`;
+// Runs `run(sql)`, where `sql(text)` answers the statement to prepare. While the view is absent (decision 12, before migration 0113) the same work runs once more
+// with every condition made true; any other failure is the reader's own failure.
+export async function removalAware(run){
+ try{return await run(text=>text);}
+ catch(error){
+  if(!/no such table: (main\.)?film_removed\b/.test(String(error?.message)+' '+String(error?.cause?.message)))throw error;
+  return run(text=>text.replace(/NOT EXISTS \(SELECT 1 FROM film_removed rm WHERE rm\.film_id=[A-Za-z_.]+\)/g,'1'));
+ }
+}

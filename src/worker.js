@@ -1992,8 +1992,8 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
   // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
   lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
-  // ADR 0311: a removed Film takes no new mark; an existing one is still cleared through its own stored event. Read only for a new mark.
-  if(typeof FilmRemoval!=='undefined'&&body.started&&lookup.state==='found'&&(await FilmRemoval.removedFilmIds(env,[lookup.film.filmId])).has(lookup.film.filmId))lookup={...lookup,state:'not_found'};
+  // ADR 0311: a removed Film takes no new mark; an existing one is still cleared through its own stored event.
+  if(body.started&&lookup.removed)lookup={...lookup,state:'not_found'};
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
