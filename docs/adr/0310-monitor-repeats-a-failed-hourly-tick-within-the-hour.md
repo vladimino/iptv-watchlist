@@ -39,6 +39,8 @@ It also amends ADR 0174 decisions 1 and 2: the two-minute firing now runs Monito
 - A settlement that fails every hour shows as repeated messages, not as DOWN.
 - If the hourly cron itself does not run, the repeat runs the Monitor from the 2-minute cron and the check stays up; stalled streams still raise their own alerts.
 
+- If a run dies after its commit (time or CPU limit, a throw during delivery), the repeat confirms and pings without sending; if that happened every hour, messages would never go out and the check would stay up.
+
 ## Recovery and migration boundary
 
 Code only; reverting it restores ADR 0272 behaviour. No production operation is authorized.
