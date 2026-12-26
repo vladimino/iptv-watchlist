@@ -2720,8 +2720,9 @@ function integrationHealth({posters,producer,person,enrichment=null,sync,ratings
 // AIR-1157 (ADR 0303, ADR 0302 decision 3): which pause holds each footer source. `enrichment` has no row of its own: only «stop all» holds it. A source
 // that is not listed (`metadata`, derived from the published programme) is not a process and is never marked.
 const FOOTER_PAUSE_PROCESS=Object.freeze({letterboxd_watchlist:'letterboxd',letterboxd_ratings:'letterboxd',epg:'epg',resolver:'discovery',canonical_producer:'producer',person_enrichment:'people',catalog_enrichment:'enrichment',posters:'posters',predictions:'predictions'});
-// The footer rows under the owner's pause. `read` is the answer of BackgroundPause.readBackgroundPause, or null when the read failed or timed out. A held row is
-// `off`/`background_paused`, whatever it looked like while it ran; a failed row stays failed and is also marked `paused`. A row already off keeps its own reason.
+// The footer rows under the owner's pause. `read` is the answer of BackgroundPause.readBackgroundPause, or null when the read failed or timed out. A held row that
+// was calm is `off`/`background_paused`; a failed, degraded, stale or unknown row keeps its state and code and is also marked `paused`, so a pause never hides
+// that something is broken. A row already off keeps its own reason.
 // An unread pause takes every calm state away. No table (0110 not applied): nothing is held, as the Worker behaves.
 function footerPauseHeld(read,id){
  const process=FOOTER_PAUSE_PROCESS[id],rows=read?.rows;
@@ -2731,7 +2732,7 @@ function footerPausedIntegrations(integrations,read){
  const unread=read===null,stoppedAll=read?.rows?.all?.paused===true;
  const sources=integrations.sources.map(source=>{
   if(!FOOTER_PAUSE_PROCESS[source.id]||source.state==='off')return source;
-  if(footerPauseHeld(read,source.id)){const {nextAttemptAt:_next,...row}=source;return source.state==='failed'?{...row,paused:true}:{...row,state:'off',code:'background_paused',paused:true};}
+  if(footerPauseHeld(read,source.id)){const {nextAttemptAt:_next,...row}=source;return ['healthy','running','waiting'].includes(source.state)?{...row,state:'off',code:'background_paused',paused:true}:{...row,paused:true};}
   return unread&&['healthy','running','waiting'].includes(source.state)?{...source,state:'unknown',code:'background_pause_unreadable'}:source;
  });
  const failed=sources.filter(item=>item.state==='failed').length,attention=sources.filter(item=>!['healthy','off','running','waiting'].includes(item.state)).length;
@@ -2742,6 +2743,8 @@ function footerPausedSchedule(next,read,sources){
  if(read===null)return {};
  const keys={watchlist:'letterboxd_watchlist',ratings:'letterboxd_ratings',epg:'epg',resolver:'resolver',producer:'canonical_producer',posters:'posters',metadata:'catalog_enrichment'};
  const out=Object.fromEntries(Object.entries(next).filter(([key])=>!footerPauseHeld(read,keys[key])));
+ // The «Метаданные» card mixes Films and people: with people held, the Films' time would read as the whole card's.
+ if((sources||[]).find(source=>source.id==='person_enrichment')?.paused)delete out.metadata;
  // The Producer's fallback time is the next EPG publication: a held programme brings none.
  if(footerPauseHeld(read,'epg')&&!(sources||[]).find(source=>source.id==='canonical_producer')?.nextAttemptAt)delete out.producer;
  return out;

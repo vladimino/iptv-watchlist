@@ -45,10 +45,12 @@ Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), ta
 | Tool | Arguments | Answer |
 | --- | --- | --- |
 | `system_info` | none | deployed Worker version (`null` when not observed) and state, validity and effective value of every registered feature flag; no storage read |
-| `system_status` | none | `overall` (`failed`, `degraded`, `unknown`, `healthy`), one row per component (state, code, last success and failure), the stored Monitor verdict with at most 20 open issues; without a stored state the verdict and its counts are `null`, never 0. An open issue of a Monitor that is `on` makes `overall` at least `degraded` |
+| `system_status` | none | `overall` (`failed`, `degraded`, `unknown`, `healthy`), one row per component (state, code, last success and failure), the stored Monitor verdict with at most 20 open issues; without a stored state the verdict and its counts are `null`, never 0. An open issue of a Monitor that is `on` makes `overall` at least `degraded`. Under «stop all» the answer has `stoppedAll: true` and `overall` is `paused` unless something is `failed`, `degraded` or `unknown` |
 | `automation_status` | `component` (optional enum) | the same rows with stored causes: the footer row's observation and the executor or Producer read model (stage, error code, failure class and code, quarantine); for `predictions` the last run's status, stop reason and times |
 
 Components: `epg`, `discovery`, `letterboxd_ratings`, `letterboxd_watchlist`, `producer`, `catalog_enrichment`, `person_enrichment`, `posters`, `predictions`, `recovery`, `external_tasks`. Sources are the domain readers: the status footer's `state` part and its classification, the Monitor's stored state (`Monitor.status`) and Catalog Enrichment reader and verdict, and the EPG, Discovery, Ratings and Letterboxd Sync read models. No HTTP self-request and no provider probe.
+
+**Owner's pause ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)).** A held component has `paused: true`. One that was `healthy`, `running` or `waiting` is `off` / `background_paused`; a failed, degraded, stale or unknown one keeps its state and code. `catalog_enrichment` is held only by «stop all». An unread pause makes calm components `unknown` / `background_pause_unreadable`. `recovery` (quarantine observation) and `external_tasks` are not processes and are never marked.
 
 Limits of these answers:
 

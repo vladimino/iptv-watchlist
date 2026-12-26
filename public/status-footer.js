@@ -30,8 +30,8 @@ function footerUncovered(source){return source.id==='canonical_producer'&&(sourc
 // Paused, off and open coverage are their own states: none of them is «Работает».
 function footerSourceLevel(source){
  if(source.state==='failed')return 'fail';
- if(source.paused)return 'off';
  if(['degraded','stale','unknown'].includes(source.state))return 'warn';
+ if(source.paused)return 'off';
  if(['producer_partial','producer_lagging','enrichment_stopped'].includes(source.code)||footerUncovered(source))return 'open';
  return source.state==='off'||source.code==='person_paused'?'off':'ok';
 }
@@ -76,8 +76,8 @@ function footerView(facts,now=Date.now()){
  if(view.cards.length){
   const broken=view.cards.filter(card=>card.level!=='ok'),level=broken.reduce((worst,card)=>FOOTER_RANK[card.level]>FOOTER_RANK[worst]?card.level:worst,'ok');
   // AIR-1157: «stop all» is said by the line itself; what has failed is still named beside it.
-  if(state?.integrations?.stoppedAll){const failed=broken.filter(card=>card.level==='fail').map(card=>card.name);
-   view.line={level,text:'Всё фоновое остановлено',extra:failed.length?`сбой: ${failed.join(', ')}`:''};
+  if(state?.integrations?.stoppedAll){const named=(title,at)=>{const names=broken.filter(card=>card.level===at).map(card=>card.name);return names.length?`${title}: ${names.join(', ')}`:'';};
+   view.line={level,text:'Всё фоновое остановлено',extra:[named('сбой','fail'),named('требуют внимания','warn')].filter(Boolean).join(' · ')};
   }else if(!broken.length){
    const upcoming=view.cards.filter(card=>Date.parse(card.nextAt)>now).sort((a,b)=>Date.parse(a.nextAt)-Date.parse(b.nextAt)),first=upcoming.filter(card=>card.nextAt===upcoming[0].nextAt);
    view.line={level,text:'Всё работает',extra:first.length?`следующее: ${first.map(card=>card.name).join(' и ')} · ${first[0].next}`:''};

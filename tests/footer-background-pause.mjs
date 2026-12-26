@@ -53,7 +53,7 @@ for(const [process,ids] of Object.entries(PAUSABLE).filter(([name])=>name!=='enr
  const expected=ids.filter(id=>present.includes(id)&&free.body.integrations.sources.find(item=>item.id===id).state!=='off').sort();
  assert.deepEqual(held(body),expected,process);
  for(const source of body.integrations.sources.filter(item=>item.paused)){
-  if(source.state!=='failed')assert.deepEqual([source.state,source.code],['off','background_paused'],process);
+  if(source.state==='off')assert.deepEqual([source.state,source.code],['off','background_paused'],process);
   assert.equal(source.nextAttemptAt,undefined,process);
  }
  assert.equal(body.integrations.stoppedAll,undefined);
@@ -67,7 +67,7 @@ assert.deepEqual(held((await footer({paused:['notifications']})).body),[]);
 // «Остановить всё фоновое»: every process row, and the line says it.
 {const {body}=await footer({paused:['all']});
  assert.equal(body.integrations.stoppedAll,true);
- for(const source of body.integrations.sources.filter(item=>item.id!=='metadata'&&item.state!=='off'&&item.state!=='failed'))assert.fail(source.id+' is '+source.state);
+ for(const source of body.integrations.sources.filter(item=>item.id!=='metadata'&&['healthy','running','waiting'].includes(item.state)))assert.fail(source.id+' is '+source.state);
  assert.deepEqual(body.schedule,{});
  assert.equal(view(body).line.text,'Всё фоновое остановлено');
 }
@@ -77,6 +77,35 @@ assert.deepEqual(held((await footer({paused:['notifications']})).body),[]);
  assert.deepEqual(body.integrations.sources.filter(item=>item.id!=='metadata'&&['healthy','running','waiting'].includes(item.state)),[]);
  assert.deepEqual(body.schedule,{});
  assert.notEqual(view(body).line.text,'Всё работает');
+}
+// The whole mapping and the schedule filter on fixed rows: every source exists here, so no case passes by absence.
+{const call=(name,...args)=>{free.ctx.args=args;return plain(vm.runInContext(name+'(...args)',free.ctx));};
+ const ids=Object.values(PAUSABLE).flat(),rows=state=>({aggregate:'healthy',attentionCount:0,failedCount:0,sources:ids.map(id=>({id,state,code:'own_code',nextAttemptAt:at}))});
+ const read=names=>({available:true,rows:Object.fromEntries(names.map(name=>[name,{paused:true}]))});
+ const keys=['watchlist','ratings','epg','resolver','producer','metadata','posters'],next=Object.fromEntries(keys.map(key=>[key,at]));
+ const DROPPED={letterboxd:['watchlist','ratings'],epg:['epg','producer'],discovery:['resolver'],producer:['producer'],people:['metadata'],enrichment:[],posters:['posters'],predictions:[],notifications:[],all:keys};
+ for(const process of Object.keys(DROPPED)){
+  const expected=(process==='all'?ids:PAUSABLE[process]??[]).slice().sort();
+  for(const state of ['healthy','running','waiting','failed','degraded','stale','unknown','off']){
+   const out=call('footerPausedIntegrations',rows(state),read([process]));
+   assert.deepEqual(out.sources.filter(item=>item.paused).map(item=>item.id).sort(),state==='off'?[]:expected,process+' '+state);
+   for(const source of out.sources.filter(item=>item.paused)){
+    assert.deepEqual([source.state,source.code],['healthy','running','waiting'].includes(state)?['off','background_paused']:[state,'own_code'],process+' '+state);
+    assert.equal(source.nextAttemptAt,undefined);
+   }
+   if(['failed','degraded','stale','unknown'].includes(state)){assert.equal(out.attentionCount,ids.length,process+' '+state);assert.notEqual(out.aggregate,'healthy');}
+  }
+  // `enrichment` has no row of its own: only «stop all» holds it.
+  if(process!=='enrichment'){const sources=call('footerPausedIntegrations',rows('healthy'),read([process])).sources.map(({nextAttemptAt:_n,...row})=>row);
+   assert.deepEqual(Object.keys(call('footerPausedSchedule',next,read([process]),sources)).sort(),keys.filter(key=>!DROPPED[process].includes(key)).sort(),'schedule '+process);}
+ }
+ assert.deepEqual(call('footerPausedSchedule',next,null,[]),{});
+ // The Producer keeps its own retry time when only the programme is held.
+ assert.ok(call('footerPausedSchedule',next,read(['epg']),[{id:'canonical_producer',nextAttemptAt:at}]).producer);
+ const broken=call('footerPausedIntegrations',rows('degraded'),read(['all']));
+ const painted=view({integrations:broken});
+ assert.ok(painted.cards.every(card=>card.level==='warn'&&/на паузе/.test(card.problem)),'a paused broken card is not calm');
+ assert.match(painted.line.extra,/требуют внимания/);
 }
 // The words and the grouping of the line, on fixed rows.
 {const row=(id,extra={})=>({id,state:'healthy',code:'ok',lastSuccessAt:null,lastFailureAt:null,...extra}),paused={state:'off',code:'background_paused',paused:true};
