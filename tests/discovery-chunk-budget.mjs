@@ -772,6 +772,55 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.ok(changed.items.some(row=>row.candidate.key==='h-a'),'a new evidence_key lifts the terminal fence');
 }
 
+// 19b. ADR 0316: a hold stored before the gate read the EPG description is selected once more, terminal or not, by SQL and by resolutionActionability alike.
+{
+ const long='Длинное описание программы для проверки. '.repeat(8);
+ const spec=(key,extra={})=>({...hotItem({key,year:2017,lastAiring:hotStart+500000}),description:long,...extra});
+ const items=[spec('d-terminal'),spec('d-backoff'),spec('d-stamped'),spec('d-reason'),spec('d-short',{description:'коротко'}),spec('d-unscored')];
+ const {file,env}=await fixture({items});
+ const now=Date.now(),future=new Date(now+86400000).toISOString();
+ const decisions=Object.fromEntries(items.map(item=>[item.key,{status:'needs_verification',attempts:5,evidenceKey:sql(file,`SELECT evidence_key AS k FROM discovery_observation WHERE observation_key='${item.key}'`)[0].k,terminalReason:'awaiting_confirmation',retryAt:null,scoring:{status:'accepted',acceptedTmdbId:'1'}}]));
+ Object.assign(decisions['d-backoff'],{terminalReason:null,retryAt:future});
+ decisions['d-stamped'].gateRevision=2;
+ decisions['d-reason'].reason='tv_show_cast';
+ decisions['d-unscored'].scoring={status:'ambiguous'};
+ const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ await Authority.routeWrite(env,'epg/discovery-resolution.json',decisions);
+ await Authority.releaseLease(env,lease.lease);
+ const selected=await Authority.selectActionableObservations(env,{now,pageSize:80});
+ const {context}=chunkContext({clock:{offset:0}});
+ for(const item of items){
+  const expected=item.key==='d-terminal'||item.key==='d-backoff';
+  assert.equal(selected.items.some(row=>row.candidate.key===item.key),expected,'SQL '+item.key);
+  context.item=item;context.decision=decisions[item.key];context.at=now;
+  assert.equal(vm.runInContext('resolutionActionability(item,decision,at)',context),expected,'JS '+item.key);
+ }
+ restoreClock();
+}
+
+// 19c. ADR 0316 end to end on the paged path: a terminal short-title hold with a matching EPG description is verified, and one with another description is stamped once.
+{
+ const overview='Группа друзей неожиданно оказывается внутри телевизора и вынуждена пройти через все передачи подряд, чтобы вернуться домой. Пока зрители спорят о пульте, герои учатся слушать друг друга, ссорятся из-за рекламы и понимают, что выключить экран гораздо труднее, чем кажется на первый взгляд.';
+ const other='Совсем другая история о долгом путешествии по северной реке, где старый капитан ищет пропавший корабль своего брата, а молодая команда постепенно узнает правду о давней экспедиции, о которой в родном городе предпочитали никогда не вспоминать вслух при посторонних людях.';
+ for(const [description,status] of [[overview,'verified'],[other,'needs_verification']]){
+  const item={...hotItem({key:'zz',year:2017,lastAiring:hotStart+900000}),title:'Zомбоящик',normalizedTitle:'zомбоящик',durations:[59],description};
+  const {file,env}=await fixture({items:[item]});
+  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+  const evidenceKey=sql(file,"SELECT evidence_key AS k FROM discovery_observation WHERE observation_key='zz'")[0].k;
+  await Authority.routeWrite(env,'epg/discovery-resolution.json',{zz:{status:'needs_verification',attempts:5,evidenceKey,terminalReason:'awaiting_confirmation',retryAt:null,scoring:{status:'accepted',acceptedTmdbId:'500'}}});
+  const movie={id:500,title:'Zомбоящик',original_title:'Zомбоящик',release_date:'2018-01-01',runtime:62,overview,genres:[{id:35,name:'комедия'}]};
+  const {context}=chunkContext({clock:{offset:0},respond:url=>url.pathname.endsWith('/movie/500')?movie:{results:url.searchParams.get('query')==='Zомбоящик'?[movie]:[]}});
+  await context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);
+  const stored=JSON.parse(sql(file,"SELECT payload_json AS p FROM discovery_decision WHERE observation_key='zz'")[0].p);
+  assert.equal(stored.status,status,JSON.stringify(stored));
+  if(status==='verified')assert.equal(stored.provenance.descriptionMatch,1);
+  else assert.equal(stored.gateRevision,2,'looked at once; the next chunk does not select it again');
+  assert.equal((await Authority.selectActionableObservations(env,{now:Date.now(),pageSize:80})).items.some(row=>row.candidate.key==='zz'),false);
+  await Authority.releaseLease(env,lease.lease);
+  restoreClock();
+ }
+}
+
 // 20. Verified touch cursor rotates: more than 38 current verified rows, two chunks, later keys get a turn.
 {
  const items=[],decisions={},catalog={};

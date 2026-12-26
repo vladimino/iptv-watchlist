@@ -4039,6 +4039,9 @@ export const FILES={
  "removal-ratings.mjs": {
   "suite": "core"
  },
+ "epg-description-identity.mjs": {
+  "suite": "core"
+ },
  "resolution-acceptance.mjs": {
   "suite": "core"
  },

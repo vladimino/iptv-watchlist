@@ -109,6 +109,9 @@ export function observationActionable(candidate, decision, nowMs) {
   if (decision?.status === 'excluded_nonfilm') return true;
   if (!decision || decision.status !== 'verified') {
     if (!decision) return true;
+    // ADR 0316: the one-time look at a hold stored before the gate read the EPG description.
+    if (decision.status === 'needs_verification' && !decision.reason && decision.scoring?.status === 'accepted' && decision.gateRevision == null && candidate.year
+      && (candidate.longDescription === true || typeof candidate.description === 'string' && candidate.description.length >= 150)) return true;
     const same = !decision.evidenceKey || decision.evidenceKey === observationEvidenceKey(candidate);
     if (decision.terminalReason && same) return false;
     if (decision.retryAt && Date.parse(decision.retryAt) > nowMs && same) return false;

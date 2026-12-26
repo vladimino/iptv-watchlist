@@ -4,6 +4,8 @@ The discovery ledger tracks **observations**, not canonical Film records. Accept
 
 Discovery admission remains a verified eligible TMDB **movie**. Accepted [ADR 0262](../adr/0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md) does not add Discovery TV admission, a `tmdb_tv*` Discovery key, or a TMDB TV crawl.
 
+The identity gate holds a short title with a one-year drift for the owner. A long EPG description that matches the TMDB overview, with a strict runtime and no known namesake, confirms it instead ([ADR 0316](../adr/0316-long-epg-description-confirms-a-short-title-adjacent-year-identity.md)).
+
 ```mermaid
 flowchart TD
     epg["Published EPG observation:<br/>title, year, duration, evidence key<br/>XMLTV category"]
@@ -16,7 +18,7 @@ flowchart TD
     scorer["Scorer: title, year,<br/>uniqueness, runtime"]
     score{"Accepted score and margin?"}
     detail["Fetch TMDB movie detail:<br/>id, titles, year, runtime"]
-    gate{"Identity gate<br/>no Documentary<br/>no concert film"}
+    gate{"Identity gate<br/>no Documentary<br/>no concert film<br/>short title, adjacent year:<br/>owner or matching description"}
     writer["Verified decision and<br/>film/catalogue upsert"]
     unresolved["Persist uncertainty / retryAt;<br/>do not create Film"]
     catalogue[("Film catalogue: D1 discovery_admission rows<br/>(current admission payload, poster included)")]
