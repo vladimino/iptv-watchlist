@@ -62,7 +62,9 @@ const QUOTE=String.fromCharCode(39);
 const quote=text=>QUOTE+text.split(QUOTE).join(QUOTE+QUOTE)+QUOTE;
 const quoted=names=>names.map(quote).join(',');
 const namesOf=predicate=>Object.entries(TMDB_GENRES).filter(([id])=>predicate(Number(id))).flatMap(([,pair])=>pair);
-const ALL_NAMES=namesOf(()=>true),DOC_NAMES=namesOf(id=>id===99),FEATURE_NAMES=namesOf(id=>!NON_FEATURE_IDS.has(id)),MUSIC_NAMES=namesOf(id=>id===10402),TV_NAMES=namesOf(id=>id===10770);
+// TMDB ru-RU also names genre 10770 'телевизионный фильм' (`TV_MOVIE_GENRE_NAMES` of the code); the display dictionary does not carry that spelling.
+const TV_ALIASES=['телевизионный фильм'];
+const ALL_NAMES=[...namesOf(()=>true),...TV_ALIASES],DOC_NAMES=namesOf(id=>id===99),FEATURE_NAMES=namesOf(id=>!NON_FEATURE_IDS.has(id)),MUSIC_NAMES=namesOf(id=>id===10402),TV_NAMES=[...namesOf(id=>id===10770),...TV_ALIASES];
 // The text is decided only over letters, digits, whitespace and this small punctuation set (the code turns each run of the others into one space); any other character, ASCII or not, makes a negative answer UNKNOWN.
 const PUNCT=[':',',','.','!','?','"',QUOTE,'-'];
 const charOf=ch=>ch==='?'?'char(63)':quote(ch);
