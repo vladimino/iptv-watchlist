@@ -10,6 +10,10 @@ export const FALLBACK_MS=72*3600*1000; // 0211-7 = B: unavailable through upstre
 export const RUNTIME_TOLERANCE_MIN=5;
 export const CHUNK_SIZE=50; // the existing credits unit cap, kept as the chunk size (ADR 0219 decision 8)
 export const REPAIR_AFTER_FAILURES=6;
+// ADR 0219, amendment of 2026-12-26: the one repairable failure that ends. A part that still answers `not found` at this many failures stops in `needs_attention` and waits for the owner or a changed anchor.
+export const NOT_FOUND_STOP_AFTER=20;
+export const NOT_FOUND_STOPPED='not_found_stopped';
+export const notFoundStopped=row=>row?.status==='needs_attention'&&row.reason===NOT_FOUND_STOPPED;
 const MINUTE=60000,HOUR=3600000;
 // SHA-256 of canonical JSON (object keys sorted, undefined dropped, no clocks): the planner imports nothing, so it stays outside the receipt modules' dormancy surface.
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':plain(value)?'{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value??null);
@@ -107,7 +111,9 @@ export function afterOutcome(row,outcome,now){
  }
  if(outcome.type==='owner_required')return {...row,status:'needs_attention',failureClass:'owner_required',pendingSince:null};
  const failures=(row.failures||0)+1;
- return {...row,failures,status:failures>=REPAIR_AFTER_FAILURES?'deferred_repair':row.status,failureClass:'repairable',failureSignature:outcome.signature||null,responseDigest:outcome.responseDigest||null,transportStreak:0,pendingSince:null,retryAt:new Date(at+repairDelayMs(failures)).toISOString()};
+ const next={...row,failures,status:failures>=REPAIR_AFTER_FAILURES?'deferred_repair':row.status,failureClass:'repairable',failureSignature:outcome.signature||null,responseDigest:outcome.responseDigest||null,transportStreak:0,pendingSince:null,retryAt:new Date(at+repairDelayMs(failures)).toISOString()};
+ const stops=outcome.signature==='not_found'&&failures>=NOT_FOUND_STOP_AFTER&&['due','deferred_repair'].includes(row.status);
+ return stops?{...next,status:'needs_attention',reason:NOT_FOUND_STOPPED,retryAt:null}:next;
 }
 export const fallbackElapsed=(pendingSince,now)=>!!pendingSince&&Date.parse(now)-Date.parse(pendingSince)>=FALLBACK_MS;
 
@@ -460,4 +466,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});
+export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped});

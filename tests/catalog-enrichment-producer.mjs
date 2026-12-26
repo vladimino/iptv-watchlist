@@ -1542,4 +1542,61 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
  }
 }
 
+// ---- ADR 0219 amendment 2026-12-26: a part that answers `not found` is not woken by source recovery and stops at the 20th failure ----
+{
+ const gone=(()=>{const inner=upstream({});const impl=async url=>String(url).startsWith('https://api.themoviedb.org/')?(impl.calls.push(String(url)),res(404,'{}')):inner(url);impl.calls=[];return impl;});
+ const tmdbRows=file=>rows(file,`SELECT part,status,reason,failures,retry_at FROM catalog_enrichment_state WHERE film_id='${FILM}' AND source='tmdb' ORDER BY part`);
+ // a step days later needs its own lease: an expired one writes nothing and would prove nothing
+ const later=async(w,fetchImpl,day,over={})=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:'lease-gone-'+(n++)+'-aaaaaaaa',now:at(day*86400)})).leaseId;return step(w,fetchImpl,at(day*86400),over);};
+ const set=(file,sql)=>assert.equal(sqlite(file,sql).status,0);
+ const make=async(over={})=>{const w=await world({lid:null,...over});await step(w,gone());await step(w,gone(),at(11));return w;};
+ // the 19th failure still retries, the 20th stops; rows already past the bound stop on their next attempt, a core-only pick included, and take the source's sibling rows with them
+ for(const [before,parts] of [[18,null],[19,null],[154,['core']]]){
+  const w=await make();
+  set(w.file,`UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',failure_signature='not_found',failures=${before},retry_at=NULL WHERE part='core' AND source='tmdb';UPDATE catalog_enrichment_state SET failure_class='repairable',failure_signature='not_found',failures=2,retry_at=NULL WHERE part<>'core' AND source='tmdb'`);
+  await step(w,gone(),at(20),parts?{parts}:{});
+  const got=tmdbRows(w.file);
+  if(before===18){assert.deepEqual(got.map(r=>r.status),['deferred_repair','due','due'],'the 19th failure keeps retrying');assert.ok(got[0].retry_at>at(20));continue;}
+  assert.deepEqual(got.map(r=>[r.part,r.status,r.reason,r.retry_at]),['core','credits','localization'].map(part=>[part,'needs_attention','not_found_stopped',null]),'stopped from '+before);
+  const quiet=gone();
+  await later(w,quiet,90);
+  assert.equal(quiet.calls.length,0,'a stopped Film is never asked again');
+  // a changed anchor (successor or owner choice) reopens it
+  set(w.file,`UPDATE film_external_id SET value='604' WHERE scheme='tmdb' AND film_id='${FILM}'`);
+  assert.equal((await later(w,gone(),91)).state,'replan');
+  assert.deepEqual(tmdbRows(w.file).map(r=>[r.status,r.failures]),[['due',0],['due',0],['due',0]]);
+ }
+ // other repairable failures stay non-terminal
+ {
+  const w=await make();
+  set(w.file,"UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',failure_signature='unreadable_translations',failures=60,retry_at=NULL WHERE part='localization' AND source='tmdb'");
+  await step(w,upstream({tm:movie({translations:{}})}),at(20));
+  const row=tmdbRows(w.file).find(r=>r.part==='localization');
+  assert.deepEqual([row.status,row.failures],['deferred_repair',61]);
+ }
+ // source recovery never wakes a `not found` item
+ {
+  const w=await world({lid:null});
+  const FAR='2099-01-01T00:00:00.000Z',OLD='2026-11-26T08:00:00.000Z';
+  set(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'O','${T}'),('film:tmdb:901',2,NULL,'P','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failure_signature,failures,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable','not_found',7,'${FAR}','${T}','${OLD}'),('film:tmdb:901','core','tmdb',0,'deferred_repair','repairable','unexpected_redirect',7,'${FAR}','${T}','${OLD}')`);
+  await step(w,upstream({}));
+  await step(w,upstream({}),at(11));
+  assert.deepEqual(rows(w.file,"SELECT film_id,retry_at FROM catalog_enrichment_state WHERE film_id<>'"+FILM+"' ORDER BY film_id").map(r=>r.retry_at),[FAR,null]);
+ }
+ // a Letterboxd page that stopped as `not found` must not leave the TMDB core asked for ever
+ {
+  const w=await world();
+  const lost=upstream({lb:'404'});
+  await step(w,lost);
+  await step(w,lost,at(11));
+  set(w.file,"UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',failure_signature='not_found',failures=19,retry_at=NULL WHERE source='letterboxd' AND part<>'film'");
+  await step(w,lost,at(20));
+  assert.deepEqual(rows(w.file,"SELECT source,status,reason FROM catalog_enrichment_state WHERE part='core' ORDER BY source").map(r=>[r.source,r.status,r.reason]),[['letterboxd','needs_attention','not_found_stopped'],['tmdb','needs_attention','not_found_stopped']]);
+  for(let i=1;i<4;i++)await later(w,upstream({lb:'404'}),i);
+  const quiet=upstream({lb:'404'});
+  await later(w,quiet,30);
+  assert.equal(quiet.calls.length,0,'no sibling row re-selects the stopped Film: '+quiet.calls.join(' '));
+ }
+}
+
 console.log('catalog enrichment producer: ok');
