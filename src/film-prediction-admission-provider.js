@@ -11,6 +11,7 @@
 // (an attach to an unrevisioned Film looks the same), so with no discriminator the clock is NULL (unknown) for every Film. A discriminator is `{route, sql}`: a predicate over the receipt `w` and the Film `f` that is true only with
 // a durable fact. One receipt is read per Film (the earliest applied revision, then request id): a later settlement or a second receipt of the same pair is never the creation, and only the Film's own receipts are read, so a
 // merge survivor never inherits a loser's time. Unknown age never changes `eligible`. The composed `admission` relation carries this nullable `admitted_ms` so the planner can age missing work from it.
+import {notRemoved} from './film-removal-sql.js';
 import {TMDB_GENRES} from './catalog-enrichment-plan.js';
 const CLEAR_CLASSES=new Set(['clear','ambiguous','unclassified']);
 const EXCLUDED_CLASSES=['documentary','concert'];
@@ -18,7 +19,8 @@ const ROUTE=/^[a-z][a-z0-9_]{0,63}$/;
 const STRUCTURAL=`EXISTS (SELECT 1 FROM film_external_id t WHERE t.film_id=f.id AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0)
  AND NOT EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.conflicting=1)
  AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)
- AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.film_id=f.id AND d.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=d.seq))`;
+ AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.film_id=f.id AND d.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=d.seq))
+ AND ${notRemoved('f.id')}`;
 export const structuralEligibleSql=STRUCTURAL;
 
 // `discovered_ms` is the caller's order expression over `film` (the AIR-942 DISCOVERY_ORDER_EXPR); this module does not own it.
