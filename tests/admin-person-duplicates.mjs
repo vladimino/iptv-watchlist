@@ -1,5 +1,5 @@
 // AIR-1113 (ADR 0296 decision 5): «Возможные дубли» of «Люди». The GET of the BUILT Worker over the real migration chain: which pairs are offered, nothing written, what it reads; a merge and its undo through the real
-// Admin client and write route; the list of the page over a string-backed host. Offline only.
+// Admin client and write route; the list of the page over a string-backed host; «Это разные люди» and «Вернуть» (AIR-1119). Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -14,6 +14,7 @@ const first = await get();
 assert.equal(first.status, 200, JSON.stringify(first.body));
 assert.equal(first.body.contract, 'admin-person-duplicates/1');
 assert.equal(first.body.runId, 'run1');
+assert.deepEqual(first.body.dismissed, []);
 assert.deepEqual(first.body.pairs, [[LB2, TMDB2], [LB, TMDB]], 'namesakes of the programme; two TMDB keys are never offered; a Person outside the programme is not listed');
 assert.equal(access.seen.written, 0);
 assert.ok(access.seen.statements.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'the read writes nothing');
@@ -142,4 +143,65 @@ for (const remount of [false, true]) {
   await pending;
   assert.equal(box.wanted(), null);
 }
+// ---- AIR-1119: «Это разные люди» ----
+const post = async (body, headers = {}) => {
+  const answer = await fetch('/api/admin/people/duplicates', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-IPTV-Admin-Action': 'person_name_review', ...headers}, body: JSON.stringify(body)});
+  return {status: answer.status, body: await answer.json()};
+};
+const stored = () => rows(file, 'SELECT person_low,person_high FROM person_duplicate_dismissal').map(row => [row.person_low, row.person_high]);
+const lists = async () => { const {body} = await get(); return [body.pairs, body.dismissed]; };
+assert.deepEqual(await lists(), [[[LB2, TMDB2], [LB, TMDB]], []]);
+const identity = () => JSON.stringify(['person', 'person_record', 'person_redirect', 'person_merge', 'person_record_external_id'].map(table => rows(file, 'SELECT * FROM ' + table)));
+const identityBefore = identity();
+// The same owner checks as the other Person writes, and a closed body.
+for (const [body, headers, status] of [
+  [{action: 'dismiss', personIds: [LB, TMDB]}, {Origin: 'https://other.test'}, 403], [{action: 'dismiss', personIds: [LB, TMDB]}, {'X-IPTV-Admin-Action': 'x'}, 403],
+  [{action: 'dismiss', personIds: [LB, TMDB]}, {'Content-Type': 'text/plain'}, 400], [{action: 'other', personIds: [LB, TMDB]}, {}, 400], [{action: 'dismiss', personIds: [LB, LB]}, {}, 400],
+  [{action: 'dismiss', personIds: [LB]}, {}, 400], [{action: 'dismiss', personIds: [LB, TMDB], x: 1}, {}, 400], [{action: 'dismiss', personIds: [LB, 'person:actor/nobody']}, {}, 409],
+]) assert.equal((await post(body, headers)).status, status, JSON.stringify([body, headers]));
+assert.deepEqual(stored(), []);
+// Either order, twice: one row. The pair leaves the offer and is still listed for taking back, also after a new published run.
+for (const ids of [[TMDB, LB], [LB, TMDB]]) assert.equal((await post({action: 'dismiss', personIds: ids})).status, 200);
+assert.deepEqual(stored(), [[LB, TMDB].sort()]);
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+exec(file, "UPDATE published_epg_authority SET generation=generation+1 WHERE id=1;");
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+assert.equal(identity(), identityBefore, 'a queue preference changes no identity fact');
+// A side that a later merge retired into the one on screen keeps its pair, and «Вернуть» removes that row.
+const OLD = 'person:actor/old-john';
+exec(file, `DELETE FROM person_duplicate_dismissal; INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('${OLD}','${TMDB}','2026-01-01T00:00:00.000Z'); INSERT INTO person_duplicate_dismissal VALUES ('${LB}','${OLD}','2026-01-01T00:00:00.000Z');`);
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+for (let again = 0; again < 2; again += 1) assert.equal((await post({action: 'restore', personIds: [TMDB, LB]})).status, 200);
+assert.deepEqual(stored(), []);
+exec(file, `DELETE FROM person_redirect WHERE from_id='${OLD}';`);
+assert.deepEqual(await lists(), [[[LB2, TMDB2], [LB, TMDB]], []]);
+
+// The block of the page: ask on the line with the films of both, then remove, then take back.
+const at = (name, value) => api.adminDuplicatesClick({target: {closest: selector => (selector === name ? {getAttribute: () => value} : null)}});
+await press('[data-duplicates-restart]');
+assert.match(listHost.innerHTML, /data-different="[^"]+">Это разные люди<\/button>/);
+await at('[data-different]', LB + ' ' + TMDB);
+assert.match(listHost.innerHTML, /Это разные люди\?[\s\S]*First Film[\s\S]*Second Film[\s\S]*Да, разные люди/);
+assert.deepEqual(stored(), [], 'the question writes nothing');
+await press('[data-different-cancel]');
+assert.doesNotMatch(listHost.innerHTML, /Да, разные люди/);
+await at('[data-different]', LB + ' ' + TMDB);
+const computed = duplicateReads();
+await press('[data-different-confirm]');
+assert.equal(stored().length, 1);
+assert.match(listHost.innerHTML, /Убрано: John Doe[\s\S]*Вернуть[\s\S]*Отмеченные как разные люди: 1/);
+assert.doesNotMatch(listHost.innerHTML, /data-duplicate="person:actor\/john-doe"/);
+assert.equal(duplicateReads(), computed, 'the pairs are not computed again');
+await press('[data-different-list]');
+assert.match(listHost.innerHTML, /Скрыть[\s\S]*John Doe[\s\S]*Вернуть/);
+await at('[data-different-restore]', LB + ' ' + TMDB);
+assert.deepEqual(stored(), []);
+assert.match(listHost.innerHTML, /data-duplicate="person:actor\/john-doe"/);
+assert.doesNotMatch(listHost.innerHTML, /Отмеченные|Убрано/);
+// A failed write keeps the question and says so.
+api.adminDuplicates.deps.fetch = (path, init = {}) => (init.method === 'POST' ? Promise.resolve({ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})}) : fetch(path, init));
+await at('[data-different]', LB + ' ' + TMDB);
+await press('[data-different-confirm]');
+assert.match(listHost.innerHTML, /Не получилось\. Нажмите ещё раз\.[\s\S]*Да, разные люди/);
+api.adminDuplicates.deps.fetch = fetch;
 console.log('admin person duplicates OK');

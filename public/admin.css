@@ -555,6 +555,14 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}
 .admin-duplicates{margin-bottom:22px}
 .admin-duplicates .pl-note{padding:0 14px}
+.pl-pair{display:flex;flex-direction:column;align-items:flex-start}
+.pl-pair>.pl-row{align-self:stretch;min-width:0}
+.pl-pair>.pc-link{min-height:44px;margin:-8px 14px 2px}
+.pl-pair>.pl-name{align-self:stretch;flex:none;padding:8px 14px}
+.pl-said{color:var(--muted);font-size:14px}
+.admin-duplicates .pc-confirm{margin:8px 0}
+.admin-duplicates .pc-confirm h4{margin:0 0 8px;font-size:19px}
+.admin-duplicates .pc-confirm .pl-note{padding:0;overflow-wrap:anywhere}
 .background-button{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;margin:0;padding:8px 14px;border-radius:8px;border:1px solid;font:inherit;cursor:pointer}
 .background-button svg{width:14px;height:14px;fill:currentColor;flex:none}
 .background-button[hidden]{display:none}

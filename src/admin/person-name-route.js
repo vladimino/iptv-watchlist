@@ -36,6 +36,39 @@ async function adminPersonNameRoute(request,env,url){
  return json({error:'name_review_snapshot_retired',reason:'name_review_snapshot_retired'},409);
 }
 
+// POST /api/admin/people/duplicates (AIR-1119, ADR 0296 decisions 4 and 5): «Это разные люди» of «Возможные дубли» and taking it back. It stores one queue preference in `person_duplicate_dismissal`
+// and nothing else: no identity evidence, no `different` verdict, no Person row changes. The owner checks of the other Person commands. Both actions may be repeated.
+const ADMIN_PERSON_PAIR_ACTIONS=['dismiss','restore'];
+// A stored side may name a Person that a later merge retired into the one on screen, so «take back» removes those rows too.
+const ADMIN_PERSON_PAIR_IDS='(SELECT ? UNION ALL SELECT from_id FROM person_redirect WHERE to_person_id=?)';
+async function adminPersonDuplicateRoute(request,env,url){
+ if(request.method!=='POST')return adminError('method_not_allowed',405);
+ if(request.headers.get('Origin')!==url.origin)return adminError('origin_not_allowed',403);
+ if(request.headers.get('X-IPTV-Admin-Action')!==OWNER_PERSON_NAME_ACTION)return adminError('action_not_allowed',403);
+ const type=(request.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
+ if(type!=='application/json')return adminError('invalid_json',400);
+ let text,command;
+ try{text=await request.text();}catch{return adminError('invalid_json',400);}
+ if(text.length>ADMIN_PERSON_NAME_MAX)return adminError('body_too_large',413);
+ try{command=JSON.parse(text);}catch{return adminError('invalid_json',400);}
+ const ids=command?.personIds;
+ if(!command||typeof command!=='object'||Object.keys(command).sort().join(',')!=='action,personIds'||!ADMIN_PERSON_PAIR_ACTIONS.includes(command.action)
+  ||!Array.isArray(ids)||ids.length!==2||ids[0]===ids[1]||ids.some(id=>typeof id!=='string'||!/^person:\S{1,300}$/.test(id)))return json({error:'person_pair_invalid'},400);
+ try{
+  if(command.action==='restore'){
+   // One statement for each way round: which id is the lower one is a fact of the stored row.
+   const sql='DELETE FROM person_duplicate_dismissal WHERE person_low IN '+ADMIN_PERSON_PAIR_IDS+' AND person_high IN '+ADMIN_PERSON_PAIR_IDS;
+   await env.DB.batch([env.DB.prepare(sql).bind(ids[0],ids[0],ids[1],ids[1]),env.DB.prepare(sql).bind(ids[1],ids[1],ids[0],ids[0])]);
+   return json({ok:true,action:'restore'});
+  }
+  // Only two People that exist now: a list read before a merge must be read again.
+  const live=await env.DB.prepare('SELECT COUNT(*) AS n FROM person p WHERE p.id IN (?,?) AND NOT EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=p.id)').bind(ids[0],ids[1]).first();
+  if(Number(live?.n)!==2)return json({error:'person_changed'},409);
+  await env.DB.prepare('INSERT INTO person_duplicate_dismissal (person_low,person_high,dismissed_at) VALUES (MIN(?,?),MAX(?,?),?) ON CONFLICT (person_low,person_high) DO NOTHING').bind(ids[0],ids[1],ids[0],ids[1],new Date().toISOString()).run();
+  return json({ok:true,action:'dismiss'});
+ }catch{return adminError('storage_unavailable',503);}
+}
+
 // The owner-decision variant of the name-review command. Refusals are typed by the registration check or the writers; a held owner-review write is a 503, anything else the owner can fix is a 400.
 async function adminOwnerDecision(env,personId,command){
  // Dormant while the Person Enrichment scope is absent or off (the same predicate as the drain): nothing is registered or applied, and nothing else on this route depends on it.
