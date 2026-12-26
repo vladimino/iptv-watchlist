@@ -83,12 +83,25 @@ for (const mode of ['legacy', 'canonical']) {
   assert.equal(seen.only.answer.sections.metadata.state, 'resolved');
   assert.deepEqual([seen.tmdb_9.answer.verdict, seen.tmdb_7.answer.verdict, seen.tmdb_8.answer.verdict, seen.tmdb_555.answer.verdict, seen['film%3Aloopa'].answer.verdict], ['retired', 'conflict', 'unverified', 'absent', 'cycle']);
   assert.equal(seen.tmdb_10.answer.display.state, 'unavailable', 'a too deep retired-id set is refused by the readers, not by this batch');
-  for (const segment of ['tmdb_1', 'l1', 'film%3Amovie', 'film%3Aold', 'only', 'tmdb_2', 'tmdb_3', 'tmdb_4']) assert.equal(seen[segment].trips, 3, mode + ' ' + segment + ' round trips');
+  for (const segment of ['tmdb_1', 'l1', 'film%3Amovie', 'film%3Aold', 'only', 'tmdb_2', 'tmdb_3', 'tmdb_4']) assert.equal(seen[segment].trips, 4, mode + ' ' + segment + ' round trips'); // ADR 0311: one more for the removed Films
   for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'tmdb_555', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
-  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 20 : 18);
+  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 21 : 19);
   // the HTML document asks for the status only
   const db = d1Standin(file), status = await filmDetailVerdict({DB: db}, 'tmdb_1', {statusOnly: true});
-  assert.deepEqual([status.htmlStatus, db.calls.queries + db.calls.batches], [200, 2]);
+  assert.deepEqual([status.htmlStatus, db.calls.queries + db.calls.batches], [200, 3]);
+}
+
+// ADR 0311: a removed Film answers like an unknown id, also through its redirect; restored, it is found again.
+{
+  const file = world();
+  const decide = (request, kind, over) => exec(file, `INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('${request}','film:movie','${kind}',${over},'site','2026-12-26T12:00:00.000Z')`);
+  decide('a', 'remove', 'NULL');
+  for (const segment of ['tmdb_1', 'film%3Amovie', 'film%3Aold']) {
+    const answer = await filmDetailVerdict({DB: d1Standin(file)}, segment);
+    assert.deepEqual([answer.verdict, answer.apiStatus, answer.filmId, answer.display], ['absent', 404, undefined, undefined], segment);
+  }
+  decide('b', 'restore', '(SELECT MAX(seq) FROM film_catalog_removal_decision)');
+  assert.equal((await filmDetailVerdict({DB: d1Standin(file)}, 'tmdb_1')).verdict, 'found');
 }
 
 // ---- one broken part stays one broken part ----

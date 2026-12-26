@@ -96,6 +96,12 @@ const stored = file => rows(file, 'SELECT * FROM film_anticipation ORDER BY film
   const AT = '2026-11-26T09:00:00.000Z';
   const merge = env => mergeFilms(env, {from: 'film:a', to: 'film:b', expected: {from: 0, to: 0}, at: AT, evidence: {verified: true}});
   const EARLY = '2026-11-01T00:00:00.000Z', LATE = '2026-11-20T00:00:00.000Z';
+  // ADR 0311 decision 10: a removed Film on either side refuses the merge.
+  for (const side of ['a', 'b']) {
+    const {file, env} = world({stages: false});
+    sql(file, `INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm','film:${side}','remove',NULL,'site','${AT}')`);
+    await assert.rejects(() => merge(env), error => error.code === 'film_person_removed', side);
+  }
   for (const [label, seed, expected] of [
     ['only the retired Film', f => subscribe(f, 'a', EARLY, '2026-11-01'), EARLY],
     ['only the survivor', f => subscribe(f, 'b', EARLY, '2026-11-01'), EARLY],

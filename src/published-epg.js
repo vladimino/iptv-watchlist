@@ -484,6 +484,16 @@ function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
 }
+// ADR 0311 (AIR-1195): the Films the owner removed leave Finds. The condition is added only when there is one, so the page statement is
+// otherwise unchanged. The view is absent before migration 0113; any other failure refuses the page. This module does not import.
+const FINDS_NOT_REMOVED=" AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_removed x ON x.film_id=tmdb.film_id WHERE "+FINDS_TMDB_CLAIM+")";
+async function anyFilmRemoved(env){
+ try{return (await many(database(env),'SELECT film_id FROM film_removed LIMIT 1')).length>0;}
+ catch(error){
+  if(/no such table: (main\.)?film_removed\b/.test(String(error?.message)))return false;
+  throw failed('published_epg_unavailable',error);
+ }
+}
 export function findsPageQuery(input={}){
  const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
  const clock=Number.isFinite(now)?Math.trunc(now):0;
@@ -496,7 +506,7 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const consumed=FINDS_CONSUMED_PERSONAL;
+ const consumed=FINDS_CONSUMED_PERSONAL+(input.anyRemoved===true?FINDS_NOT_REMOVED:'');
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
  // AIR-891: versions whose Film's material input has changed are not current (`film_id` only), so they leave before the LIMIT, not after it.
@@ -553,7 +563,7 @@ export async function readFindsPage(env,input){
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
  const carry=await resolveCarryOver(env,programmeRunId);
  await requireStageAFacts(env);
- const query=findsPageQuery({...input,carryRunId:carry});
+ const query=findsPageQuery({...input,carryRunId:carry,anyRemoved:await anyFilmRemoved(env)});
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});

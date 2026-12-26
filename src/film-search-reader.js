@@ -46,6 +46,7 @@ import {readAuthority,readServedMarker} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {listAnticipated} from './film-anticipation.js';
 import {personalUpdatedPresent} from './personal-updated.js';
+import {removedFilmIds} from './film-removal.js';
 
 export const FILM_SEARCH_CONTRACT='film-search/1';
 export const FILM_SEARCH_QUERY_MAX_CHARS=200;
@@ -827,7 +828,9 @@ async function identityItems(ctx){
   let result;
   try{result=await resolve(entry.input);}catch{result={verdict:'unavailable',reason:'identity_unavailable',http:503};}
   ctx.stats.identityResolved+=1;
-  if(result?.verdict==='found'||result?.verdict==='redirected'){
+  if((result?.verdict==='found'||result?.verdict==='redirected')&&ctx.removed.has(result.filmId)){
+   items.push({kind:'identity',tier:0,requested,...publicVerdict({verdict:'absent',reason:null,http:404})});
+  }else if(result?.verdict==='found'||result?.verdict==='redirected'){
    hits.add(result.filmId);
    items.push({kind:'identity',tier:0,requested,verdict:result.verdict,http:200,filmId:result.filmId,redirectedFrom:result.redirectedFrom??null});
   }else{
@@ -842,10 +845,11 @@ async function identityItems(ctx){
   const limit=ctx.request.limit;
   const rows=await read(ctx,"SELECT DISTINCT film_id FROM film_external_id WHERE scheme='letterboxd_slug' AND value=? AND film_id>? ORDER BY film_id LIMIT ?",[translation.slug,after,limit+1],'probeStatements');
   const owners=rows.map(row=>row.film_id);
-  const shown=owners.slice(0,limit);
+  const shown=owners.slice(0,limit).filter(id=>!ctx.removed.has(id));
   for(const filmId of shown){hits.add(filmId);items.push({kind:'identity',tier:0,requested:{form:'letterboxd_slug',input:translation.slug},verdict:'unverified',http:409,reason:'untrusted_slug_claim',filmId});}
   if(!shown.length&&!ctx.cursor)items.push({kind:'identity',tier:0,requested:{form:'letterboxd_slug',input:translation.slug},verdict:'absent',http:404,reason:'no_slug_claim'});
-  if(owners.length>limit)ctx.identityNext={ph:0,k:alpha?['',shown[shown.length-1]]:[shown[shown.length-1],0]};
+  const last=owners[limit-1];
+  if(owners.length>limit)ctx.identityNext={ph:0,k:alpha?['',last]:[last,0]};
  }
  return {items,hits};
 }
@@ -990,6 +994,10 @@ export async function searchFilms(env,input,deps={}){
   }
  }
  ctx.excluded=new Set(cursor?cursor.x?[cursor.x]:[]:[]);
+ // ADR 0311: a removed Film is left out of every plan (each honours `excluded`) and of the identity answers.
+ try{ctx.removed=await removedFilmIds(env);}catch{throw unavailable('film_search_removal_unavailable');}
+ ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.probeStatements+=1;
+ for(const id of ctx.removed)ctx.excluded.add(id);
  let identity={items:[],hits:new Set()};
  if((!cursor||request.mode==='identity')&&request.mode!=='browse'&&(request.translation.ids.length||request.translation.slug!==null)){
   identity=await identityItems(ctx);

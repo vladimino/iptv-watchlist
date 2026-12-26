@@ -129,6 +129,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
+// ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
+ scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;'),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
  scoped('src/background-run.js','BackgroundRun'),
@@ -187,7 +189,7 @@ writeAtomic('dist/server/index.js',[
   'const {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationResolution;\n'+
   'const {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'),
  scopedImports('src/film-discovery-order.js','FilmDiscoveryOrder','const {database,failed,many,one}=FilmPersonAuthority;\nconst {digestOf}=CanonicalDigest;'),
- scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\n'+
+ scopedImports('src/canonical-mutations.js','CanonicalMutations','const {removedFilmIds}=FilmRemoval;\n'+'const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\n'+
   'const {bindProducerFence,fenceStatements}=ProducerFence;\n'+
   'const {readControl,reconcileMetadata}=FilmMetadataProvenance;\n'+
   'const {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\n'+
@@ -394,7 +396,7 @@ writeAtomic('dist/server/index.js',[
  scopedFilmAggregate(),
  scopedCanonicalPosters(),
  personalStageBundle(),
- scopedImports('src/film-search-reader.js','FilmSearchReader','const {personalUpdatedPresent}=PersonalUpdated;\n'+
+ scopedImports('src/film-search-reader.js','FilmSearchReader','const {removedFilmIds}=FilmRemoval;\n'+'const {personalUpdatedPresent}=PersonalUpdated;\n'+
  'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
@@ -418,7 +420,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement}=FilmAggregateResolver;\n'+
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
