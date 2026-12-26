@@ -84,7 +84,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .footer-tile{display:inline-flex;flex:none;width:30px;height:30px;border-radius:9px;background:#252c26;align-items:center;justify-content:center}
 .footer-tile svg{width:18px;height:18px;fill:none;stroke:var(--c);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .footer-card-name{color:var(--c);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
-.footer-times{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:2px 10px;margin-top:auto;padding-top:4px}.footer-next{grid-column:2}@container (max-width:299px){.footer-times{grid-template-columns:minmax(0,1fr)}.footer-next{grid-column:1}}
+.footer-times{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;margin-top:auto;padding-top:4px}.footer-times>span{display:flex;flex-direction:column}.footer-next{grid-column:2}.footer-note{font-size:12px;margin-top:-6px}
 .footer-problem{color:#e6c566}
 .footer-badge.is-off{background:#8b938b}.footer-badge.is-open{background:#8fb8e0}.footer-queues dl{margin:0}.footer-queues dl>div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-top:1px solid #262d27;font-size:13px}
 .footer-queues dd{color:var(--text);margin:0;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.footer-queues .is-warn dt{color:#e6c566}.footer-queues .is-muted dt{color:var(--muted)}
