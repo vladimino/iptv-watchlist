@@ -184,7 +184,9 @@ function fold(summary,payload){
 }
 
 // One firing. Never throws: every failure is a typed result and a log line.
-export async function run(env,{now=Date.now(),events=null}={}){
+// `manual` ({budgetMs}) is the owner's press (ADR 0307): no new batch after the time box (the pass runs inside a request), a press that could check nothing because another writer or the
+// shared cooldown holds the source writes no checkpoint (so it charges no attempt and never races that writer), and an unfinished time box publishes no warning. The firing passes nothing.
+export async function run(env,{now=Date.now(),events=null,manual=null}={}){
  const log=result=>{try{console.log(JSON.stringify({event:'catalog_poster_weekly',...result}));}catch{}return result;};
  let read=await readCheckpoint(env);
  if(read.status==='invalid'||read.status==='unreadable')return log({state:'failed',reason:'checkpoint_'+read.status});
@@ -205,7 +207,9 @@ export async function run(env,{now=Date.now(),events=null}={}){
  let cursor=resumed?checkpoint.cursor:null;
  let attempts=resumed?checkpoint.retryAttempts:0,streak=resumed?checkpoint.rateLimitStreak:0;
  let outcome='pending',nextRetryAt=null,busy=0,stop=null;
+ const checkedBefore=summary.checked;
  for(let batch=0;batch<MAX_BATCHES;batch++){
+  if(manual&&batch>0&&Date.now()-t0>=manual.budgetMs)break;
   let result;
   try{result=await catalogPosterRun(env,{dryRun:false,limit:BATCH_LIMIT,...(cursor?{cursor}:{})},{skipWhenNothingDue:true});}
   catch{result={status:503,payload:{error:'core_error'}};}
@@ -223,15 +227,17 @@ export async function run(env,{now=Date.now(),events=null}={}){
   stop='error';nextRetryAt=now+BUSY_RETRY_MS;break;
  }
  if(outcome!=='completed'&&nextRetryAt==null){stop='budget';nextRetryAt=now;}
+ const checkedNow=summary.checked-checkedBefore;
+ if(manual&&!checkedNow&&(stop==='busy'||stop==='cooldown'))return log({state:'skipped',stop,checkedNow,nextRetryAt:iso(nextRetryAt),delivered:delivery.delivered});
  summary={...summary,deferredBusy:summary.deferredBusy+busy,durationMs:summary.durationMs+Math.max(0,Date.now()-t0)};
- if(outcome!=='completed'){attempts+=stop==='budget'||stop==='cooldown'?0:1;streak=stop==='rate_limit'?streak+1:0;}else streak=0;
+ if(outcome!=='completed'){attempts+=stop==='budget'||stop==='cooldown'||(manual&&stop==='busy')?0:1;streak=stop==='rate_limit'?streak+1:0;}else streak=0;
  const exhausted=outcome!=='completed'&&attempts>=RETRY_CAP;
  const status=outcome==='completed'?'completed':exhausted?'failed':'pending';
  // 4. Commit the result and append the immutable event in ONE compare-and-swap; the rotation keeps only undelivered entries of the old week.
  const carried=checkpoint?(checkpoint.weekStart===sweepWeek?checkpoint.outbox:checkpoint.outbox.filter(entry=>entry.deliveredAt===null)):[];
  const next={schemaVersion:SCHEMA_VERSION,runId:resumed?checkpoint.runId:'catalog_posters-'+sweepWeek.slice(0,10),weekStart:sweepWeek,status,lastScheduledAt:iso(now),lastAttemptAt:iso(now),lastCompletedAt:status==='completed'?iso(now):(resumed?checkpoint.lastCompletedAt:null),cursor:status==='pending'?cursor:null,nextRetryAt:status==='pending'?iso(nextRetryAt):null,retryAttempts:attempts,rateLimitStreak:streak,deferredReported:resumed?checkpoint.deferredReported:false,summary,outbox:carried};
  let kind=null;
- if(status==='pending'&&!next.deferredReported){kind='deferred';next.deferredReported=true;}
+ if(status==='pending'&&!next.deferredReported&&!(manual&&stop==='budget')){kind='deferred';next.deferredReported=true;}
  // AIR-1108: a completed week that found no poster and left nothing to retry is not news. A week that already published its `deferred` warning is still closed by a `final`.
  if(status!=='pending'&&(status!=='completed'||summary.hydrated>0||summary.retryable>0||next.deferredReported))kind='final';
  if(kind){
@@ -243,5 +249,5 @@ export async function run(env,{now=Date.now(),events=null}={}){
  if(!saved.ok)return log({state:'failed',reason:saved.reason,status,summary});
  // 5. Deliver what this firing owes, then mark it. A failure here leaves it owed; the next firing replays it without TMDB.
  const after=await deliver(env,next,saved.etag,now,events);
- return log({state:status,week:sweepWeek,summary,delivered:after.delivered,deliveryFailed:after.failed,resumed});
+ return log({state:status,week:sweepWeek,...(status==='completed'?{}:{stop,checkedNow,nextRetryAt:next.nextRetryAt}),summary,delivered:after.delivered,deliveryFailed:after.failed,resumed});
 }

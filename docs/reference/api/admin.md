@@ -820,3 +820,35 @@ The card shows the current Russian name read-only, one empty field with «Доб
 No route, field or error code on this page changes with the decision itself. When a surface switches, its `pin` parameter and `stale_pin` answer go away, its cursor binds the route, population, queue, query and limit only, and the answer reports `readAt` and the published run id for information. The Limb and identity work lists use keyset cursors without a list pin. Pins of observation actions, recovery, group assignment and a Letterboxd candidate document are unchanged.
 
 The dashboard also reads `background_pause` (at most nine rows, [ADR 0303](../../adr/0303-owner-pause-of-background-work.md)); a paused process tile is never green.
+
+## Run now (`POST /api/admin/background/run`, [ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md))
+
+Request: same-origin, `X-IPTV-Admin-Action: background_run`, `Content-Type: application/json`, Access, owner; body `{"process": name}` and nothing else. `name`: `epg`, `discovery`, `letterboxd`, `enrichment` (catalogue processing), `people`, `producer`, `posters`, `notifications`, `predictions`.
+
+Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means the request was answered, not that work started: read `outcome`. `text` is the Russian sentence to show; `until` is an ISO time when a later press can matter; `reason` is the internal code of the scheduled path. Errors are the usual `{error}` with `400`, `403`, `405`, `415`, `503`.
+
+| `outcome` | Meaning |
+|---|---|
+| `started` | a new run was started |
+| `done` | the pass ran to its end inside the request (posters, notifications) |
+| `partial` | posters: some Films were checked, the schedule resumes the rest; when none were, the answer is `busy`, `waiting` or `failed` |
+| `already_running` | running now; nothing second was started |
+| `just_ran` | pressed again within the interval; `until` |
+| `schedule_soon` | posters: from 30 minutes before the daily 03:24 UTC firing until 10 minutes after it; `until` |
+| `already_done` | this period's work is complete |
+| `not_due` | today's guide is not due yet; `until` |
+| `nothing_to_do` | no new work (for the producer this includes a chain that is already running) |
+| `waiting` | source cooldown or recovery wait; `until` when known |
+| `paused` | the process or all background work is paused |
+| `off` | the process is switched off |
+| `blocked` | quarantine or another safety gate |
+| `not_ready` | the input it needs is not there |
+| `busy` | another writer; try later |
+| `failed` | the pass failed |
+| `unknown` | unproven whether it started |
+| `unavailable` | storage or executor unavailable |
+| `external_runner` | predictions: the server cannot start them |
+
+`GET /api/admin/background` also answers `runNow`: `{name: {available: true}}` for each startable process and `{available: false, reason, text}` for `predictions`. A button should confirm, send one request, be disabled while it is in flight (posters and notifications can take a while), show `text`, and re-read the status; on a lost answer it must not resend by itself.
+
+A button press differs from the firing only so that it fits a request. Posters take no new batch after 15 seconds; a press that could check nothing because another writer or the shared cooldown holds the source saves no checkpoint and charges no retry attempt. Letterboxd makes one attempt (the cron keeps its 30 s and 90 s retries). The posters firing takes the same claim while it runs. A closed tab does not cancel a pass at once, but the runtime keeps it only for its grace period (`waitUntil`, about 30 seconds); a claim left by a cancelled request expires after two minutes, and an interrupted notification pass is completed by the next one.
