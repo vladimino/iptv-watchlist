@@ -1,5 +1,9 @@
 // AIR-1202 / ADR 0314: the bounded deletion step of old published generations and the two notification readers. Offline scratch sqlite; nothing calls Cloudflare.
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import * as Authority from '../src/discovery-authority.js';
+import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
+import {MemoryBucket} from './memory-bucket.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -105,10 +109,63 @@ const FULL = [3, 1, 1], GONE = [0, 0, 0];
   assert.deepEqual(w.rows('old'), FULL);
 }
 
+// Only a d1 / open authority deletes: any other marker deletes nothing, and the marker is checked again inside each batch.
+{
+  for (const marker of ["mode='r2'", "cutover='held'"]) {
+    const w = world();
+    w.generation('old', 0);
+    for (const [run, n] of [['b', 1], ['c', 2], ['pin', 3]]) w.generation(run, n);
+    sql(w.file, 'UPDATE published_epg_authority SET ' + marker);
+    assert.notEqual((await w.prune()).outcome, 'ok', marker);
+    assert.deepEqual(w.rows('old'), FULL, marker);
+  }
+  const w = world();
+  w.generation('old', 0, {shows: [-4, -3, -2, -1]});
+  for (const [run, n] of [['b', 1], ['c', 2], ['pin', 3]]) w.generation(run, n);
+  const inner = w.env.DB;
+  let batches = 0;
+  w.env.DB = {...inner, prepare: inner.prepare, batch: async statements => { if (++batches === 2) sql(w.file, "UPDATE published_epg_authority SET cutover='held'"); return inner.batch(statements); }};
+  const out = await w.prune({batchRows: 2});
+  assert.deepEqual([out.showRows, out.generations, out.remaining], [2, 0, 1]);
+  assert.deepEqual(w.rows('old'), [2, 0, 0], 'the batch after the marker closed deleted nothing');
+}
+
+// The Worker wiring with the flag on: the `prune` unit of the sealed publication and the unstaged publication both reach the step.
+{
+  const context = loadWorker();
+  context.PublishedEpg = PublishedEpg;
+  context.DiscoveryAuthority = Authority;
+  const call = code => vm.runInContext(code, context);
+  const seeded = () => {
+    const w = world();
+    w.generation('old', 0);
+    for (const [run, n] of [['b', 1], ['c', 2], ['pin', 3]]) w.generation(run, n);
+    sql(w.file, "UPDATE discovery_authority SET mode='d1', cutover='open'");
+    w.env.BUCKET = new MemoryBucket();
+    return w;
+  };
+  const programme = {updatedAt: iso(day(4)), films: []};
+  const published = w => sql(w.file, 'SELECT programme_run_id AS run FROM published_epg_authority')[0].run;
+
+  const sealed = seeded();
+  const run = {runId: 'new', stage: 'seal', watchlist: [], seal: {phase: 'publish'}};
+  const fence = (await PublishedEpg.currentGeneration(sealed.env)).fence;
+  await sealed.env.BUCKET.put(call('sealPayloadKey')(run.runId), JSON.stringify({report: programme, watchlist: {films: []}, fence, expectedProgrammeRunId: 'pin'}));
+  const answer = await call('sealPublishStep')(sealed.env, run, null);
+  assert.equal(answer.seal.published, true);
+  assert.equal(published(sealed), 'new');
+  assert.deepEqual(sealed.rows('old'), GONE, 'the sealed publication prunes');
+
+  const unstaged = seeded();
+  await call('publishEpgGeneration')(unstaged.env, 'new', {'programme.json': programme});
+  assert.equal(published(unstaged), 'new');
+  assert.deepEqual(unstaged.rows('old'), GONE, 'the unstaged publication prunes');
+}
+
 // A storage failure is reported, never thrown.
 {
   const w = world();
   w.env.DB = {prepare() { throw new Error('boom'); }, batch() {}};
   assert.equal((await w.prune()).outcome, 'failed');
 }
-console.log('Published EPG pruning (ADR 0314): off by default, kept set, history proof, bounded and partial steps, batch re-check');
+console.log('Published EPG pruning (ADR 0314): off by default, kept set, history proof, bounded and partial steps, batch re-check, d1/open only, Worker wiring');

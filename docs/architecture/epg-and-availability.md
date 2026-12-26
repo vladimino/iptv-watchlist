@@ -106,7 +106,7 @@ The batch that moves the published pointer also copies the outgoing run's alread
 
 ## Pruning old generations ([ADR 0314](../adr/0314-old-published-epg-generations-lose-their-content-rows.md))
 
-After a publication, one bounded step (`PublishedEpg.pruneOldGenerations`, the `prune` unit of the seal publish step and the unstaged publish path) deletes the `published_epg_show`, `published_epg_member` and `published_epg_document` rows of generations outside the kept set. Headers, stage rows and `airing_history` stay. It is delivered **off**: it runs only with the [`PUBLISHED_EPG_PRUNE`](../reference/feature-flags.md) variable `on`, which needs a separate owner approval. This page records no live value.
+After a publication, one bounded step (`PublishedEpg.pruneOldGenerations`, the `prune` unit of the seal publish step and the unstaged publish path) deletes the `published_epg_show`, `published_epg_member` and `published_epg_document` rows of generations outside the kept set. Headers, stage rows and `airing_history` stay. It is delivered **off**: it runs only with the [`PUBLISHED_EPG_PRUNE`](../reference/feature-flags.md) variable `on`, which needs a separate owner approval. It deletes nothing unless the published-EPG authority is `d1` and its cutover `open`, checked again inside every delete batch. This page records no live value.
 
 | Rule | Behaviour |
 | --- | --- |
