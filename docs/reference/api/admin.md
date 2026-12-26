@@ -580,7 +580,7 @@ The one-press import of [ADR 0292](../../adr/0292-letterboxd-archive-import-is-o
 | 409 | `import_running` | another job is running or paused |
 | 422 | a [refusal code](../integrations/letterboxd-export.md#the-one-press-import), with `detail` | nothing stored |
 
-`GET` reads only: `{enabled, lastImportedAt, job}`. `job` is the newest one or `null`: `state`, `phase`, `generatedAt`, `failureCode`, `pausedReason` and `resumeAfter` (set while `paused`), `filmsTotal`, `filmsDone` (films dealt with, written or listed), `newFilms {total, done, added}`, `counts {ratingsAdded, ratingsChanged, ratingsRemoved, watchedMarked, viewingsAdded}` and `unrecognised` (`reason`, a Russian `message`, `file`, `record`, `name`, `year`).
+`GET` reads only: `{enabled, lastImportedAt, job}`. `job` is the newest one or `null`: `state`, `phase`, `generatedAt`, `failureCode`, `pausedReason` and `resumeAfter` (set while `paused`), `filmsTotal`, `filmsDone` (films dealt with, written or listed), `newFilms {total, done, added}`, `counts {ratingsAdded, ratingsChanged, ratingsRemoved, watchedMarked, viewingsAdded}` and `unrecognised` (the coarse `reason`, a Russian `message` that names the specific reason where one is stored, `file`, `record`, `name`, `year`, and `url`: the film's `https://boxd.it/<code>` address, `null` where the row has no code).
 
 ### Archive limits
 

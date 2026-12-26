@@ -162,6 +162,23 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
   assert.deepEqual([pageTmdbObservation({html: emptyTv}, emptyEvidence).state, pageTmdbObservation({html: emptyTv}, emptyEvidence).tmdbId], ['page_tv', '61859']);
   const night = {id: 61859, name: 'The Night Manager', original_name: 'The Night Manager', first_air_date: '2016-02-21'};
   assert.deepEqual([tmdbCheckState({fetched: {html: emptyTv}, evidence: emptyEvidence, detail: {detail: night}}).state, tmdbCheckState({fetched: {html: emptyTv}, evidence: emptyEvidence, detail: {detail: night}}).admits], ['tmdb_tv_verified', true]);
+  // ADR 0277 Amendment 2: `movie` with a contradicting numeric movie id beside the page's own TMDB button naming one series is that series, by the link's id only.
+  const button = path => '<a href="https://www.themoviedb.org/' + path + '/" class="micro-button track-event" data-track-action="TMDB" target="_blank" >TMDB</a>';
+  const bare = path => '<a href="https://www.themoviedb.org/' + path + '/">in a text</a>';
+  const withLinks = (links, types = ['movie']) => markup(['22211'], types).replace('</body>', links + '</body>');
+  const seenOf = (links, types) => pageTmdbObservation({html: withLinks(links, types)}, evidenceOf(['22211'], types || ['movie']));
+  assert.deepEqual([seenOf(button('tv/45608')).state, seenOf(button('tv/45608')).tmdbId, seenOf(button('tv/45608')).scheme], ['page_tv', '45608', 'tmdb_tv']);
+  const series = {id: 45608, name: 'Invented Alpha', original_name: 'Invented Alpha', first_air_date: '2001-06-01'};
+  const admitted = tmdbCheckState({fetched: {html: withLinks(button('tv/45608'))}, evidence: evidenceOf(['22211'], ['movie']), detail: {detail: series}});
+  assert.deepEqual([admitted.state, admitted.tmdbId, admitted.scheme], ['tmdb_tv_verified', '45608', 'tmdb_tv']);
+  assert.equal(tmdbCheckState({fetched: {html: withLinks(button('tv/45608'))}, evidence: {...evidenceOf(['22211'], ['movie']), years: []}}).outcome, 'page_year_missing');
+  for (const [label, links] of [
+    ['a series link that is not the page button', bare('tv/45608')],
+    ['a series button beside a movie link', button('tv/45608') + bare('movie/22211')],
+    ['two series links', button('tv/45608') + bare('tv/45609')],
+    ['a movie button naming another id', button('movie/5')],
+  ]) assert.equal(seenOf(links).state, 'tmdb_unreadable', label);
+  assert.equal(seenOf(button('movie/22211')).state, 'page_movie', 'an agreeing movie page is unchanged');
   for (const [label, fetched, evidence] of [
     ['truncated body', {html: markup(['900001'], ['movie']).replace('</html>', '')}, evidenceOf(['900001'], ['movie'])],
     ['empty body', {html: ''}, evidenceOf(['900001'], ['movie'])],

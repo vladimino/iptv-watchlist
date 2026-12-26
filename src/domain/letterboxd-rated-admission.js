@@ -252,6 +252,9 @@ export function visibleTmdbLinks(html) {
   return [...new Map([...String(html ?? '').matchAll(/<a\b[^>]*?\shref="https:\/\/(?:www\.)?themoviedb\.org\/(movie|tv)\/(\d+)(?:[/?#][^"]*)?"/g)].map(match => [match[1] + '/' + match[2], {type: match[1], id: match[2]}])).values()];
 }
 
+// The film page's own TMDB button (`data-track-action="TMDB"`), not a link somebody wrote in a text on the page.
+const tmdbButtonNames = (html, link) => [...html.matchAll(/<a\b[^>]*>/g)].some(([tag]) => /\sdata-track-action="TMDB"/.test(tag) && new RegExp('\\shref="https://(?:www\\.)?themoviedb\\.org/' + link.type + '/' + link.id + '[/?#"]').test(tag));
+
 const pageTv = tmdbId => ({state: 'page_tv', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb_tv'});
 const pageMovie = tmdbId => ({state: 'page_movie', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb'});
 const linkRefuse = () => typed('tmdb_unreadable');
@@ -260,6 +263,7 @@ const linkRefuse = () => typed('tmdb_unreadable');
 // A page that is incomplete (no closing html tag), not parseable, has several ids, a malformed or doubled id or type value anywhere in its raw markup, or an unknown type is `tmdb_unreadable`,
 // never "no TMDB". A page that names exactly one movie id is `page_movie` (not admitting: the TMDB document still has to agree).
 // ADR 0262: a page that names exactly one TMDB TV id — numeric `data-tmdb-id` with type `tv`, or an empty `data-tmdb-id` with exactly one visible `tv/<id>` link — is `page_tv`.
+// ADR 0277 Amendment 2: so is a `movie` page whose numeric id stands beside its own TMDB button naming one `tv/<id>`; the id is the link's.
 export function pageTmdbObservation(fetched, evidence) {
   if (!fetched) return typed('tmdb_unreadable');
   if (fetched.stop) {
@@ -294,7 +298,9 @@ export function pageTmdbObservation(fetched, evidence) {
       return pageTv(id);
     }
     if (type !== 'movie') return typed('tmdb_unreadable');
-    // A numeric movie id stays on the movie path. A TV link or several links is a disagreement, never a conversion to TV.
+    // ADR 0277 Amendment 2: some series are published as `movie` with a numeric movie id that contradicts the page's own TMDB button, which names a series. The button is the only TMDB link: its TV id is the work, the data id is ignored.
+    if (links.length === 1 && links[0].type === 'tv' && TMDB.test(links[0].id) && tmdbButtonNames(html, links[0])) return pageTv(links[0].id);
+    // Otherwise a numeric movie id stays on the movie path, and a TV link or several links is a disagreement.
     if (links.length > 1 || links.some(link => link.type === 'tv')) return linkRefuse();
     if (links.length === 1 && (links[0].type !== 'movie' || links[0].id !== id)) return linkRefuse();
     return pageMovie(id);
