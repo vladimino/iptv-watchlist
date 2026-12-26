@@ -403,7 +403,7 @@ export async function mergeFilms(env,input){
  const decisions=!!(await one(db,"SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='tmdb_retirement_decision'"));
  if(decisions&&await one(db,'SELECT 1 AS present FROM tmdb_retirement_decision WHERE film_id=? LIMIT 1',[from]))throw failed('film_person_retirement_history');
  // ADR 0311 decision 10: neither side of a merge may be removed. The batch asserts it again where the decisions exist.
- const removed=await removedFilmIds(env);
+ const removed=await removedFilmIds(env,[from,to]);
  if(removed.has(from)||removed.has(to))throw failed('film_person_removed');
  const removals=!!(await one(db,"SELECT 1 AS present FROM sqlite_master WHERE type='view' AND name='film_removed'"));
  const entities=[{kind:'film',id:from,expected:expectedFrom},{kind:'film',id:to,expected:expectedTo}];

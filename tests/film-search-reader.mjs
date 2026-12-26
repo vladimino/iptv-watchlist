@@ -405,7 +405,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   for (const text of seen) if (!shapes.has(shape(text))) shapes.set(shape(text), text);
   const plans = [];
   for (const [key, text] of shapes) {
-    // ADR 0311: the removed Films are read whole; the rows are the owner's own decisions, never the catalogue.
+    // ADR 0311: the removal read runs against a view this hand-built world does not have (tests/migration-0113 builds it).
     if (text.includes('FROM film_removed')) continue;
     const result = sqliteSync(['-bail', file], {input: 'EXPLAIN QUERY PLAN ' + text + ';', encoding: 'utf8'});
     assert.equal(result.status, 0, result.stderr + '\n' + text);

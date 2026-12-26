@@ -190,7 +190,7 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
  // ADR 0311 (decisions 4 and 7): a removed Film answers like an unknown id. The resolver and the writers are untouched.
  let removed;
- try{removed=await removedFilmIds(env);}
+ try{removed=await removedFilmIds(env,[result.filmId]);}
  catch{return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};}
  if(removed.has(result.filmId))return {...base,verdict:'absent',reason:null,apiStatus:FILM_DETAIL_API_STATUS.absent,htmlStatus:FILM_DETAIL_HTML_STATUS.absent};
  if(deps.statusOnly)return {...base,verdict,filmId:result.filmId,permalink:canonicalFilmPermalink(result.filmId),htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
