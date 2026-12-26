@@ -62,7 +62,7 @@ assert.equal(v.cards[0].problem,'дозаполнение фильмов тре�
 // Queue blocks: only read numbers, a known zero included.
 v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
-assert.equal(v.findsAt,'на\u00a014:00');
+assert.equal(v.findsAt,'на 14:00');
 // «Находки» counts titles ready to be looked up now; «пуста» only for a known zero of a working automation.
 const resolver=(finds,extra={})=>view({state:{integrations:{sources:[source('resolver',extra)]}},recognition:{epgTmdb:{finds}}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
 assert.equal(resolver({ready:341}),'341 название');assert.equal(resolver({ready:1002}),'1 002 названия');assert.equal(resolver({ready:0}),'пуста');
