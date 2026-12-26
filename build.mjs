@@ -132,7 +132,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/owner-settings.js','OwnerSettings'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
 // ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
- scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;'),
+ scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;',{extra:['notRemoved','removalAware']}),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
  scoped('src/background-run.js','BackgroundRun'),

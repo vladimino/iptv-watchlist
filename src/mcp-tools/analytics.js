@@ -145,7 +145,9 @@ function grouped(rows,{groupBy,metrics,having,sort,limit}){
 // One row per first dated viewing of a Film that has a rating and a prediction generated strictly before that day began in Madrid.
 const STAGE_B_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='B'";
 const VIEWINGS_SQL='SELECT film_id,watched_date,viewings,rating_at_entry,rewatch,rewatch_rows FROM personal_viewing ORDER BY film_id,watched_date,viewing_key';
-const RATINGS_SQL="SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL";
+// ADR 0311: a removed Film is left out of the datasets; its facts stay stored.
+const RATINGS_SQL=()=>"SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL AND "+FilmRemoval.notRemoved('personal_fact.film_id');
+const liveFilms=sql=>'SELECT w.film_id AS film_id FROM ('+sql+') w WHERE '+FilmRemoval.notRemoved('w.film_id');
 const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
 const GENRES_SQL='SELECT film_id,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
 const DIARY_SQL='SELECT newest_watched_date AS newest,oldest_watched_date AS oldest,reached_end AS reachedEnd FROM personal_diary_cursor WHERE id=1';
@@ -179,7 +181,7 @@ async function loadPredictionOutcomes(env,run){
  if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
 
  const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
- const rated=(await run(RATINGS_SQL)).map(row=>row.film_id);
+ const rated=(await run(RATINGS_SQL())).map(row=>row.film_id);
  const ids=JSON.stringify([...viewings.keys()]);
  const keys=new Map();
  for(const claim of await run(CLAIMS_SQL,[ids])){const key=storageKey(claim);if(key)keys.set(claim.film_id,[...(keys.get(claim.film_id)||[]),key]);}
@@ -236,7 +238,7 @@ async function loadPredictionOutcomes(env,run){
 // ---- datasets films and viewings ------------------------------------------------------------------------------------------------------------------------------------------------
 // The taste facts of the watched Films (AIR-1129). Each fact is read from its owning domain by film.id: Personal (watched, rating, viewings), film_metadata (year, runtime, genres) and,
 // only when the query names a director or an actor, the canonical Person credits. A country is not stored by any domain, so there is no country field.
-const WATCHED_SQL=()=>"SELECT w.film_id AS film_id,(SELECT r.value FROM personal_fact r WHERE r.film_id=w.film_id AND r.kind='rating') AS rating FROM ("+PersonFilmFacts.WATCHED_FILM_IDS_SQL+') w ORDER BY w.film_id';
+const WATCHED_SQL=()=>"SELECT w.film_id AS film_id,(SELECT r.value FROM personal_fact r WHERE r.film_id=w.film_id AND r.kind='rating') AS rating FROM ("+PersonFilmFacts.WATCHED_FILM_IDS_SQL+') w WHERE '+FilmRemoval.notRemoved('w.film_id')+' ORDER BY w.film_id';
 const METADATA_SQL='SELECT film_id,year,runtime,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
 // One row per Film: the effective credit is the distinct (Film, Person, role) over every stored credit record (migration 0058).
 const CREDITS_SQL="SELECT c.film_id AS film_id,c.role AS role,json_group_array(DISTINCT c.person_id) AS people FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN (SELECT value FROM json_each(?)) GROUP BY c.film_id,c.role";
@@ -326,7 +328,7 @@ const loadViewings=(env,run,query)=>loadTaste(env,run,query,async()=>{
 // answer leaves its fields unknown and says so under `coverage`; only the membership and the Personal authorities refuse the whole call.
 const EVENTS_SQL="SELECT r.film_id AS film_id,r.source_ref AS ref,r.role AS role,e.occurred_at AS at FROM event_record e CROSS JOIN event_ref r ON r.event_id=e.id AND r.gen=e.gen "
  +"WHERE e.type='watchlist' AND r.role IN ('added','removed') AND COALESCE(json_extract(e.details,'$.baseline'),0)<>1 ORDER BY e.occurred_at,e.seq,r.role DESC,r.ord";
-const EXTERNAL_IDS_SQL="SELECT scheme,value,film_id FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))))";
+const EXTERNAL_IDS_SQL=()=>"SELECT scheme,value,film_id FROM film_external_id WHERE "+FilmRemoval.notRemoved('film_external_id.film_id')+" AND trusted=1 AND conflicting=0 AND ((scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))))";
 const REDIRECTS_FROM_SQL='SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
 const REDIRECTS_TO_SQL='SELECT from_id,to_film_id FROM film_redirect WHERE to_film_id IN (SELECT value FROM json_each(?))';
 const EPG_RUN_SQL="SELECT programme_run_id AS run FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'";
@@ -357,7 +359,7 @@ async function addEpisodes(env,run){
  const loose=events.filter(item=>!item.film_id).map(source);
  const wanted=scheme=>JSON.stringify([...new Set(loose.filter(([name])=>name===scheme).map(([,value])=>value))]);
  const claimed=new Map();
- if(loose.length)for(const row of await run(EXTERNAL_IDS_SQL,[wanted('letterboxd'),wanted('tmdb')])){const key=row.scheme+':'+row.value;claimed.set(key,claimed.has(key)&&claimed.get(key)!==row.film_id?null:row.film_id);}
+ if(loose.length)for(const row of await run(EXTERNAL_IDS_SQL(),[wanted('letterboxd'),wanted('tmdb')])){const key=row.scheme+':'+row.value;claimed.set(key,claimed.has(key)&&claimed.get(key)!==row.film_id?null:row.film_id);}
  const named=events.map(item=>({...item,film:item.film_id??claimed.get(source(item).join(':'))??null}));
  const moved=new Map((await run(REDIRECTS_FROM_SQL,[JSON.stringify([...new Set(named.map(item=>item.film).filter(Boolean))])])).map(row=>[row.from_id,row.to_film_id]));
  const films=new Map();
@@ -406,7 +408,7 @@ async function airings(run,ids){
 const loadWatchlist=(env,run,query)=>loadTaste(env,run,query,async(_,authorities)=>{
  if(!authorities.watchlist.ok)return {refused:'watchlist_unavailable'};
  const used=usedFields(query),today=madridDay(Date.now()),coverage={};
- const ids=(await run(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL+' ORDER BY w.film_id')).map(row=>row.film_id);
+ const ids=(await run(liveFilms(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL)+' ORDER BY w.film_id')).map(row=>row.film_id);
  const watched=new Map((await run(WATCHED_SQL())).map(row=>[row.film_id,row.rating===null?null:Number(row.rating)]));
  let episodes=null,anticipated=null,predictions=null,aired=null;
  if(usesAny(used,{...ADD_FIELDS,daysOnList:1})){
@@ -442,8 +444,8 @@ const loadWatchlistAdds=(env,run,query)=>loadTaste(env,run,query,async(_,authori
  if(!stageOpen((await run(STAGE_B_SQL))[0]))return {refused:'personal_unavailable'};
  const episodes=await addEpisodes(env,run);
  if(!episodes)return {refused:'events_unavailable'};
- const members=new Set((await run(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL)).map(row=>row.film_id));
- const watched=new Set((await run(PersonFilmFacts.WATCHED_FILM_IDS_SQL)).map(row=>row.film_id));
+ const members=new Set((await run(liveFilms(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL))).map(row=>row.film_id));
+ const watched=new Set((await run(liveFilms(PersonFilmFacts.WATCHED_FILM_IDS_SQL))).map(row=>row.film_id));
  const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
  const diary=(await run(DIARY_SQL))[0]??null;
  const rows=[];
@@ -573,7 +575,7 @@ async function loadAirings(env,run,query){
  if(find||used.has('watchlist')||used.has('watched')||used.has('rating')){
   authorities=await PersonFilmFacts.readFactAuthorities(env);
   if(find||used.has('watchlist')){
-   if(authorities.watchlist.ok)members=new Set((await run(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL)).map(row=>row.film_id));
+   if(authorities.watchlist.ok)members=new Set((await run(liveFilms(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL))).map(row=>row.film_id));
    coverage.watchlist={state:members?'ok':'unavailable'};
   }
   if(find||used.has('watched')||used.has('rating')){
@@ -627,7 +629,7 @@ async function analyticsQuery(args,{env}){
  try{query=parseQuery(args,dataset.fields);}catch(error){if(error instanceof QueryInvalid)return refuse('invalid_arguments',{message:error.message});throw error;}
  const db=FilmPersonAuthority.database(env);
  let rowsRead=0;
- const run=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('analytics_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
+ const run=async(statement,params=[])=>{const answer=await FilmRemoval.removalAware(sql=>db.prepare(sql(statement)).bind(...params).all());if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('analytics_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
  const loaded=await dataset.load(env,run,query);
  if(loaded.refused)return refuse(loaded.refused,loaded.message?{message:loaded.message}:{});
  const {kept,unknown}=applyFilters(loaded.rows,query.filters,days=>OrchestrationPolicy.madridDayKey(Date.now()-(days-1)*86400000));

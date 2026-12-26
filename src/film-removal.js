@@ -2,6 +2,8 @@
 // The one statement the readers share: the view is read by key, for the Films the caller is about to answer (ADR 0311, Consequences). While the schema is absent the answer is empty and every caller behaves as before (decision 12);
 // once the view exists, a read that cannot ask it throws, so a removed Film is never shown as if it were not removed.
 import {database,many} from './film-person-authority.js';
+// Re-exported through the Worker bundle's `FilmRemoval` scope for the Worker's own modules that import nothing.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 const SQL='SELECT film_id FROM film_removed WHERE film_id IN (SELECT value FROM json_each(?))';
 const ABSENT=/no such table: (main\.)?film_removed\b/;

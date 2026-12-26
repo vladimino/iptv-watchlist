@@ -269,7 +269,7 @@ export async function catalogFilmIdentityBridge(env,id,{presentation=false}={}){
 // absent. Reads only, a fixed number of statements; a mark itself is still decided by `catalogStartedFilm` on its storage id.
 const SPELLING_OWNERS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb_tv' AND value IN (SELECT value FROM json_each(?))))";
 const SPELLING_REDIRECT_SQL='SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
-const SPELLING_CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb') AND film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value";
+const SPELLING_CLAIMS_SQL="SELECT film_id,scheme,value,"+notRemoved('film_external_id.film_id')+" AS live FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb') AND film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value";
 export async function startedFilmSpellings(env,ids){
  const db=database(env),list=[...new Set(ids)].filter(id=>typeof id==='string'),out=new Map();
  if(!db||!list.length)return out;
@@ -288,14 +288,15 @@ export async function startedFilmSpellings(env,ids){
  }
  const wanted=[...new Set([...owners.values()].filter(set=>set.size===1).map(set=>[...set][0]))];
  if(!wanted.length)return out;
- const claims=new Map();
- for(const row of await many(db,SPELLING_CLAIMS_SQL,[JSON.stringify(wanted)])){
+ const claims=new Map(),removed=new Set();
+ for(const row of await removalAware(sql=>many(db,sql(SPELLING_CLAIMS_SQL),[JSON.stringify(wanted)]))){
+  if(Number(row.live)===0)removed.add(row.film_id);
   if(!claims.has(row.film_id))claims.set(row.film_id,[]);
   claims.get(row.film_id).push(row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value));
  }
  for(const [id,set] of owners){
   const filmId=set.size===1?[...set][0]:null;
-  if(filmId&&claims.has(filmId))out.set(id,{filmId,ids:[filmId,...claims.get(filmId)]});
+  if(filmId&&claims.has(filmId))out.set(id,{filmId,ids:[filmId,...claims.get(filmId)],...(removed.has(filmId)?{removed:true}:{})});
  }
  return out;
 }
