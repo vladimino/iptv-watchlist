@@ -10,7 +10,8 @@ async function backgroundPauseView(env){
  let watchlistDrained=null;
  try{const mode=await env.DB.prepare('SELECT drain FROM letterboxd_sync_mode WHERE id = 1').first();watchlistDrained=String(mode?.drain||'').startsWith('scan_stopped');}catch{watchlistDrained=null;}
  return {available:state.available,...(state.available?{}:{reason:state.reason}),stopAll:row(BackgroundPause.BACKGROUND_PAUSE_ALL),
-  processes:Object.fromEntries(BackgroundPause.BACKGROUND_PAUSE_PROCESSES.map(name=>[name,row(name)])),watchlistDrained};
+  processes:Object.fromEntries(BackgroundPause.BACKGROUND_PAUSE_PROCESSES.map(name=>[name,row(name)])),watchlistDrained,
+  runNow:Object.fromEntries([...BackgroundRun.RUN_NOW_PROCESSES.map(name=>[name,{available:true}]),...Object.entries(BackgroundRun.RUN_NOW_UNAVAILABLE).map(([name,reason])=>[name,{available:false,reason,text:BackgroundRun.RUN_NOW_TEXT[reason]}])])};
 }
 async function adminBackgroundRoute(request,env,url){
  if(request.method==='GET'||request.method==='HEAD'){try{return json(await backgroundPauseView(env));}catch{return adminError('unavailable',503);}}
@@ -33,4 +34,58 @@ async function adminBackgroundRoute(request,env,url){
  let view=null;
  try{view=await backgroundPauseView(env);}catch{/* the write is known; only the readback failed */}
  return json({ok:true,outcome:'applied',process:body.process,paused:body.paused,state:view});
+}
+// ADR 0307: «Запустить сейчас».  POST /api/admin/background/run {process}: the same owner guards as the pause write. Each port is exactly the call the schedule makes.
+const BACKGROUND_RUN_ACTION='background_run';
+function backgroundRunPorts(){
+ return {
+  held:(env,process)=>BackgroundPause.backgroundHeld(env,process),
+  // posters: what the weekly firing would do, read first, so an idle week, a cooldown or a failed week is answered without a run
+  before:{posters:async(env,now)=>{
+   const quiet=BackgroundRun.postersFiringWindow(now);
+   if(quiet)return {outcome:'schedule_soon',until:quiet};
+   const read=await CatalogPosterWeekly.readCheckpoint(env);
+   if(read.status==='invalid'||read.status==='unreadable')return {outcome:'unavailable',reason:'checkpoint_'+read.status};
+   const checkpoint=read.checkpoint;
+   if(CatalogPosterWeekly.plan(checkpoint,now)!=='idle'||CatalogPosterWeekly.undelivered(checkpoint).length)return null;
+   if(checkpoint.status==='running')return {outcome:'already_running'};
+   if(checkpoint.status==='pending')return {outcome:'waiting',until:checkpoint.nextRetryAt};
+   return {outcome:checkpoint.status==='failed'?'blocked':'already_done',until:CatalogPosterWeekly.nextFiring(now)};
+  }},
+  run:{
+   epg:(env,now)=>EpgOrchestration.ensure(env,{now}),
+   discovery:async env=>{
+    const out=await reconcileDiscoveryWorkflow(env,{});
+    if(out?.reason!=='stopped')return out;
+    let continuation=null;
+    try{continuation=(await readContinuation(env)).record??null;}catch{/* answered as unavailable */}
+    return {...out,continuation};
+   },
+   // one attempt: the tick's own retries (30 s, 90 s apart) belong to the cron
+   letterboxd:(env,now)=>LetterboxdSync.ensure(env,{now,ports:letterboxdPorts(env),retry:false}),
+   enrichment:async env=>{const out=await CatalogEnrichmentRunner.reconcile(env,{});return out.reconciled===false||out.created===false?{kicked:false,reason:out.reason}:out;},
+   people:env=>PersonEnrichmentRunner.reconcilePerson(env),
+   producer:(env,now)=>CanonicalProducerWorkflow.reconcileProducerChain(env,{now}),
+   posters:(env,now)=>CatalogPosterWeekly.run(env,{now,manual:{budgetMs:BackgroundRun.POSTERS_MANUAL_BUDGET_MS},events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null}),
+   notifications:(env,now)=>NotificationReconciler.reconcileNotifications(env,{now,predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}),
+  },
+ };
+}
+async function adminBackgroundRunRoute(request,env,url,execution){
+ if(request.method!=='POST')return adminError('method_not_allowed',405);
+ if(request.headers.get('Origin')!==url.origin)return adminError('origin_not_allowed',403);
+ if(request.headers.get('X-IPTV-Admin-Action')!==BACKGROUND_RUN_ACTION)return adminError('action_not_allowed',403);
+ if(mcpMediaType(request.headers.get('Content-Type'))!=='application/json')return adminError('content_type_not_json',415);
+ const access=await identityOwnerAccess(request,env);
+ if(!access.ok)return adminError(access.code,access.status);
+ const parsed=await identityOwnerBody(request);
+ if(parsed.error)return adminError(parsed.error,400);
+ const body=parsed.value;
+ if(Object.keys(body).some(key=>key!=='process')||typeof body.process!=='string')return adminError('invalid_request',400);
+ // a closed tab or a dropped connection does not cancel a started pass at once: the runtime keeps it for its grace period after the client is gone
+ const pass=BackgroundRun.runNow(env,body.process,{ports:backgroundRunPorts()});
+ execution?.waitUntil?.(pass.catch(()=>{}));
+ const result=await pass;
+ if(!result)return adminError('invalid_request',400);
+ return json({ok:true,process:body.process,...result});
 }

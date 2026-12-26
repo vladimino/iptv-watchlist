@@ -147,6 +147,9 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   };
   // one step walks the AI page list at most once: from where it began to the end, then from the head up to that place
   const walk={start:undefined,wrapped:false};
+  // the walk must advance although history units are (nearly) always due: the first background pick of a slice is one AI page, the history unit waits for the next pick
+  let paged=false;
+  const aiPageItem=()=>({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true});
   const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
 
   // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease, owner and scope itself
@@ -170,9 +173,10 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
    if(!priority.queue.length&&!priority.done)await loadPriority();
    const due=await peekDue(env,{now:clock(),skip,aiOn:aiOn()});
    if(priority.queue[0])due.live=priority.queue[0];
-   if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+   if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background=aiPageItem();
    const klass=nextLane({personLive:!!due.live,personHistory:!!due.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
-   const pick=klass?due[klass]:null;
+   const beside=klass==='background'&&!paged&&!due.background.aiPage&&aiOn()&&!aiSettled&&!resting();
+   const pick=beside?{...aiPageItem(),beside}:klass?due[klass]:null;
    if(!pick){
     // no unit is due: the share lapses, the rest of the slice admits signals
     await inbox({lapsed:true});
@@ -198,6 +202,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      if(ran.ran===true||ran.settled>0)commit();
     }else if(pick.aiPage){
      // one page of the AI fallback; the walk continues where the last slice left it (stored before the model call, so a thrown page is passed by it too)
+     paged=true;
      const w=aiCursor.ordinary;
      if(walk.start===undefined)walk.start=w.after;
      const from=w.after;
@@ -210,7 +215,9 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      finally{
       const asked=w.asked;
       if(!ran||ran.ran)w.asked=true;
-      if(page.next===null){
+      // a page beside due history units only moves the cursor: it neither wraps, rests nor closes the walk of this slice, which goes on as before once nothing else is due
+      if(pick.beside){if(page.next===null)walk.start=undefined;}
+      else if(page.next===null){
        // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
        if(!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
        if(!walk.wrapped&&w.asked&&walk.start!==null)walk.wrapped=true;

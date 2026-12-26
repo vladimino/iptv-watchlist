@@ -96,19 +96,24 @@ const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localiz
   AND ${proofText('$.proof.key')} AND ${proofText('$.proof.responseDigest')})`;
 // A name refused before the stronger model was introduced (owner decision 2026-12-25) is selected once more; `stepAi` marks the row `strong` with the answer, which closes this door. No reset write and no migration.
 const NOT_YET_STRONG=`(a.status='complete_with_gaps' AND COALESCE(a.reason,'') IN ('model_null','model_exhausted') AND COALESCE(a.gaps_json,'') NOT LIKE '%"strong"%')`;
-export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null}){
+// One page reads at most `AI_WINDOW` Persons by id, matched or not: almost every historical Person still has a due lookup, so an unbounded page read them all to find `limit` matches. `next` is the last Person of a full
+// page, else the end of the window; null only at the end of the list (or of `until`). `ids` is bounded by itself.
+export const AI_WINDOW=1000;
+export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null,window=AI_WINDOW}){
+ const edge=ids?null:(await many(database(env),'SELECT id FROM person WHERE id>? ORDER BY id LIMIT 1 OFFSET ?',[after??'',window-1]))[0]?.id??null;
+ const bounded=edge!==null&&(until===null||edge<until),upper=bounded?edge:until;
  const only=ids?' AND p.person_id IN (SELECT value FROM json_each(?))':'';
- const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${until===null?'':' AND p.person_id<=?'}
+ const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${upper===null?'':' AND p.person_id<=?'}
   AND NOT ${NAMED_SQL}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND ((a.status IN ('complete','complete_with_gaps','not_applicable') AND NOT ${NOT_YET_STRONG}) OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
-  ORDER BY p.person_id LIMIT ?`,[after??'',...(until===null?[]:[until]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
+  ORDER BY p.person_id LIMIT ?`,[after??'',...(upper===null?[]:[upper]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
  for(const row of rows){
   const facts=await aiFacts(env,{personId:row.person_id,planEpoch:row.plan_epoch,cohort:row.cohort});
   if(facts)persons.push(facts);
  }
- return {persons,next:rows.length===limit?rows[rows.length-1].person_id:null};
+ return {persons,next:rows.length===limit?rows[rows.length-1].person_id:bounded?edge:null};
 }
 // ONE due `ai` row (a retry after a failed, partial or unanswered model response, or a split re-arm): the same step, the same typed state and backoff, for that one Person. The Person's own cohort (not the work row's) is
 // the historical test. -> {ran, results?, settled?}: `ran:false` with `settled>0` is progress (the row left the due set as not applicable).
