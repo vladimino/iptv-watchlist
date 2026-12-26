@@ -128,6 +128,8 @@ writeAtomic('dist/server/index.js',[
  scopedEpgPriority(),
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
+ // ADR 0315: the stored summary of display counts.
+ scoped('src/display-counts.js','DisplayCounts'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),

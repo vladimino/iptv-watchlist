@@ -13,6 +13,9 @@ export const FILES={
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },
+ "display-counts.mjs": {
+  "suite": "core"
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },
