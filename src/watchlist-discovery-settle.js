@@ -4,6 +4,7 @@
 // without a caller every added receipt stays pending (`coverage_pending`), because a title scan is not a bounded path (decision 6) and an empty
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
+import {readSchemaFact} from './schema-fact.js';
 import {readAckSchema, acknowledgeChange, withAckSchemaScope} from './watchlist-discovery-ack.js';
 import {currentShowingProof} from './watchlist-discovery-coverage.js';
 import {usableCoreField, usableCoreReadiness} from './film-readiness.js';
@@ -146,7 +147,7 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
   if(wake?.mode!=='capture')return {...out,ok:true,outcome:'off'};
   const due=await many(db,DUE,[iso(clock()),Math.max(1,Math.min(25,Number(limit)||SETTLE_SLICE))]);
   // Fail closed: without the typed columns no receipt is judged or settled.
-  if(Number((await one(db,PROBE_SQL))?.n)!==2)return {...out,ok:false,reason:'source_refs_absent'};
+  if((await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,PROBE_SQL))?.n),n=>n===2))!==2)return {...out,ok:false,reason:'source_refs_absent'};
   for(const row of due){
    if(typeof shouldStop==='function'&&shouldStop())break;
    if(typeof beforeUnit==='function')await beforeUnit();

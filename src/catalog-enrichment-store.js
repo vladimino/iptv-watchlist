@@ -5,6 +5,7 @@
 //     Activation is an owner production operation (card C2) and is NOT reachable from pause or resume.
 //   - consume: ONE batch in which EVERY effect statement carries the same guard (the signal is pending at exactly version v, the control is active at the plan's generation, the lease is live, at least one enabled scope justifies
 //     the effect), and the acknowledgement is the last statement with the same full guard. A guard that fails applies nothing and the newest version stays pending; a replay finds acked_version >= v and writes nothing.
+import {readSchemaFact} from './schema-fact.js';
 import {database,failed,many,one,reuseSchemaFact} from './film-person-authority.js';
 import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
 
@@ -192,7 +193,7 @@ export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS,owner=nul
  const advancing=[source('projection,lease_id,lease_until,started_at,attempt_gen','?,?,?,?,1')+" ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,attempt_gen=COALESCE(projection_run.attempt_gen,0)+1 WHERE "+FREE+gate+" RETURNING attempt_gen",[LEASE_PROJECTION,leaseId,until,now,...adm,now,...adm]];
  let gen=null,ambiguous=null;
  const handle=db(env);
- const hasGen=Number((await one(handle,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'",[]))?.n)>0;
+ const hasGen=await readSchemaFact(handle,'projection_run.attempt_gen',async()=>Number((await one(handle,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'",[]))?.n)>0);
  let mutated=null; // owner-aware callers only: POSITIVE evidence that THIS statement took the lease (legacy: `changes()` of the batch; advancing: its own RETURNING row). A known no-op never acquires, whatever a readback shows.
  if(!hasGen){
   if(owner){const out=await batch(env,[legacy,['SELECT changes() AS n',[]]]);mutated=Number(out?.[1]?.results?.[0]?.n)>=1;}

@@ -161,7 +161,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/canonical-producer-fence.js','ProducerFence'),
  scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\n'+
   'const {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;'),
- scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;'),
+ scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one}=FilmPersonAuthority;'),
  scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\n'+
   'const {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'),

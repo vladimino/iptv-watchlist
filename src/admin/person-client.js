@@ -121,3 +121,24 @@ async function loadAdminPersonDetail(segment,options={}){
  if(films.state==='aborted')return {state:'aborted',error:'aborted'};
  return {state:'ready',detail,films};
 }
+
+// AIR-1196: the People lists read their lines' cards through one gate, at most two at a time over all of them (D1 load).
+const ADMIN_LIST_READS = 2;
+const adminListGate = {active: 0, waiting: []};
+async function adminListRead(task) {
+  if (adminListGate.active >= ADMIN_LIST_READS) await new Promise(free => adminListGate.waiting.push(free));
+  else adminListGate.active += 1;
+  try {
+    return await task();
+  } finally {
+    const next = adminListGate.waiting.shift();
+    if (next) next();
+    else adminListGate.active -= 1;
+  }
+}
+// A read of those lists is given up after this long, so a request that hangs on D1 does not hold a place of the gate.
+const ADMIN_LIST_TIMEOUT_MS = 20000;
+function adminListOptions(fetchImpl) {
+  const signal = typeof AbortSignal === 'function' && AbortSignal.timeout ? AbortSignal.timeout(ADMIN_LIST_TIMEOUT_MS) : undefined;
+  return {fetch: fetchImpl, signal};
+}
