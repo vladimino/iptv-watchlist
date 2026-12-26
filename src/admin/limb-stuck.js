@@ -54,13 +54,13 @@ async function adminLimbCandidates(env,url){
  if(!key||q.length>200)return adminError('invalid_request',400);
  const stored=await DiscoveryAuthority.readActiveDecision(env,key);
  if(!stored||!stored.decision)return adminError('not_found',404);
- const {observation,decision}=stored;
+ const {observation,decision,decisionHash}=stored;
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
   description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
  const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
  try{results=linked?[]:await limbSearch(env,q||observation.title||'');}
- catch{return json({programme,query:q||observation.title||'',candidates:[],searchFailed:true});}
+ catch{return json({programme,decisionHash,query:q||observation.title||'',candidates:[],searchFailed:true});}
  const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
  // With no typed query, the observation's own confirmed id and the scorer's held id come first.
  const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
@@ -74,7 +74,7 @@ async function adminLimbCandidates(env,url){
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
- return json({programme,query:q||observation.title||'',candidates,searchFailed:false});
+ return json({programme,decisionHash,query:q||observation.title||'',candidates,searchFailed:false});
 }
 async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);

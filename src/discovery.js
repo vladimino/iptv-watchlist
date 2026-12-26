@@ -101,6 +101,7 @@ function ownerMarkerCarry(previous){
  if(!previous||typeof previous!=='object')return {};
  const carried={};
  if(previous.ownerIsFilm&&typeof previous.ownerIsFilm==='object')carried.ownerIsFilm=previous.ownerIsFilm;
+ if(previous.ownerNotFilm&&typeof previous.ownerNotFilm==='object')carried.ownerNotFilm=previous.ownerNotFilm;
  if(previous.ownerIdentity&&typeof previous.ownerIdentity==='object')carried.ownerIdentity=previous.ownerIdentity;
  if(Array.isArray(previous.rejectedTmdbIds)&&previous.rejectedTmdbIds.length)carried.rejectedTmdbIds=previous.rejectedTmdbIds.slice(0,8);
  // ADR 0178: the fence of a revoked owner assign survives every later decision of this observation. Only an owner assign of the same id removes it.
@@ -112,6 +113,7 @@ function ownerMarkerCarry(previous){
 // ADR 0301: the owner's «Это фильм» survives the same transitions.
 function fenceCarry(previous){
  return {...(previous?.ownerIsFilm&&typeof previous.ownerIsFilm==='object'?{ownerIsFilm:previous.ownerIsFilm}:{}),
+  ...(previous?.ownerNotFilm&&typeof previous.ownerNotFilm==='object'?{ownerNotFilm:previous.ownerNotFilm}:{}),
   ...(previous&&previous.revokedOwnerAssign&&typeof previous.revokedOwnerAssign==='object'&&!Array.isArray(previous.revokedOwnerAssign)?{revokedOwnerAssign:previous.revokedOwnerAssign}:{})};
 }
 function ownerRejected(decision,tmdbId){

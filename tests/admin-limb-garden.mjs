@@ -1,5 +1,5 @@
 // The Limb page as weeding (ADR 0306), on the script the Worker actually serves: one card, one read per card, the existing confirm, execute
-// and revoke for «Это он» and «Отменить», «Позже» in the browser only, the bed of ten, and no button that cannot work. Offline.
+// and revoke for «Это он» and «Отменить», the «Не фильм» write and its reversal (ADR 0312), «Позже» in the browser only, the bed of ten, and no button that cannot work. Offline.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -12,7 +12,7 @@ assert.match(ASSETS['/admin/limb'].body, /id="garden"/);
 
 const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, original: title, year, runtime, countries: [], directors: [], cast: [], overview: null, poster: null, refusal});
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
-const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, searchFailed: false, ...extra});
+const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
 async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck} = {}) {
   const sent = [], listeners = {};
@@ -25,6 +25,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     sent.push(call);
     if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
     if (call.path === '/limb/candidates') return reply(cards[call.params.get('key')]);
+    if (call.path === '/discovery-recovery/not-film') { if (execute === 'lost') throw new Error('lost'); return reply({key: call.body.key, notFilm: call.body.notFilm, changed: true, decisionHash: 'hash-marked'}); }
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}});
     if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.state === 'applied' ? 200 : 409); }
@@ -66,7 +67,7 @@ const cards = {
   assert.ok(html.includes('https://www.google.com/search?q=' + encodeURIComponent('Дом 2013 фильм')));
   assert.ok(html.includes('themoviedb.org/search/movie?query=') && html.includes('letterboxd.com/search/films/'));
   assert.match(html, /data-pick="2"/, 'the exact title is offered before the other one');
-  assert.doesNotMatch(html, /data-pick="1"|Не фильм<|<b>x<\/b>|no_confident_match|contradicted|film_absent|a\|2013/, 'one guess, no dead button, escaped text, no codes');
+  assert.doesNotMatch(html, /data-pick="1"|<b>x<\/b>|no_confident_match|contradicted|film_absent|a\|2013/, 'one guess, no dead button, escaped text, no codes');
 
   // «Это он»: the existing pair, once; then the next card with one more read.
   await page.click('data-pick', '2');
@@ -92,10 +93,11 @@ const cards = {
   await page.click('data-act', 'later');
   assert.match(page.html(), /Какой это фильм\?/);
   assert.match(page.html(), /жми «Позже»/);
-  assert.doesNotMatch(page.html(), /data-pick|Не фильм</);
+  assert.doesNotMatch(page.html(), /data-pick/);
+  assert.match(page.html(), /data-act="notfilm"/);
   await page.click('data-act', 'later');
   assert.match(page.html(), /Клумба чистая/);
-  assert.match(page.html(), /0 с фильмом · 3 отложено/);
+  assert.match(page.html(), /0 с фильмом · 0 не фильм · 3 отложено/);
   assert.equal(page.writes().length, before);
   assert.deepEqual(JSON.parse(page.store.get('limb-later')), ['a|2013', 'b|', 'c|2020']);
   assert.equal(page.count('/limb/stuck'), 1, 'the window is read once for the whole bed');
@@ -123,6 +125,22 @@ const cards = {
   const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, 'film_absent')])}});
   assert.match(page.html(), /ещё нет в каталоге/);
   assert.doesNotMatch(page.html(), /data-pick/);
+}
+
+// «Не фильм» is one write; «Отменить» reverses it with the hash that write answered. A lost answer is not repeated.
+{
+  const page = await boot({rows: [rows[2], rows[0]], cards});
+  await page.click('data-act', 'notfilm');
+  assert.deepEqual(page.writes().map(call => [call.path, call.body.key, call.body.expectedDecisionHash, call.body.notFilm]), [['/discovery-recovery/not-film', 'a|2013', 'hash-1', true]]);
+  assert.match(page.html(), /<b>1<\/b> из 10/);
+  await page.click('data-undo', 'a|2013');
+  assert.deepEqual([page.writes()[1].body.expectedDecisionHash, page.writes()[1].body.notFilm], ['hash-marked', false]);
+  assert.match(page.html(), /<b>0<\/b> из 10/);
+  const lost = await boot({rows: [rows[0]], cards, execute: 'lost'});
+  await lost.click('data-act', 'notfilm');
+  assert.match(lost.html(), /Неизвестно, сохранилось ли/);
+  assert.equal(lost.writes().length, 1);
+  assert.doesNotMatch(lost.html(), /data-act="notfilm"/);
 }
 
 // A busy programme check keeps the card; a lost answer is not repeated and not counted.
