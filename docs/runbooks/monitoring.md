@@ -12,7 +12,7 @@ A tick on the existing hourly cron that reads the stored status of EPG, Discover
 
 **Cause class in the logs (AIR-993).** The Workers Logs lines `monitor` (with a state error), `background_pause_unreadable` and `discovery_hour_close_failed` carry `class` when a storage error is behind them: `d1_overloaded`, `timeout`, `connection`, `structural` or `other`. Never the error text.
 
-**A second read before a verdict (AIR-993).** A source that could not be read is read once more after 5 s, within the same run, and the second answer is judged. A `*_unreadable` issue therefore means two failed reads.
+**A second read before a verdict (AIR-993).** In a scheduled run a source that answered that it could not be read is read once more after 5 s, and the second answer is judged. A verdict raised for another reason of the same family (for example an absent reader) is not re-read.
 
 **Repeat within the hour ([ADR 0310](../adr/0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md), Accepted).** An hourly tick that did not complete is repeated by the 2-minute cron at minutes 11, 23 and 35 (Workers Log `retry: run` or `retry: confirm`; `monitor_lease_held` while an earlier run's lease is still running, which is expected at minute 11 when the hourly tick kept its lease). A missed ping therefore means that no repeat completed, or that the lease release answer or the dead-man request itself was lost, which is not repeated. A healthy hour costs three reads of the one control row. After a failed settlement the repeat pings without sending; the pending message goes out on the next hourly tick with the same id.
 

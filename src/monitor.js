@@ -7,7 +7,7 @@
 // URL (owner decision 1): there is no other store and no fallback. Concatenated into the Worker: one global, no exports.
 const Monitor=(()=>{
  const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
- const LEASE_MS=10*60000,TEXT_MAX=2000,REREAD_MS=5000;
+ const LEASE_MS=10*60000,TEXT_MAX=2000;
  // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace and more than the lease apart, so a repeat
  // that keeps its lease never blocks the next one.
  const HOURLY_MINUTE=8,RETRY_MINUTES=[11,23,35];
@@ -276,16 +276,17 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  const lane=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):catalog;
  return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });
- // AIR-993: a source that could not be read is read once more, after the storage overload window (10 s is its length; reads already queue behind it), before it is
- // judged. One failed read otherwise shows the component as broken until the next hourly run. Only the failed sources are read again, and only once.
- const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable';
- const twice=async read=>{
-  const value=await read();
-  if(!unread(value)||typeof setTimeout!=='function')return value;
-  await new Promise(resolve=>setTimeout(resolve,REREAD_MS));
-  return read();
- };
- async function collect(env,now,state){
+ // AIR-993: a source that could not be read is read once more before it is judged: one failed read otherwise shows the component as broken until the next hourly run.
+ // Only the failed sources are read again, once, after `rereadMs`; the scheduled runs pass REREAD_MS, a caller without it reads once.
+ const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable'||value?.identityCheck?.ledgerUnreadable===true
+  ||(value?.complete===false&&(value.problems||[]).some(problem=>problem==='storage_unavailable'||problem==='facts_unreadable'))||(value?.state==='unknown'&&/unread|read_failed/.test(String(value.reasonCode||'')));
+ async function collect(env,now,state,{rereadMs=0}={}){
+  const twice=async read=>{
+   const value=await read();
+   if(!(rereadMs>0)||!unread(value))return value;
+   await new Promise(resolve=>setTimeout(resolve,rereadMs));
+   return read();
+  };
   const epg=await twice(()=>epgFacts(env));
   const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
   const personEnrichment=await twice(()=>personEnrichmentFacts(env,now,catalogEnrichment));
@@ -346,7 +347,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  }
 
  // One scheduled evaluation. Never throws into the cron handler.
- async function run(env,{now=Date.now()}={}){
+ async function run(env,{now=Date.now(),rereadMs=0}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
   // AIR-1193: once the commit is attempted a failed run keeps its lease until it expires, so "committed and released" means the run completed (see `retry`).
@@ -358,7 +359,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    lease=await takeLease(env);
    if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
    const state=await readState(env),doc=toDocument(state);
-   const facts=await collect(env,now,doc);
+   const facts=await collect(env,now,doc,{rereadMs});
    // AIR-596: an open predictions_no_progress incident (its alert entry) is passed to the policy, which keeps it open while the verdict cannot be read
    // and recovers it only on confirmed progress or proven absence of eligible work.
    const openPrediction=doc.alerts?.issues?.predictions_no_progress||null;
@@ -468,12 +469,12 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // at them one control row by primary key says whether this hour's run completed (committed, and its lease released). Not committed: nothing of this hour was
  // sent, so the whole run is repeated. Committed but not completed (settlement or release failed): messages may already have been delivered, so nothing is
  // evaluated or sent; the state is only proven readable and writable again before the ping. Never throws.
- async function retry(env,{now=Date.now()}={}){
+ async function retry(env,{now=Date.now(),rereadMs=0}={}){
   if(mode(env)!=='on'||!RETRY_MINUTES.includes(new Date(now).getUTCMinutes()))return {ran:false,reason:'not_due'};
   let lease=null;
   try{
    const control=await readControl(env);
-   if(!(Date.parse(control.heartbeat_at||'')>=now-now%3600000+HOURLY_MINUTE*60000)){log({mode:'on',retry:'run'});return await run(env,{now});}
+   if(!(Date.parse(control.heartbeat_at||'')>=now-now%3600000+HOURLY_MINUTE*60000)){log({mode:'on',retry:'run'});return await run(env,{now,rereadMs});}
    if(!control.lease_token)return {ran:false,reason:'done'};
    await readState(env);
    lease=await takeLease(env);
