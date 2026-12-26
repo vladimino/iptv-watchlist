@@ -144,6 +144,7 @@ for (const label of ['Оценки добавлены', 'Оценки измен
 assert.match(done, /Не удалось распознать: 2<\/p><details><summary>Показать список<\/summary>/);
 assert.match(done, /Film &lt;aa1&gt; \(2000\)/);
 assert.doesNotMatch(done, /<aa1>|film_unavailable|identity_/);
+assert.equal(done.match(/<a href="https:\/\/boxd\.it\/[A-Za-z0-9]+" target="_blank" rel="noopener noreferrer">Открыть в Letterboxd<\/a>/g).length, 1, 'a link only where the archive gave the film its code');
 p.node('#import-job').listeners.click({target: {closest: () => true}});
 assert.equal(p.node('#import-pick').hidden, false);
 assert.equal(p.node('#import-job').hidden, true);
