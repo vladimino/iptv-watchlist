@@ -588,7 +588,7 @@ export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger
 export const SET_CLEAN_CLAIMS=8;
 export const SET_CLEAN_KEY_CHUNK=4000;
 const setKeysStatement=flag=>'SELECT json_extract(j.value,\'$[0]\') AS k,e.film_id AS film,a.generation AS generation,'
- +'CASE WHEN e.film_id IS NULL THEN 0 WHEN NOT EXISTS (SELECT 1 FROM film f WHERE f.id=e.film_id)'
+ +'CASE WHEN e.film_id IS NULL THEN (json_extract(j.value,\'$[1]\')=\'tmdb\' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=json_extract(j.value,\'$[2]\'))) WHEN NOT EXISTS (SELECT 1 FROM film f WHERE f.id=e.film_id)'
  +' OR EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=e.film_id)'
  +' OR (SELECT COUNT(*) FROM (SELECT 1 FROM film_external_id n WHERE n.film_id=e.film_id LIMIT '+(SET_CLEAN_CLAIMS+1)+'))>'+SET_CLEAN_CLAIMS
  +' OR EXISTS (SELECT 1 FROM film_external_id o WHERE o.film_id=e.film_id AND (o.trusted<>1 OR o.conflicting<>0'
