@@ -1,9 +1,9 @@
 # ADR 0315: Display counts come from one stored summary that may be up to an hour old
 
-**Status:** Proposed
-**Original decision date:** `not decided`
+**Status:** Accepted
+**Original decision date:** 2026-12-26
 **Recorded at:** 2026-12-26
-**Approval source:** `not documented`
+**Approval source:** [Product Owner decision, 2026-12-26](https://github.com/vladimino/iptv-watchlist/pull/2390#issuecomment-8103010234)
 **Related work:** owner request of 2026-12-26; census cost log of AIR-946
 **Supersedes:** None
 **Superseded by:** None
@@ -33,7 +33,7 @@ Owner direction of 2026-12-26: displays need approximate volumes; eventual consi
    Only counts are stored. No Film id, list or per-Film state is stored, and nothing reads the summary to choose, order, admit or write work.
 2. **One percentage function.** A percentage is derived at read time by one shared function: whole percent, rounded down; 100 only when the two counts are equal; no percentage when either count is unknown or the total is zero.
 3. **Named writer.** A summary step of the scheduled handler is the only writer. No GET, HEAD or MCP read computes or repairs the summary ([ADR 0107](0107-get-head-read-side-effect-boundary.md)).
-4. **Trigger and staleness.** The step runs on the hourly tick, with no change detection. The maximum age is one value, default 60 minutes. A lower value (not below 15) makes the existing 15-minute firing recompute a group that is older than it. A higher value makes the hourly tick skip the `catalogue` group until it is due. No new cron, Task or flag.
+4. **Trigger and staleness.** The step runs on the hourly tick, with no change detection. The maximum age is one value, default 60 minutes, changed by the owner in the Admin settings; until the owner settings store is delivered, the default applies. A lower value (not below 15) makes the existing 15-minute firing recompute a group that is older than it. A higher value makes the hourly tick skip the `catalogue` group until it is due. No new cron, Task or flag.
 5. **The census the Monitor already pays for.** On the hourly tick the census is computed once. The Monitor judges from that fresh result, never from the stored row, and the same result is stored as the `queue` group. If the summary step did not run or failed, the Monitor reads the census itself, as today.
 6. **Verdicts stay fresh.** No health verdict, stall verdict, incident or selection takes a count from the stored summary. The footer's progress verdict keeps its present inputs. The thresholds and the progress clock of [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md) and [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) do not change.
 7. **Honesty.** A missing table, a missing row, an unreadable row or an unfinished computation is unknown, never zero. A failed computation keeps the previous row and its `computedAt`; it writes no partial or default value. One group's failure does not touch the other. Every answer that carries summary counts carries their `computedAt`. A row older than three times the maximum age is reported as stale. A row computed for another profile version is served and marked as such.
@@ -94,25 +94,18 @@ Until then the present paths stay as they are. This temporary state ends with th
 - One new table. Its number is assigned by the owner; the apply is a separate owner operation approval.
 - On acceptance this amends ADR 0245 (display counts are persisted as a summary; selection still stores nothing) and ADR 0302 decisions 1 and 2 (the footer reads stored counts; no counting pass per footer read).
 
-## Owner choices so far
+## Owner choices
 
-Answers of 2026-12-26, relayed to the author before acceptance of this record was asked. They fix the direction of the text above and are not the ADR decision; the status stays Proposed.
-
-| Choice | Answer |
+| Choice | Decision |
 | --- | --- |
+| One stored summary, amending ADR 0245 and ADR 0302 | accepted |
 | Recomputation | hourly, with a configurable maximum age |
+| Where the maximum age is set | an owner setting in Admin |
 | What the Monitor judges from | its own fresh census |
 | Numbers that stopped updating, or of the previous profile version | show the last numbers with their time; marked stale after three times the maximum age; a previous profile version is marked |
 | Watched, rated and Watchlist counts | from the summary |
-| Coverage gain in run Events | remove |
+| Coverage gain in run Events | removed |
 | Owner's "stop all" | does not stop the summary |
-
-Still open:
-
-| Choice | Recommended | Alternative |
-| --- | --- | --- |
-| Accept one stored summary, amending ADR 0245 and ADR 0302 | yes | keep computing on read |
-| Where the maximum age is set | a Worker variable, changed by deploy | an owner setting in Admin, once owner settings exist |
 
 ## Recovery and migration boundary
 
@@ -120,7 +113,7 @@ The table is new and additive; no existing data changes. Reverting the code rest
 
 ## Evidence
 
-- **Original decision:** not yet decided.
+- **Original decision:** [Product Owner decision, 2026-12-26](https://github.com/vladimino/iptv-watchlist/pull/2390#issuecomment-8103010234).
 - **Implementation:** none.
 - **Dated verification:** none. Code paths were read on `main`; the row and call figures were supplied with the request.
 - **Uncertainty:** daily calls of the census-running status reads; D1 cost and Worker CPU time of the computation inside the scheduled handler.
