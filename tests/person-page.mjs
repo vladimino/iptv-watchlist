@@ -48,7 +48,7 @@ class Node{
 }
 
 // ---- the page under test: requests wait until the test answers them ---------------------------------------------------------------------
-function open(){
+function open(localStorage){
  const document={activeElement:null,addEventListener(){}},window={scrollY:0,scrollTo:(x,y)=>{window.scrollY=y;window.onscroll?.();},addEventListener:(type,listener)=>{window.onscroll=listener;},removeEventListener:(type,listener)=>{assert.equal(listener,window.onscroll);window.onscroll=null;}};
  // The statistics reads wait apart, so that the header and filmography expectations stay about those two.
  const pending=[],blocks=[],replaced=[],root=new Node(document,'section');
@@ -56,12 +56,12 @@ function open(){
   assert.ok(path.startsWith('/api/catalog/person/'),path);
   (/\/(stats|to-watch)$/.test(path)?blocks:pending).push({path,signal,resolve,reject});
  });
- const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout});
+ const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout,localStorage});
  // The sidebar filters and the «Фильтры» summary are the static markup of index.html.
  const panel=new Node(document,'div'),summary=new Node(document,'span');
  const index=read('public/index.html');panel.innerHTML=index.slice(index.indexOf('<section class="person-filters"'),index.indexOf('<section class="events-types" id="events-types"'));
  vm.runInContext(letterboxdSource,context);
- vm.runInContext(['return-home','filters','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
+ vm.runInContext(['return-home','filters','filter-memory','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
  const page={
   Page:context.Page,root,panel,summary,window,document,pending,blocks,replaced,
   show(href,navigation='load',personId){
@@ -464,6 +464,18 @@ function filmFiltersChanged(){return false;}function readUrlState(){return {};}f
   vm.runInContext(leave,context);
   assert.deepEqual(stored,[640],start+' → '+leave+' keeps the scroll of the left entry');
  }
+}
+// AIR-1204: the remembered state is shared by all Persons, so a role one Person cannot have stays remembered until the owner changes it or resets.
+{
+ const store=new Map([['iptv.filters.person','role=director']]);
+ const storage={getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value),removeItem:key=>store.delete(key)};
+ const page=open(storage);
+ page.show(HREF);
+ await page.answer(API,{...found,person:{...found.person,roles:['actor']}});
+ page.filter('watchlist').fire('click');
+ assert.equal(store.get('iptv.filters.person'),'role=director&watchlist=1');
+ page.panel.querySelector('[data-person-reset]').fire('click');
+ assert.equal(store.has('iptv.filters.person'),false);
 }
 const css=read('public/person-page.css');
 assert.match(css,/\.person-film-poster\{[^}]*width:64px;height:96px/);
