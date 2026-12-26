@@ -1,6 +1,7 @@
 # ADR 0219: Films are enriched by one event-driven, priority-ordered Catalog Enrichment Producer; Discovery-only Films join it through a scope that starts at activation
 
 **Status:** Accepted  
+**Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017))  
 **Amended by ADR 0252:** Amended in part by [ADR 0252](0252-operation-key-history-has-no-lifetime-cap.md) (Accepted 2026-12-09; decisions 7 and 11: the generation rollover becomes unreachable for new exhaustion and is retired separately; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081); accepted design only, the runtime described here is unchanged until the AIR-826 change set is delivered)  
 **Original decision date:** 2026-11-26  
 **Recorded at:** 2026-11-25, from `main` `40c8a3a`. Rewritten as one coherent contract for the Product Owner's directions: the [selections 1B / 2A / 3A / 4A / T1-a](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7174458421), the [resource-bounded draining correction](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7175276886) and the [strategic decisions P1 to P6 with the event-driven contract](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7176847638). The earlier observation-and-intake design (1C) and the polling-first revision (reviewed at `46fadce`) are kept only as unselected alternatives  
@@ -312,6 +313,22 @@ The standalone capacity card is folded into AIR-605 and AIR-607, and the admissi
 | `docs/architecture/scheduling-and-orchestration.md` and the Workflow and cron reference | the producer Workflow, the kick, the parked wake and the reconcile cron, recorded at implementation |
 
 **Registry cross-reference on acceptance.** The ADR 0211 and **ADR 0207** registry rows (the latter for the scoped decision 3 amendment) are updated, on acceptance (2026-11-26), to point to this amendment, so that the superseded quota, the polling-first discovery and the credit limits cannot be mistaken for current policy.
+
+## Amendment of 2026-12-26: not found is not woken and stops after 20 failures
+
+**Status:** Accepted 2026-12-26  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017 (Product Owner, choice picker)
+
+Four Films whose TMDB movie ids answer `404` reached 75 to 155 failures, growing by three to four an hour although their next attempt was a day ahead: every successful TMDB answer for another Film woke them (decision 7, source recovery). Another Film's success says nothing about an entity the source does not have. Decision 7 changes for the failure signature `not_found` only:
+
+1. A `not_found` item is **not woken by source recovery**. It keeps its own backoff (1, 6, then 24 hours).
+2. At the **20th `not_found` answer in a row** the item stops (another failure in between starts the count again; the backoff keeps counting all failures): `needs_attention`, reason `not_found_stopped`, no retry time. A row already past 20 stops on its next attempt; there is no migration and no data write. The Film waits for a manual choice.
+3. One answer covers every part of a source, so the source's other runnable parts of that Film stop with it. A published credits chunk, completed from D1 without the source, is not stopped. If the stopped source is Letterboxd and the TMDB core is waiting for the page agreement, that TMDB core row is not stopped (it did not fail): it is asked at most once a day.
+4. **It reopens** on a changed anchor (the ADR 0305 successor or an owner's choice), on a verified source change, and on the owner's retry; the counters start again.
+5. The [ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md) successor lookup runs as before while the part is in `deferred_repair`, and also on the answer that stops it.
+6. A stopped item is not `due`, so the hourly report of stuck items no longer lists it. It is shown in the Admin attention list.
+
+Every other repairable failure keeps decision 7 unchanged: never terminal. A new code version still wakes `deferred_repair` rows, `not_found` ones below the bound included; stopped rows are not woken.
 
 ## Alternatives considered (not selected; not normative)
 

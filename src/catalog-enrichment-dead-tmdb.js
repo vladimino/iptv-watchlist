@@ -9,9 +9,9 @@ export const RECHECK_MS=7*24*3600000;
 export const UNAVAILABLE_RECHECK_MS=24*3600000;
 export const DEAD_IDS_PER_RUN=2;
 
-// Due only on a fresh 404 of the anchored movie, once the core part is in deferred repair and its previous failure was not-found too (never one answer), and no earlier than the recorded next attempt.
+// Due only on a fresh 404 of the anchored movie, once the core part is in deferred repair (or on the answer that stops it, ADR 0219 amendment of 2026-12-26) and its previous failure was not-found too (never one answer), and no earlier than the recorded next attempt.
 export function deadTmdbDue({answer,row,priorFailure,anchor,state,now}){
- if(!anchor||answer?.status!=='failed'||answer.httpStatus!==404||row?.status!=='deferred_repair'||priorFailure!=='not_found')return false;
+ if(!anchor||answer?.status!=='failed'||answer.httpStatus!==404||!(row?.status==='deferred_repair'||(row?.status==='needs_attention'&&row.reason==='not_found_stopped'))||priorFailure!=='not_found')return false;
  return !(state?.tmdbId===anchor.value&&state.nextAt>now);
 }
 const answerOf=answer=>answer.status==='ok'?(answer.ids.length?'imdb':'no_imdb'):answer.reason;
