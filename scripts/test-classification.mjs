@@ -3089,6 +3089,9 @@ export const FILES={
  "footer-collection.mjs": {
   "suite": "core"
  },
+ "monitor-reread-unreadable.mjs": {
+  "suite": "core"
+ },
  "log-storage-cause-class.mjs": {
   "suite": "core"
  },
