@@ -161,5 +161,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Personal G1: relational schema and Watchlist listing capture as one atomic D1 batch](personal-g1-apply.md) (AIR-900, ADR 0246 sections 6.4 and 7.1; numbered 0073, applied 10 Dec 2026; consumes only the admitted numbered file, no hold; exact pins, recovery decision tree and GO template; authorizes nothing)
 - [Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) operator package](watchlist-listing-evidence-seed-seal.md) (AIR-901, ADR 0246 7.1; prepared offline, exact GO envelopes, stop rules and lost-reply reconciliation; authorizes nothing)
 - [Footer Person counts: apply, backfill, drift check (AIR-1184, applied 26 Dec 2026)](person-footer-counts-apply.md)
+- [Catalogue removal decisions: apply migration 0113 (AIR-1195, not applied)](film-catalog-removal-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).
