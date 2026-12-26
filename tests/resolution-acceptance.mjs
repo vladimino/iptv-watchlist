@@ -241,7 +241,7 @@ assert.equal(cheburashka.reason,'accepted_unique_evidence');
 assert.equal(bound(cheburashka,{observation:{normalizedTitle:'чебурашка 2',year:2025,durations:[103]},tmdbDetail:{authority:'tmdb_detail',tmdbId:'1228477',evidence:{movie:{id:'1228477',title:'Чебурашка 2',original:'Cheburashka',aliases:[],year:2026,runtime:103}}}}).outcome,'detail_verified');
 
 function policyDetail(id,title,year,runtime,genres,extra={}){
- return {authority:'tmdb_detail',tmdbId:String(id),evidence:{movie:{id:String(id),title,original:extra.original||title,aliases:extra.aliases||[],year,runtime,overview:extra.overview??'',genres,genreIds:extra.genreIds}}};
+ return {authority:'tmdb_detail',tmdbId:String(id),evidence:{movie:{id:String(id),title,original:extra.original||title,aliases:extra.aliases||[],year,runtime,overview:extra.overview??'',genres,genreIds:extra.genreIds,characters:extra.characters}}};
 }
 function policyBound(key,title,year,runtime,id,genres,extra={}){
  const scored=score(observe(key,title,year,runtime),[film(String(id),title,year,runtime)]);
@@ -334,6 +334,27 @@ assert.equal(policyBound('summer notes|2014','Summer Notes',2014,102,'88011',[{i
 assert.equal(policyBound('quiet days|2014','Quiet Days',2014,102,'88012',[{id:10402,name:'Music'}],{categories:['Фильм'],overview:'The singers live above the club and write songs.',genreIds:[10402]}).outcome,'detail_verified');
 assert.equal(policyBound('band live in paris|2012','Band Live in Paris',2012,100,'88013',[{id:10402,name:'Music'}],{categories:['Фильм'],overview:'Two musicians live in Paris and form a band.',genreIds:[10402]}).reason,'concert_recording');
 assert.equal(policyBound('ordinary film|1995','Ordinary Film',1995,170,'949',[{id:18,name:'Drama'},{id:80,name:'Crime'}]).outcome,'detail_verified');
+
+// ADR 0150 amendment 2026-12-26: a top-billed Self/Host, Judge or Contestant role holds the card for the owner; it is never refused.
+{
+ const family=[{id:10751,name:'Семейный'},{id:10770,name:'Телефильм'}];
+ const cast=(characters,extra={})=>policyBound('christmas cookie challenge|2015','Christmas Cookie Challenge',2015,60,'682301',family,{genreIds:[10751,10770],characters,...extra});
+ for(const role of ['Self - Host','Self - Judge','Himself (Host)','Herself / Contestant','Themselves - Contestants','Self - Co-Host','В роли себя — ведущий','Самой себя, судья','Участница (играет себя)']){
+  const held=cast(['Baker',role]);
+  assert.equal(held.outcome,'needs_verification',role);
+  assert.equal(held.reason,'tv_show_cast',role);
+  assert.equal(held.transition,null,role);
+ }
+ for(const characters of [[],['Self','Himself','Herself','Self'],['Judge'],['Judge Harrison','Self'],['Talk Show Host'],['Ведущий','Судья'],['Selfridge the Judge'],['']])assert.equal(cast(characters).outcome,'detail_verified',JSON.stringify(characters));
+ const confirmation={authority:'owner',tmdbId:'682301',evidence:{authority:'owner',reviewed:true,tmdbId:'682301'}};
+ assert.equal(cast(['Self - Host'],{confirmation}).outcome,'detail_verified');
+ // The admission detail carries the ten top-billed role names from the same credits response.
+ const source=fs.readFileSync('src/discovery.js','utf8');
+ const build=vm.runInNewContext(source.match(/^const TOP_BILLED_ROLES=.*$/m)[0]+'\n'+source.match(/^function tmdbDetailFromMovie[\s\S]*?^}/m)[0]+';tmdbDetailFromMovie');
+ const billed=Array.from({length:12},(_,index)=>({character:'role '+index}));
+ assert.deepEqual([...build({id:1,credits:{cast:billed}}).evidence.movie.characters],billed.slice(0,10).map(role=>role.character));
+ assert.match(source,/'tv_show_cast'/);
+}
 
 // ADR 0304: a new catalog Film needs the exact title, a known year within one and a runtime within max(10 minutes, 12%). A catalog Film keeps the wider rules.
 {
