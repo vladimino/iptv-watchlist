@@ -206,7 +206,7 @@ export async function readStage(db){
  const items=[];
  for(const row of rows){try{items.push(JSON.parse(row.itemJson));}catch(error){throw failed('prediction_aux_corrupt',error,'stage_item');}}
  if(Number(head.itemCount)!==rows.length||Number(head.totalBytes)!==stageDocBytes(rows.map(row=>Number(row.bodyBytes))))throw failed('prediction_aux_corrupt',undefined,'stage_head');
- return {items,updatedAt:head.updatedAt||null,revision:Number(head.revision),itemCount:Number(head.itemCount),totalBytes:Number(head.totalBytes),positions:rows.map(row=>Number(row.position)),observed:rows.map(row=>({filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.heldByRunId||null}))};
+ return {items,updatedAt:head.updatedAt||null,revision:Number(head.revision),itemCount:Number(head.itemCount),totalBytes:Number(head.totalBytes),positions:rows.map(row=>Number(row.position)),bodyBytes:rows.map(row=>Number(row.bodyBytes)),observed:rows.map(row=>({filmId:row.filmId,itemDigest:row.itemDigest,heldByRunId:row.heldByRunId||null}))};
 }
 // Deletes the staged rows a caller OBSERVED, by exact film, digest and holder, never by film id alone: a replacement hold of the same film (another digest or holder) stays. The head is recomputed from the
 // rows in the same batch, so count and aggregate bytes are exact whatever else changed.
@@ -249,10 +249,11 @@ export async function mergeStage(db,authority,apply,{measure,guard=null,writer=n
   const next=await apply({items:structuredClone(current.items),updatedAt:current.updatedAt});
   if(next==null)return {items:current.items,updatedAt:current.updatedAt};
   const items=Array.isArray(next.items)?next.items:[];
-  const sizes=items.map(measure),total=stageDocBytes(sizes);
+  const byId=new Map(current.items.map((item,index)=>[item.filmId,{item,position:current.positions[index],bytes:current.bodyBytes[index]}]));
+  // An unchanged row keeps its stored size: another writer may have measured it differently (the legacy runner measures the held body only), and the head must equal the sum of the stored rows.
+  const sizes=items.map(item=>{const held=byId.get(item.filmId);return held&&JSON.stringify(held.item)===JSON.stringify(item)?held.bytes:measure(item);}),total=stageDocBytes(sizes);
   if(items.length>AUX_LIMITS.stageItems)throw failed('prediction_aux_budget',undefined,'stage_items');
   if(total>AUX_LIMITS.stageBytes)throw failed('prediction_aux_budget',undefined,'stage_bytes');
-  const byId=new Map(current.items.map((item,index)=>[item.filmId,{item,position:current.positions[index]}]));
   const ids=new Set(items.map(item=>item.filmId));
   const stamp=new Date(now()).toISOString();
   // AIR-864: the stage occurrence of every held row this merge adds, changes or removes (the diff of the two item sets).

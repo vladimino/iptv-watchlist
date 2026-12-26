@@ -56,6 +56,11 @@ export function readyFilms(file){
 
 async function scenario({file,tool}){
  readyFilms(file);
+ // rows the legacy runner held before the cutover: stored-id keys, the legacy body, and a body size measured over the body only (smaller than the row)
+ const legacyRow=n=>{const body={filmId:'tmdb_'+n,prediction:{predictedRating:3}},row={...body,itemDigest:'legacy-digest-'+n,origin:{runId:'legacy-run'},stagedAt:'2026-12-20T10:00:00.000Z'};return [row.filmId,row.itemDigest,JSON.stringify(body).length,JSON.stringify(row)];};
+ for(const [at,n] of [51671,51672].entries()){const [id,digest,bytes,json]=legacyRow(n);sql(file,`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('${id}',${at},'${digest}','legacy-run','2026-12-20T10:00:00.000Z',${bytes},'${json}')`);}
+ sql(file,"UPDATE prediction_batch_stage_head SET item_count=(SELECT COUNT(*) FROM prediction_batch_stage), total_bytes=(SELECT 2+SUM(body_bytes)+COUNT(*)-1 FROM prediction_batch_stage), revision=revision+1 WHERE id=1");
+ const legacyStage=()=>sql(file,"SELECT * FROM prediction_batch_stage WHERE film_id LIKE 'tmdb%' ORDER BY film_id"),preserved=legacyStage();
  const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
  assert.deepEqual(dry.data.unknownEligibility,['film--8'],dry.text);
  assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
@@ -104,5 +109,6 @@ async function scenario({file,tool}){
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).isError,true);
  const idle=await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:100}});
  assert.equal(idle.data.status,'idle',idle.text);assert.equal(idle.data.reason,'nothing_selectable');assert.deepEqual(idle.data.unknownEligibility,['film--8'],idle.text);
+ assert.deepEqual(legacyStage(),preserved,'the legacy stage rows are preserved unchanged');
  console.log('film prediction runtime end to end: ok');
 }

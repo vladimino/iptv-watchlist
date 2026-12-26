@@ -213,6 +213,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
 
  // ---- the held stage (decision 8): digest-fenced and transferable. A row names its film, its digest and its holder; only that exact triple is ever dropped.
  const tripleOf=item=>({filmId:item.filmId,itemDigest:item.itemDigest,heldByRunId:item.origin?.runId??null});
+ // The stage is shared with the rows the legacy runner held before the cutover (keyed by a stored id, without a pinned `expected` or `body`). They are preserved evidence: never read for input, never
+ // transferable, never committed or dropped here (`mergeStage` carries them through a hold unchanged).
+ const isFilmStageRow=item=>typeof item.filmId==='string'&&item.filmId.startsWith('film:')&&Boolean(item.body&&item.expected);
+ const readFilmStage=async()=>(await readStage(db)).items.filter(isFilmStageRow);
 
  // The terminal Event of a run (one outbox identity per run; the insert-or-nothing makes a repeat a no-op). Counters are the run's receipts, not guesses.
  function eventOf(run,{status,stopReason,at}){
@@ -303,11 +307,11 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  }
  // The held stage at start: every row is re-pinned against the film's current canonical input, pointer and the active profile and contract; a row whose pin moved is dropped by its exact triple, a valid one is reported transferable.
  async function reviewStage({authority,lease,pins,gate}){
-  const stage=await readStage(db);
-  if(!stage.items.length)return {transferable:[],transferableStage:[],dropped:[],wrote:false};
-  const ids=stage.items.map(item=>item.filmId),inputs=await readInputs(ids),current=await repository.readCurrent(ids);
+  const held=await readFilmStage();
+  if(!held.length)return {transferable:[],transferableStage:[],dropped:[],wrote:false};
+  const ids=held.map(item=>item.filmId),inputs=await readInputs(ids),current=await repository.readCurrent(ids);
   const keep=[],drop=[];
-  for(const item of stage.items){
+  for(const item of held){
    const problem=await pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins);
    (problem?drop:keep).push(problem?{item,problem}:item);
   }
@@ -514,8 +518,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const results={},work=[],failures={},pendingFailures=[];
   if(useHeld){
    if(terminal)return refuse('run_finished',run.status);
-   const stage=await readStage(db);
-   for(const item of stage.items){
+   for(const item of await readFilmStage()){
     const entry=manifest.films.find(f=>f.filmId===item.filmId);
     const own=item.origin?.runId===runId,transferable=(manifest.transferableStage||[]).some(t=>t.filmId===item.filmId&&t.itemDigest===item.itemDigest&&t.heldByRunId===(item.origin?.runId??null));
     if(!entry||(!own&&!transferable))continue;                                                                // not this run's business: never touched, never reported
