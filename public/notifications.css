@@ -76,9 +76,6 @@ a.notify-title:hover{color:var(--lime)}
 .notify-confirm-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px}
 .notify-action.is-primary,.notify-action.is-primary:hover:not([aria-disabled=true]){background:var(--lime);border-color:var(--lime);color:var(--bg);font-weight:700}
 .notify-settings{margin-top:36px;padding-top:20px;border-top:1px solid var(--line)}
-.notify-setting{display:flex;align-items:center;gap:10px;min-height:40px}
-.notify-setting input{width:18px;height:18px;margin:0;accent-color:var(--lime)}
-#notify-settings .notify-status{padding-left:0}
 @media(max-width:900px){
  .notify-item{grid-template-columns:40px minmax(0,1fr) 40px;grid-template-areas:"poster body mark" "poster show mark" "poster added mark";align-items:start}
  .notify-added span{display:inline}

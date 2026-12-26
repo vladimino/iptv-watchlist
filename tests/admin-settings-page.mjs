@@ -1,4 +1,4 @@
-// /admin/settings keeps values only (AIR-1186): no process, no film list, no script of its own. What the page did with the background processes (card CU, AIR-611; AIR-1157; ADR 0303) lives in the «Процессы» tab of
+// /admin/settings keeps values only (AIR-1186, AIR-1188): no process and no film list; the notification switches are its only control. What the page did with the background processes (card CU, AIR-611; AIR-1157; ADR 0303) lives in the «Процессы» tab of
 // /admin, driven here on the served bundle against a DOM stand-in with a fake fetch: opening reads only; every switch asks first and sends exactly one request; stop-all is loud; an unread state enables nothing.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -9,11 +9,10 @@ import {workerBundle} from './worker-bundle.mjs';
 const html = fs.readFileSync('public/admin-settings.html', 'utf8');
 const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(build, /assets\['\/admin\/settings'\]=\{body:fs\.readFileSync\('public\/admin-settings\.html'/);
-assert.doesNotMatch(build, /admin-settings\.js/);
+assert.match(build, /assets\['\/admin-settings\.js'\]=\{body:fs\.readFileSync\('public\/admin-settings\.js'/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
-assert.match(html, /Здесь пока нет настроек со значениями\./);
-assert.match(html, /href="\/admin\?tab=processes"/);
-assert.doesNotMatch(html, /fetch\(|\/api\/|<input|<button|<select|background-|Фоновые процессы/, 'no control and no process list is left');
+assert.match(html, /Уведомления[\s\S]*Только просмотр/);
+assert.doesNotMatch(html, /fetch\(|\/api\/|Фоновые процессы|background-/);
 for (const file of fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name) && name !== 'admin-actions.html')) {
   assert.match(fs.readFileSync('public/' + file, 'utf8'), /<a href="\/admin\/settings"[^>]*data-return-carry>Настройки<\/a><\/nav>/, file + ' links the settings page');
 }
@@ -158,5 +157,75 @@ const rows = view => view.panel().split('<li ').slice(1);
   await settle();
   assert.match(missing.panel(), /Сейчас ими ничего не остановлено/);
   assert.match(missing.panel(), /data-switch="stop" disabled/);
+}
+// «Настройки» itself: two reads on open; a switch sends one write; an unconfirmed one is said, re-read and not resent; an unread answer is never shown as a value.
+{
+  const script = fs.readFileSync('public/admin-settings.js', 'utf8');
+  const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
+    schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3},
+    features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {availabilitySourceRefs: 'off', footerTimeoutMs: 10000}};
+  const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
+  const open = async ({lost = false, unread = false} = {}) => {
+    const nodes = {}, listeners = {}, calls = [];
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {listeners[type] = handler;}};
+    const fetch = async (path, init = {}) => {
+      calls.push([init.method || 'GET', path, init.body ? JSON.parse(init.body) : null]);
+      if (unread) return new Response('{}', {status: 503});
+      if (init.method === 'POST' && lost) return new Response('lost', {status: 502});
+      return new Response(JSON.stringify(path.endsWith('values') ? values : settings(init.method !== 'POST')));
+    };
+    vm.runInContext(script, vm.createContext({document: {querySelector: node}, fetch, Response}));
+    await settle();
+    const toggle = async (kind, checked) => {await listeners.change({target: {closest: () => ({checked, getAttribute: () => kind})}}); await settle();};
+    return {node, calls, toggle};
+  };
+  const page = await open();
+  assert.deepEqual(page.calls.map(call => call[0]), ['GET', 'GET']);
+  const shown = page.node('#settings-values').innerHTML;
+  assert.match(shown, /&lt;owner&gt;[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*от 4,5 или от 4,0 уверенно[\s\S]*включены, Telegram/);
+  assert.doesNotMatch(page.node('#settings-notifications').innerHTML, /Люди/, 'person only when the server lists it');
+  await page.toggle('find', false);
+  assert.deepEqual(page.calls.at(-1), ['POST', '/api/notification-settings', {kind: 'find', enabled: false}]);
+  assert.equal(page.node('#settings-status').hidden, true);
+  const lost = await open({lost: true});
+  await lost.toggle('find', false);
+  assert.deepEqual(lost.calls.slice(2).map(call => call[0]), ['POST', 'GET']);
+  assert.match(lost.node('#settings-status').textContent, /не подтверждено/);
+  assert.match(lost.node('#settings-notifications').innerHTML, /data-setting="find" checked|data-setting="find">/);
+  const dead = await open({unread: true});
+  assert.match(dead.node('#settings-notifications').innerHTML, /не прочитаны/);
+  assert.match(dead.node('#settings-values').innerHTML, /неизвестно/);
+  assert.doesNotMatch(dead.node('#settings-values').innerHTML, /задан/);
+}
+// GET /api/admin/settings/values on the built Worker: owner only, verified in the Worker (a real RS256 Access token), and no secret or address in the answer.
+{
+  const TEAM = 'https://probe-team.cloudflareaccess.com', AUD = 'b2'.repeat(32), URL_ = 'https://iptv.example/api/admin/settings/values';
+  const signing = await webcrypto.subtle.generateKey({name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256'}, true, ['sign', 'verify']);
+  const key = {...await webcrypto.subtle.exportKey('jwk', signing.publicKey), kid: 'kid-1', alg: 'RS256', use: 'sig'};
+  served.fetch = async url => {assert.equal(String(url), TEAM + '/cdn-cgi/access/certs'); return Response.json({keys: [key]});};
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const jwt = async email => {
+    const now = Math.floor(Date.now() / 1000), input = encode({alg: 'RS256', kid: 'kid-1', typ: 'JWT'}) + '.' + encode({aud: [AUD], email, exp: now + 300, iat: now, iss: TEAM, sub: 'identity'});
+    return input + '.' + Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5', signing.privateKey, new TextEncoder().encode(input))).toString('base64url');
+  };
+  const env = {BUCKET: {}, MCP_ACCESS_TEAM_DOMAIN: TEAM, ADMIN_ACCESS_AUD: AUD, ADMIN_OWNER_EMAIL: 'owner@example.test', TMDB_API_READ_ACCESS_TOKEN: 'tmdb-secret', MONITOR_TELEGRAM_BOT_TOKEN: 'bot-secret',
+    MONITOR_TELEGRAM_CHAT_ID: 'chat-secret', EPG_XML_URL: 'https://epg.test/secret.xml', MONITOR_HEARTBEAT_URL: 'https://hb.test/secret', LETTERBOXD_USERNAME: 'some_login', MONITOR: 'on', MONITOR_TRANSPORT: 'telegram'};
+  const read = async (token, extra = {}, method = 'GET') => {
+    const response = await served.module.exports.fetch(new Request(URL_, {method, headers: token ? {'Cf-Access-Jwt-Assertion': token} : {}}), {...env, ...extra}, {waitUntil() {}});
+    return {status: response.status, body: await response.json()};
+  };
+  const owner = await jwt('Owner@Example.test');
+  assert.equal((await read(null)).status, 403);
+  assert.equal((await read(await jwt('someone@example.test'))).status, 403);
+  assert.equal((await read(owner, {ADMIN_OWNER_EMAIL: ''})).status, 503);
+  assert.equal((await read(owner, {}, 'POST')).status, 405);
+  const answer = await read(owner);
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.contract, 'admin-settings-values/1');
+  assert.deepEqual(answer.body.set, {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true});
+  assert.equal(answer.body.letterboxdUsername, 'some_login');
+  assert.deepEqual([answer.body.features.monitor, answer.body.features.monitorTransport, answer.body.features.archiveImport], ['on', 'telegram', 'off']);
+  assert.deepEqual([answer.body.schedule.epg.hour, answer.body.schedule.letterboxd.length, answer.body.rules.findRating, answer.body.rules.gapDays], [17, 4, 4.5, 14]);
+  assert.doesNotMatch(JSON.stringify(answer.body), /secret/);
 }
 console.log('admin settings page ok');

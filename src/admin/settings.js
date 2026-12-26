@@ -2,6 +2,7 @@
 // between active and paused. NOT the page: `/admin/settings` (the checkbox UI) is card CU. Activation is an owner production operation (card C2) and is NOT reachable from here.
 //  GET  /api/admin/settings                         the EFFECTIVE state, a pure read (registered in the GET write baseline): control, the last run, whether a run is still draining after a pause, counts, active upstream cooldowns,
 //                                                   the Films in `identity_disagreement` or with a part in `needs_attention` / `deferred_repair`, with the lists the producer keeps for owner review.
+//  GET  /api/admin/settings/values                  what /admin/settings shows, owner verified (AIR-1188)
 //  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Панель управления», only once the attention index exists (AIR-1178)
 //  POST /api/admin/settings/catalog-enrichment      {action:'pause'|'resume', expectedRevision, requestId}  or  {action:'retry', filmId, part?, source?, expectedRows, requestId}
 // The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
@@ -263,7 +264,25 @@ async function catalogAttentionFilms(env){
  }
  return {available:true,films:[...films.values()],truncated:bounded.rows.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT};
 }
+// AIR-1188: the values shown on /admin/settings. Owner only, verified in the Worker, a pure read of configuration and code constants. A secret or an address answers only whether it is set; no other binding is read.
+function adminSettingsValuesOf(env,owner){
+ const text=name=>typeof env[name]==='string'?env[name].trim():'',https=name=>/^https:\/\/\S+$/.test(text(name));
+ const flag=name=>FEATURE_FLAGS.find(item=>item.name===name).effective(env),username=text('LETTERBOXD_USERNAME');
+ return {contract:'admin-settings-values/1',owner,
+  set:{access:!!(text('ADMIN_ACCESS_AUD')&&text('MCP_ACCESS_TEAM_DOMAIN')),epgXmlUrl:https('EPG_XML_URL'),tmdbToken:!!text('TMDB_API_READ_ACCESS_TOKEN'),telegram:!!(text('MONITOR_TELEGRAM_BOT_TOKEN')&&text('MONITOR_TELEGRAM_CHAT_ID')),heartbeat:https('MONITOR_HEARTBEAT_URL')},
+  letterboxdUsername:/^[a-zA-Z0-9_-]{1,80}$/.test(username)?username:null,
+  schedule:{epg:{...OrchestrationPolicy.EPG_SCHEDULE},letterboxd:LetterboxdSlots.LETTERBOXD_SLOT_TIMES.map(time=>({...time}))},
+  rules:{findRating:NotificationReconciler.NOTIFICATION_FIND_RATING,findHighRating:NotificationReconciler.NOTIFICATION_FIND_HIGH_RATING,gapDays:NotificationReconciler.NOTIFICATION_GAP_DAYS,anticipatedGapDays:NotificationReconciler.NOTIFICATION_ANTICIPATED_GAP_DAYS},
+  features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),personNameCheck:flag('PERSON_NAME_CHECK'),localization:flag('LIFECYCLE_LOCALIZATION')},
+  technical:{availabilitySourceRefs:flag('AVAILABILITY_SOURCE_REFS'),footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};
+}
 async function adminSettingsRoute(request,env,url){
+ if(url.pathname==='/api/admin/settings/values'){
+  if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);
+  const access=await identityOwnerAccess(request,env);
+  if(!access.ok)return adminError(access.code,access.status);
+  return json(adminSettingsValuesOf(env,access.by));
+ }
  if(url.pathname==='/api/admin/settings'){
   if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);
   try{return json(url.searchParams.get('view')==='attention'?await catalogAttentionFilms(env):await catalogAttentionTitles(env,await catalogEnrichmentEffective(env)));}catch{return adminError('unavailable',503);}

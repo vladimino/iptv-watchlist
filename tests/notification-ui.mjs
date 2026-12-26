@@ -152,17 +152,6 @@ for(const [name,fetch] of [
  await feed.setRead(1,true);
  assert.deepEqual([feed.state.unread,feed.state.view.groups[0].items.length,!!feed.state.error],[1,1,true]);
 }
-// ---- the two type settings, and no other ----
-{
- const calls=[];
- const feed=N.store({fetch:async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);
-  return {status:200,ok:true,json:async()=>({contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:options.method!=='POST'}]})};}});
- await feed.loadSettings();
- assert.deepEqual(plain(feed.state.settings),{anticipated:true,find:true});
- await feed.setSetting('find',false);
- assert.deepEqual(calls.at(-1),['POST','/api/notification-settings',{kind:'find',enabled:false}]);
- assert.equal(feed.state.settings.find,false);
-}
 // ---- words, groups and rows ----
 {
  const at=Date.parse('2026-12-24T20:00:00Z');
@@ -292,10 +281,9 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  assert.equal(queued.calls.filter(call=>call[1]==='/api/notifications?unread=1').length,1,'the choice survives a reload through the address, read once');
  assert.match(queued.byId.get('notify-feed').innerHTML,/Непрочитанных уведомлений нет\./);
  assert.equal(queued.byId.get('notify-view-unread').getAttribute('aria-pressed'),'true');
- // AIR-1136: the server lists `person` once the stage 2 table exists, and only then is «Любимые персоны» drawn.
- const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:server([]).api(url,{}),{history:true});
- assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find','person']);
- assert.ok(!history.byId.get('notify-settings').innerHTML.includes('Любимые персоны'),'not listed by the server, not drawn');
+ // AIR-1188: the type settings are on «Настройки»; this page only links there and never reads them.
+ assert.ok(!history.calls.some(call=>String(call[1]).startsWith('/api/notification-settings')));
+ assert.match(fs.readFileSync('public/notifications.html','utf8'),/<a href="\/admin\/settings">Что присылать/);
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
  assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a feed route gone under an open page does not load for ever');
 }
