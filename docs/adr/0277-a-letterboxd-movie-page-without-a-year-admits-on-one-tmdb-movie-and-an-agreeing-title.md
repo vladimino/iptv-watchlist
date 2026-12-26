@@ -2,6 +2,7 @@
 
 **Status:** Accepted  
 **Amendment 1 (2026-12-24):** the page's own TMDB link is trusted: title and year are no longer compared with the TMDB document; see [Amendment 1](#amendment-1-2026-12-24-the-pages-tmdb-link-is-trusted).  
+**Amendment 2 (2026-12-26):** a `movie` page whose own TMDB button names a series is that series; see [Amendment 2](#amendment-2-2026-12-26-the-tmdb-button-names-a-series).  
 **Original decision date:** 2026-12-22 (Product Owner)  
 **Recorded at:** 2026-12-22  
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1957#issuecomment-7973861070  
@@ -66,3 +67,17 @@ This replaces the title and year agreement in decision 2 and the last sentence o
 **Unchanged.** One TMDB id or link per page; a complete page; code, slug and canonical-path ties; a non-empty page title; at most one page year, and exactly one for TV; contested, ambiguous, retired and historical-alias guards; comparison of an export row with its page; and the rule that a title and year alone accept no identity.
 
 **Consequences.** A wrong link on Letterboxd is repeated here; the owner accepted this. A newly minted Film's initial original title is the page name, which may differ from TMDB's spelling. No rule-version or digest change and no migration: hashed inputs are the same. `detail_title_mismatch` and `detail_year_mismatch` are no longer produced by these paths; stored ones keep their classes. The archive import logs the specific refusal reason; the stored list reason is unchanged.
+
+## Amendment 2 (2026-12-26): the TMDB button names a series
+
+**Status:** Accepted  
+**Approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-26](https://github.com/vladimino/iptv-watchlist/pull/2333#issuecomment-8081180704): «создавать как сериалы, потому что это они и были».  
+**Related work:** [AIR-1183](https://trello.com/c/kTDpc9Aq); [evidence](../evidence/film-person/air-1183-movie-pages-linking-tv-2026-12-26.md)
+
+**Context.** Some series are published by Letterboxd as `data-tmdb-type="movie"` with a numeric `data-tmdb-id`, while the page's TMDB button links `tv/<id>`. They were refused as unreadable.
+
+**Decision.** A page of type `movie` with one numeric `data-tmdb-id`, whose only visible TMDB link is its TMDB button (`data-track-action="TMDB"`) naming `tv/<id>`, is that TV series. The TV id is taken from the link; the `data-tmdb-id` is not used. This is one page-reading rule, so it holds in every path that reads the page through `pageTmdbObservation` (archive import and rated archive, Watchlist, Diary bridge, owner check; lid-only and lid attach see a TV page and attach nothing).
+
+**Unchanged.** A link that is not the button, a second TMDB link, or a movie link naming another id stay refused. A TV proof needs exactly one page year and an existing TV document with that id (ADR 0262). Discovery stays movie-only. No migration, rule-version or digest change.
+
+**Not covered.** `verifyPage` of the older Diary check and lid re-check, and the export identity resolver, still read `data-tmdb-id`.
