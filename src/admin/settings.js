@@ -276,7 +276,7 @@ function adminSettingsValuesOf(env,owner){
   schedule:{epg:{...OrchestrationPolicy.EPG_SCHEDULE},letterboxd:LetterboxdSlots.LETTERBOXD_SLOT_TIMES.map(time=>({...time}))},
   rules:{findRating:NotificationReconciler.NOTIFICATION_FIND_RATING,findHighRating:NotificationReconciler.NOTIFICATION_FIND_HIGH_RATING,gapDays:NotificationReconciler.NOTIFICATION_GAP_DAYS,anticipatedGapDays:NotificationReconciler.NOTIFICATION_ANTICIPATED_GAP_DAYS},
   features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),personNameCheck:flag('PERSON_NAME_CHECK'),localization:flag('LIFECYCLE_LOCALIZATION')},
-  technical:{availabilitySourceRefs:flag('AVAILABILITY_SOURCE_REFS'),footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};
+  technical:{footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};
 }
 async function adminSettingsRoute(request,env,url){
  if(url.pathname==='/api/admin/settings/values'){

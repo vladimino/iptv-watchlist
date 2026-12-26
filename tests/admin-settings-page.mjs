@@ -163,7 +163,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
     schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3},
-    features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {availabilitySourceRefs: 'off', footerTimeoutMs: 10000}};
+    features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
   const open = async ({lost = false, unread = false} = {}) => {
     const nodes = {}, listeners = {}, calls = [];
