@@ -64,7 +64,18 @@ v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{active:1
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий в работе','100'],['распознано кандидатов','80'],['неоднозначные','3']],'a half-read retry sum is not shown');
 assert.equal(v.findsAt,'на 14:00');
 v=view({recognition:{epgTmdb:{finds:{active:100,recognized:80,ready:20,retry:565,ambiguous:204,notFound:2330}}}});
-assert.deepEqual(v.finds.map(row=>[row.label,row.value.replace(/[\u00a0\u202f]/g,' '),row.tone]),[['Названий в работе','100',''],['распознано кандидатов','80',''],['ждут повторной попытки','585',''],['неоднозначные','204','warn'],['не найдены после 5 попыток','2 330','warn']]);
+assert.deepEqual(v.finds.map(row=>[row.label,row.value.replace(/[\u00a0\u202f]/g,' '),row.tone]),[['Названий в работе','100',''],['распознано кандидатов','80',''],['ждут попытки','585',''],['неоднозначные','204','warn'],['не найдены после 5 попыток','2 330','warn']]);
+// A candidate that was never tried has no decision; it is counted in «ждут попытки» together with the backoff ones.
+{
+ const ledger=vm.createContext({Date,Map,Set,JSON});
+ for(const file of ['src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ledger);
+ const server=fs.readFileSync('src/enrichment.js','utf8'),start=server.indexOf('function footerFinds(');
+ vm.runInContext(server.slice(start,server.indexOf('\n}',start)+2),ledger);
+ const finds=JSON.parse(vm.runInContext(`(()=>{const now=Date.parse('2026-11-08T13:00:00Z'),candidate=key=>({key,title:key,normalizedTitle:key,year:2020,seenInLatestSnapshot:true,shows:[{channelId:'x',channel:'X',start:now,end:now+3600000}],lastAiring:now});
+  return JSON.stringify(footerFinds(discoveryCounts([candidate('never|'),candidate('later|')],{'later|':{status:'no_confident_match',attempts:1,retryAt:new Date(now+86400000).toISOString()}},now),{}));})()`,ledger));
+ assert.deepEqual([finds.ready,finds.retry],[1,1],'never tried is ready now');
+ assert.equal(view({recognition:{epgTmdb:{finds}}}).finds.find(row=>row.label==='ждут попытки').value,'2');
+}
 // «Находки» counts titles ready to be looked up now; «пуста» only for a known zero of a working automation.
 const resolver=(finds,extra={})=>view({state:{integrations:{sources:[source('resolver',extra)]}},recognition:{epgTmdb:{finds}}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
 assert.equal(resolver({ready:341}),'341 название');assert.equal(resolver({ready:1002}),'1 002 названия');assert.equal(resolver({ready:0}),'пуста');

@@ -15,9 +15,11 @@ The redesigned footer shows automation cards and the «Фильмы из «На�
 ## Decision
 
 1. **Lazy `recognition` read.** The 60-second refresh reads `state` and `index`. The Discovery ledger (`recognition`) is read when the details open and with each refresh while they stay open. The footer no longer computes the new-films block.
-2. **No number, no row.** A block without rows is hidden. No count pass is added for the footer, so the «Люди» block and the «требуют твоего решения» rows are not shown.
+2. **No number, no row.** No count pass is added for the footer, so the «Люди» block and the «требуют твоего решения» rows are not shown.
 3. **States.** Paused or switched off, a stopped run, and a Producer that is lagging or has open coverage are their own visible states. They are not counted as working, the line does not say «Всё работает», and no queue is called empty for them (consistent with ADR 0228 decision 14).
 4. **Amendment on acceptance** of [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md) decision 7 and [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) decision 2: the footer words for `prediction_no_recent_progress` become «нет прогресса больше часа» under the name «Прогнозы», as in the approved mockup. The verdict, its thresholds and the last-success history are unchanged.
+
+How the footer presents its blocks is not part of this record: see the [API reference](../reference/api/enrichment.md) and [the footer view](../architecture/ui-and-read-models.md) ([owner decision](https://github.com/vladimino/iptv-watchlist/pull/2349#issuecomment-8091606507)).
 
 ## Alternatives considered
 
@@ -41,14 +43,3 @@ Reverting the code restores the previous footer. No migration, flag or data writ
 2. Below 10,000 the number comes from the capped Person status read the footer already makes. Above it the card shows the drain's existing hourly measurement (`personBacklog` of a `catalog_enrichment_tick` row) with its time, when it is at most 3 hours old, and otherwise «больше 10 000».
 3. The measurement is read only with the details open and only while the capped read is at its cap. **Read cost:** at most the newest 500 tick rows per such read, every 60 seconds while the details stay open. A failed read is logged and named in `degraded`.
 4. An empty queue is «очередь: по людям пуста», only when the card is working.
-
-## Amendment 2 (2026-12-26, AIR-1152): the «Фильмы из „Находок“» block is never hidden
-
-**Status:** Proposed. **Approval source:** none yet.
-
-1. This narrows decision 2 for one block. «Фильмы из „Находок“» is shown even without rows: «читаю…» until the first `recognition` answer, «не прочитано» when that read failed or the answer carries no counts. It never shows a zero for an unread number.
-2. Numbers already on screen stay after a later failed read, with their time and a note that the queue was not read.
-3. Rows without a number stay absent. No read is added.
-
-**Reason:** the owner saw the block missing altogether; a hidden block does not tell an unread ledger from a removed feature.
-
