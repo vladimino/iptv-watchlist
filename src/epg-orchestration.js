@@ -472,7 +472,7 @@ function frozenDay(run){
   const cooling=Date.parse(control.cooldownUntil||'');
   if(Number.isFinite(cooling)&&cooling>now)return {kind:'sleep',until:cooling,reason:'cooldown'};
   // AIR-1157 (ADR 0303): a paused programme sleeps here, before the step lease: nothing is taken and no budget is charged.
-  if(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundPaused(env,'epg'))return {kind:'sleep',until:now+BackgroundPause.BACKGROUND_PARK_MS,reason:'background_paused'};
+  if(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundPaused(env,'epg',{instanceId:ctx.id}))return {kind:'sleep',until:now+BackgroundPause.BACKGROUND_PARK_MS,reason:'background_paused'};
   const clock=ctx.clock||(()=>Date.now()),began=clock();
   // The action takes the step lease first: a step of another holder that is still live (a previous instance, an external step admitted
   // before the switch) is waited for, never raced.
@@ -565,7 +565,9 @@ function frozenDay(run){
  async function run(env,payload,step,hooks={}){
   const runKey=typeof payload?.runKey==='string'?payload.runKey:null,series=Number.isInteger(payload?.series)?payload.series:0,epoch=Number.isInteger(payload?.epoch)?payload.epoch:-1;
   if(!runKey)return {stopped:true,reason:'invalid_payload'};
-  const id=instanceId(runKey,series),ctx={runKey,series,epoch,id,now:hooks.now||(()=>Date.now()),clock:hooks.clock,random:hooks.random||Math.random};
+  const id=instanceId(runKey,series);
+  if(typeof BackgroundPause!=='undefined')env=BackgroundPause.ownerRunEnv(env,'EPG_WORKFLOW','epg',{parent:id});
+  const ctx={runKey,series,epoch,id,now:hooks.now||(()=>Date.now()),clock:hooks.clock,random:hooks.random||Math.random};
   let steps=0;
   const name=prefix=>prefix+'-'+(steps++);
   for(;;){
@@ -764,15 +766,16 @@ function frozenDay(run){
  // Mirror reconcile on every hourly tick (even when the daily publication is not due), then at most a few reads and at
  // most one Workflow create. Safe under duplicate and overlapping firings: the control record is claimed by
  // compare-and-swap on the run key and series before the create, and a second create attaches to the same instance id.
- async function ensure(env,{now=Date.now(),random=Math.random}={}){
+ async function ensure(env,{now=Date.now(),random=Math.random,chain=true}={}){
   const mirrors=await reconcileMirrors(env,{now});
   const result=await ensureWorkflow(env,{now,random});
   // ADR 0175: the certificate repair, after the Workflow reconcile. Reported when it ran, waited for a live step lease, found a proven debt (`owed`, `ageMs`) or could not read its evidence (`unreadable`): the debt of a persistent failure stays visible. An idle tick (nothing owed) keeps the result unchanged. It never touches the Workflow failure budget.
   let certificate=null;
   try{certificate=await certifyComplete(env,{now});}catch(error){certificate={ran:false,reason:error?.code||'error'};}
   let producer={ran:false,reason:'unavailable'};
+  // `chain:false`: the owner's run under a pause (ADR 0307) runs the programme only, never the processing behind it.
   try{
-   if(typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerChain==='function'&&!(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'producer'))){
+   if(chain&&typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerChain==='function'&&!(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'producer'))){
     producer=await CanonicalProducerWorkflow.reconcileProducerChain(env,{now});
    }
   }catch(error){producer={ran:false,reason:error?.code||'error'};}

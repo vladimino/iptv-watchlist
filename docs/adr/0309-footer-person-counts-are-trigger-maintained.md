@@ -16,10 +16,10 @@
 
 1. **One definition.** The view `person_footer_flags_now` says what is counted for one Person. The triggers, the backfill and the drift check read it.
 2. **Who is a Person.** One with a `person_search_sort` row (a canonical Person; a retired id has none).
-3. **Rows.** Всего людей; с русским именем (the search index holds a preferred name, the answer of the one name policy of ADR 0236, which includes an owner name in any script); с портретом (a `present` portrait source row); имя в очереди and портрет в очереди (a `due` or `deferred_repair` work row of that part); отложены после ошибки (`deferred_repair`, or `due` with a retry time; a wait for the shared upstream cooldown is not counted); нет в источниках (no Russian name; at least one name source answered, `complete` or `complete_with_gaps`; none is due, deferred or waiting for the owner; and a history-cohort Person has a finished AI row. `not_applicable` rows alone, where nobody was asked, are not counted); требуют твоего решения (a `needs_attention` row, shown only above 0). The rows overlap and do not add up to the total. «нет в источниках» is deliberately narrow: a history Person that the AI step will never take (for example without a stored original name) gets no AI row and is left out; a model refusal that is asked once more with the stronger model is counted meanwhile.
+3. **Rows.** `total`; `ruName` (the search index holds a preferred name, the answer of the one name policy of ADR 0236, which includes an owner name in any script); `portrait` (a `present` portrait source row); `nameQueue` and `portraitQueue` (a `due` or `deferred_repair` work row of that part); `queued` (either part queued); `deferred` (`deferred_repair`, or `due` with a retry time; a wait for the shared upstream cooldown is not counted); `noSource` (no Russian name; at least one name source answered, `complete` or `complete_with_gaps`; none is due, deferred or waiting for the owner; and a history-cohort Person has a finished AI row. `not_applicable` rows alone, where nobody was asked, are not counted); `attention` (a `needs_attention` row). The rows overlap and do not add up to the total. `noSource` is deliberately narrow: a history Person that the AI step will never take (for example without a stored original name) gets no AI row and is left out; a model refusal that is asked once more with the stronger model is counted meanwhile.
 4. **Storage.** `person_footer_flags` has one row per Person, rewritten only when a value changes. `person_footer_totals` is one row moved by the triggers of the flags table. SQL `changes()`, which the writers assert, does not include trigger rows.
-5. **Readiness.** The footer shows the numbers only after the backfill set `ready`. An absent schema or an unfinished backfill is no number and no block, never zero.
-6. **Read.** One primary-key row, in the `recognition` part (details open only). When it is ready, the «Метаданные» card names its queue in people (either part queued) and the work-row measurement of ADR 0302 amendment 1 is not read.
+5. **Readiness.** The footer shows the numbers only after the backfill set `ready`. An absent schema or an unfinished backfill is no number, never zero.
+6. **Read.** One primary-key row, in the `recognition` part (details open only). When it is ready, the work-row measurement of ADR 0302 amendment 1 is not read.
 7. **Backfill, check and repair** are operator commands (`scripts/person-footer-counts.mjs`). The Worker writes none of the three tables.
 
 ```mermaid
@@ -61,4 +61,4 @@ The schema is staged and applied by no deploy. Numbering it, applying it and run
 
 ## Follow-ups
 
-This amends ADR 0302 (decision 2, «Люди» and «требуют твоего решения» rows) and its amendment 1.
+This amends ADR 0302 (decision 2) and its amendment 1.

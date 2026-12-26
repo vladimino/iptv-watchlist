@@ -1,5 +1,5 @@
 // ADR 0307: the owner's «Запустить сейчас». One press calls the SAME function the schedule calls (`ports`), once: every gate, lease, cooldown, budget and slot rule of that
-// path stays. Before it: the owner's pause (ADR 0303), then a durable per-process claim, one `projection_run` row `owner_run:<process>` (no migration), so two presses never run the
+// path stays. A pause (ADR 0303) holds only the schedule: the press passes it once (`ownerAt`, `ownerRunEnv`) and leaves it set. Before the run: a durable per-process claim, one `projection_run` row `owner_run:<process>` (no migration), so two presses never run the
 // same path together and a repeat inside the interval is answered without running anything. The answer is a closed outcome code with a plain sentence; nothing is retried here.
 export const RUN_NOW_PROCESSES=Object.freeze(['epg','discovery','letterboxd','enrichment','people','producer','posters','notifications']);
 // Predictions are computed by external ChatGPT Scheduled Tasks: the server cannot start them.
@@ -28,7 +28,7 @@ export const RUN_NOW_TEXT=Object.freeze({
  not_due:'Ещё не время: сегодняшний запуск по расписанию впереди.',
  nothing_to_do:'Запускать нечего: новой работы нет, либо она уже идёт.',
  waiting:'Пауза источника или повтора после сбоя. Раньше срока запустить нельзя.',
- paused:'Процесс на паузе. Сначала снимите паузу.',
+ paused:'Процесс на паузе.',
  off:'Процесс выключен в настройках: запускать нечего.',
  blocked:'Процесс остановлен защитой и ждёт разбора. Кнопка её не обходит.',
  not_ready:'Нет готовых данных для запуска.',
@@ -92,6 +92,8 @@ function producer(result){
  if(['launched','takeover','relaunch','reopen','recover'].some(key=>Number(result[key])>0))return answer('started');
  if(Number(result.identityCapped)>0||Number(result.held)>0)return answer('blocked',{reason:'held'});
  if(Number(result.wait)>0||Number(result.identityWait)>0)return answer('waiting');
+ // an instance asleep on the pause was found and permitted
+ if(Number(result.woken)>0)return answer('already_running');
  return answer('nothing_to_do',{reason:result.reason});
 }
 function posters(result){
@@ -110,6 +112,8 @@ function notifications(result){
  if(['window_unavailable','awaiting_replay'].includes(result?.outcome))return answer('not_ready',{reason:result.outcome});
  return answer('failed',{reason:result?.outcome});
 }
+// these sleep while paused instead of ending, so an instance from before the pause can be woken by the owner's run
+const PARKING=['epg','discovery','letterboxd','producer'];
 const OUTCOMES={epg,discovery,letterboxd,enrichment,people,producer,posters,notifications};
 
 // -> null (claimed) | the answer of a refused claim
@@ -141,7 +145,8 @@ export async function runNow(env,process,{ports,now=Date.now(),lease=crypto.rand
  if(Object.hasOwn(RUN_NOW_UNAVAILABLE,process))return answer(RUN_NOW_UNAVAILABLE[process]);
  if(!RUN_NOW_PROCESSES.includes(process))return null;
  const held=await ports.held(env,process);
- if(held)return answer(held==='unreadable'?'unavailable':'paused',{reason:held==='all'?'stop_all':held==='unreadable'?'pause_unreadable':'process_paused'});
+ if(held==='unreadable')return answer('unavailable',{reason:'pause_unreadable'});
+ const ownerAt=held?new Date(now).toISOString():null;
  const projection='owner_run:'+process;
  try{
   const early=ports.before?.[process]?await ports.before[process](env,now):null;
@@ -150,8 +155,10 @@ export async function runNow(env,process,{ports,now=Date.now(),lease=crypto.rand
   if(refused)return refused;
  }catch{return answer('unavailable',{reason:'storage_unavailable'});}
  let result;
- try{result=OUTCOMES[process](await ports.run[process](env,now));}
+ try{result=OUTCOMES[process](await ports.run[process](env,now,ownerAt));}
  catch{result=answer('failed',{reason:'exception'});}
  await release(env,projection,lease,result.outcome,RUN_INTERVAL_MS[process]||RUN_DEFAULT_INTERVAL_MS);
- return result;
+ if(!ownerAt)return result;
+ const waking=result.outcome==='already_running'&&PARKING.includes(process)?' Начатый до паузы запуск продолжит работу в течение 15 минут.':'';
+ return {...result,paused:true,text:result.text+waking+' Пауза остаётся.'};
 }

@@ -968,6 +968,25 @@ for(const stage of ['epg','seal']){
   const out=await h.epg.act({...h.env,DB:brokenPause(h.env.DB)},{runKey:'2026-11-07',series:0,epoch:1,id:'epg_20261107_0',now:()=>due+1000,random:()=>0.5});
   assert.notEqual(out.reason,'background_paused');assert.ok(h.state.calls.length>=1,'the step ran');
  }
+ // ADR 0307: the owner's run under «stop all». The permitted instance works; another one sleeps; a pause set after the press holds it again.
+ {
+  const due=Date.parse('2026-11-07T16:00:00Z'),pause=await import('../src/background-pause.js');
+  const h=cloudflare({pipeline:pipeline({metadataSteps:2})});
+  h.context.BackgroundPause=pause;
+  const rows=[{process:'all',paused:1,changed_at:'2026-11-07T10:00:00.000Z'}],permits=new Map();
+  const DB={batch:statements=>h.env.DB.batch(statements),exec:text=>h.env.DB.exec(text),prepare:text=>{
+   if(text.includes('background_pause'))return {bind:()=>({all:async()=>({results:rows})})};
+   if(text.includes('SELECT started_at FROM projection_run'))return {bind:key=>({first:async()=>permits.has(key)?{started_at:permits.get(key)}:null})};
+   return h.env.DB.prepare(text);
+  }};
+  await h.epg.ensure(h.env,{now:due,chain:false});
+  const ctx={runKey:'2026-11-07',series:0,epoch:1,id:'epg_20261107_0',now:()=>due+1000,random:()=>0.5};
+  assert.equal((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused');assert.equal(h.state.calls.length,0);
+  permits.set('owner_permit:epg:epg_20261107_0','2026-11-07T16:00:00.000Z');
+  assert.notEqual((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused');assert.ok(h.state.calls.length>=1,'the permitted instance runs under the pause');
+  rows[0].changed_at='2026-11-07T16:00:00.500Z';ctx.now=()=>due+3*3600000;
+  assert.equal((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused','pressing «Остановить всё» again holds the run');
+ }
  // (h) Review of 9cdb66a: a renewal that loses to close_admission must not let the old holder through. The mode revision moves between the
  // first read and the renewal while the holder and the release flag stay intact; an expired lease in the fallback read fails too; a
  // fallback that still holds everything lets the step proceed.

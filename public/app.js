@@ -3747,8 +3747,8 @@ function footerView(facts,now=Date.now()){
  add(view.people,'всего людей',people.total);add(view.people,'с русским именем',people.ruName);add(view.people,'с портретом',people.portrait);add(view.people,'имя в очереди',people.nameQueue);add(view.people,'портрет в очереди',people.portraitQueue);
  add(view.people,'отложены после ошибки',people.deferred);add(view.people,'нет в источниках',people.noSource,'muted');if(people.attention>0)add(view.people,'требуют твоего решения',people.attention,'warn');
  const finds=facts.recognition?.epgTmdb?.finds||{};
- add(view.finds,'Названий известно',finds.known);add(view.finds,'распознано',finds.recognized);add(view.finds,'в очереди сейчас',finds.ready);add(view.finds,'ждут повторной попытки',finds.retry);
- add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');add(view.finds,'не фильмы, отсеяны',finds.nonfilm,'muted');
+ add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
+ add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');
  const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
  return view;
 }
@@ -3760,6 +3760,12 @@ function footerCard(card){
  return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><div class="footer-card-head"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><span class="footer-card-name">${e(card.name)}</span>${footerBadge(card.level)}</div>${body}${times?`<span class="footer-times">${times}</span>`:''}</li>`;
 }
 function footerQueueBlock(title,help,rows){return rows.length?`<section class="footer-box"><h3>${title}</h3><p>${help}</p><dl>${rows.map(row=>`<div${row.tone?` class="is-${row.tone}"`:''}><dt>${footerEscape(row.label)}</dt><dd>${footerEscape(row.value)}</dd></div>`).join('')}</dl></section>`:'';}
+// The «Находки» block never disappears: without numbers it says whether they are still being read or could not be read, never a zero.
+let footerFindsFailed=false;
+function paintFooterQueues(view){
+ const title='Фильмы из «Находок»',queues=$('#footer-queues'),heading=$('#footer-queues-title');if(heading)heading.hidden=false;
+ if(queues)queues.innerHTML=footerQueueBlock('Люди','имена и портреты',view.people)+(footerQueueBlock(title,['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds)||`<section class="footer-box"><h3>${title}</h3><p>${footerFacts.recognition||footerFindsFailed?'не прочитано':'читаю…'}</p></section>`);
+}
 const FOOTER_VALUES=['total','watched','rated','watchlist','missing','local','localNote','window','windowNote','taste'];
 // AIR-993: the footer is read in parts, one after another. `state` and `index` are read on every refresh; `recognition` (the Discovery ledger) only while the details are open.
 const FOOTER_READ_PARTS=['state','index'];
@@ -3790,8 +3796,7 @@ function renderFooterStatus(data){
   if(view.line)paintFooterLine(view.line.level,view.line.text,view.line.extra);else paintFooterLine('warn','статус недоступен');
   const cards=$('#footer-cards');if(cards)cards.innerHTML=view.cards.map(footerCard).join('');
  }
- const queues=$('#footer-queues');if(queues)queues.innerHTML=footerQueueBlock('Люди','имена и портреты',view.people)+footerQueueBlock('Фильмы из «Находок»',['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds);
- const heading=$('#footer-queues-title');if(heading)heading.hidden=!view.finds.length&&!view.people.length;
+ paintFooterQueues(view);
  if(parts.includes('state')){const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}}
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
@@ -3819,9 +3824,12 @@ async function loadFooterDetails(){
  const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
  const note=$('#footer-details-note');
  try{
-  if(note){note.hidden=footerShown.has('recognition');note.textContent='Загружаем очереди…';}
+  if(note)note.hidden=true;
+  footerFindsFailed=false;paintFooterQueues(footerView(footerFacts));
   const result=await readFooterPart('recognition',controller?.signal);
-  if(note){note.hidden=!result.failure;note.textContent=result.failure?'Очередь «Находок» не прочитана.':'';}
+  if(result.failure){footerFindsFailed=true;paintFooterQueues(footerView(footerFacts));}
+  // The note is only for a failure that leaves earlier numbers on screen; without numbers the block itself says it.
+  if(note){const stale=!!result.failure&&footerShown.has('recognition');note.hidden=!stale;note.textContent=stale?'Очередь «Находок» не прочитана.':'';}
  }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerDetailsLoading=false;}
 }
 async function loadPredictionQueue(options={}){

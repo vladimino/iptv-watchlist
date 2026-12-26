@@ -1,6 +1,6 @@
-// «Обзор», the admin home, in three tabs. «Журнал»: the stored run records, technical, read when the tab is opened.
+// «Панель управления», the admin home, in three tabs. «Журнал»: the stored run records, technical, read when the tab is opened.
 // «Разобрать»: what waits for the owner, with its action in place, and what is new in «События». «Процессы»: the background
-// processes, their switches and «Запустить сейчас». Reads: the dashboard, the pauses, the Events after the last seen number and, for unsorted channels, three of them.
+// processes, their switches and «Запустить сейчас». Reads: the dashboard, the pauses, the Films that stopped updating, the Events after the last seen number and, for unsorted channels, three of them.
 // Every write is one click through an existing owner route; a pause, a resume and a run ask first. Only the last seen Event number is stored in the browser.
 // Bundled after the clients of /admin/settings and /admin/channels and the event helpers of public/app.js (build.mjs).
 const OVERVIEW_SEEN_KEY='overview.seen';
@@ -12,7 +12,7 @@ const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не р
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
  enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
  predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
-const overviewState={tab:'todo',data:null,background:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,pending:null,notice:''};
+const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,pending:null,notice:''};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function overviewDate(at,now,time){
  const date=new Date(at);
@@ -38,11 +38,12 @@ function overviewSwitch(rows,key,busy){
  if(!row?.action)return '';
  return `<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-switch="${key}" aria-label="${overviewEscape(row.button+': '+row.name)}"${busy?' disabled':''}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${row.button}</span></button>`;
 }
-// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), and not while it is paused.
+// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), a paused one included.
+// Not while enrichment's own control is paused: that control is read by the run itself, for enrichment and for people.
 const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
 function overviewRunControl(key,state){
  const background=state.background;
- if(!background?.runNow?.[key]?.available||background.stopAll?.paused||overviewSwitches(state.data,background).find(row=>row.key===key)?.paused)return '';
+ if(!background?.runNow?.[key]?.available||(['enrichment','people'].includes(key)&&state.data?.control?.state==='paused'))return '';
  return `<button type="button" class="ov-btn" data-run="${key}" aria-label="${overviewEscape('Запустить сейчас: '+overviewRunName(key,state))}"${state.busy?' disabled':''}>Запустить сейчас</button>`;
 }
 // The server's own sentence; a lost answer proves nothing and is never resent.
@@ -89,21 +90,81 @@ function overviewTodoItem(item,state,rows){
   default:return '';
  }
 }
-// What is new since the last visit, counted by the verdict of «События». `more`: the pages read did not reach the head, so each number is a lower bound.
-// `failed`: the read did not answer, so no number is shown at all.
+// Films whose enrichment stopped (GET /api/admin/settings?view=attention). `attention` is null when the list was not read.
+const overviewFilmName=film=>film.title||'Название не прочитано';
+// The stored rows of one Film in plain words: what, from where, how many times it failed and when the row was last written.
+function overviewFilmReason(film,now){
+ const lines=film.rows.map(row=>{
+  const what=CATALOG_SETTINGS_PART_TEXT[row.part]||'сведения',source=row.source&&row.source!=='*'?({tmdb:'TMDB',letterboxd:'Letterboxd',wikidata:'Wikidata'}[row.source]||row.source):'';
+  const problem=row.status==='identity_disagreement'?'источники расходятся':row.status==='needs_attention'?'нужна проверка':row.failures>0?'':'не удалось обновить';
+  const name=[what,source].filter(Boolean).join(' · ')+(problem?': '+problem:'');
+  return [name,row.failures>0?`${row.failures} ${overviewPlural(row.failures,'неудача','неудачи','неудач')}`:''].filter(Boolean).join(' · ');
+ });
+ const last=film.rows.map(row=>row.updatedAt).filter(Boolean).sort().pop();
+ return [...new Set(lines)].join('; ')+(last?', последняя отметка '+overviewDate(last,now,true):'');
+}
+function overviewFilmsCard(state){
+ const list=state.attention;
+ if(!list?.films.length)return '';
+ const count=list.films.length,now=state.data?.checkedAt??new Date().toISOString(),busy=state.busy?' disabled':'';
+ const title=`${list.truncated?'Не меньше ':''}${count} ${overviewPlural(count,'фильм перестал','фильма перестали','фильмов перестали')} обновляться`;
+ const all=count>1?`<button type="button" class="ov-btn" data-retry-all${busy}>${list.truncated?'Повторить показанные':count===2?'Повторить оба':'Повторить все'}</button>`:'';
+ const rows=list.films.map((film,index)=>{
+  const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film);
+  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
+ }).join('');
+ return overviewCard('y',title,'обогащение исчерпало попытки',all,`<ul class="ov-rows">${rows}</ul>`);
+}
+// One Film is one request with exactly the rows that were shown.
+function overviewRetryBody(film,requestId){
+ return {action:'retry',filmId:film.filmId,expectedRows:film.rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt})),requestId};
+}
+// What a confirmed retry will really do: it is always stored, but runs only while enrichment does.
+function overviewRetryNote(state){
+ const control=state.data?.control?.state,stopped=state.background?.stopAll?.paused;
+ const held=stopped===true?'всё фоновое остановлено':control==='paused'?'обогащение на паузе':control&&control!=='active'?'обогащение не активировано':'';
+ if(held)return `Повтор будет записан, но обновление не начнётся, пока ${held}.`;
+ if(control!=='active'||stopped!==false)return 'Повтор будет записан. Когда начнётся обновление, неизвестно: состояние обогащения не прочитано.';
+ return 'Обновление начнётся заново с новыми попытками.';
+}
+// Films one by one. A refusal is counted and the next Film is still sent; an unknown answer stops the run and nothing is sent twice.
+async function overviewRetry(films,send){
+ let done=0,refused=0;
+ for(const [index,film] of films.entries()){
+  const body=overviewRetryBody(film,catalogSettingsRequestId()),result=await send(body);
+  if(films.length===1)return catalogSettingsOutcome(result,'retry').text;
+  if(result.evidence==='applied')done++;
+  else if(result.evidence==='unknown'){
+   const left=films.length-index-1;
+   return `Повторено: ${done} из ${films.length}. По фильму «${overviewFilmName(film)}» ответ не получен: неизвестно, записано ли.${left?` Остальные (${left}) не отправлены.`:''} Проверь список перед повтором.`;
+  }else refused++;
+ }
+ return `Повторено: ${done} из ${films.length}.${refused?` Не записано: ${refused}, ниже то, что записано сейчас.`:''}`;
+}
+// What is new since the last visit: one line per kind of process, counted by the verdict of «События», each linking to that filter there.
+// `more`: the pages read did not reach the head, so each number is a lower bound. `failed`: the read did not answer, so no number is shown at all.
+const OVERVIEW_SINCE=[['error','r',['ошибка','ошибки','ошибок']],['warning','y',['предупреждение','предупреждения','предупреждений']],['interrupted','y',['прерывание','прерывания','прерываний']],
+ ['success','g',['изменение','изменения','изменений']]];
+const OVERVIEW_SINCE_NAMES={catalog_enrichment:'Обновление метаданных'};
+const OVERVIEW_ENVELOPE='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l9-7 9 7v10H3zM3 10l9 7 9-7"/></svg>';
 function overviewSinceHtml(state){
  const fresh=state.fresh;
  if(!fresh)return '';
  const title='<h2 class="ov-h">Пока тебя не было</h2>';
  if(fresh.failed)return title+'<p class="muted">События не прочитаны.</p>';
  if(!fresh.events.length&&!fresh.more)return '';
- const count=wanted=>fresh.events.filter(event=>wanted.includes(eventPresentationStatus(event))).length;
- const chip=(result,dot,n,words)=>n?`<a class="ov-chip" href="/events?result=${result}" data-return-carry>${overviewDot(dot)}${n}${fresh.more?'+':''} ${overviewPlural(n,...words)}</a>`:'';
- const chips=chip('error','r',count(['error']),['ошибка','ошибки','ошибок'])+chip('warning','y',count(['warning']),['предупреждение','предупреждения','предупреждений'])
-  +chip('interrupted','y',count(['interrupted']),['прерывание','прерывания','прерываний'])+chip('success','g',count(['success']),['изменение','изменения','изменений']);
- const total=fresh.events.length;
- const all=total?`${total}${fresh.more?'+':''} ${overviewPlural(total,'событие','события','событий')}`:'есть новые события';
- return `${title}<div class="ov-since">${chips||`<a class="ov-chip" href="/events" data-return-carry>${all}</a>`}<span class="ov-seen">${fresh.at?'с '+overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)+' · ':''}<button type="button" data-mark-read>отметить прочитанным</button></span></div>`;
+ const plus=fresh.more?'+':'',rank={r:0,y:1,g:2,n:3};
+ const groups=EVENT_TYPE_FILTERS.filter(filter=>filter.types).map(filter=>{
+  const events=fresh.events.filter(event=>eventMatchesType(event,filter.id));
+  const counts=OVERVIEW_SINCE.map(([result,dot,words])=>({result,dot,words,n:events.filter(event=>eventPresentationStatus(event)===result).length})).filter(item=>item.n);
+  const other=events.length-counts.reduce((sum,item)=>sum+item.n,0);
+  const text=[...counts.map(item=>`${item.n}${plus} ${overviewPlural(item.n,...item.words)}`),...(other?[`${other}${plus} ${overviewPlural(other,'событие','события','событий')}`]:[])].join(', ');
+  return {id:filter.id,name:OVERVIEW_SINCE_NAMES[filter.id]||filter.label,dot:counts[0]?.dot||'n',text,total:events.length};
+ }).filter(group=>group.total).sort((a,b)=>rank[a.dot]-rank[b.dot]);
+ const rows=groups.length?groups.map(group=>`<li><a class="ov-row ov-group" href="/events?type=${group.id}" data-return-carry>${overviewDot(group.dot)}<span class="ov-title"><b>${overviewEscape(group.name)}:</b> ${group.text}</span></a></li>`).join('')
+  :'<li><a class="ov-row ov-group" href="/events" data-return-carry>Есть новые события</a></li>';
+ const more=fresh.more&&groups.length?'<p class="ov-inline muted">Прочитаны не все новые события: числа могут быть больше.</p>':'';
+ return `${title}<div class="ov-box"><ul class="ov-rows">${rows}</ul>${more}<div class="ov-read"><button type="button" class="ov-btn" data-mark-read>${OVERVIEW_ENVELOPE}<span>Отметить прочитанным</span></button>${fresh.at?`<span class="muted">с ${overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)}</span>`:''}</div></div>`;
 }
 function overviewTodoHtml(state){
  const data=state.data;
@@ -113,8 +174,12 @@ function overviewTodoHtml(state){
  // A process with no verdict is named: it is neither a row to sort nor proof that there is nothing to sort.
  const unknown=data.processes.filter(tile=>tile.state==='n').map(tile=>tile.name);
  const silent=unknown.length?`<p class="admin-state admin-state-stale">Нет данных: ${overviewEscape(unknown.join(', '))}. <a href="/admin?tab=processes" data-show="processes">Процессы</a></p>`:'';
- const list=data.todo.length?`<ul class="ov-cards">${data.todo.map(item=>overviewTodoItem(item,state,rows)).join('')}</ul>`:data.unread.length||unknown.length?'':'<p class="muted">Разбирать нечего.</p>';
- return unread+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><a href="/admin/settings" data-return-carry>Фильмы, которые не удалось обновить →</a><button type="button" data-reread>проверить снова</button></p>`;
+ const unlisted=state.attention?'':'<p class="admin-state admin-state-stale">Фильмы, которые перестали обновляться, не прочитаны: есть ли такие, сейчас неизвестно.</p>';
+ const cards=data.todo.map(item=>overviewTodoItem(item,state,rows)),films=overviewFilmsCard(state);
+ // Before the channels, after everything more urgent.
+ if(films){const channels=data.todo.findIndex(item=>item.kind==='channels');cards.splice(channels<0?cards.length:channels,0,films);}
+ const list=cards.length?`<ul class="ov-cards">${cards.join('')}</ul>`:data.unread.length||unknown.length||!state.attention?'':'<p class="muted">Разбирать нечего.</p>';
+ return unread+unlisted+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><button type="button" class="ov-btn" data-reread>Проверить снова</button></p>`;
 }
 
 // ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
@@ -174,19 +239,30 @@ function overviewProcessRow(row,state){
  const read=row.key==='monitor'?!!state.data:row.key==='enrichment'?!!state.data?.control:!!state.background;
  const dot=row.paused?'y':!read&&worst==='g'?'n':worst;
  const times=tiles.map(tile=>{const at=typeof tile.value==='object'&&tile.value?tile.value.at:typeof tile.sub==='object'&&tile.sub?tile.sub.at:null;return at?overviewDate(at,now,true):typeof tile.value==='string'&&tile.value!=='—'&&!row.paused?tile.value:'';}).filter(Boolean);
- const word=row.paused||row.state!=='включено'?row.state:dot==='r'?'не работает':dot==='y'?'нужно внимание':dot==='n'?'нет данных':'';
- const sub=[word?`<b>${overviewEscape(word)}</b>`:'',overviewEscape([...new Set(times)].join(' и ')),row.key==='monitor'?'':overviewEscape(row.schedule)].filter(Boolean).join(' · ');
+ const word=row.paused||(row.state&&row.state!=='включено')?row.state:dot==='r'?'не работает':dot==='y'?'нужно внимание':dot==='n'?'нет данных':'';
+ const sub=[word?`<b>${overviewEscape(word)}</b>`:'',overviewEscape([...new Set(times)].join(' и ')),overviewEscape(row.schedule)].filter(Boolean).join(' · ');
  const action=row.key==='monitor'?'<button type="button" class="ov-btn" data-monitor-test>Проверить связь</button>':overviewSwitch([row],row.key,state.busy);
  return `<li class="ov-row ov-proc${row.paused?' ov-hold':''}">${overviewDot(dot)}<span class="ov-title">${overviewEscape(row.name)}<small>${sub}</small></span><span class="ov-controls">${info.runs?overviewLink('/events?type='+info.runs,'Запуски'):''}${overviewRunControl(row.key,state)}${action}</span></li>`;
 }
+// «Остановить всё» is one switch over every process but the Monitor; while it is on, the tab says so loudly.
+function overviewStopAll(state){
+ const background=state.background,busy=state.busy?' disabled':'';
+ if(background?.stopAll?.paused===true)return `<div class="background-banner" role="alert"><strong>${overviewEscape(backgroundBanner(background))}</strong><span>Ничего не обновляется: ни программа, ни находки, ни прогнозы. Работают только мониторинг и сообщения в Telegram.</span><button type="button" class="background-button is-resume" data-switch="all"${busy}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button></div>`;
+ return '';
+}
+function overviewStopButton(state){
+ const background=state.background;
+ if(background?.stopAll?.paused===true)return '';
+ return `<button type="button" class="background-button background-stop" data-switch="stop"${state.busy||!background?.available?' disabled':''}>${BACKGROUND_ICON.stop}<span>Остановить всё фоновое</span></button>`;
+}
 function overviewProcessesHtml(state){
  const notice=backgroundNotice(state.background);
- return (notice?`<p class="admin-state admin-state-stale">${overviewEscape(notice)}</p>`:'')+`<div class="ov-box"><ul class="ov-rows">${overviewSwitches(state.data,state.background).map(row=>overviewProcessRow(row,state)).join('')}</ul></div>`
-  +`<p class="ov-foot">${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare','plain')}<a href="/admin/settings" data-return-carry>Все паузы и «Остановить всё»</a></p>`;
+ return overviewStopAll(state)+(notice?`<p class="admin-state admin-state-stale">${overviewEscape(notice)}</p>`:'')+`<div class="ov-box"><ul class="ov-rows">${overviewSwitches(state.data,state.background).map(row=>overviewProcessRow(row,state)).join('')}</ul></div>`
+  +overviewStopButton(state)+`<p class="ov-foot">${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare','plain')}</p>`;
 }
 const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['journal','Журнал',overviewJournalHtml],['processes','Процессы',overviewProcessesHtml]];
 function overviewTabsHtml(state){
- const counts={todo:state.data?.todo.length||0};
+ const counts={todo:state.data?state.data.todo.length+(state.attention?.films.length?1:0):0};
  return OVERVIEW_TABS.map(([id,label])=>`<button type="button" role="tab" id="overview-tab-${id}" aria-selected="${state.tab===id}" aria-controls="overview" data-tab="${id}">${label}${counts[id]?' · '+counts[id]:''}</button>`).join('');
 }
 const overviewPanelHtml=state=>OVERVIEW_TABS.find(item=>item[0]===state.tab)[2](state);
@@ -236,15 +312,23 @@ if(typeof document!=='undefined'){
   else{journal.events=[...(journal.events||[]),...page.events];journal.cursor=page.cursor;}
   render();
  }
+ // Every part of one read is assigned together, right before the render: what a click resolves against is what is on screen.
+ // A read that a newer one overtook assigns nothing.
+ let loadAsked=0;
  async function load(){
-  const [data,background]=await Promise.all([get('/api/admin/dashboard'),get('/api/admin/background'),loadEvents()]);
-  state.data=data?.contract==='admin-dashboard/2'?data:null;
-  state.background=background?.processes?background:null;
-  state.channels=null;
-  if(state.data?.todo.some(item=>item.kind==='channels')){
+  const asked=++loadAsked;
+  const [data,background,,attention]=await Promise.all([get('/api/admin/dashboard'),get('/api/admin/background'),loadEvents(),get('/api/admin/settings?view=attention')]);
+  const dashboard=data?.contract==='admin-dashboard/2'?data:null;
+  let channels=null;
+  if(dashboard?.todo.some(item=>item.kind==='channels')){
    const list=await getChannels({ids:1,queue:'unclassified',limit:3});
-   if(list.ok&&list.body.available)state.channels=list.body;
+   if(list.ok&&list.body.available)channels=list.body;
   }
+  if(asked!==loadAsked)return;
+  state.attention=attention?.available===true&&Array.isArray(attention.films)?attention:null;
+  state.data=dashboard;
+  state.background=background?.processes?background:null;
+  state.channels=channels;
   render();
   if(state.tab==='journal')loadJournal(false);
  }
@@ -267,10 +351,19 @@ if(typeof document!=='undefined'){
  function askRun(key){
   if(!state.background?.runNow?.[key]?.available||state.busy)return;
   state.pending={kind:'run',process:key};
-  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.','Запустить','ov-btn main','');
+  const row=overviewSwitches(state.data,state.background).find(item=>item.key===key);
+  const pause=state.background.stopAll?.paused?' Всё фоновое остановлено и останется остановленным: выполнится только этот запуск.':row?.paused?' Процесс на паузе и останется на паузе: выполнится только этот запуск.':'';
+  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.'+pause,'Запустить','ov-btn main','');
+ }
+ function askRetry(films){
+  if(!films.length||state.busy)return;
+  state.pending={kind:'retry',films};
+  const count=films.length;
+  confirmDialog(count===1?'Повторить «'+overviewFilmName(films[0])+'»?':`Повторить ${count} ${overviewPlural(count,'фильм','фильма','фильмов')}?`,overviewRetryNote(state),'Повторить','ov-btn main','');
  }
  function ask(key){
-  const row=key==='all'?{action:{kind:'background',process:'all',paused:false},confirm:backgroundConfirm('all','',true)}:overviewSwitches(state.data,state.background).find(item=>item.key===key);
+  const all=resume=>({action:{kind:'background',process:'all',paused:!resume},confirm:backgroundConfirm('all','',resume)});
+  const row=key==='all'?all(true):key==='stop'?all(false):overviewSwitches(state.data,state.background).find(item=>item.key===key);
   if(!row?.action||state.busy)return;
   state.pending=row.action;
   confirmDialog(row.confirm.title,row.confirm.text,row.confirm.button,'background-button '+(row.confirm.resume?'is-resume':'is-pause'),BACKGROUND_ICON[row.confirm.resume?'resume':'pause']);
@@ -279,11 +372,15 @@ if(typeof document!=='undefined'){
   const action=state.pending;
   state.pending=null;el('#background-confirm').close();
   if(!action)return;
+  if(action.kind==='retry')return write(()=>overviewRetry(action.films,catalogSettingsAction),'Отправляем…');
   if(action.kind==='run')return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');
   write(async()=>{
-   const ok=action.kind==='catalog'?(await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()})).evidence==='applied'
-    :(await post('/api/admin/background',{'X-IPTV-Admin-Action':'background_pause'},{process:action.process,paused:action.paused}))?.outcome==='applied';
-   return ok?'':'Сервер не подтвердил команду. Ниже то, что записано сейчас.';
+   if(action.kind==='catalog'){
+    const result=await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()});
+    return result.evidence==='applied'?'':catalogSettingsOutcome(result,action.action).text;
+   }
+   const answer=await post('/api/admin/background',{'X-IPTV-Admin-Action':'background_pause'},{process:action.process,paused:action.paused});
+   return answer?.outcome==='applied'?'':'Сервер не подтвердил команду. Ниже то, что записано сейчас.';
   });
  }
  function saveChannel(index){
@@ -307,8 +404,11 @@ if(typeof document!=='undefined'){
  el('#overview-tabs').addEventListener('click',event=>{const tab=event.target.closest('[data-tab]');if(tab)show(tab.getAttribute('data-tab'));});
  root.addEventListener('click',async event=>{
   const hit=name=>event.target.closest(`[${name}]`);
-  if(hit('data-reread'))return load();
+  // While a write and the read that follows it are running, a re-read would overtake that read and show the switches as they were before the write.
+  if(hit('data-reread'))return state.busy?undefined:load();
   if(hit('data-show')){event.preventDefault();return show(hit('data-show').getAttribute('data-show'));}
+  if(hit('data-retry-all'))return askRetry(state.attention?.films||[]);
+  if(hit('data-retry-film')){const film=state.attention?.films[Number(hit('data-retry-film').getAttribute('data-retry-film'))];return askRetry(film?[film]:[]);}
   if(hit('data-run'))return askRun(hit('data-run').getAttribute('data-run'));
   if(hit('data-switch'))return ask(hit('data-switch').getAttribute('data-switch'));
   if(hit('data-channel-save'))return saveChannel(Number(hit('data-channel-save').getAttribute('data-channel-save')));

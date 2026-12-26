@@ -22,6 +22,7 @@ export const PREFIX_ROUTES={
  '/api/admin/background/run':['/api/admin/background/run'], // ADR 0307: POST-only owner run-now; a GET answers 405 and does nothing
  '/api/admin/settings':['/api/admin/settings'],
  '/api/admin/settings/catalog-enrichment':['/api/admin/settings/catalog-enrichment'],
+ '/api/admin/settings/values':['/api/admin/settings/values'], // AIR-1188: owner-verified pure read; without a credential it refuses and touches nothing
  '/api/admin/prediction-recovery':['/api/admin/prediction-recovery?film=w1'],
  '/api/admin/prediction-recovery-intent/':['/api/admin/prediction-recovery-intent/preview?films=w1,w2&mode=prediction_only','/api/admin/prediction-recovery-intent/preview?films=w1&mode=fingerprint_and_prediction&ttlHours=24','/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
  '/api/admin/discovery-recovery':['/api/admin/discovery-recovery?key=hot%20film%7C2020'],

@@ -952,6 +952,7 @@ function findsPageInput(publication,query,now,predictionScope){
   period:query.period,
   lastChanceOnly:query.lastChanceOnly,
   showFilmIds:query.anticipatedShowIds,
+  staleVersions:query.staleVersions,
   minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
@@ -1075,6 +1076,7 @@ async function catalogAvailableRoute(env,request,options={}){
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
+    if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
     if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
@@ -3961,7 +3963,7 @@ async function routeRequest(request,env,execution){
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
   if(url.pathname.startsWith('/api/enrichment/'))return await enrichmentRoute(request,env,url,execution);
   if(url.pathname.startsWith('/api/d1/'))return await catalogD1Route(request,env,url);
-  if(url.pathname==='/api/admin/dashboard')return await adminDashboardRoute(request,env); // «Обзор»: the bounded traffic-light read
+  if(url.pathname==='/api/admin/dashboard')return await adminDashboardRoute(request,env); // «Панель управления»: the bounded traffic-light read
   if(url.pathname==='/api/admin/health')return await adminHealthRoute(request,env,url);
   if(url.pathname==='/api/admin/channels'||url.pathname.startsWith('/api/admin/channels/'))return await adminChannelsRoute(request,env,url);
   if(url.pathname==='/api/admin/limbo')return await adminLimboRoute(request,env,url);
@@ -3973,6 +3975,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/admin/background/run')return await adminBackgroundRunRoute(request,env,url,execution); // ADR 0307: the owner's run-now
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only
+  if(url.pathname==='/api/admin/settings/values')return await adminSettingsRoute(request,env,url); // AIR-1188: the owner-only values of /admin/settings
   if(url.pathname==='/api/admin/prediction-recovery')return await adminPredictionRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/prediction-recovery-intent/'))return await adminPredictionRecoveryIntentRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/letterboxd-archive/'))return await adminLetterboxdArchiveRoute(request,env,url);
@@ -4149,7 +4152,7 @@ async function routeRequest(request,env,execution){
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname=['kind','subsystem','cause','causes','age','attention'].some(name=>target.searchParams.has(name))?'/admin/limb/all':'/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  // ADR 0306: a filtered Limb link written before «Застряло» still opens the queues it names.
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limb'&&['kind','subsystem','cause','causes','age','attention'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,'/admin/limb/all');
- // «Обзор» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
+ // «Панель управления» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/health')return adminPageRedirect(url,'/admin');
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin'&&['kind','q','id'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,url.searchParams.get('kind')==='person'?'/admin/people':'/admin/films');
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);

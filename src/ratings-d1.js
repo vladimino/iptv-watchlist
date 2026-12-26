@@ -387,6 +387,35 @@ export async function overlayFactView(env,index){
  if(!authority.ready)return index;
  return await stageAOpen(db)?overlayFactViewFromPersonal(db,index):index;
 }
+// AIR-891: `overlayFactView` for the given public keys only (the enrichment view at the `film_id` route), in ONE set-based statement. The same facts and gates: a Film counts only when it is watched or rated, and
+// a key is a trusted, non-conflicting `tmdb_<n>` or Letterboxd claim of it.
+const PERSONAL_FACTS_OF_KEYS_SQL=['tmdb','letterboxd'].map(scheme=>`SELECT e.film_id,e.scheme,e.value AS claim,p.kind,p.value FROM json_each(?) k CROSS JOIN film_external_id e ON e.scheme='${scheme}' AND e.value=k.value AND e.trusted=1 AND e.conflicting=0 CROSS JOIN personal_fact p ON p.film_id=e.film_id AND p.kind IN ('watched','rating')`).join(' UNION ALL ');
+export async function factViewOfKeys(env,index,keys){
+ const db=database(env);
+ const authority=await readRatingsAuthority(db,env);
+ if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
+ if(!authority.ready||!await stageAOpen(db))return index;
+ const tmdb=[],lids=[];
+ for(const key of new Set(keys)){const match=/^tmdb_(.+)$/.exec(key);if(match)tmdb.push(match[1]);else lids.push(key);}
+ const byClaim=new Map();
+ for(const row of await many(db,PERSONAL_FACTS_OF_KEYS_SQL,[JSON.stringify(tmdb),JSON.stringify(lids)])){
+  const alias=row.scheme==='tmdb'?'tmdb_'+row.claim:row.claim;
+  const item=byClaim.get(alias)||{watched:undefined,actualRating:undefined,consumed:false};
+  if(row.kind==='watched'&&(Number(row.value)===1||Number(row.value)===0)){item.watched=Number(row.value)===1;item.consumed||=item.watched;}
+  if(row.kind==='rating'&&row.value!=null){item.actualRating=Number(row.value);item.consumed=true;}
+  byClaim.set(alias,item);
+ }
+ const next={...(index||{})};
+ for(const [alias,item] of byClaim){
+  if(!item.consumed)continue;
+  const copy={...(next[alias]||{})};
+  if(item.watched===true||item.watched===false)copy.watched=item.watched;else delete copy.watched;
+  if(item.actualRating!=null)copy.actualRating=item.actualRating;else delete copy.actualRating;
+  delete copy.watchlist;
+  next[alias]=copy;
+ }
+ return next;
+}
 export async function overlayView(env,index){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);

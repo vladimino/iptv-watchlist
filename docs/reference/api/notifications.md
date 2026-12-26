@@ -64,6 +64,8 @@ Per notification, shared by all devices. Only these two requests change it.
 
 `GET /api/notification-settings` answers `{"contract":"notification-settings/1","settings":[{"kind":"anticipated","enabled":true},{"kind":"find","enabled":true}]}`. A type with no stored row is enabled. Once the table of migration 0105 exists the list ends with a third type, `person`, and the POST accepts it; before that it is neither listed nor accepted. Disabling `person` stops new `person` reasons; re-enabling it adds the reasons for the subscribed Persons' unwatched, not watchlisted Films then in the programme (unlike the other types, this backfills).
 
+The switches are on `/admin/settings` ([AIR-1188](https://trello.com/c/SZtYeaWK)); the history page links there. Both methods are protected by the owner-only Access application and, for `POST`, the same-origin `Origin`; the Worker holds no owner check of its own on this route.
+
 `POST /api/notification-settings` with `{"kind":"anticipated"|"find"|"person","enabled":true|false}` answers the same document. Re-enabling a disabled type moves its `enabled_at` to now, so nothing is backfilled; repeating "on" changes nothing. These routes never write the pass row, so they cannot complete the baseline.
 
 ## Person subscriptions (`person-subscriptions/1`, stage 2)

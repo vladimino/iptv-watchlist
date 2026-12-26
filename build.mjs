@@ -36,11 +36,11 @@ assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin
 const appScript=fs.readFileSync('public/app.js','utf8'),letterboxdFrom=appScript.indexOf('const LETTERBOXD_FILM_URL='),letterboxdTo=appScript.indexOf('function letterboxdHref(');
 if(letterboxdFrom<0||letterboxdTo<letterboxdFrom)throw new Error('Letterboxd link rule not found in public/app.js');
 assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxdTo),fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
-// AIR-1110: «Фильмы» and «Люди» are sections of one page. `/admin` itself is «Обзор», the admin home.
+// AIR-1110: «Фильмы» and «Люди» are sections of one page. `/admin` itself is «Панель управления», the admin home.
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type:'text/html'};
-assets['/admin-overview.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('src/admin/channels-client.js','utf8'),sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventPresentationStatus','eventToastDetail','KNOWN_EVENT_TYPES']),fs.readFileSync('public/admin-overview.js','utf8')]),type:'text/javascript'};
+assets['/admin-overview.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('src/admin/channels-client.js','utf8'),sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['EVENT_TYPE_FILTERS','eventMatchesType','eventPresentationStatus','eventToastDetail','KNOWN_EVENT_TYPES']),fs.readFileSync('public/admin-overview.js','utf8')]),type:'text/javascript'};
 // ADR 0306: «Лимб» is the «Застряло» list; the earlier queues and per-record recovery stay at /admin/limb/all.
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limb.html','utf8'),type:'text/html'};
 assets['/admin-limb.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('public/admin-limb.js','utf8')]),type:'text/javascript'};
@@ -56,8 +56,8 @@ assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admi
 assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-group.html','utf8'),type:'text/html'};
 assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
+assets['/admin-settings.js']={body:fs.readFileSync('public/admin-settings.js','utf8'),type:'text/javascript'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
-assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
 assets['/admin/channels']={body:fs.readFileSync('public/admin-channels.html','utf8'),type:'text/html'};
 // AIR-562: the Channel page. The pure parse/validate/view module is the same source the Worker scopes; the playlist is parsed in the page and only normalized entries are sent.
 assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),fs.readFileSync('src/admin/channels-client.js','utf8'),fs.readFileSync('public/admin-channels.js','utf8')]),type:'text/javascript'};
@@ -299,7 +299,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\n'+
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
- scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+ scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {ownerRunEnv,parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
   'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
@@ -730,7 +730,7 @@ writeAtomic('dist/server/index.js',[
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
-scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
@@ -739,7 +739,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
-scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
