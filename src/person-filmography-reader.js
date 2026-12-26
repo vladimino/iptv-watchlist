@@ -2,6 +2,7 @@
 // Person proof pins (FILM_PROJECTION). Identity, cursor codec and membership digest are the canonical reader's own.
 // The caller holds the Person gate around the call (src/person-page-route.js: opening and closing read); no gate is read here a second time.
 import {database,failed,readBatch} from './film-person-authority.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {locatePerson} from './canonical-person-reader.js';
 import {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES} from './domain/canonical-person-read-model.js';
 
@@ -14,12 +15,13 @@ export const PERSON_FILM_ID_SQL = 'f.id';
 const YEAR_FILMS_SQL = "SELECT f.id AS film_id,f.director,f.actor,m.year AS year,(SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=f.id) AS retired_to FROM (SELECT film_id AS id,MAX(role='director') AS director,MAX(role='actor') AS actor FROM film_person_credit_record WHERE person_id=? GROUP BY film_id) f LEFT JOIN film_metadata m ON m.film_id=f.id";
 const RETIRED_CREDIT_SQL = 'SELECT c.film_id,r.to_film_id FROM film_person_credit_record c JOIN film_redirect r ON r.from_id=c.film_id WHERE c.person_id=? LIMIT 1';
 export function personFilmsByYearSql({role = null, order = 'new', filters = [], after = null, limit}) {
-  const where = [], params = [];
+  // ADR 0311: a removed Film is in no filmography; the Person stays listed even with nothing left.
+  const where = [notRemoved(PERSON_FILM_ID_SQL)], params = [];
   if (role) where.push('f.' + role + '=1');
   for (const filter of filters) { where.push(filter.sql); params.push(...(filter.params || [])); }
   if (after && after.year === null) { where.push('m.year IS NULL AND f.id>?'); params.push(after.filmId); }
   else if (after) { where.push('(m.year' + (order === 'old' ? '>' : '<') + '? OR (m.year=? AND f.id>?) OR m.year IS NULL)'); params.push(after.year, after.year, after.filmId); }
-  return {sql: YEAR_FILMS_SQL + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY m.year IS NULL,m.year' + (order === 'old' ? '' : ' DESC') + ',f.id LIMIT ?', params: [...params, limit + 1]};
+  return {sql: YEAR_FILMS_SQL + ' WHERE ' + where.join(' AND ') + ' ORDER BY m.year IS NULL,m.year' + (order === 'old' ? '' : ' DESC') + ',f.id LIMIT ?', params: [...params, limit + 1]};
 }
 const yearAfter = (text, scope) => {
   let value;
@@ -60,11 +62,11 @@ export async function readPersonFilmsByYear(env, input = {}) {
   }
   if (!located.found) return {found: false, moved: false, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
   const query = arrange ? personFilmsByYearSql({role, filters, limit: PERSON_STATS_MAX_FILMS}) : personFilmsByYearSql({role, order, filters, after, limit});
-  const [rows, members, retired] = await readBatch(db, [
-    [query.sql, [located.id, ...query.params], 'many'],
+  const [rows, members, retired] = await removalAware(sql => readBatch(db, [
+    [sql(query.sql), [located.id, ...query.params], 'many'],
     ['SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [located.id], 'many'],
     ...(filters.length || arrange ? [[RETIRED_CREDIT_SQL, [located.id], 'one']] : []),
-  ]);
+  ]));
   const member = await membershipDigest(located.id, located.recordIds);
   if (member !== await membershipDigest(located.id, members.map(row => row.record_id))) return {found: true, moved: true, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
   if (arrange && rows.length > PERSON_STATS_MAX_FILMS) return {found: true, moved: false, tooLarge: true, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
@@ -94,11 +96,11 @@ export async function readAllPersonFilms(env, {personId, filters = [], max = PER
   const located = await locatePerson(db, env, personId);
   if (!located.found) return {found: false, moved: false, id: located.id, films: []};
   const query = personFilmsByYearSql({filters, limit: max});
-  const [rows, members, retired] = await readBatch(db, [
-    [query.sql, [located.id, ...query.params], 'many'],
+  const [rows, members, retired] = await removalAware(sql => readBatch(db, [
+    [sql(query.sql), [located.id, ...query.params], 'many'],
     ['SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [located.id], 'many'],
     [RETIRED_CREDIT_SQL, [located.id], 'one'],
-  ]);
+  ]));
   if (await membershipDigest(located.id, located.recordIds) !== await membershipDigest(located.id, members.map(row => row.record_id))) return {found: true, moved: true, id: located.id, films: []};
   if (retired) { const error = failed('person_filmography_noncanonical'); error.filmId = retired.film_id; error.redirectedTo = retired.to_film_id; throw error; }
   if (rows.length > max) return {found: true, moved: false, tooLarge: true, id: located.id, films: []};

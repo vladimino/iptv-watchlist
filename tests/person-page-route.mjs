@@ -50,6 +50,8 @@ const replayed=`INSERT INTO published_epg_generation (programme_run_id,phase,pub
 const show=(n,start)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${1000+n}','c1',${start},${start+2*H},'C','T','title_year',NULL,NULL,'${1000+n}',${q(F[n])});`;
 exec(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;"+replayed+show(40,NOW-4*H)+show(41,NOW+3*H)+show(42,NOW-200*H));
 await merge(file,[TA,TD]);
+// ADR 0311: the view of migration 0113, empty; this world is not built from the migrations.
+exec(file,'CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
 const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='${TA}'`)[0].person_id,SOURCE=SURVIVOR===TA?TD:TA;
 canonize(file);
 
@@ -313,6 +315,10 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  // The genre is matched as on /films, in both directions of the year order and page by page.
  assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'комедия',limit:'1'})).films),[F[33],F[5],F[57]]);
  assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'Комедия',order:'old',limit:'2'})).films),[F[5],F[33],F[57]]);
+ // ADR 0311: a removed Film is in no filmography page.
+ exec(world,`DROP VIEW film_removed; CREATE VIEW film_removed AS SELECT ${q(F[33])} AS film_id;`);
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'Комедия',limit:'1'})).films),[F[5],F[57]]);
+ exec(world,'DROP VIEW film_removed; CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
  assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'Комедия',role:'actor'})).films),[F[33],F[57]]);
  assert.deepEqual((await list(env,SURVIVOR,{genre:'Вестерн'})).body.films,[]);
  // My rating: rated films high to low, then everything unrated or unknown, newest first; no film is lost or repeated.

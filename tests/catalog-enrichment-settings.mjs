@@ -10,6 +10,9 @@ import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Store from '../src/catalog-enrichment-store.js';
+import * as RemovalReads from '../src/film-removal.js';
+import * as RemovalSql from '../src/film-removal-sql.js';
+const FilmRemoval={...RemovalReads,...RemovalSql};
 
 const TEAM='https://probe-team.cloudflareaccess.com',AUD='b2'.repeat(32),MCP_AUD='a1'.repeat(32),SITE='https://iptv.example';
 const RSA={name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'};
@@ -19,7 +22,7 @@ const fetch=async url=>{if(String(url)===TEAM+'/cdn-cgi/access/certs')return Res
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const adminError=(code,status)=>json({error:code},status);
 const kicks=[];
-const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],CatalogEnrichmentStore:Store,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
+const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],CatalogEnrichmentStore:Store,FilmRemoval,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
 for(const file of ['src/mcp.js','src/admin/identity-owner-action.js','src/admin/settings.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 const route=vm.runInContext('adminSettingsRoute',context);
 

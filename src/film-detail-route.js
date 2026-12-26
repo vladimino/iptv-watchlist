@@ -35,6 +35,7 @@ import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIden
 import {database,readBatch} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
 import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
+import {removedFilmIds} from './film-removal.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
 // The raw segment bound: the longest accepted decoded grammar is the `film:` form (205 chars), whose fully percent-encoded
@@ -187,6 +188,12 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  if(verdict!=='found'&&verdict!=='redirected')
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
+ // ADR 0311 (decisions 4 and 7): a removed Film answers like an unknown id. The resolver and the writers are untouched.
+ let removed;
+ // The identity statement answers it (`result.removed`); only an identity that could not is asked separately.
+ try{removed=typeof result.removed==='boolean'?new Set(result.removed?[result.filmId]:[]):await removedFilmIds(env,[result.filmId]);}
+ catch{return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};}
+ if(removed.has(result.filmId))return {...base,verdict:'absent',reason:null,apiStatus:FILM_DETAIL_API_STATUS.absent,htmlStatus:FILM_DETAIL_HTML_STATUS.absent};
  if(deps.statusOnly)return {...base,verdict,filmId:result.filmId,permalink:canonicalFilmPermalink(result.filmId),htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
  // AIR-649: the one-batch read, only where no read is injected (an injected reader must be the one that answers).
  const fence=typeof deps.domainSections!=='function'&&result.fence?identityFenceStatement(result):null;

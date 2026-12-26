@@ -5,6 +5,7 @@ import {fenced} from './canonical-mutations.js';
 import {displayTitles} from './canonical-read-model.js';
 import {fetchTmdbIdentity} from './catalog-enrichment-sources.js';
 import {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable} from './catalog-enrichment-dead-tmdb.js';
+import {removedFilmIds} from './film-removal.js';
 
 const TMDB_ID=/^[1-9]\d{0,11}$/;
 const FILM_ID=/^film:[^\s]{1,190}$/;
@@ -48,6 +49,8 @@ export async function readTmdbReplace(env,filmId){
  const db=database(env);
  const stopped=await one(db,STOPPED_SQL,[filmId]);
  if(!stopped)return {state:'none'};
+ // ADR 0311: a removed Film offers no other id; its restore brings the card back.
+ if((await removedFilmIds(env,[filmId])).has(filmId))return {state:'none'};
  const claim=(await many(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[filmId]))[0];
  if(!claim)return {state:'none'};
  const tmdbId=String(claim.value),reason=await outsideScope(db,filmId,tmdbId);

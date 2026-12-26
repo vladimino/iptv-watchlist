@@ -5,6 +5,7 @@
 // Input is `readGuideWindow`; an `unavailable` answer writes nothing.
 // Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Person subscriptions and credits, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
 import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscriptions.js';
 import {readPersonGate} from './canonical-person-reader.js';
@@ -58,7 +59,8 @@ const COVERAGE_SQL="SELECT COALESCE(g.published_at,g.created_at) AS at,CASE WHEN
  +"FROM published_epg_generation g WHERE g.phase='published' AND g.discovery_replayed_at IS NOT NULL AND COALESCE(g.published_at,g.created_at)>=?";
 const FIND_DONE_SQL="SELECT DISTINCT n.film_id AS film_id FROM notification n JOIN notification_reason r ON r.notification_id=n.id AND r.kind='find' WHERE n.film_id IN (SELECT value FROM json_each(?))";
 const NOTES_SQL='SELECT n.id,n.film_id,n.episode_at,(SELECT json_group_array(json_array(r.kind,r.subject_id)) FROM notification_reason r WHERE r.notification_id=n.id) AS reasons FROM notification n WHERE n.film_id IN (SELECT value FROM json_each(?))';
-const VIEWED_SQL='SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value')+' OR EXISTS (SELECT 1 FROM personal_viewing v WHERE v.film_id=j.value)';
+// ADR 0311: a removed Film gets no new «find» or Person reason; like a watched one, it is left out here.
+const VIEWED_SQL='SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value')+' OR EXISTS (SELECT 1 FROM personal_viewing v WHERE v.film_id=j.value) OR NOT ('+notRemoved('j.value')+')';
 const LISTED_SQL='SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))';
 // The subscribed Persons' credits, by the index film_person_credit_record_by_person: it reads their credit rows only, never the programme's Films.
 const CREDITS_SQL="SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,c.role AS role FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value AND c.role IN ('actor','director')";
@@ -150,7 +152,7 @@ async function personReasons(env,{films,persons,add}){
  const authorities=await readFactAuthorities(env);
  if(!authorities.personal.ok||!authorities.watchlist.ok)throw new Error('facts_unavailable');
  const ids=[...found.keys()].flatMap(id=>films.get(id).family);
- const viewed=new Set((await manyFor(db,VIEWED_SQL,ids)).map(row=>row.film_id));
+ const viewed=new Set((await removalAware(sql=>manyFor(db,sql(VIEWED_SQL),ids))).map(row=>row.film_id));
  const listed=new Set((await manyFor(db,LISTED_SQL,ids)).map(row=>row.film_id));
  const open=[...found].filter(([filmId])=>!films.get(filmId).family.some(id=>viewed.has(id)||listed.has(id)));
  const names=await notificationPersonNames(db,[...new Set(open.flatMap(([,of])=>[...of.keys()]))]);
@@ -194,7 +196,7 @@ async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subsc
    candidates=candidates.filter(id=>isFind(answers[id],rules));
    if(candidates.length){
     const ids=candidates.flatMap(id=>films.get(id).family);
-    const viewed=new Set((await manyFor(db,VIEWED_SQL,ids)).map(row=>row.film_id));
+    const viewed=new Set((await removalAware(sql=>manyFor(db,sql(VIEWED_SQL),ids))).map(row=>row.film_id));
     const listed=new Set((await manyFor(db,LISTED_SQL,ids)).map(row=>row.film_id));
     for(const filmId of candidates){
      if(films.get(filmId).family.some(id=>viewed.has(id)||listed.has(id)))continue;

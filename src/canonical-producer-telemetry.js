@@ -40,7 +40,7 @@ export const RUN_STOP_CODES=Object.freeze([
  'absent','baseline_over_capacity','canonical_producer_invalid','credit_ordinal_conflict','credits_absent_from_source','dictionary_identity_ambiguous','dictionary_source_ambiguous',
  'film_metadata_attributed','film_metadata_hold','film_metadata_locked','film_metadata_rejected','film_person_baseline_not_verified','film_person_bounded','film_person_data_conflict',
  'film_person_fence','film_person_held','film_person_identity_conflict','film_person_invalid','film_person_membership_closed','film_person_membership_owned','film_person_metadata_locked',
- 'film_person_not_open','film_person_not_projector','film_person_precondition','film_person_redirect','film_person_redirect_conflict','film_person_reference',
+ 'film_person_not_open','film_person_not_projector','film_person_precondition','film_person_redirect','film_person_redirect_conflict','film_person_reference','film_person_removed',
  'film_person_retirement_history','film_person_revision_conflict','film_person_run_mismatch','film_person_transition','film_person_unavailable','identity_collision','identity_mismatch',
  'letterboxd_epoch_fence','localization_inputs_moved','localization_invalid','localization_owner_moved','localization_owner_unavailable','localization_replay_mismatch',
  'localization_source_unavailable','needs_trusted_tmdb_id','no_identity_row','operation_key_history_exhausted','operation_key_history_oversized','operation_key_in_flight',

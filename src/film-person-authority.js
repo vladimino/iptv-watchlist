@@ -5,6 +5,7 @@
 // only readMarker and transitionAuthority still see. The Worker bundles it for its readers; nothing here moves the marker on its own or writes a Film or a Person.
 export const FILM_PERSON_MIN_VERSION=13;
 export const FILM_PERSON_TABLES=['film_person_authority','film_person_cas','film_person_baseline','canonical_revision'];
+import {removalAware} from './film-removal-sql.js';
 const STATES=['legacy','r2','prepared','open','held'];
 // The states a caller may be in and the single move each allows. The migration's trigger enforces the same table in SQL.
 export const FILM_PERSON_TRANSITIONS={r2:['prepared'],prepared:['r2','open'],open:['held'],held:['open']};
@@ -22,12 +23,10 @@ export function failed(code,cause){const error=new Error(code);error.code=code;i
 function binding(db){return typeof db?.prepare==='function';}
 export function database(env){return env&&typeof env.prepare==='function'?env:env?.DB;}
 export async function one(db,sql,params=[]){
- if(binding(db))return (await db.prepare(sql).bind(...params).first())??null;
- return (await db.get(sql,params))??null;
+ return removalAware(async text=>binding(db)?(await db.prepare(text(sql)).bind(...params).first())??null:(await db.get(text(sql),params))??null);
 }
 export async function many(db,sql,params=[]){
- if(binding(db))return (await db.prepare(sql).bind(...params).all()).results||[];
- return (await db.all(sql,params))||[];
+ return removalAware(async text=>binding(db)?(await db.prepare(text(sql)).bind(...params).all()).results||[]:(await db.all(text(sql),params))||[]);
 }
 // AIR-877 S4 (Controller disposition D): ONE binding round trip for several INDEPENDENT read-only statements of the same unit. `specs` is a list of [sql, params, 'one'|'many']; the
 // answer is the list of rows (one row or null for 'one', an array for 'many') in order. A binding with db.batch answers them in one call (a D1 batch of SELECTs returns every statement's
@@ -57,7 +56,7 @@ export async function readAuthority(env){return readState(env,{servedOnly:true})
 export async function readAuthorityWith(env,specs){
  const db=database(env);
  if(db)try{
-  const [read,contract,...answers]=await readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs]);
+  const [read,contract,...answers]=await removalAware(text=>readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs.map(([sql,...rest])=>[text(sql),...rest])]));
   const version=Number(contract?.version);
   if(Number.isFinite(version)&&version>=FILM_PERSON_MIN_VERSION)return {gate:servedFrom(read,{servedOnly:true,version,reused:false}),answers};
  }catch{/* the separate read below decides */}

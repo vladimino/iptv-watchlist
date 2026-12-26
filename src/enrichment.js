@@ -5482,7 +5482,7 @@ async function filmHistoryBridge(env,filmId){
  try{
   const gate=await reader.catalogReaderGate(env);
   if(gate.mode!=='d1')return {state:'not_open',ids:[],lid:null};
-  const found=await reader.catalogFilmIdentityBridge(env,filmId);
+  const found=await reader.catalogFilmIdentityBridge(env,filmId,{presentation:true});
   if(found.state!=='ok')return {state:found.state,ids:[],lid:null,gate};
   return {state:'ok',gate,ids:[...new Set([...(found.lid?[found.lid]:[]),...(found.tmdb?['tmdb_'+found.tmdb]:[])])].filter(id=>id!==filmId),lid:found.lid};
  }catch(error){return {state:'unavailable',ids:[],lid:null,reason:error?.code||'identity_unavailable'};}

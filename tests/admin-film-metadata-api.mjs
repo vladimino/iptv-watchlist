@@ -8,6 +8,7 @@
 //  6. refresh: epoch-only (no metadata, no history, no Film revision bump), not_in_scope, stale rows, a mode that moved;
 //  7. hold keeps the owner route; a stale expectedRevision; an automatic clear is not this route's business;
 //  8. the GET: pure (no write statement), values, ranks, locks, C1 conflicts and hints, redirect history and the paginated history.
+import * as FilmRemoval from '../src/film-removal.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +31,7 @@ const fetch=async url=>{if(String(url)===TEAM+'/cdn-cgi/access/certs')return Res
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const adminError=(code,status)=>json({error:code},status);
 const kicks=[];
-const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],FilmMetadataProvenance,CatalogEnrichmentPlan,CanonicalFilmWriters,CanonicalMutations,FilmPersonAuthority,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
+const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],FilmRemoval,FilmMetadataProvenance,CatalogEnrichmentPlan,CanonicalFilmWriters,CanonicalMutations,FilmPersonAuthority,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
 for(const file of ['src/mcp.js','src/admin/identity-owner-action.js','src/admin/film-metadata-route.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 const route=vm.runInContext('adminFilmMetadataRoute',context);
 

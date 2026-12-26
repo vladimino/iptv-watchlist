@@ -4,9 +4,10 @@
 import {database,many} from './film-person-authority.js';
 import {readFactAuthorities,sameFactAuthorities,watchedFilmSql,watchlistFilmSql,WATCHED_FILM_IDS_SQL} from './person-film-facts.js';
 import {TOP_BILLED} from './person-enrichment-priority.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 // One keyset batch of the scope Films, from the given id (included). Binds: from, from, limit.
-export const SCOPE_FILMS_SQL='SELECT film_id FROM (SELECT w.film_id AS film_id FROM watchlist_film w WHERE w.film_id>=? UNION '+WATCHED_FILM_IDS_SQL+' AND x.film_id>=?) ORDER BY film_id LIMIT ?';
+export const SCOPE_FILMS_SQL='SELECT film_id FROM (SELECT w.film_id AS film_id FROM watchlist_film w WHERE w.film_id>=? AND '+notRemoved('w.film_id')+' UNION '+WATCHED_FILM_IDS_SQL+' AND x.film_id>=? AND '+notRemoved('x.film_id')+') ORDER BY film_id LIMIT ?';
 const CREDIT='SELECT c.film_id AS film_id,c.person_id AS person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c INDEXED BY film_person_credit_record_by_film ON c.film_id=j.value AND ';
 export const SCOPE_CREDITS_SQL=CREDIT+"c.role='director' UNION ALL "+CREDIT+"c.role='actor' AND c.source_ordinal<"+TOP_BILLED;
 
@@ -30,7 +31,7 @@ export const DEAD_END_SQL="SELECT j.value AS person_id FROM json_each(?) j WHERE
  // no TMDB key to ask: nothing to translate, or a cohort the model never sees
  +' ELSE NOT '+HAS_TMDB_KEY+' AND (NOT '+HAS_NAME+' OR '+NEVER_AI+') END)';
 // Of [personId, firstFilmOfTheBatch] pairs, the People already listed under an earlier scope Film. Binds: the JSON array of pairs.
-export const EARLIER_SQL="SELECT json_extract(j.value,'$[0]') AS person_id FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM film_person_credit_record c INDEXED BY film_person_credit_record_by_person WHERE c.person_id=json_extract(j.value,'$[0]') AND c.role IN ('director','actor') AND c.film_id<json_extract(j.value,'$[1]') AND (c.role='director' OR c.source_ordinal<"+TOP_BILLED+') AND ('+watchlistFilmSql('c.film_id')+' OR '+watchedFilmSql('c.film_id')+'))';
+export const EARLIER_SQL="SELECT json_extract(j.value,'$[0]') AS person_id FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM film_person_credit_record c INDEXED BY film_person_credit_record_by_person WHERE c.person_id=json_extract(j.value,'$[0]') AND c.role IN ('director','actor') AND c.film_id<json_extract(j.value,'$[1]') AND "+notRemoved('c.film_id')+" AND (c.role='director' OR c.source_ordinal<"+TOP_BILLED+') AND ('+watchlistFilmSql('c.film_id')+' OR '+watchedFilmSql('c.film_id')+'))';
 
 export const DEAD_END_FILMS=30;
 const byText=(a,b)=>(a<b?-1:a>b?1:0);
@@ -44,7 +45,7 @@ export async function readNameDeadEnd(env,{after=null,limit}){
 }
 async function readBatch(env,{after,limit}){
  const db=database(env),[from,served]=after===null?['','']:after;
- const rows=(await many(db,SCOPE_FILMS_SQL,[from,from,DEAD_END_FILMS+1])).map(row=>row.film_id),films=rows.slice(0,DEAD_END_FILMS);
+ const rows=(await removalAware(sql=>many(db,sql(SCOPE_FILMS_SQL),[from,from,DEAD_END_FILMS+1]))).map(row=>row.film_id),films=rows.slice(0,DEAD_END_FILMS);
  if(!films.length)return {ids:[],next:null,examined:0};
  const credited=await many(db,SCOPE_CREDITS_SQL,[JSON.stringify(films),JSON.stringify(films)]);
  const people=[...new Set(credited.map(row=>row.person_id))];
@@ -53,7 +54,7 @@ async function readBatch(env,{after,limit}){
  const head=dead.slice(0,limit);
  let ids=head;
  if(head.length){
-  const earlier=new Set((await many(db,EARLIER_SQL,[JSON.stringify(head.map(id=>[id,films[0]]))])).map(row=>row.person_id));
+  const earlier=new Set((await removalAware(sql=>many(db,sql(EARLIER_SQL),[JSON.stringify(head.map(id=>[id,films[0]]))]))).map(row=>row.person_id));
   ids=head.filter(id=>!earlier.has(id));
  }
  const next=dead.length>limit?[films[0],head[head.length-1]]:rows.length>films.length?[rows[films.length],'']:null;

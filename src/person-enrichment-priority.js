@@ -7,6 +7,7 @@
 import {database,many,one} from './film-person-authority.js';
 import {signalsOfPersons} from './person-enrichment-store.js';
 import {WATCHED_FILM_IDS_SQL} from './person-film-facts.js';
+import {notRemoved} from './film-removal-sql.js';
 
 export const PRIORITY_CURSOR_PROJECTION='person_enrichment_priority_cursor';
 export const HEAD_FILMS=5;
@@ -25,7 +26,7 @@ export const HEAD_SQL='SELECT film_id FROM watchlist_film WHERE updated_at>? ORD
 export const WATCHLIST_PAGE_SQL='SELECT film_id FROM watchlist_film WHERE film_id>? ORDER BY film_id LIMIT ?';
 export const PROGRAMME_PAGE_SQL="SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL) AND kind IN ('programme','watchlist') AND film_id>? ORDER BY film_id LIMIT ?";
 // The most watched Persons (watched as the public catalog counts it); `RANK()` keeps every Person tied with the `TOP`-th one. It reads every watched Film's credits (~230k rows), so it is stored and recomputed rarely.
-export const RANK_SQL=`SELECT person_id FROM (SELECT c.person_id,COUNT(DISTINCT c.film_id) AS n,RANK() OVER (ORDER BY COUNT(DISTINCT c.film_id) DESC) AS place FROM (${WATCHED_FILM_IDS_SQL}) f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id GROUP BY c.person_id) WHERE place<=? ORDER BY n DESC,person_id LIMIT ?`;
+export const RANK_SQL=`SELECT person_id FROM (SELECT c.person_id,COUNT(DISTINCT c.film_id) AS n,RANK() OVER (ORDER BY COUNT(DISTINCT c.film_id) DESC) AS place FROM (${WATCHED_FILM_IDS_SQL}) f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id WHERE ${notRemoved('f.film_id')} GROUP BY c.person_id) WHERE place<=? ORDER BY n DESC,person_id LIMIT ?`;
 // billing order across the page: every Film's director and first actors before any Film's later ones
 export const personsSql=top=>`SELECT c.person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value${top?` WHERE (c.role='director' OR c.source_ordinal<${TOP_BILLED})`:''} GROUP BY c.person_id ORDER BY MIN(c.source_ordinal),c.person_id`;
 // a merge retires Persons into a survivor (`person_redirect`, repointed on a later merge, so one hop): the cached ranking follows it at once, by primary-key seeks

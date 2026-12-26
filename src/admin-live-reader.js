@@ -5,6 +5,7 @@
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
 // plain scripts of the Worker scope, not modules: the bundle provides the names, and an offline caller loads them first (scripts/admin-live-domain.mjs). A missing one is a ReferenceError, never a skipped rule.
 // What could not be read is typed, never zero: the field is left off the record and the queue code is named in `unavailable` with the reason. A held or moved authority throws (the caller answers 503).
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
@@ -67,22 +68,27 @@ async function mapKeys(db,keys){
  const wanted=typed.filter(item=>CLAIM_SCHEME[item.scheme]).map(item=>[CLAIM_SCHEME[item.scheme],item.value]);
  const direct=typed.filter(item=>item.scheme==='film').map(item=>item.value);
  const claims=[],own=new Set();
- for(let at=0;at<wanted.length;at+=ADMIN_LIVE_BATCH)claims.push(...await read(db,"SELECT c.scheme AS scheme,c.value AS value,c.film_id AS film_id,c.trusted AS trusted,c.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id) AS retired FROM json_each(?) j CROSS JOIN film_external_id c ON c.scheme=json_extract(j.value,'$[0]') AND c.value=json_extract(j.value,'$[1]')",[json(wanted.slice(at,at+ADMIN_LIVE_BATCH))]));
- if(direct.length)for(const row of await read(db,'SELECT f.id AS id FROM json_each(?) j CROSS JOIN film f ON f.id=j.value WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)',[json(direct)]))own.add(row.id);
+ for(let at=0;at<wanted.length;at+=ADMIN_LIVE_BATCH)claims.push(...await removalAware(sql=>read(db,sql("SELECT c.scheme AS scheme,c.value AS value,c.film_id AS film_id,c.trusted AS trusted,c.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id) AS retired,"+notRemoved('c.film_id')+" AS live FROM json_each(?) j CROSS JOIN film_external_id c ON c.scheme=json_extract(j.value,'$[0]') AND c.value=json_extract(j.value,'$[1]')",),[json(wanted.slice(at,at+ADMIN_LIVE_BATCH))])));
+ const hidden=new Set();
+ if(direct.length)for(const row of await removalAware(sql=>read(db,sql('SELECT f.id AS id,'+notRemoved('f.id')+' AS live FROM json_each(?) j CROSS JOIN film f ON f.id=j.value WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)'),[json(direct)])))(Number(row.live)===0?hidden:own).add(row.id);
  const byKey=new Map();
  for(const row of claims){const key=row.scheme+'\u0000'+row.value;if(!byKey.has(key))byKey.set(key,[]);byKey.get(key).push(row);}
  return typed.map(item=>{
   const unmapped=reason=>({key:item.key,filmId:null,mapping:reason});
   if(item.scheme===null)return unmapped('invalid_key');
+  if(item.scheme==='film'&&hidden.has(item.value))return unmapped('removed');
   if(item.scheme==='film')return own.has(item.value)?{key:item.key,filmId:item.value,mapping:'mapped'}:unmapped('no_film');
   const rows=byKey.get(CLAIM_SCHEME[item.scheme]+'\u0000'+item.value)||[];
   const verdict=typedClaimVerdict(rows);
   if(verdict.state==='conflict')return unmapped('claim_conflict');
   if(verdict.state==='absent')return unmapped('no_film');
   if(rows.some(row=>flag(row.retired)))return unmapped('retired');
+  if(rows.some(row=>row.film_id===verdict.owner&&Number(row.live)===0))return unmapped('removed');
   return {key:item.key,filmId:verdict.owner,mapping:'mapped'};
  });
 }
+// ADR 0311: a programme member of a removed Film is in no Admin list, count or stopped row.
+const shown=items=>items.filter(item=>item.mapping!=='removed');
 const page=(rows,limit,keyOf)=>({items:rows.slice(0,limit),next:rows.length>limit?keyOf(rows[limit-1]):null});
 
 // ---- the one input of the queues that is not a canonical fact (read once, under the caller's gate) ----
@@ -109,12 +115,13 @@ const aliasItems=values=>[...new Set(values.filter(Boolean))].map(value=>({value
 
 async function filmPage(env,db,population,from,limit){
  if(population==='all'){
-  const rows=await read(db,'SELECT f.id AS id FROM film f WHERE f.id>? AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) ORDER BY f.id LIMIT ?',[from,limit+1]);
+  // ADR 0311: the whole-catalogue lists and counts leave removed Films out; «Убранные» is where they are listed.
+  const rows=await removalAware(sql=>read(db,sql('SELECT f.id AS id FROM film f WHERE f.id>? AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND '+notRemoved('f.id')+' ORDER BY f.id LIMIT ?'),[from,limit+1]));
   return {runId:null,...page(rows.map(row=>({key:row.id,filmId:row.id,mapping:'mapped'})),limit,item=>item.key)};
  }
  const {runId,keys}=await programmeKeys(env);
  const found=page(keys.filter(key=>byText(key,from)>0).slice(0,limit+1),limit,key=>key);
- return {runId,items:await mapKeys(db,found.items),next:found.next};
+ return {runId,items:shown(await mapKeys(db,found.items)),next:found.next};
 }
 const mappedFilms=members=>[...new Set(members.map(item=>item.filmId).filter(Boolean))];
 // The programme People of these Films by two bounded statements (AIR-1025): the head of each cast, then the whole cast of the Films the head did not fill.
@@ -161,6 +168,7 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
 // queue, not the rule: the caller's predicate judges each served candidate by the facts of `filmRecords`. No numbered migration: each check is a primary-key lookup of one Film.
 const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
  +"COALESCE(f.discovered_at_ms,0) AS found,COALESCE(m.year,0) AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) "
+ +"AND "+notRemoved('f.id')+" "
  +"AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=f.id) AND NOT EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.value IS NOT NULL "
  +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed')))) "
  // A title the owner saved lives only in the owner review: such a Film is no candidate. `+o.kind` keeps the lookup on the identity index.
@@ -180,7 +188,7 @@ export async function readAdminLiveUntitled(env,{after=null,limit,readAt=new Dat
  const gate=await filmGate(env),db=database(env),reviews=await reviewsOf(env);
  const {keys}=await programmeKeys(env),programme=new Set();
  for(const batch of slices(keys))for(const id of mappedFilms(await mapKeys(db,batch)))programme.add(id);
- const ordered=(await read(db,UNTITLED_SQL,[])).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
+ const ordered=(await removalAware(sql=>read(db,sql(UNTITLED_SQL),[]))).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
  const rest=from===null?ordered:ordered.filter(item=>untitledOrder(item,from)>0),page=rest.slice(0,limit);
  const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews);
  await filmStill(env,gate);
@@ -434,7 +442,7 @@ export function adminLiveProgrammeSource(env){
  const load=async()=>{
   const db=database(env),{runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env);
   let members=[];
-  for(const batch of slices(keys))members=members.concat(await mapKeys(db,batch));
+  for(const batch of slices(keys))members=members.concat(shown(await mapKeys(db,batch)));
   return {runId,members,reviews};
  };
  return ()=>pending??=load();
@@ -460,7 +468,7 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,health=fals
 
 // The counts of the queues SQL can compute without restating a shared rule (ADR 0273 section 4): Film identity, metadata and external id. Each repeats, as one predicate, what `filmRecords` puts on a record for
 // src/domain/admin-query.js; tests/admin-live-all-catalogue.mjs holds each count equal to the walk of its list. A retired Film is not counted. Title and name queues are not counted at all.
-const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
+const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND '+notRemoved('f.id');
 const PROVEN=(...schemes)=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('"+schemes.join("','")+"') AND c.trusted=1 AND c.conflicting=0)";
 const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb','tmdb_tv')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
  +'TOTAL(EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.conflicting=1)) AS external_id_conflict FROM film f WHERE '+ALL_LIVE_FILM;
@@ -468,7 +476,7 @@ const ALL_ENRICHMENT_COUNTS_SQL="SELECT COUNT(DISTINCT f.film_id) AS evaluated,C
 // The Person total is one index count. -> {films, people, counts, evaluated, unavailable, personUnavailable, readAt}. A count that could not be read is absent and named in `unavailable`, never zero.
 export async function countAdminLiveCatalogue(env,{readAt=new Date().toISOString()}={}){
  const gate=await filmGate(env),db=database(env),unavailable={},counts={};
- const row=(await read(db,ALL_FILM_COUNTS_SQL,[]))[0];
+ const row=(await removalAware(sql=>read(db,sql(ALL_FILM_COUNTS_SQL),[])))[0];
  counts['identity-unresolved']=Number(row.identity_unresolved);
  counts['metadata-missing']=Number(row.metadata_missing);
  counts['external-id-conflict']=Number(row.external_id_conflict);

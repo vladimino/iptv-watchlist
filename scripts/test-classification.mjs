@@ -29,6 +29,9 @@ export const FILES={
  "film-tmdb-replace.mjs": {
   "suite": "core"
  },
+ "film-removal-readers.mjs": {
+  "suite": "core"
+ },
  "film-letterboxd-check.mjs": {
   "suite": "core"
  },

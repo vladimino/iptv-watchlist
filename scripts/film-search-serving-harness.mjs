@@ -332,7 +332,7 @@ export async function runMeasurement({send,samples=null,budget=null}){
     current={classId:klass.id,page};
     const before=opened.entries.length;
     const started=Date.now();
-    const response=await searchFilms(env,{...input,cursor},{db:opened.db,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
+    const response=await searchFilms(env,{...input,cursor},{db:opened.db,removal:false,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
     const latencyMs=Date.now()-started;
     if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
@@ -389,7 +389,7 @@ export async function runCompletion({send,budget=null}={}){
     current={classId:klass.id,page};
     const before=opened.entries.length;
     const started=Date.now();
-    const response=await searchFilms(env,{...input,cursor},{db:opened.db,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
+    const response=await searchFilms(env,{...input,cursor},{db:opened.db,removal:false,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
     const latencyMs=Date.now()-started;
     if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
@@ -435,7 +435,7 @@ export async function runDense({send,budget=null}={}){
     current={classId:klass.id,page};
     const before=opened.entries.length;
     const started=Date.now();
-    const response=await searchFilms(opened.db,{...input,cursor},{db:opened.db,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
+    const response=await searchFilms(opened.db,{...input,cursor},{db:opened.db,removal:false,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
     const latencyMs=Date.now()-started;
     if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));

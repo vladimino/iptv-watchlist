@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 
 const MUTANTS=[
- ['a retired Film is not counted',"const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';","const ALL_LIVE_FILM='1';",'src/admin-live-reader.js'],
+ ['a retired Film is not counted',"const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND '+notRemoved('f.id');","const ALL_LIVE_FILM=notRemoved('f.id');",'src/admin-live-reader.js'],
  ['a conflicting claim proves nothing',"') AND c.trusted=1 AND c.conflicting=0)\"","') AND c.trusted=1)\"",'src/admin-live-reader.js'],
  ['a verified TV identity is resolved in the all-catalogue count',"PROVEN('tmdb','tmdb_tv')","PROVEN('tmdb')",'src/admin-live-reader.js'],
  ['metadata-failed counts only core and credits that need attention',"AND f.status='needs_attention' THEN","THEN",'src/admin-live-reader.js'],

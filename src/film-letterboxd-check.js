@@ -4,6 +4,7 @@
 //
 // What moves: the Letterboxd claim of the code; facts, scan floors, rating history, Diary viewings, lineage and attributed source observations that came from that code. What never moves: the owner's
 // own marks and anything read through a TMDB id. The move is recorded in the Personal reassignment ledger (migration 0073, ADR 0246 decision 11); no schema is added.
+import {removedFilmIds} from './film-removal.js';
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {STAGE_OPEN_SQL,markerState,compareObservations,rowObservation,KINDS} from './personal-facts.js';
 import {letterboxdClaimMoveStatements} from './canonical-mutations.js';
@@ -61,6 +62,8 @@ async function filmLabel(env,db,filmId,named=null){
 export async function readLetterboxdCheck(env,filmId){
  if(!FILM_ID.test(String(filmId)))throw failed('film_person_invalid');
  const db=database(env);
+ // ADR 0311: nothing is offered or moved on a removed Film.
+ if((await removedFilmIds(env,[filmId])).has(filmId))return {state:'none'};
  const moved=await one(db,MOVED_SQL,[RECHECK_SOURCE,filmId]);
  if(moved&&!(await one(db,"SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme='letterboxd'",[filmId]))){
   const recheck=parse(moved.provenance_json)?.recheck;
@@ -262,7 +265,7 @@ export async function checkLetterboxdFilm(env,filmId,{fetchImpl,tools,now=()=>ne
  const {verdict,detail}=read,scheme=verdict.scheme,tmdb=verdict.tmdb;
  if(scheme===subject.scheme&&tmdb===subject.tmdb)return {result:'correct'};
  const to=await rightFilm(env,{scheme,tmdb,detail});
- if(!to||to===filmId)return unavailable('not_in_catalog');
+ if(!to||to===filmId||(await removedFilmIds(env,[to])).has(to))return unavailable('not_in_catalog');
  if(await one(db,"SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme='letterboxd'",[to]))return unavailable('target_has_code');
  const reassignmentId=LEDGER_PREFIX+subject.lid+':'+at;
  const previous={trusted:Number(subject.claim.trusted),conflicting:Number(subject.claim.conflicting),provenance:subject.claim.provenance_json??null};
@@ -276,6 +279,7 @@ export async function undoLetterboxdCheck(env,filmId,{now=()=>new Date().toISOSt
  const db=database(env);
  const moved=await one(db,MOVED_SQL,[RECHECK_SOURCE,filmId]);
  if(!moved)return unavailable('nothing_to_undo');
+ if((await removedFilmIds(env,[filmId,moved.film_id])).size)return unavailable('nothing_to_undo');
  const recheck=parse(moved.provenance_json)?.recheck,lid=String(moved.value),at=now();
  if(!recheck?.reassignmentId||!recheck.previous)return unavailable('nothing_to_undo');
  if(await one(db,"SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme='letterboxd'",[filmId]))return unavailable('target_has_code');

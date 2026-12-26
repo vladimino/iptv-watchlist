@@ -12,6 +12,7 @@ import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
 import {admissionProvider, admissionClockSql, canonicalPolicyRelation} from '../src/film-prediction-admission-provider.js';
 
 const file = migrated(83);
+sql(file, 'CREATE TABLE film_removed (film_id TEXT)'); // ADR 0311: production has the view over this prefix
 const triggers = sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt'").map(row => row.name);
 for (const name of triggers) sql(file, `DROP TRIGGER ${name}`); // fixture only: applied rows are inserted directly
 const film = (id, at) => sql(file, `INSERT INTO film (id,contract_version,updated_at,discovered_at_ms) VALUES ('${id}',1,'t',${at})`);

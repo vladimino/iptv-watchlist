@@ -91,6 +91,19 @@ for (const mode of ['legacy', 'canonical']) {
   assert.deepEqual([status.htmlStatus, db.calls.queries + db.calls.batches], [200, 2]);
 }
 
+// ADR 0311: a removed Film answers like an unknown id, also through its redirect; restored, it is found again.
+{
+  const file = world();
+  const decide = (request, kind, over) => exec(file, `INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('${request}','film:movie','${kind}',${over},'site','2026-12-26T12:00:00.000Z')`);
+  decide('a', 'remove', 'NULL');
+  for (const segment of ['tmdb_1', 'film%3Amovie', 'film%3Aold']) {
+    const answer = await filmDetailVerdict({DB: d1Standin(file)}, segment);
+    assert.deepEqual([answer.verdict, answer.apiStatus, answer.filmId, answer.display], ['absent', 404, undefined, undefined], segment);
+  }
+  decide('b', 'restore', '(SELECT MAX(seq) FROM film_catalog_removal_decision)');
+  assert.equal((await filmDetailVerdict({DB: d1Standin(file)}, 'tmdb_1')).verdict, 'found');
+}
+
 // ---- one broken part stays one broken part ----
 for (const [label, ddl, mode] of [
   ['metadata', 'DROP TABLE film_metadata;', 'legacy'],

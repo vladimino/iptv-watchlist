@@ -722,10 +722,16 @@ async function anticipatedRoute(request,env,url){
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='anticipated,id'||typeof body.id!=='string'||typeof body.anticipated!=='boolean')return invalid();
  let found;
- try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch(error){logAnticipatedFault('resolve',error);return fault();}
+ try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id,{seed:{specs:[]}});}catch(error){logAnticipatedFault('resolve',error);return fault();}
  if(found.verdict==='invalid')return invalid();
  if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
+ // ADR 0311: the bell cannot be set on a removed Film. The identity statement answers it; only one that could not is asked separately.
+ if(body.anticipated&&typeof FilmRemoval!=='undefined'){
+  let removed=found.removed;
+  if(typeof removed!=='boolean')try{removed=(await FilmRemoval.removedFilmIds(env,[found.filmId])).has(found.filmId);}catch(error){logAnticipatedFault('resolve',error);return fault();}
+  if(removed)return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
+ }
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
@@ -1072,7 +1078,7 @@ async function catalogAvailableRoute(env,request,options={}){
    // «Недосмотрено» cuts the show Films before the page LIMIT the same way, so a marked find outside the first page is not lost.
    if(query.startedOnly){
     let ids;
-    try{const marked=await startedFilms(env);ids=[...marked,...await startedAliases(env,marked)].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
+    try{const listing=await startedListing(env,await startedFilms(env));ids=[...listing.ids,...listing.aliases].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
     catch{logFindsStage(findsStage,'error');return json({error:STARTED_UNAVAILABLE,code:'started_unavailable'},503);}
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
@@ -1987,6 +1993,8 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
   // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
   lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
+  // ADR 0311: a removed Film takes no new mark; an existing one is still cleared through its own stored event.
+  if(body.started&&lookup.removed)lookup={...lookup,state:'not_found'};
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
@@ -2062,10 +2070,14 @@ async function setStartedForFilm(env,body){
  }
  return json({id:body.id,started:body.started});
 }
-// The other spellings of each marked Film (GET /api/started `aliases`), so a card under any of its ids shows the mark. None when the Film claims cannot be read.
-async function startedAliases(env,ids){
- if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return [];
- try{return [...new Set([...(await CanonicalCatalogReader.startedFilmSpellings(env,ids)).values()].flatMap(film=>film.ids))].filter(id=>!ids.includes(id));}catch{return [];}
+// The marks of GET /api/started with the other spellings of each marked Film (`aliases`), so a card under any of its ids shows the mark. A mark of a removed Film is left out (ADR 0311).
+// When the Film claims cannot be read the marks are answered as stored, without aliases.
+async function startedListing(env,ids){
+ const none={ids,aliases:[]};
+ if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return none;
+ let films;try{films=await CanonicalCatalogReader.startedFilmSpellings(env,ids);}catch{return none;}
+ const shown=ids.filter(id=>!films.get(id)?.removed);
+ return {ids:shown,aliases:[...new Set([...films.values()].filter(film=>!film.removed).flatMap(film=>film.ids))].filter(id=>!shown.includes(id))};
 }
 // A failure of the ingest never masks the error that caused it: a superseded failure (an older attempt) and a storage error are logged and dropped.
 async function recordCheckpointIngestFailure(env,attempt,lastSuccessAt){
@@ -4024,7 +4036,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
   if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
-  if(url.pathname==='/api/started'&&request.method==='GET'){try{const ids=await startedFilms(env),aliases=await startedAliases(env,ids);return json({ids,...(aliases.length?{aliases}:{})});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
+  if(url.pathname==='/api/started'&&request.method==='GET'){try{const {ids,aliases}=await startedListing(env,await startedFilms(env));return json({ids,...(aliases.length?{aliases}:{})});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
   if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStartedForFilm(env,body);}
   // The second half of `?cast=defer`: the cast of the named programme Films, read by the same reader and proof as the whole answer. It reads no programme and no Watchlist.
   if(url.pathname==='/api/programme'&&request.method==='GET'&&url.searchParams.get('cast')==='only'){
