@@ -13,6 +13,13 @@ export const FILES={
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },
+ "display-counts.mjs": {
+  "suite": "core"
+ },
+ "migration-0115-display-count-summary.mjs": {
+  "suite": "core",
+  "note": "ADR 0315. Numbered 0115 display count summary: refusals, one empty table, two groups, no downgrade."
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },

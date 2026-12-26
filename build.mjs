@@ -128,6 +128,8 @@ writeAtomic('dist/server/index.js',[
  scopedEpgPriority(),
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
+ // ADR 0315: the stored summary of display counts.
+ scoped('src/display-counts.js','DisplayCounts'),
  // ADR 0291 amendment 5: the owner-edited settings, read by the EPG fetch, the notification pass and the settings page.
  scoped('src/owner-settings.js','OwnerSettings'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),

@@ -275,6 +275,10 @@ sequenceDiagram
     Note left of H: Complete while still seal, fail closed
 ```
 
+## Display count summary step
+
+The hourly tick runs `refreshDisplayCounts` after the rest of the hourly work has settled and before the Notification Center step ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md)). The owner's pause does not hold it. While `display_count_summary` is absent it only probes for the table. Otherwise it counts with the footer's own `part=index` computation and replaces the `catalogue` row; if any source is unread or the computation fails, the previous row and its time stay. Each run logs `display_counts`. The maximum age is 60 minutes, the hourly tick itself; there is no owner setting for it yet.
+
 ## The separate ratings pipeline
 
 **EPG executor (AIR-348, active).** [ADR 0100](../adr/0100-epg-cloudflare-workflow-executor.md) (Accepted) adds a Cloudflare EPG Workflow that drives the existing `/api/sync/*` steps in-process after an owner-approved three-step switch (`external`, `switching`, `cloudflare`; epoch fence asserted inside the D1 pointer batch). The switch is done: `epg_status` read `mode=cloudflare`, epoch 1, and the first natural run was accepted on 8 November 2026 ([evidence](../evidence/orchestration/epg-first-natural-run-air-348-2026-11-08.md)); the Daily Task is disabled. The diagram below shows the retired Daily Task. It is historical, not a rollback flow. The hourly cron calls `EpgOrchestration.ensure`, the Discovery reconcile and the monitor. The enrichment projector is removed. The Ratings `ensure` of that tick is retired. The cron expression is `8 * * * *` since the AIR-993 change (`0 * * * *` from AIR-348, `37 * * * *` before). The Ratings Cloudflare executor shares the 17:00 Europe/Madrid logical due time ([ADR 0101](../adr/0101-ratings-logical-due-time-1700.md), which supersedes the 17:30 of ADR 0090 in that one respect); the diagram below shows the legacy Ratings Task and is unchanged.
