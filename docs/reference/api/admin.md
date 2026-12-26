@@ -96,11 +96,24 @@ Parameters are validated before the facts are read, so a bad `limit`, `q`, `queu
 
 ## Admin home: `GET /api/admin/dashboard`
 
-Answers the «Обзор» page `/admin` ([ADR 0273 amendment 10](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-10-the-admin-home-обзор)). Source: [`src/admin/dashboard.js`](../../../src/admin/dashboard.js).
+Answers the «Обзор» page `/admin` ([ADR 0273 amendment 11](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-11-обзор-in-three-tabs)). Source: [`src/admin/dashboard.js`](../../../src/admin/dashboard.js).
 
-`{contract: "admin-dashboard/1", checkedAt, actions, sections, processes}`. A tile is `{id, name, state, value, sub, href?}` with `state` one of `g`, `y`, `r`, `n` (unknown). `value` and `sub` are a string or `{at, prefix?}`, formatted by the page in Europe/Madrid. An action is `{state, title: {text, since?}, sub, action}`; `action` is a link `{label, href}`, or `null` for a row with no page to act on (the row is its text only). The unclassified-channel action, and the Channels tile while there is something to sort, link to `/admin/channels?queue=unclassified`; the other links open their page unfiltered. The page writes nothing.
+`{contract: "admin-dashboard/2", checkedAt, todo, unread, processes, control}`.
 
-A tile whose own source cannot be read, or answers that it is unreadable or quarantined, is never green (the Settings tile is unknown); a worse Monitor verdict still shows, and a source whose last outcome is not a success is at best yellow. A recorded alert delivery failure makes the Monitor tile red and adds an action. The request still answers 200. Errors: 405 `method_not_allowed`, 503 `storage_unavailable` without a database.
+| Field | Content |
+| --- | --- |
+| `todo` | what waits for the owner, worst first. Each row has `kind`, `state`, `title` and, by kind: `stopped` (`since`), `paused` (`key` of the switch, `since`), `predictions` (`days`, `lastSuccessAt`, `runAt`, `runEnd`, `reason`, `problems`), `monitoring` (`at`, `reason`, `problems`), `process` (`key`, `lastAt`, `problems`), `issue` (`since`), `link` (`href`, `label`), `channels` (`count`, `total`) |
+| `unread` | the sources this request could not read; an empty `todo` with a non-empty `unread` is not «nothing to do» |
+| `processes` | `{id, name, state, value, sub}` with `state` one of `g`, `y`, `r`, `n` (unknown) |
+| `control` | `{state, revision, updatedAt}` of the Catalog Enrichment pause, or `null` when unread |
+
+**Run journal.** `GET /api/admin/dashboard?journal=<type>&cursor=` answers `{contract: "admin-journal/1", events, cursor}`: at most 20 stored run records, newest first. `<type>` is `all`, `epg`, `discovery`, `ratings`, `watchlist`, `enrichment`, `catalog_enrichment`, `canonical_producer` or `catalog_posters`; `all` drops owner actions from the page, so it may hold fewer. Errors: 400 `invalid_request`, 503 `unavailable`. Film titles are as stored.
+
+Monitor issues and delivery failures are sent as the owner's words, never as keys or reason codes; an unknown key gets a generic sentence. The prediction reason comes from the newest ended run among the five newest `enrichment` Events (index `event_record_type_feed`).
+
+A process whose own source cannot be read, or answers that it is unreadable or quarantined, is never green; a worse Monitor verdict still shows, and a source whose last outcome is not a success is at best yellow. The request still answers 200. Errors: 405 `method_not_allowed`, 503 `storage_unavailable` without a database.
+
+**Page.** Three tabs (`?tab=journal`, `?tab=processes`; without it the to-do list). It also reads `GET /api/admin/background`, `GET /api/events` (and `?after=` from the last seen number, kept in the browser, at most five pages) and, with unsorted channels, `GET /api/admin/channels?ids=1&queue=unclassified&limit=3` (no show presence). Its writes are the existing owner routes: pause and resume (with the confirmation of «Настройки»), the channel category, `POST /api/monitor/test`. The verdict and the short line of an Event are the functions of `public/app.js`, copied at build time ([`src/admin/shared-declarations.js`](../../../src/admin/shared-declarations.js)). The page never calls `GET /api/admin/settings`: the Films that exhausted their attempts have no index, so «Обзор» only links to «Настройки» for them.
 
 ## Data health: `GET /api/admin/health`
 

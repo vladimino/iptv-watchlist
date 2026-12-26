@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {sharedDeclarations} from './src/admin/shared-declarations.js';
 import {withSiteHeader} from './scripts/site-header.mjs';
 import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
@@ -39,7 +40,7 @@ assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxd
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type:'text/html'};
-assets['/admin-overview.js']={body:fs.readFileSync('public/admin-overview.js','utf8'),type:'text/javascript'};
+assets['/admin-overview.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('src/admin/channels-client.js','utf8'),sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventPresentationStatus','eventToastDetail','KNOWN_EVENT_TYPES']),fs.readFileSync('public/admin-overview.js','utf8')]),type:'text/javascript'};
 // ADR 0306: «Лимб» is the «Застряло» list; the earlier queues and per-record recovery stay at /admin/limb/all.
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limb.html','utf8'),type:'text/html'};
 assets['/admin-limb.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('public/admin-limb.js','utf8')]),type:'text/javascript'};

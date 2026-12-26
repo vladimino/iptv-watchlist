@@ -46,7 +46,7 @@ const ui=vm.createContext({Date,Intl,URL,Set,Map});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 // The «Каталог» card and the status line, as the page draws them from the `state` part.
 const view=body=>{ui.payload=body;return JSON.parse(vm.runInContext('JSON.stringify(footerView({state:payload},Date.parse(payload.generatedAt)||0))',ui));};
-const row=body=>{const card=view(body).cards.find(item=>item.key==='producer');return card?[card.problem,card.left].filter(Boolean).join(' · '):'';};
+const row=body=>{const card=view(body).cards.find(item=>item.key==='producer');return card?[card.problem,card.extra,card.queue&&'очередь: '+card.queue].filter(Boolean).join(' · '):'';};
 const RAW=/7f3c2a10|epg:|film:tmdb|producer_[a-z_]+|run_key|cursor|tmdb_/;
 // The source without its own vocabulary (`id`, `code`), which is not an identifier of the run.
 const shown=source=>JSON.stringify({...source,id:undefined,code:undefined});
@@ -69,7 +69,7 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'complete'});w.run=run(w,{pass_state:'passed',applied_generation:label(w),n_applied:380,n_noop:20,completed_at:at(T0+40*MIN),updated_at:at(T0+40*MIN)});
  const r=await agree(t,T0+H,'current');
  assert.deepEqual([r.source.state,r.source.code,r.source.lastSuccessAt,r.source.generation],['healthy','producer_current',at(T0+40*MIN),10]);
- assert.equal(r.line,'очередь пуста','a current Producer shows no counts of its own');assert.equal(view(r.body).cards.find(item=>item.key==='producer').level,'ok');
+ assert.equal(r.line,'очередь: пуста','a current Producer shows no counts of its own');assert.equal(view(r.body).cards.find(item=>item.key==='producer').level,'ok');
  assert.doesNotMatch(r.line,/обработано|фильм/);assert.doesNotMatch(r.line+shown(r.source),RAW,'no identifier leaves the footer');
 }
 
@@ -81,7 +81,7 @@ async function agree(t,now,expected){
  w.run=run(w,{n_applied:200,n_noop:21,updated_at:at(T0+80*MIN)});
  const r=await agree(t,T0+90*MIN,'waiting');
  assert.deepEqual([r.source.state,r.source.code,r.source.processed,r.source.unitCount],['running','producer_running',221,400]);
- assert.equal(r.line,'осталось 179 из 400');
+ assert.equal(r.line,'очередь: 179');
  assert.equal(r.aggregate.includes('сбой'),false);
  // A hand-off between instances (chain pending, the same run still passing) is ordinary work, not a failure.
  w.chain=chain({owner_state:'pending'});
@@ -105,7 +105,7 @@ async function agree(t,now,expected){
  for(let step=0;step<=4;step++){w.run=run(w,{n_applied:50*(step+1),updated_at:at(T0+step*H)});await agree(t,T0+step*H+5*MIN,step<2?'waiting':'lagging');}
  const r=await agree(t,T0+4*H+10*MIN,'lagging');
  assert.deepEqual([r.source.state,r.source.code],['running','producer_lagging']);
- assert.equal(r.line,'отстаёт от программы · осталось 150 из 400');
+ assert.equal(r.line,'отстаёт от программы · очередь: 150');
 }
 
 // 5. Stalled: no durable progress for more than 2 h. Attention in the row and in the compact aggregate, with the last proven progress.
@@ -115,7 +115,7 @@ async function agree(t,now,expected){
  await agree(t,T0+15*MIN,'waiting');
  const r=await agree(t,T0+3*H,'stalled');
  assert.deepEqual([r.source.state,r.source.code,r.source.progressAt],['degraded','producer_stalled',at(T0+10*MIN)]);
- assert.equal(r.line,'нет прогресса больше 2 ч · осталось 280 из 400');
+ assert.equal(r.line,'нет прогресса больше 2 ч · очередь: 280');
  assert.match(r.aggregate,/Каталог/,'the status line shows attention');
 }
 
@@ -127,7 +127,7 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_transport',recovery_class:'transient',next_attempt_at:at(T0+2*H)});
  const r=await agree(t,T0+H,'failed');
  assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.processed,r.source.failedUnits,r.source.nextAttemptAt],['failed','producer_failed','transient',160,3,at(T0+2*H)]);
- assert.equal(r.line,'остановлено, будет повтор · осталось 240 из 400');
+ assert.equal(r.line,'остановлено, будет повтор · очередь: 240');
  assert.match(r.aggregate,/Каталог/,'the status line shows the error');assert.equal(view(r.body).line.level,'fail');
  assert.equal(r.body.integrations.aggregate,'failed');
  assert.doesNotMatch(r.line+shown(r.source),RAW,'the raw stop code is not shown');
@@ -140,7 +140,7 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_identity_ambiguous',recovery_class:'fail_closed'});
  const r=await agree(t,T0+H,'blocked');
  assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.nextAttemptAt],['failed','producer_blocked','identity',null]);
- assert.equal(r.line,'остановлено, нужно твоё решение · осталось 390 из 400');
+ assert.equal(r.line,'остановлено, нужно твоё решение · очередь: 390');
  assert.equal(view(r.body).line.level,'fail');
  // A terminal class without an identity code is blocked too, with its own class.
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_chain_epoch_cap',recovery_class:'fail_closed'});w.run=run(w,{n_applied:10});
@@ -264,7 +264,7 @@ assert.match(app,/key:'resolver',name:'Находки'[^\n]*\n {1,2}\{key:'produ
   const {source,body}=await t.footer();
   assert.deepEqual([source.status,source.state,source.code,source.clockState],['unconfirmed','unknown','producer_unconfirmed','missing']);
   assert.notEqual(body.integrations.aggregate,'healthy','an unconfirmed Producer is never counted as healthy');
-  assert.match(row(body),/^движение не подтверждено · осталось 310 из 400$/);
+  assert.match(row(body),/^движение не подтверждено · очередь: 310$/);
  }
  // Inside the window after the publication, «waiting» needs no clock.
  t.clock.now=T0+40*MIN;w.run=run(w,{n_applied:5,updated_at:at(T0+30*MIN)});
@@ -320,16 +320,16 @@ assert.match(app,/key:'resolver',name:'Находки'[^\n]*\n {1,2}\{key:'produ
   assert.deepEqual([source.processed,source.unitCount,source.failedUnits],[processed,unitCount,failedUnits],JSON.stringify(over));
   assert.match(row(body),pattern);
  };
- await check({n_applied:null},null,400,0,/^(?!.*осталось).*$/);
- await check({n_noop:''},null,400,0,/^(?!.*осталось).*$/);
+ await check({n_applied:null},null,400,0,/^(?!.*очередь).*$/);
+ await check({n_noop:''},null,400,0,/^(?!.*очередь).*$/);
  const missing=run(w,{updated_at:at(T0+5*MIN)});delete missing.n_kept;
- await check({...missing,n_kept:undefined},null,400,0,/^(?!.*осталось).*$/);
- await check({unit_count:null},null,null,0,/^(?!.*осталось).*$/);
- await check({unit_count:''},null,null,0,/^(?!.*осталось).*$/);
- await check({n_failed:null},0,400,null,/осталось 400 из 400$/);
- await check({n_applied:0,n_noop:0,n_kept:0,n_failed:0},0,400,0,/осталось 400 из 400$/);
- await check({n_applied:'12',n_noop:'3',n_kept:'0'},15,400,0,/осталось 385 из 400$/);
- await check({n_applied:-1},null,400,0,/^(?!.*осталось).*$/);
+ await check({...missing,n_kept:undefined},null,400,0,/^(?!.*очередь).*$/);
+ await check({unit_count:null},null,null,0,/^(?!.*очередь).*$/);
+ await check({unit_count:''},null,null,0,/^(?!.*очередь).*$/);
+ await check({n_failed:null},0,400,null,/очередь: 400$/);
+ await check({n_applied:0,n_noop:0,n_kept:0,n_failed:0},0,400,0,/очередь: 400$/);
+ await check({n_applied:'12',n_noop:'3',n_kept:'0'},15,400,0,/очередь: 385$/);
+ await check({n_applied:-1},null,400,0,/^(?!.*очередь).*$/);
 }
 // 13. AIR-692: a normal idle after a proven pass is not "no progress" in the footer either, across the corrected rollover scenarios, and the page read writes nothing.
 {

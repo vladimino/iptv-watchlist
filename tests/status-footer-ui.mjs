@@ -24,17 +24,18 @@ assert.match(css,/@media\(max-width:620px\)\{[^\n]*\.footer-top/,'narrow screens
 const context=vm.createContext({Date,Intl,URL,Set,Map});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
 const NOW=Date.parse('2026-11-08T13:00:00Z');
-const view=facts=>{context.facts=facts;context.at=NOW;return JSON.parse(vm.runInContext('JSON.stringify(footerView(facts,at))',context));};
+const view=facts=>{context.facts=facts;context.at=NOW;return JSON.parse(vm.runInContext('JSON.stringify(footerView(facts,at))',context).replace(/\u00a0/g,' '));};
 const source=(id,extra={})=>({id,state:'healthy',code:'ok',lastSuccessAt:'2026-11-08T11:00:00Z',lastFailureAt:null,...extra});
 const coverage={confirmedFilmsTotal:2260,currentPredictionsTotal:2257,windowFilmsTotal:1832,windowCurrentPredictions:1829};
 const index={coverage,collection:{state:'ok',total:1234,watched:800,rated:700,watchlist:50},profile:{version:7,updatedAt:'2026-11-05T12:00:00Z'}};
-const ru=value=>value.toLocaleString('ru');
+const ru=value=>value.toLocaleString('ru').replace(/\u00a0/g,' ');
 const ids=['predictions','letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','catalog_enrichment','posters'];
 const healthy={integrations:{sources:ids.map(id=>source(id))},schedule:{epg:'2026-11-08T16:00:00Z',watchlist:'2026-11-08T14:00:00Z'}};
 
 let v=view({index,state:healthy});
 assert.deepEqual([v.total,v.watched,v.rated,v.watchlist,v.missing],[ru(1234),ru(800),ru(700),ru(50),'3']);
 assert.equal(v.local,'99,8%','floored, never rounded up to 100%');assert.equal(v.window,'99,8%');
+assert.match(v.localNote,/^2.257 из 2.260$/);assert.equal(v.localMeter,2257/2260*100);
 assert.match(v.taste,/^Модель вкуса v7 · обновлена 5 нояб/);
 assert.deepEqual(v.cards.map(card=>card.name),['Прогнозы','Watchlist','Оценки','Программа','Находки','Каталог','Метаданные','Постеры']);
 assert.equal(v.line.text,'Всё работает');assert.equal(v.line.extra,'следующее: Watchlist · 15:00','the nearest planned start, Madrid time');
@@ -42,6 +43,7 @@ assert.equal(v.cards[3].next,'17:00');assert.equal(v.cards[0].next,null,'no inve
 // A known zero stays zero; an unknown or non-integer number is «нет данных», never 0 or 100%.
 v=view({index:{collection:{state:'ok',total:0,watched:0,rated:0,watchlist:0},coverage:{confirmedFilmsTotal:0,currentPredictionsTotal:0,windowFilmsTotal:0,windowCurrentPredictions:0}}});
 assert.deepEqual([v.total,v.watched,v.missing,v.local],['0','0','0','нет данных']);
+assert.deepEqual([v.localNote,v.localMeter,v.windowNote,v.windowMeter],['',null,'',null],'an unknown share has no count line and no bar');
 for(const broken of [{},{collection:{state:'unknown',total:5},coverage:{}},{collection:{state:'ok',total:'12',watched:1.5},coverage:{confirmedFilmsTotal:10,currentPredictionsTotal:Number.NaN}}]){
  v=view({index:broken});
  for(const key of ['total','watched','missing','local','window'])assert.equal(v[key],'нет данных',key);
@@ -61,9 +63,22 @@ assert.equal(v.cards[0].problem,'дозаполнение фильмов тре�
 v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
 assert.equal(v.findsAt,'на 14:00');
-// No Person number is exact and cheap to read, so the capped work backlog is shown neither as a card remainder nor as a block.
-v=view({state:{integrations:{sources:[source('person_enrichment',{names:{backlog:5000},portraits:{backlog:5000},lowerBound:true})]}}});
-assert.equal(v.cards[0].left,'');assert.equal('people' in v,false);
+// «Находки» counts titles ready to be looked up now; «пуста» only for a known zero of a working automation.
+const resolver=(finds,extra={})=>view({state:{integrations:{sources:[source('resolver',extra)]}},recognition:{epgTmdb:{finds}}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
+assert.equal(resolver({ready:341}),'341 название');assert.equal(resolver({ready:1002}),'1 002 названия');assert.equal(resolver({ready:0}),'пуста');
+assert.equal(resolver({ready:0},{state:'off',code:'x'}),'');assert.equal(resolver({}),'');
+// «Метаданные» counts Person tasks (work rows), never people: exact below the cap, above it the drain's fresh measurement with its time, otherwise «больше N».
+const metadata=(person,personBacklog)=>{const card=view({state:{integrations:{sources:[source('person_enrichment',person)]}},recognition:{personBacklog}}).cards[0];return [card.queue.replace(/[\u00a0\u202f]/g,' '),card.note];};
+const capped={names:{backlog:9000},portraits:{backlog:1001},lowerBound:true};
+assert.deepEqual(metadata({names:{backlog:2},portraits:{backlog:1},lowerBound:false}),['3 задачи по людям','']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T12:00:00Z'}),['936 371 задача по людям','на 13:00']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T08:00:00Z'}),['больше 10 000 задач по людям',''],'an old measurement is not shown');
+assert.deepEqual(metadata(capped),['больше 10 000 задач по людям','']);
+const empty={names:{backlog:0},portraits:{backlog:0},lowerBound:false};
+assert.deepEqual(metadata(empty),['по людям пуста','']);
+assert.deepEqual(metadata({...empty,state:'waiting',code:'person_paused'}),['',''],'no «пуста» for a paused lane');
+assert.deepEqual(metadata({names:{backlog:null},portraits:{backlog:null}},{count:5,at:'2026-11-08T12:00:00Z'}),['',''],'an unread backlog has no number');
+assert.equal('people' in v,false);
 // With nothing working there is no «остальное работает · 0 из N».
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});
 assert.equal(v.line.extra,'');
@@ -78,10 +93,12 @@ for(const [id,extra,level,problem] of [
  v=view({state:{integrations:{sources:[source(id,extra),source('epg')]}}});
  const card=v.cards.find(item=>item.key!=='epg');
  assert.deepEqual([card.level,card.problem],[level,problem],extra.code);
- assert.doesNotMatch(card.left,/очередь пуста/);assert.notEqual(v.line.text,'Всё работает');assert.equal(v.line.extra,'остальное работает · 1 из 2');
+ assert.notEqual(card.queue,'пуста');assert.notEqual(v.line.text,'Всё работает');assert.equal(v.line.extra,'остальное работает · 1 из 2');
 }
 v=view({state:{integrations:{sources:[source('posters',{lastWeek:{checked:5,hydrated:2,pending:0},freshnessAt:'2026-11-08T03:24:00Z'})]}}});
-assert.equal(v.cards[0].left,'проверено 5 · новых постеров 2 · очередь пуста · отметка 04:24');
+assert.deepEqual([v.cards[0].extra,v.cards[0].queue],['проверено 5 · новых 2','пуста'],'a mark of the same day as the last check is not repeated');
+v=view({state:{integrations:{sources:[source('posters',{lastWeek:{checked:5},freshnessAt:'2026-11-07T03:24:00Z'})]}}});
+assert.match(v.cards[0].extra,/^проверено 5 · отметка вчера 04:24$/);
 
 // AIR-993: a part paints only its own values.
 {

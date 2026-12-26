@@ -21,8 +21,11 @@ import {OPEN_C_SQL, EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
 // (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
 // expired, and a non-day shift would move slots across their 6-hour buckets).
 const ANCHOR = Date.parse('2026-11-28T14:30:00Z');
-const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() - ANCHOR) / 86400000) * 86400000;
-const T = s => Date.parse(s) + SHIFT;
+// The Worker also reads the Europe/Madrid clock, so in summer time a slot moves one hour earlier in UTC: it keeps its Madrid hour and its 6-hour bucket.
+const HOUR = 3600000;
+const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() + HOUR - ANCHOR) / 86400000) * 86400000;
+const summerTime = at => new Date(at).toLocaleString('en-GB', {timeZone: 'Europe/Madrid', timeZoneName: 'longOffset'}).endsWith('+02:00');
+const T = s => { const at = Date.parse(s) + SHIFT; return summerTime(at) ? at - HOUR : at; };
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
 const WB=workerBundle();
