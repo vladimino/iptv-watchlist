@@ -399,6 +399,7 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  assert.deepEqual([after.attention,after.attentionTruncated,after.due],[before.attention,before.attentionTruncated,before.due],'the index changes the cost, not the answer');
  const view=(await get('?view=attention')).body;
  assert.deepEqual([view.available,view.truncated,view.films.length,view.films[0].filmId],[true,false,1,'film:a']);
+ assert.ok(view.films[0].rows.every(row=>Number.isInteger(row.failures)),'«Обзор» shows the attempts of each row');
  assert.deepEqual(view.films[0].rows.map(row=>[row.part,row.status,row.updatedAt]),[['credits','deferred_repair',later],['film','identity_disagreement',T]]);
  const retried=await call(env,WRITE,{payload:{action:'retry',requestId:'req-00000009',filmId:'film:a',expectedRows:view.films[0].rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt}))}});
  assert.deepEqual([retried.status,retried.body.outcome],[200,'applied'],'the rows of one Film are the expectedRows of one retry');

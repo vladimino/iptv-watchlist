@@ -259,7 +259,7 @@ async function catalogAttentionFilms(env){
  const films=new Map();
  for(const row of attention){
   if(!films.has(row.filmId))films.set(row.filmId,{filmId:row.filmId,title:row.title??null,rows:[]});
-  films.get(row.filmId).rows.push({part:row.part,source:row.source,slot:row.slot,status:row.status,reason:row.reason,updatedAt:row.updatedAt});
+  films.get(row.filmId).rows.push({part:row.part,source:row.source,slot:row.slot,status:row.status,reason:row.reason,failures:row.failures,updatedAt:row.updatedAt});
  }
  return {available:true,films:[...films.values()],truncated:bounded.rows.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT};
 }

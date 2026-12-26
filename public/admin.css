@@ -77,6 +77,7 @@
 .ov-card .ov-row{padding-left:38px}
 .ov-row select{min-height:44px;width:200px;max-width:100%;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
 .ov-inline{margin:0;padding:12px 16px}
+.ov-row .ov-title>a{color:inherit}
 .ov-box{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
 .ov-h{margin:28px 0 10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .ov-since{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
@@ -93,7 +94,7 @@
 @media(max-width:800px){.ov-page .admin-views{flex-direction:row;flex-wrap:wrap}.ov-page .admin-views a{min-height:40px;padding:6px 10px}
 .ov-tabs button{padding:10px 8px}.ov-head{flex-wrap:wrap}.ov-head .ov-title{flex-basis:calc(100% - 30px)}.ov-head>.ov-btn,.ov-head>.background-button{margin-left:22px}
 .ov-body,.ov-card .ov-row{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}.ov-acts>*{flex:1 1 auto}
-.ov-wrap{flex-wrap:wrap}.ov-wrap .ov-title{flex-basis:100%}.ov-wrap select{flex:1}
+.ov-wrap{flex-wrap:wrap}.ov-wrap .ov-title{flex-basis:100%}.ov-wrap select{flex:1}.ov-wrap .ov-controls{width:100%;justify-content:flex-start}.ov-wrap .ov-controls>*{flex:1 1 auto}
 .ov-seen{margin-left:0;width:100%}.ov-rec summary{flex-wrap:wrap}.ov-rec time{width:calc(100% - 30px)}.ov-rec .ov-title{flex-basis:100%}
 .ov-proc{flex-wrap:wrap}.ov-proc .ov-title{flex-basis:calc(100% - 30px)}.ov-proc .ov-controls{width:100%;justify-content:flex-start;padding-left:22px}}
 /* Limb inventory */
