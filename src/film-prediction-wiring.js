@@ -81,7 +81,7 @@ export function spellingProof(env){
 // Resolved on the first statement, not when a reader is built: the dormant route needs no binding, so an environment without D1 keeps its legacy answer and only a relational read refuses.
 const databaseOf=env=>{
  const bound=()=>{const db=env?.DB;if(!db||typeof db.prepare!=='function')throw new PredictionWiringError('d1_binding_required');return db;};
- return Object.freeze({prepare:sql=>bound().prepare(sql),batch:statements=>bound().batch(statements)});
+ return Object.freeze({get [Symbol.for('iptv.d1.binding')](){return env?.DB?.[Symbol.for('iptv.d1.binding')]??env?.DB;},prepare:sql=>bound().prepare(sql),batch:statements=>bound().batch(statements)});
 };
 
 // A planner stand-in for a seam without the P11 providers: every planner read is a typed refusal. Only a `film_id` branch reaches it; the legacy branch never calls the planner.

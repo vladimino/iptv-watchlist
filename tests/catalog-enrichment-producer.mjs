@@ -613,7 +613,7 @@ function file0(w){return w.file;}
  assert.equal((await D.tmdbPartVersions(malformed,603)).credits,null,'a present supported-role entry without an id makes the section unreadable instead of being filtered out of a "complete" set');
  assert.equal((await D.tmdbPartVersions(movie({credits:{cast:[{id:11,name:'A',order:0}],crew:[{name:'D',job:'Director'}]}}),603)).credits,null,'a director without an id');
  assert.equal((await D.tmdbPartVersions(movie({credits:{cast:[{id:11,name:'A',order:0}],crew:[null]}}),603)).credits,null,'a crew entry that is not an object');
- assert.equal((await D.tmdbPartVersions(movie({credits:{cast:[{id:11,name:'A',order:0}],crew:[{id:5,job:'Editor'}]}}),603)).credits,null,'a crew list that names no recognized director is not a verified credit set');
+ assert.ok((await D.tmdbPartVersions(movie({credits:{cast:[{id:11,name:'A',order:0}],crew:[{id:5,job:'Editor'}]}}),603)).credits,'a crew list without a director is a verified list of its cast (ADR 0219, amendment of 2026-12-26)');
  assert.ok((await D.tmdbPartVersions(movie({credits:{cast:[{id:11,name:'A',order:0}],crew:[{id:12,job:'Director'},{job:'Editor'}]}}),603)).credits,'another job beside a recognized director is not judged');
  // genre ids: a missing or malformed list is unverified coverage (no core version), a present empty list is a valid empty set
  assert.equal((await D.tmdbPartVersions(movie({genres:undefined}),603)).core,null,'a missing genre list');

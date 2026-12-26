@@ -10,9 +10,10 @@ export const PREFIX_ROUTES={
  '/api/admin/people/':[],
  '/api/admin/dashboard':['/api/admin/dashboard'],
  '/api/admin/health':['/api/admin/health'],
- '/api/admin/limb/':[], // ADR 0306: its two reads are registered below
+ '/api/admin/limb/':[], // ADR 0306, 0312: its reads are registered below
  '/api/admin/limb/stuck':['/api/admin/limb/stuck'],
  '/api/admin/limb/candidates':['/api/admin/limb/candidates?key=hot%20film%7C2020'],
+ '/api/admin/limb/not-film':['/api/admin/limb/not-film'],
  '/api/admin/limbo':['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],
  '/api/admin/identity-work/owner-action':['/api/admin/identity-work/owner-action'],
  '/api/admin/letterboxd/lid-recheck':['/api/admin/letterboxd/lid-recheck'], // AIR-675: POST-only owner re-check; a GET answers 405 and does nothing

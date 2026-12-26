@@ -1,11 +1,23 @@
 // AIR-1112 (ADR 0296 decisions 1 and 6), AIR-1151: the list of «Люди» without a search: the People automatic enrichment cannot name (directors and leading actors of the owner's Films), one line each (name, role). A line opens the card, where the name is saved;
 // a saved Person leaves the list and the next one is offered. It reads through the existing GET routes, writes nothing and stores nothing.
+// AIR-1196: the list continues by itself over batches that hold nobody (ADR 0273 section 4: one request after another, what was examined is shown, the owner can stop) until it has a line, reaches
+// the end, fails or meets the cap. It says nobody is left only after the end was reached.
 // `adminEscape`, `adminUrl` come from the page script and `adminCall` and the person reads from the modules bundled with it.
 const ADMIN_NAMELESS_PAGE = 20;
-// One press reads at most this many queue batches.
+// Once the list has a line, one walk reads at most this many batches to fill the page.
 const ADMIN_NAMELESS_BATCHES = 6;
-const ADMIN_NAMELESS_PARALLEL = 4;
-const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', current: '', deps: {}};
+// One walk makes at most this many requests by itself (900 scope Films); «Продолжить» starts the next walk from there.
+const ADMIN_NAMELESS_REQUESTS = 30;
+// Between two requests of a walk, so that the walk does not press on D1.
+const ADMIN_NAMELESS_PAUSE_MS = 400;
+const ADMIN_NAMELESS_PARALLEL = 2;
+const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', read: 0, stop: false, started: false, interrupted: false,
+  // Requests made since the owner last asked, and whether the first line was offered to be opened.
+  spent: 0, opened: false, current: '', deps: {}};
+// The walk reads no further by itself: the owner stopped it, or it met the cap.
+function adminNamelessHeld() {
+  return adminNameless.stop || adminNameless.spent >= ADMIN_NAMELESS_REQUESTS;
+}
 
 function adminNamelessRow(row) {
   const href = adminUrl({view: 'people', kind: 'person', id: row.id, q: '', sort: ''});
@@ -13,11 +25,15 @@ function adminNamelessRow(row) {
   return `<li data-nameless-row="${adminEscape(row.id)}">${adminPersonRowLink(row.id, href, adminNameless.current === row.id ? ' aria-current="true"' : '', name, row.roles)}</li>`;
 }
 function adminNamelessFoot(model) {
-  if (model.status === 'loading') return '<p class="pl-note" role="status">Читаю…</p>';
-  if (model.status === 'unavailable') return '<p class="pl-note" role="alert">Список сейчас недоступен. Это не значит, что все имена есть.</p>';
-  if (model.status === 'error') return '<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
-  const empty = model.rows.length ? '' : `<p class="pl-note" role="status">${model.next ? 'Пока никого не нашлось, список прочитан не весь.' : 'Здесь нечего разбирать.'}</p>`;
-  return empty + (model.next ? '<button type="button" class="pc-link pl-more" data-nameless-more>Показать ещё</button>' : '');
+  if (model.status === 'loading') {
+    const walking = model.read ? `Читаю дальше, прочитано порций: ${model.read}. <button type="button" class="pc-link" data-nameless-stop>Остановить</button>` : 'Читаю…';
+    return `<p class="pl-note" role="status">${walking}</p>`;
+  }
+  if (model.status === 'unavailable') return '<p class="pl-note" role="alert">Список сейчас недоступен. Это не значит, что все имена есть. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
+  if (model.status === 'error') return '<p class="pl-note" role="alert">Список не прочитан до конца. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
+  if (model.next && !model.rows.length) return '<p class="pl-note" role="status">Прочитана только часть списка, в ней никого.</p><button type="button" class="pc-link pl-more" data-nameless-more>Продолжить</button>';
+  if (model.next) return '<button type="button" class="pc-link pl-more" data-nameless-more>Показать ещё</button>';
+  return model.rows.length ? '' : '<p class="pl-note" role="status">Вручную называть некого.</p>';
 }
 function adminNamelessMarkup(model) {
   return `<h2 id="admin-nameless-title" class="pl-title">Без русского имени</h2><ul class="pl-list" data-nameless-list>${model.rows.map(adminNamelessRow).join('')}</ul><div data-nameless-foot>${adminNamelessFoot(model)}</div>`;
@@ -50,13 +66,13 @@ function adminNamelessDrop(id) {
   adminNameless.rows.splice(at, 1);
   if (node) node.remove();
   adminNamelessPaintFoot();
-  if (!adminNameless.rows.length && adminNameless.next && adminNameless.status === 'ready') adminNamelessLoad(false);
+  if (!adminNameless.rows.length && adminNameless.next && adminNameless.status === 'ready' && adminNameless.visible && !adminNamelessHeld()) adminNamelessLoad(false, true);
   return adminNameless.rows[at] || adminNameless.rows[at - 1] || null;
 }
 
 // The facts of one line: the Latin name and the roles. A Person that has got a name meanwhile leaves the list.
 async function adminNamelessRead(row) {
-  const person = adminPersonDetailView(await adminCall(adminPersonPath(row.id), {}, {fetch: adminNameless.deps.fetch})).person;
+  const person = adminPersonDetailView(await adminCall(adminPersonPath(row.id), {}, adminListOptions(adminNameless.deps.fetch))).person;
   if (person && person.name && person.name.value) return 'named';
   if (person) {
     row.name = adminPersonLatinName(person.originalName, person.aliases) || person.originalName || row.name;
@@ -66,60 +82,93 @@ async function adminNamelessRead(row) {
   return 'kept';
 }
 
-async function adminNamelessHydrate(rows, seq) {
-  const queue = rows.slice();
+// Takes the lines not read yet and not already taken by a hydration of this walk, so that no card is read twice.
+async function adminNamelessHydrate(seq) {
+  const queue = adminNameless.rows.filter(row => row.phase === 'loading' && row.claim !== seq);
+  for (const row of queue) row.claim = seq;
   await Promise.all(Array.from({length: ADMIN_NAMELESS_PARALLEL}, async () => {
     while (queue.length && seq === adminNameless.seq) {
       const row = queue.shift();
-      const outcome = await adminNamelessRead(row);
-      if (seq !== adminNameless.seq) return;
+      const outcome = await adminListRead(() => (seq === adminNameless.seq ? adminNamelessRead(row) : null));
+      // A card that was read is shown even if the walk was interrupted meanwhile; a list read anew has other rows.
+      // Nothing was read: a newer walk has taken over. A line removed meanwhile is passed over.
+      if (!outcome) return;
+      if (!adminNameless.rows.includes(row)) continue;
       if (outcome === 'named') adminNamelessDrop(row.id);
       else adminNamelessPaintRow(row);
     }
   }));
 }
 
-async function adminNamelessLoad(restart) {
+// Every answer is kept as it comes (its lines and its cursor), so an interrupted walk goes on from there.
+// `auto`: the page reads on by itself, within what is left of the cap; without it the owner asked.
+async function adminNamelessLoad(restart, auto) {
   const seq = restart ? ++adminNameless.seq : adminNameless.seq;
-  if (restart) Object.assign(adminNameless, {rows: [], next: null});
+  if (restart) Object.assign(adminNameless, {rows: [], next: null, opened: false});
+  if (!auto) Object.assign(adminNameless, {spent: 0, stop: false});
   let cursor = restart ? null : adminNameless.next;
-  adminNameless.status = 'loading';
+  Object.assign(adminNameless, {status: 'loading', read: 0, started: true, interrupted: false});
   if (restart) adminNamelessPaint();
   else adminNamelessPaintFoot();
-  const found = [];
-  for (let batch = 0; batch < ADMIN_NAMELESS_BATCHES && found.length < ADMIN_NAMELESS_PAGE; batch += 1) {
-    const result = await adminCall('/people/name-dead-end', {limit: ADMIN_NAMELESS_PAGE, cursor}, {fetch: adminNameless.deps.fetch});
+  if (adminNameless.deps.after) {
+    await adminNameless.deps.after();
+    if (seq !== adminNameless.seq) return;
+  }
+  const pause = adminNameless.deps.pause || (ms => new Promise(done => setTimeout(done, ms)));
+  // Also the lines an interrupted walk left unread.
+  const hydrations = [adminNamelessHydrate(seq)];
+  let added = 0;
+  // A read from the start with nothing left of the cap makes no request, so it has not read to the end: «Повторить» asks again.
+  let status = !cursor && adminNameless.spent >= ADMIN_NAMELESS_REQUESTS ? 'error' : 'ready';
+  for (let request = 1; adminNameless.spent < ADMIN_NAMELESS_REQUESTS; request += 1) {
+    if (request > 1) {
+      await pause(ADMIN_NAMELESS_PAUSE_MS);
+      if (seq !== adminNameless.seq) return;
+      if (adminNameless.stop) break;
+    }
+    adminNameless.spent += 1;
+    const result = await adminCall('/people/name-dead-end', {limit: ADMIN_NAMELESS_PAGE, cursor}, adminListOptions(adminNameless.deps.fetch));
     if (seq !== adminNameless.seq) return;
     const body = result.body;
     if (!result.ok || !body || !Array.isArray(body.items)) {
       // A cursor of an older catalogue is answered by reading the list from the start.
-      if (result.error === 'stale_cursor' && !restart) return adminNamelessLoad(true);
-      adminNameless.status = 'error';
-      adminNamelessPaintFoot();
-      return;
+      if (result.error === 'stale_cursor' && !restart) return adminNamelessLoad(true, true);
+      // No repeat by itself: `cursor` stays where it failed, so «Повторить» goes on from there.
+      status = 'error';
+      break;
     }
-    if (body.unavailable) { adminNameless.status = 'unavailable'; adminNamelessPaintFoot(); return; }
-    for (const item of body.items) if (item && item.personId) found.push({id: item.personId, name: item.original || null, roles: [], phase: 'loading'});
+    if (body.unavailable) { status = 'unavailable'; break; }
+    const known = new Set(adminNameless.rows.map(row => row.id));
+    const fresh = body.items.filter(item => item && item.personId && !known.has(item.personId)).map(item => ({id: item.personId, name: item.original || null, roles: [], phase: 'loading'}));
+    adminNameless.rows.push(...fresh);
+    added += fresh.length;
+    const list = adminNamelessNode('[data-nameless-list]');
+    if (list && fresh.length) list.insertAdjacentHTML('beforeend', fresh.map(adminNamelessRow).join(''));
     cursor = body.nextCursor || null;
-    if (!cursor) break;
+    adminNameless.next = cursor;
+    if (!adminNameless.opened && adminNameless.rows.length) {
+      adminNameless.opened = true;
+      if (adminNameless.deps.ready) adminNameless.deps.ready(adminNameless.rows[0]);
+    }
+    // The lines of this batch are read while the walk goes on.
+    if (fresh.length) hydrations.push(adminNamelessHydrate(seq));
+    if (!cursor || adminNameless.stop || added >= ADMIN_NAMELESS_PAGE || (added && request >= ADMIN_NAMELESS_BATCHES)) break;
+    adminNameless.read = request;
+    adminNamelessPaintFoot();
   }
-  const known = new Set(adminNameless.rows.map(row => row.id));
-  const fresh = found.filter(row => !known.has(row.id));
-  adminNameless.rows.push(...fresh);
   adminNameless.next = cursor;
-  adminNameless.status = 'ready';
-  const list = adminNamelessNode('[data-nameless-list]');
-  if (list) list.insertAdjacentHTML('beforeend', fresh.map(adminNamelessRow).join(''));
+  adminNameless.status = status;
   adminNamelessPaintFoot();
-  if (restart && fresh.length && adminNameless.deps.ready) adminNameless.deps.ready(fresh[0]);
-  await adminNamelessHydrate(fresh, seq);
+  await Promise.all(hydrations);
 }
 
 function adminNamelessClick(event) {
   const target = event.target;
   if (!target || !target.closest) return null;
   if (target.closest('[data-nameless-more]')) return adminNamelessLoad(false);
-  if (target.closest('[data-nameless-restart]')) return adminNamelessLoad(true);
+  if (target.closest('[data-nameless-restart]')) return adminNamelessLoad(!adminNameless.next);
+  // The request on the way is still taken; no further one follows.
+  if (target.closest('[data-nameless-stop]')) adminNameless.stop = true;
   return null;
 }
 
@@ -140,7 +189,7 @@ function adminNamelessMark(id) {
     else link.removeAttribute('aria-current');
   }
 }
-// The list is on screen in «Люди» without a search; each time it comes back it is read again.
+// The list is on screen in «Люди» without a search. It is read once per visit: coming back shows what was read, and a walk that leaving interrupted goes on from its cursor.
 function adminNamelessSync(state) {
   if (!adminNameless.host) return;
   const show = state.view === 'people' && !state.q;
@@ -148,5 +197,19 @@ function adminNamelessSync(state) {
   adminNamelessMark(show || state.view === 'people' ? state.id : '');
   if (show === adminNameless.visible) return;
   adminNameless.visible = show;
-  if (show) adminNamelessLoad(true);
+  if (!show) {
+    // A walk on its way is dropped. A stopped one that has a cursor is simply left as far as it got.
+    if (adminNameless.status === 'loading' && adminNameless.started) {
+      adminNameless.seq += 1;
+      if (adminNameless.stop && adminNameless.next) {
+        adminNameless.status = 'ready';
+        adminNamelessPaintFoot();
+      } else adminNameless.interrupted = true;
+    }
+    return;
+  }
+  if (!adminNameless.started || adminNameless.interrupted) adminNamelessLoad(!adminNameless.next, adminNameless.started);
+  // Every line was saved while the list was away.
+  else if (adminNameless.status === 'ready' && adminNameless.next && !adminNameless.rows.length && !adminNamelessHeld()) adminNamelessLoad(false, true);
+  else if (adminNameless.status !== 'loading') adminNamelessHydrate(adminNameless.seq);
 }

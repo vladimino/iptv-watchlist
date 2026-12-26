@@ -12,6 +12,7 @@
 // This module does not import. The Worker bundle wraps it.
 // The publisher uses the Worker binding's batch. It does not send the offline
 // REST body, and it does not write Film, candidate or prediction rows.
+import {readSchemaFact} from './schema-fact.js';
 
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
@@ -652,8 +653,7 @@ async function validate(db,stage,claim,now,ttl){
 // (`published_epg_unavailable`) before anything is staged; references are never silently dropped. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 async function sourceRefsPresent(db){
- const row=await one(db,SOURCE_REFS_PROBE_SQL);
- return Number(row?.n)===2;
+ return (await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n),n=>n===2))===2;
 }
 const COPY_SHOW_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
 const COPY_SHOW_REFS_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
@@ -703,12 +703,10 @@ const PAUSE_CLEAR_CERT_SQL=PAUSE_CLEAR_SQL.replace("AND e.madrid_run_key IS NOT 
 // AIR-1133. A published stage is never read again (`ensureClaim` answers `done`), so its rows leave in the batch that copied them. The header and `_stage_chunk` stay: they still recognise a repeat of the run.
 const DROP_STAGE_ROWS_SQL='DELETE FROM published_epg_stage_row WHERE programme_run_id=?';
 async function certPresent(db){
- const row=await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'");
- return Number(row?.n)===1;
+ return readSchemaFact(db,'published_epg.finalized_run_id',async()=>Number((await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'"))?.n)===1);
 }
 async function pausePresent(db){
- const row=await one(db,"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_epg_priority'");
- return !!row;
+ return readSchemaFact(db,'discovery_epg_priority.table',async()=>!!await one(db,"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_epg_priority'"));
 }
 // ADR 0298 / AIR-1132. One row per broadcast slot, kept indefinitely (nothing deletes from it). The pointer batch copies the OUTGOING run's slots that had started by that run's own `published_at`
 // (else `created_at`). A later capture of a slot wins and an unchanged row is not rewritten; a same-film capture without a reference or canonical Film keeps the known one. Inert while the table (0106) is absent.
@@ -723,7 +721,7 @@ export const AIRING_HISTORY_CAPTURE_SQL='INSERT INTO airing_history ('+AIRING_HI
 export const AIRING_HISTORY_PROBE_SQL="SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='airing_history'";
 // An unreadable probe omits the statement: the history never blocks a publication.
 async function airingHistoryPresent(db){
- try{return !!await one(db,AIRING_HISTORY_PROBE_SQL);}catch{return false;}
+ try{return await readSchemaFact(db,'airing_history.table',async()=>!!await one(db,AIRING_HISTORY_PROBE_SQL));}catch{return false;}
 }
 function logHistory(event,fields){try{console.log(JSON.stringify({event,...fields}));}catch{}}
 // The pointer batch with its two optional parts. A refused fence or conflict is the ordinary answer and is never retried. Any other failure is retried without the history statement first, then without the
@@ -957,6 +955,64 @@ export async function certifyRun(env,input={}){
  ]);
  const readback=await readCertificate(env);
  return {certified:readback.column==='present'&&readback.finalizedRunId===id,column:readback.column,finalizedAt:readback.finalizedAt??null};
+}
+
+// ADR 0314 / AIR-1202. A generation that left the kept set loses its `published_epg_show`, `_member` and `_document` rows; its header, stage rows and `airing_history` stay. INERT unless the Worker
+// variable `PUBLISHED_EPG_PRUNE` is exactly `on` (turning it on is a separate owner approval). Kept: the pinned generation and anything newer, the two `published` generations before it, and the newest
+// earlier replayed generation. A generation with no show rows is not touched: with its documents it stays readable as "no shows", because a generation without documents reads as PRUNED (the
+// notification reconciler then counts it from its header). That is why one batch removes the documents together with the first show rows, so a partly pruned generation already reads as pruned.
+export const PRUNE_BATCH_SHOW_ROWS=5000;
+export const PRUNE_STEP_SHOW_ROWS=60000;
+export const PRUNE_STEP_MS=8000;
+export function pruneMode(env){return env?.PUBLISHED_EPG_PRUNE==='on'?'on':'off';}
+const PIN_KEY="(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1))";
+const EARLIER=(where,limit)=>"(SELECT programme_run_id FROM published_epg_generation WHERE "+where+" AND (created_at,programme_run_id)<"+PIN_KEY+" ORDER BY created_at DESC,programme_run_id DESC LIMIT "+limit+")";
+// Over the alias `g`. With no pinned generation the comparison is NULL and nothing is outside the kept set.
+const NOT_KEPT="(g.created_at,g.programme_run_id)<"+PIN_KEY+" AND g.programme_run_id NOT IN "+EARLIER("phase='published'",2)+" AND g.programme_run_id NOT IN "+EARLIER('discovery_replayed_at IS NOT NULL',1);
+const PRUNE_CANDIDATES_SQL="SELECT g.programme_run_id AS run FROM published_epg_generation g WHERE "+NOT_KEPT+" AND EXISTS (SELECT 1 FROM published_epg_show s WHERE s.programme_run_id=g.programme_run_id) ORDER BY g.created_at,g.programme_run_id";
+// The proof of ADR 0314 decision 3: every slot that had started by the generation's publication has a history row. An unreadable publication time proves nothing.
+const PRUNE_PROOF_SQL="SELECT CASE WHEN "+AIRING_HISTORY_CUTOFF+" IS NULL OR EXISTS (SELECT 1 FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id=? AND s.start_ms<="+AIRING_HISTORY_CUTOFF
+ +" AND NOT EXISTS (SELECT 1 FROM airing_history h WHERE h.channel_id=s.channel_id AND h.start_ms=s.start_ms)) THEN 0 ELSE 1 END AS proven";
+// The re-check inside the deletion batch: each statement deletes only while the authority is still d1 / open and the generation is still outside the kept set.
+const AUTHORITY_OPEN="EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+const STILL_NOT_KEPT=" AND "+AUTHORITY_OPEN+" AND EXISTS (SELECT 1 FROM published_epg_generation g WHERE g.programme_run_id=? AND "+NOT_KEPT+")";
+// One bounded step, after a publication. It never throws: a publication must not fail or wait on it. Without a d1 / open authority it deletes nothing (a refused marker reads as 'failed').
+// -> {outcome:'off'|'unsupported'|'ok'|'failed', ...counts}
+export async function pruneOldGenerations(env,{batchRows=PRUNE_BATCH_SHOW_ROWS,stepRows=PRUNE_STEP_SHOW_ROWS,stepMs=PRUNE_STEP_MS,clock=Date.now,log=line=>console.log(line)}={}){
+ if(pruneMode(env)!=='on')return {outcome:'off'};
+ const out={outcome:'ok',generations:0,showRows:0,memberRows:0,documentRows:0,unproven:[],remaining:0};
+ const started=clock();
+ try{
+  const db=database(env);
+  const authority=await readAuthority(env);
+  if(authority.mode!=='d1'||authority.cutover!=='open')return {outcome:'unsupported'};
+  if(!await one(db,AIRING_HISTORY_PROBE_SQL)||Number((await one(db,CARRY_PROBE_SQL))?.n)!==1)return {outcome:'unsupported'};
+  const candidates=(await many(db,PRUNE_CANDIDATES_SQL)).map(row=>row.run);
+  let done=0;
+  const full=()=>out.showRows>=stepRows||(out.showRows>0&&clock()-started>=stepMs);
+  for(const run of candidates){
+   if(full())break;
+   if(Number((await one(db,PRUNE_PROOF_SQL,[run,run,run]))?.proven)!==1){out.unproven.push(run);continue;}
+   while(!full()){
+    const limit=Math.max(1,Math.min(batchRows,stepRows-out.showRows));
+    const [documents,members,shows]=(await db.batch([
+     db.prepare('DELETE FROM published_epg_document WHERE programme_run_id=?'+STILL_NOT_KEPT).bind(run,run),
+     db.prepare('DELETE FROM published_epg_member WHERE programme_run_id=?'+STILL_NOT_KEPT).bind(run,run),
+     db.prepare('DELETE FROM published_epg_show WHERE rowid IN (SELECT rowid FROM published_epg_show WHERE programme_run_id=? LIMIT ?)'+STILL_NOT_KEPT).bind(run,limit,run),
+    ])).map(result=>Number(result?.meta?.changes||0));
+    out.documentRows+=documents;out.memberRows+=members;out.showRows+=shows;
+    if(shows<limit){
+     // A short batch is either the last one or a refused re-check (the marker or the kept set moved): only an emptied generation counts.
+     if(!await one(db,'SELECT 1 AS n FROM published_epg_show WHERE programme_run_id=? LIMIT 1',[run])){out.generations++;done++;}
+     break;
+    }
+   }
+  }
+  out.remaining=candidates.length-done-out.unproven.length;
+ }catch(error){out.outcome='failed';out.reason=String(error?.message||error).slice(0,160);}
+ const report={...out,unproven:out.unproven.length,unprovenRuns:out.unproven.slice(0,8),ms:clock()-started};
+ try{log(JSON.stringify({event:'published_epg_prune',...report}));}catch{}
+ return out;
 }
 
 export async function publishGeneration(env,input,options={}){

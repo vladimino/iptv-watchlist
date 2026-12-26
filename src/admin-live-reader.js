@@ -538,7 +538,8 @@ function nativeKeysDiffer(left,right){
  return false;
 }
 // Computed on every read, stored nowhere: the pairs of programme People that share a full normalized name in the term index. A shared name is a candidate only, never identity proof.
-// -> {runId, readAt, pairs: [[personId, personId]]} in the order of the shared name, or {..., pairs: [], unavailable} while the term index is not open (never "no duplicates").
+// AIR-1119: a pair the owner declared different (`person_duplicate_dismissal`, a queue preference, not identity evidence) is listed in `dismissed` instead of `pairs`, so it can be taken back.
+// -> {runId, readAt, pairs: [[personId, personId]], dismissed: [[personId, personId]]} in the order of the shared name, or {..., pairs: [], dismissed: [], unavailable} while the term index is not open (never "no duplicates").
 export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISOString()}={}){
  const held=await personGate(env),gate=await filmGate(env),db=database(env);
  let ready;
@@ -547,7 +548,7 @@ export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISO
   if(!NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))throw failed('canonical_read_unavailable',error);
   ready={state:'unbuilt'};
  }
- if(ready.state!=='open')return {runId:null,readAt,pairs:[],unavailable:'person_search_index_unbuilt'};
+ if(ready.state!=='open')return {runId:null,readAt,pairs:[],dismissed:[],unavailable:'person_search_index_unbuilt'};
  const {runId,keys}=await programmeKeys(env);
  const holders=await holdersOf(db,mappedFilms(await mapKeys(db,keys)));
  const names=PersonSearchIndex.namesOfMany(json(holders));
@@ -566,8 +567,23 @@ export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISO
   if(!own.has(key.scheme))own.set(key.scheme,new Set());
   own.get(key.scheme).add(key.value);
  }
- const pairs=[...found.values()].filter(([a,b])=>!nativeKeysDiffer(natives.get(a),natives.get(b)));
+ const candidates=[...found.values()].filter(([a,b])=>!nativeKeysDiffer(natives.get(a),natives.get(b)));
+ const different=await differentPairs(db,[...new Set(candidates.flat())]);
+ const pairs=[],dismissed=[];
+ for(const pair of candidates)(different.has([...pair].sort(byText).join('\u0000'))?dismissed:pairs).push(pair);
  await filmStill(env,gate);
  await personStill(held);
- return {runId,readAt,pairs};
+ return {runId,readAt,pairs,dismissed};
+}
+
+// The stored pairs among these People, by their current ids: a Person retired into one of them by a merge (`person_redirect`, kept flat by the merge writer) keeps its pairs. Bounded by the candidates.
+async function differentPairs(db,ids){
+ const found=new Set();
+ if(!ids.length)return found;
+ const current=new Map(ids.map(id=>[id,id]));
+ for(const row of await read(db,'SELECT r.from_id AS from_id,r.to_person_id AS to_person_id FROM json_each(?) j CROSS JOIN person_redirect r ON r.to_person_id=j.value',[json(ids)]))current.set(row.from_id,row.to_person_id);
+ for(const row of await read(db,'SELECT d.person_low AS low,d.person_high AS high FROM json_each(?) j CROSS JOIN person_duplicate_dismissal d ON d.person_low=j.value',[json([...current.keys()])])){
+  if(current.has(row.high))found.add([current.get(row.low),current.get(row.high)].sort(byText).join('\u0000'));
+ }
+ return found;
 }

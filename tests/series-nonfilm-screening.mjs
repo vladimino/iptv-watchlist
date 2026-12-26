@@ -1,5 +1,5 @@
 // ADR 0301: series and show titles are excluded at the film-search stage with a stored reason, stuck entries included, and the
-// owner's «Это фильм» beats the rule. Titles are real EPG titles (read 2026-12-25). Local sqlite stand-ins only.
+// owner's «Это фильм» beats the rule; the owner's «Не фильм» (ADR 0312) screens any unresolved row. Titles are real EPG titles (read 2026-12-25). Local sqlite stand-ins only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,5 +89,65 @@ const refused=await post({key:'формула любви',expectedDecisionHash:n
 assert.equal(refused.status,409);
 assert.equal(refused.body.reason,'not_screened');
 assert.equal((await Authority.readActiveDecision(env,'формула любви')).decision,null);
+// ADR 0312: the owner's «Не фильм» screens a title no rule screens, the confirmed id included, survives later transitions,
+// and the undo puts the replaced decision back.
+assert.equal(reason('Формула любви',{confirmedTmdbId:'1'},{status:'excluded_nonfilm',ownerNotFilm:{at:'x'}}),'owner_not_film');
+assert.equal(reason('Формула любви',{},{status:'verified',ownerNotFilm:{at:'x'}}),null);
+for(const carry of ['ownerMarkerCarry','fenceCarry'])assert.ok(context[carry]({ownerNotFilm:{at:'x'}}).ownerNotFilm,carry);
+const notFilm=async(body,headers={})=>{
+ const url=new URL('https://site.test/api/admin/discovery-recovery/not-film');
+ context.request=new Request(url,{method:'POST',headers:{'Cf-Access-Jwt-Assertion':'a',Origin:url.origin,'X-IPTV-Admin-Action':'discovery_not_film','Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+ context.url=url;
+ return vm.runInContext('adminNotFilmRoute(request,env,url)',context);
+};
+for(const [name,first] of [['with its evidence key',{...stuck,evidenceKey:null}],['after the programme moved on',{...stuck,evidenceKey:'older'}]]){
+ const key='формула любви',now=(await Authority.readActiveDecision(env,key)).decision;
+ sql(`DELETE FROM discovery_decision WHERE observation_key='${key}'`);
+ const before={...first};if(before.evidenceKey===null)delete before.evidenceKey;
+ const current=sql(`SELECT evidence_key FROM discovery_observation WHERE observation_key='${key}' AND source_key='active'`)[0].evidence_key;
+ await Authority.writeDecisionDelta(env,{[key]:{previous:null,next:{...stuck,evidenceKey:current}}},{lease});
+ if(before.evidenceKey==='older'){
+  // A mark made on an earlier programme: the decision it replaced carries an evidence key that no longer matches.
+  const held=(await Authority.readActiveDecision(env,key)).decision;
+  await Authority.writeDecisionDelta(env,{[key]:{previous:held,next:{status:'excluded_nonfilm',reason:'owner_not_film',ownerNotFilm:{at:'x',previous:before}}}},{lease,writer:'owner_not_film'});
+ }
+ const read=await Authority.readActiveDecision(env,key);
+ if(before.evidenceKey!=='older'){
+  assert.equal((await notFilm({key,expectedDecisionHash:'0',notFilm:true})).body.refusal,'record_changed',name);
+  assert.equal((await notFilm({key,expectedDecisionHash:read.decisionHash,notFilm:true},{Origin:'https://other.test'})).status,403,name);
+  const marked=await notFilm({key,expectedDecisionHash:read.decisionHash,notFilm:true});
+  assert.deepEqual([marked.status,marked.body.changed],[200,true],name);
+  const stored=await Authority.readActiveDecision(env,key);
+  assert.deepEqual([stored.decision.status,stored.decision.reason,stored.decisionHash],['excluded_nonfilm','owner_not_film',marked.body.decisionHash],name);
+  assert.ok(!(await select()).items.some(row=>row.candidate.key===key));
+  assert.equal((await notFilm({key,expectedDecisionHash:'0',notFilm:true})).body.changed,false,'a repeat writes nothing');
+ }
+ const marked=await Authority.readActiveDecision(env,key);
+ const undone=await notFilm({key,expectedDecisionHash:marked.decisionHash,notFilm:false});
+ assert.deepEqual([undone.status,undone.body.changed],[200,true],name);
+ const after=(await Authority.readActiveDecision(env,key)).decision;
+ assert.equal(after.ownerNotFilm,undefined,name);
+ assert.equal(after.status,stuck.status,name);
+ assert.equal(after.terminalReason,before.evidenceKey==='older'?undefined:stuck.terminalReason,name);
+}
+assert.equal(sql("SELECT COUNT(*) AS n FROM discovery_decision_history WHERE writer='owner_not_film'")[0].n,4);
+// Undo keeps what the owner said after the mark; «Это фильм» and «Это он» lift it.
+{
+ const key='формула любви';
+ let read=await Authority.readActiveDecision(env,key);
+ const later={status:'excluded_nonfilm',reason:'owner_not_film',rejectedTmdbIds:['7'],ownerNotFilm:{at:'x',previous:{status:'no_confident_match',attempts:1,rejectedTmdbIds:['6']}}};
+ await Authority.writeDecisionDelta(env,{[key]:{previous:read.decision,next:later}},{lease,writer:'owner_not_film'});
+ read=await Authority.readActiveDecision(env,key);
+ await notFilm({key,expectedDecisionHash:read.decisionHash,notFilm:false});
+ assert.deepEqual((await Authority.readActiveDecision(env,key)).decision.rejectedTmdbIds,['7']);
+ read=await Authority.readActiveDecision(env,key);
+ await notFilm({key,expectedDecisionHash:read.decisionHash,notFilm:true});
+ read=await Authority.readActiveDecision(env,key);
+ const lifted=await post({key,expectedDecisionHash:read.decisionHash,isFilm:true});
+ assert.equal(lifted.body.changed,true);
+ assert.equal((await Authority.readActiveDecision(env,key)).decision.ownerNotFilm,undefined);
+ const review=await import('../src/domain/discovery-identity-review.js');
+ assert.equal(review.appliedIdentityDecision({status:'excluded_nonfilm',ownerNotFilm:{at:'x'}},{effect:'assign',tmdbId:'7',basis:'b'},{at:'x',requestId:'r',programmeRunId:'run'}).ownerNotFilm,undefined);
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('series non-film screening: ok');

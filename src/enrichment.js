@@ -1594,6 +1594,7 @@ function timedDatabase(db,timer){
   real.set(proxy,statement);return proxy;
  };
  return new Proxy(db,{get(target,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   const value=Reflect.get(target,prop,target);
   if(typeof value!=='function')return value;
   if(prop==='prepare')return sql=>statementOf(value.call(target,sql),sql);
@@ -2219,7 +2220,7 @@ function footerCollection({report,catalog,watchlist,index,metadata}){
 // answer is the one the overlaid copy gave: the copy kept every field but `shows`, and filmIsHot reads only `shows` of a film that has the array.
 // `movieKeys` (the `film_id` route): a group is one TMDB movie and its facts are the Film's. A record id that no claim names (a Letterboxd slug the Film does not hold) has no entry of its own, so the movie key
 // `tmdb_<n>` is asked too; without it that Film counted as not predicted.
-function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false,movieKeys=false){
+function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false,movieKeys=false,tally=null){
  const groups=new Map();
  const completed=completedOnly&&typeof withCompletedShows==='function'&&typeof completedShowsByTmdb==='function'?completedShowsByTmdb(report):null;
  const hot=film=>{
@@ -2234,11 +2235,14 @@ function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),fr
  for(const film of report?.films||[])add(film);
  for(const film of Object.values(catalog||{}))add(film);
  let currentPredictionsTotal=0,windowFilmsTotal=0,windowCurrentPredictions=0,cacheOffWindowTotal=0,pendingOffWindowTotal=0;
+ if(tally)tally.stalePredictions=0;
  for(const [identity,group] of groups){
   const movie='tmdb_'+identity.slice('tmdb:'.length);
   const current=[...group.ids].some(id=>freshness.indexed(index?.[id],group.byId.get(id)))||(movieKeys&&!group.ids.has(movie)&&freshness.indexed(index?.[movie],{...group.byId.values().next().value,id:movie}));
   const inWindow=group.hot;
   if(current)currentPredictionsTotal++;
+  // ADR 0315: a Film whose only prediction is not current, counted for the stored summary.
+  else if(tally&&(!!index?.[movie]?.prediction||[...group.ids].some(id=>!!index?.[id]?.prediction)))tally.stalePredictions++;
   if(inWindow){windowFilmsTotal++;if(current)windowCurrentPredictions++;}
   else{cacheOffWindowTotal++;if(!current)pendingOffWindowTotal++;}
  }
@@ -3026,7 +3030,37 @@ function footerPartAnswer(part,full){
  for(const key of FOOTER_PARTS[part])answer[key]=key==='epgTmdb'?footerPick(full.epgTmdb,FOOTER_PART_EPG[part]):full[key];
  return full.degraded?{...answer,degraded:full.degraded}:answer;
 }
-async function footerStatus(env,part=null,backlogCapped=false){
+// ADR 0315. `part=index` from the stored summary. Null while the table or its row is absent: the computation on read answers then, as before.
+async function storedFooterIndex(env){
+ const stored=await DisplayCounts.readCatalogueCounts(env);
+ if(stored.state==='absent'||stored.state==='empty')return null;
+ const known=stored.state==='ok',c=known?stored.counts:{};
+ const value=name=>known?c[name]:null,windowCurrent=known?c.windowTotal-c.windowWithoutPrediction:null;
+ const profile=known?await Promise.resolve().then(()=>loadJSON(env,profileKey)).catch(()=>null):null;
+ const answer=footerPartAnswer('index',{schemaVersion:1,generatedAt:new Date().toISOString(),
+  collection:{state:known?'ok':'unknown',total:value('total'),watched:value('watched'),rated:value('rated'),watchlist:value('watchlist')},
+  coverage:{confirmedFilmsTotal:value('confirmedFilms'),currentPredictionsTotal:value('currentPredictions'),windowFilmsTotal:value('windowTotal'),windowCurrentPredictions:windowCurrent,cacheOffWindowTotal:value('offWindowTotal'),pendingOffWindowTotal:value('offWindowPending'),localPercent:DisplayCounts.displayPercent(value('currentPredictions'),value('confirmedFilms')),windowPercent:DisplayCounts.displayPercent(windowCurrent,value('windowTotal')),windowPendingTotal:value('windowWithoutPrediction')},
+  epgTmdb:{confirmedMovies:value('confirmedFilms'),cacheOffWindow:value('offWindowTotal')},
+  ...(known?{}:{degraded:['summary']})});
+ // An unknown current profile version leaves the mark unknown too.
+ return {...answer,summary:known?{computedAt:stored.computedAt,stale:stored.stale,profileVersion:stored.profileVersion,previousProfile:Number.isInteger(profile?.version)&&Number.isInteger(stored.profileVersion)?profile.version!==stored.profileVersion:null}:{computedAt:null,stale:null,profileVersion:null,previousProfile:null}};
+}
+// ADR 0315 decision 3: the only writer of the summary, run by the scheduled handler. It counts with the footer's own `part=index` computation; anything unread keeps the previous row and its time.
+async function refreshDisplayCounts(env,{now=Date.now()}={}){
+ if(typeof DisplayCounts==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return {written:false,reason:'table_absent'};
+ const tally={},report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ try{
+  const {collection,coverage,degraded}=await footerStatus(env,'index',false,{tally});
+  if(degraded?.length||collection?.state!=='ok'||!Number.isInteger(coverage?.confirmedFilmsTotal))return report({written:false,reason:'unread',...(degraded?.length?{degraded}:{})});
+  await DisplayCounts.writeCatalogueCounts(env,{computedAt:new Date(now).toISOString(),profileVersion:tally.profileVersion,counts:{total:collection.total,watched:collection.watched,rated:collection.rated,watchlist:collection.watchlist,
+   confirmedFilms:coverage.confirmedFilmsTotal,currentPredictions:coverage.currentPredictionsTotal,stalePredictions:tally.stalePredictions,noPrediction:coverage.confirmedFilmsTotal-coverage.currentPredictionsTotal-tally.stalePredictions,
+   windowTotal:coverage.windowFilmsTotal,windowWithoutPrediction:coverage.windowFilmsTotal-coverage.windowCurrentPredictions,offWindowTotal:coverage.cacheOffWindowTotal,offWindowPending:coverage.pendingOffWindowTotal}});
+  return report({written:true});
+ }catch(error){return report({written:false,reason:'failed',error:String(error?.code||error?.message||'error').slice(0,80)});}
+}
+// `compute` is the summary writer: it forces the computation on read and collects what only the summary stores.
+async function footerStatus(env,part=null,backlogCapped=false,compute=null){
+ if(part==='index'&&!compute&&typeof DisplayCounts!=='undefined'){const stored=await storedFooterIndex(env);if(stored)return stored;}
  const stateRead=!part||part==='state',recognitionRead=!part||part==='recognition',indexRead=!part||part==='index';
  // AIR-993: how long each source of this read took (source names and milliseconds only), so the next saving is chosen by measurement. Sources read together overlap.
  const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages);
@@ -3129,8 +3163,9 @@ async function footerStatus(env,part=null,backlogCapped=false){
  if((stateRead||indexRead)&&!footerPlainObject(profile)&&!degraded.includes('profile'))degraded.push('profile_missing');
  const coverageReadable=indexRead&&!['programme','catalog','index','profile','freshness','programme_missing','catalog_missing','index_missing','profile_missing'].some(name=>degraded.includes(name))&&!!freshness;
  const unknownCoverage={confirmedFilmsTotal:null,currentPredictionsTotal:null,windowFilmsTotal:null,windowCurrentPredictions:null,cacheOffWindowTotal:null,pendingOffWindowTotal:null};
- const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly,canonicalIndex),null)||unknownCoverage:unknownCoverage;
+ const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly,canonicalIndex,compute?.tally),null)||unknownCoverage:unknownCoverage;
  const coverageKnown=coverage!==unknownCoverage;
+ if(compute)compute.tally.profileVersion=profile?.version??null;
  const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;
  const queueNotRead=filmIdQueue&&queueLoad?.refused==='queue_census_not_computed';
  if(filmIdQueue&&queueLoad?.refused&&!queueNotRead&&!degraded.includes('queue'))degraded.push('queue');
@@ -5619,7 +5654,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   if(discoveryLedgerMode(env)!=='full'||await discoveryArchivePresent(env))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);
   const pinned=await pinEpg(env);
   const report=await loadJSON(pinned,'programme.json');if(!report?.films)return json({error:'No programme'},409);
-  const now=Date.now(),response=await fetch(sourceConfig(env).epg,{signal:AbortSignal.timeout(110000)});if(!response.ok)return json({error:'EPG HTTP '+response.status},502);
+  const now=Date.now(),response=await fetch(await epgAddress(env),{signal:AbortSignal.timeout(110000)});if(!response.ok)return json({error:'EPG HTTP '+response.status},502);
   const cache=await loadJSON(pinned,'epg/discovered-films.json')||{},known=new Set(report.films.map(f=>String(f.tmdbId)));const result=await scanEPG(response.body,[...report.films,...Object.values(cache).filter(f=>!known.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now);if(result.stats.epgEnd<now+8*3600000)return json({error:'EPG horizon too short'},502);
   const old=await loadJSON(pinned,'epg/discovery-latest.json'),items=mergeDiscoveryCandidates(old?.items,result.discovery,{replaceShows:true,programmeRunId:report.runId});const replaced=replaceCatalogAvailability(cache,result.discovery,report.runId,{writeAvailability:pinned?.epgPin?.authority!=='d1'});
   await updatePublishedFiles(env,{'discovery-latest.json':{programmeRunId:report.runId,updatedAt:new Date(now).toISOString(),rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies,items},'discovered-films.json':replaced.catalog});

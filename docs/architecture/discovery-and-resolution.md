@@ -34,6 +34,8 @@ flowchart TD
     grouppage["Owner page /admin/identity/group:<br/>bounded prefix-range candidates of one movie;<br/>coverage always partial"]
     groupassign["discovery_identity_group_assign:<br/>1 to 10 explicitly selected keys;<br/>one confirmation, N child intents in one batch"]
     exclude["policy_exclude"]
+    notfilm["discovery_not_film (ADR 0312):<br/>owner mark and its undo;<br/>resolver lease, CAS, history"]
+    notfilm --> ledger
     epg --> ledger --> series
     series -->|yes| excluded
     series -->|no| eligible
@@ -81,7 +83,7 @@ flowchart TD
 
 **Title cleaning.** `epgTitleParts` (`src/sources.js`) derives the matching title and year from the EPG title. Besides a plain trailing year, it removes a year-and-genre tail glued to the name (`Горничная 2025 Триллер`, `1966_…_Комедия`, `… 1972 Х/ф`, release tags such as `WEB-DL 1080p`) and keeps the year as a signal. A tail is removed only when a year is followed or framed by words that are all in a closed list, so a number or a genre word inside a name stays. A number above 2035 is never read as a year. The raw title stays in `rawTitles` and each show's `epgTitle`. The observation key `normalizedTitle|year` is derived from the cleaned title, so after a rule change the next EPG publication re-keys an affected observation: it has no decision under the new key and is tried again, including one that had given up under the old key. A decision under the old key is not carried over.
 
-Before an observation reaches the ledger, and again before each resolver chunk, the [non-film screen](../reference/domain/nonfilm-screening.md) removes high-confidence series episodes and TV shows by title, or by XMLTV `episode-num` during the EPG scan. A reliable watchlist/catalog match or a verified decision outranks that screen. A stored `excluded_nonfilm` decision that the current rule no longer reproduces makes the observation eligible again in the normal cycle; it is not cleaned up or backfilled.
+Before an observation reaches the ledger, and again before each resolver chunk, the [non-film screen](../reference/domain/nonfilm-screening.md) removes high-confidence series episodes and TV shows by title, or by XMLTV `episode-num` during the EPG scan. A reliable watchlist/catalog match or a verified decision outranks that screen. The owner's «Не фильм» mark screens an unresolved observation whatever those rules say, until it is taken back ([ADR 0312](../adr/0312-owner-not-a-film-mark-on-an-observation.md)). A stored `excluded_nonfilm` decision that the current rule no longer reproduces makes the observation eligible again in the normal cycle; it is not cleaned up or backfilled.
 
 The scorer combines duplicate rows by **TMDB ID** before calculating uniqueness; multiple distinct editions with compatible titles and years remain competitors. `accepted`, `trusted: true`, an alias or another observation's verified decision is insufficient to write a Film. The detail gate checks the exact accepted ID, compatible title/year/runtime, competing editions, and the same pinned programme generation. It then refuses any TMDB Documentary and any recording of a real concert performance ([ADR 0150](../adr/0150-documentary-and-concert-film-exclusion.md)). Owner confirmation of the identity does not admit either proven type. A rejected, ambiguous, documentary, concert-recording or stale result must not be silently promoted. The refusal does not move the published EPG generation ([ADR 0142](../adr/0142-epg-owned-generation-addressed-discovery-slots.md)).
 

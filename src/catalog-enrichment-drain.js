@@ -39,6 +39,7 @@ export function countingEnv(env,{now=Date.now}={}){
   return target[prop];
  }});
  const wrapped=new Proxy(base,{get(target,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   if(prop==='prepare')return sql=>{const prepared=target.prepare(sql);return new Proxy(prepared,{get(inner,name){
    if(name==='bind')return(...params)=>wrapStatement(inner.bind(...params));
    if(name==='run'||name==='first'||name==='all')return (...args)=>timed(1,()=>inner[name](...args));

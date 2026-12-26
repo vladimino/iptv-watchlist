@@ -8,6 +8,8 @@ function sourceConfig(env={}){
  if(!/^https:\/\//.test(epgUrl))throw new Error('EPG_XML_URL is not configured');
  return {letterboxdUsername,epg:epgUrl,watchlist:`https://letterboxd.com/${letterboxdUsername}/watchlist/`};
 }
+// ADR 0291 amendment 5: the programme address the owner saved wins over EPG_XML_URL.
+async function epgAddress(env){return (typeof OwnerSettings!=='undefined'?(await OwnerSettings.readOwnerSettings(env)).rows['epg.xml_url']?.value:null)??sourceConfig(env).epg;}
 const attr=(tag,key)=>decode(tag.match(new RegExp('\\b'+key+'=(?:"([^"\\n]*)"|\x27([^\x27\\n]*)\x27)'))?.slice(1).find(x=>x!==undefined)||'');
 const field=(xml,tag)=>plain(xml.match(new RegExp('<'+tag+'(?:\\s[^>]*)?>([\\s\\S]*?)</'+tag+'>'))?.[1]||'');
 const extractYear=title=>Number(title.match(/\((19\d{2}|20\d{2})\)\s*$/)?.[1])||null;
@@ -105,7 +107,9 @@ function seriesNonfilmReason(candidate){
  return part?'series_part':'hash_number';
 }
 // A reliably matched watchlist/catalog identity, a verified decision or the owner's «Это фильм» outranks title screening.
+// ADR 0312: the owner's «Не фильм» screens the observation whatever its title or the programme's confirmed id say.
 function screenedNonfilmReason(candidate,decision){
+ if(decision?.status!=='verified'&&decision?.ownerNotFilm)return 'owner_not_film';
  if(decision?.status==='verified'||candidate?.confirmedTmdbId||decision?.ownerIsFilm)return null;
  return nonFilmEPGReason(candidate?.title)||seriesNonfilmReason(candidate);
 }
@@ -373,7 +377,7 @@ function canonicalizeDiscoveryLedger(source,decisions){
  for(const item of items){const keys=groups.get(item.key),states=keys.map(key=>decisions?.[key]).filter(Boolean),verified=states.filter(s=>s.status==='verified'),ids=new Set(verified.map(s=>s.tmdbId));
   if(ids.size>1)throw new Error('Conflicting verified TMDB identities for '+item.key);
   if(verified.length){next[item.key]=verified[0];carriedVerified++;continue;}
-  const restored=states.find(s=>s.ownerIsFilm);if(restored){next[item.key]=restored;retried++;continue;}
+  const restored=states.find(s=>s.ownerNotFilm)||states.find(s=>s.ownerIsFilm);if(restored){next[item.key]=restored;retried++;continue;}
   const reason=screenedNonfilmReason(item);if(reason){next[item.key]={...ownerMarkerCarry(states[0]),status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
   if(states.length)retried++;
  }

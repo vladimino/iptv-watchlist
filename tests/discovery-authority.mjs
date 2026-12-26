@@ -348,6 +348,15 @@ assert.equal(previewDrift.reason,'not_policy_excluded');
 const previewFiction=await Authority.readPolicyExcludePreview(env,'tmdb_86');
 assert.equal(previewFiction.available,false);
 assert.equal(previewFiction.reason,'not_policy_excluded');
+// ADR 0150/0153: a stored payload carries genre names only, and TMDB ru-RU names genre 10770 "телевизионный фильм". It is not a feature genre.
+const ruTvConcert={id:'tmdb_87',tmdbId:'87',canonicalIdentity:'tmdb:87',title:'Hall Live at the Arena',year:1998,runtime:90,genres:['телевизионный фильм'],synopsis:'A filmed live performance of the band.'};
+const ruTvMusic={id:'tmdb_88',tmdbId:'88',canonicalIdentity:'tmdb:88',title:'Весенний вечер группы',year:2014,runtime:90,genres:['музыка','телевизионный фильм'],synopsis:'Запись концерта группы.'};
+const ruTvFamily={id:'tmdb_89',tmdbId:'89',canonicalIdentity:'tmdb:89',title:'Christmas Cookie Challenge',year:2015,runtime:60,genres:['семейный','телевизионный фильм'],synopsis:'Запись концерта соседа меняет праздник.'};
+await Authority.replaceCatalog(env,{...(await Authority.routeRead(env,'epg/discovered-films.json')).value,tmdb_87:ruTvConcert,tmdb_88:ruTvMusic,tmdb_89:ruTvFamily});
+for(const [id,available,reason] of [['tmdb_87',true,'eligible'],['tmdb_88',true,'eligible'],['tmdb_89',false,'not_policy_excluded']]){
+ const preview=await Authority.readPolicyExcludePreview(env,id);
+ assert.deepEqual([preview.available,preview.reason,preview.policy],[available,reason,available?'concert':null],id);
+}
 const excludedPicnic=await Authority.ownerPolicyExclude(env,{filmId:'tmdb_85',lease:again.lease});
 assert.equal(excludedPicnic.outcome,'written');
 assert.equal((await Authority.ownerPolicyExclude(env,{filmId:'tmdb_86',lease:again.lease})).outcome,'not_eligible');
@@ -1230,6 +1239,8 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  assert.deepEqual([found.body.programme.title,found.body.programme.description,found.body.programme.categories],['Дом (2013)','Описание из программы',['Ужасы']]);
  assert.deepEqual(found.body.candidates.map(row=>[row.tmdbId,row.refusal]),[['41',null],['55','film_absent']],'a film outside the catalogue is shown with no way to assign it');
  assert.equal(tmdb.length,3,'one search and one detail per candidate');
+ const linked=await api('/api/admin/limb/candidates?key='+encodeURIComponent(other.key)+'&q='+encodeURIComponent('https://www.themoviedb.org/movie/55-dom-2'));
+ assert.deepEqual([linked.body.candidates.map(row=>row.tmdbId),tmdb.length],[['55'],4],'a pasted TMDB link is one detail read by id, no text search');
  httpContext.fetch=saved;
  const post=(path,body)=>api('/api/admin/discovery-recovery/'+path,{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify(body)});
  const pin=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(other.key))).body.pin;

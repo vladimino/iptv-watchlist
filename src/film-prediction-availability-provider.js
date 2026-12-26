@@ -14,6 +14,7 @@
 // `film_id` is computed through the redirects, so a lookup in it would read the whole run. `keyed` is the same relation written from `film.id`, through the by-film index. Both use the same validity text.
 //
 // The run ids and instants are written as escaped literals, so `binds` is empty: the planner repeats each relation in one statement, and D1 allows 100 binds.
+import {readSchemaFact} from './schema-fact.js';
 import {IDENTITY_MAX_REDIRECT_HOPS} from './film-aggregate-resolver.js';
 import {AVAILABILITY_COLUMNS_PROBE_SQL} from './availability-reader.js';
 import {effectiveRows,effectiveParams,resolveCarryOver} from './published-epg.js';
@@ -114,7 +115,7 @@ export async function readAvailabilityPriority(db,{nowMs,audit=false}={}){
  const now=instant('now',nowMs),first=async(sql,binds=[])=>db.prepare(sql).bind(...binds).first();
  const unavailable=reason=>({status:'unavailable',reason,providers:null}),neutral=(reason,pin)=>({status:'neutral',basis:'neutral',reason,providers:null,pin});
  try{
-  if(Number((await first(AVAILABILITY_COLUMNS_PROBE_SQL))?.n)!==2)return unavailable('availability_schema_absent');
+  if((await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await first(AVAILABILITY_COLUMNS_PROBE_SQL))?.n),n=>n===2))!==2)return unavailable('availability_schema_absent');
   const state=await first(STATE_SQL);
   if(state?.mode!=='d1'||state.cutover!=='open')return unavailable('published_marker_invalid');
   if(!state.run)return unavailable('no_published_generation');

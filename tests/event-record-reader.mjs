@@ -104,6 +104,10 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  await live(env,'late-live','watchlist',{occurredAt:'2026-01-01T00:00:00.000Z'});
  assert.equal((await Reader.readEventFeed(env)).events[0].id,'late-live');
  assert.equal((await Reader.readEventFeed(env)).events[0].occurredAt,'2026-01-01T00:00:00.000Z');
+ // ADR 0208 (amendment of 2026-12-26): a Producer outcome is dated by the outcome; its order in the feed and its stored row do not change.
+ await live(env,'late-outcome','canonical_producer',{occurredAt:'2026-01-02T00:00:00.000Z'});
+ const [late]=(await Reader.readEventFeed(env)).events;
+ assert.deepEqual([late.id,late.at,late.occurredAt],['late-outcome','2026-01-02T00:00:00.000Z','2026-01-02T00:00:00.000Z']);
 }
 
 // ---- live catch-up (?after) -------------------------------------------------------------------------------------------------------

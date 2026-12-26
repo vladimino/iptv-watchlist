@@ -38,6 +38,7 @@
 // The table is writable only while the marker is `d1`/`open` (a trigger); at `r2` and `prepared` it stays empty and nothing here reaches it (`assertWritable` refuses first).
 // APPEND-ONLY during initial stabilization: nothing here deletes, prunes, expires, archives or rewrites a terminal row (a trigger refuses it too); `abandoned` stays visible (`listAttention`). The 7-day rule below
 // is about the state of an operation (abandon instead of retry), not about deleting rows. Retention and lifecycle are an owner decision that returns later, after growth and cost are measured.
+import {readSchemaFact} from './schema-fact.js';
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {canonicalJson,digestOf} from './canonical-digest.js';
@@ -233,8 +234,14 @@ export async function receiptsStatus(env){
  const db=database(env);
  if(!db)return 'no_schema';
  try{
-  const row=await one(db,"SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt') AS present,(SELECT COUNT(*) FROM canonical_receipt_baseline_seal) AS baseline");
-  if(!(Number(row?.version)>=RECEIPT_MIN_VERSION&&Number(row?.present)===1))return 'no_schema';
+  // AIR-946: the contract version and the table are schema facts, kept once proven; the baseline seal is data and is read every time.
+  let row;
+  const installed=await readSchemaFact(db,'canonical_write_receipt.installed',async()=>{
+   row=await one(db,"SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt') AS present,(SELECT COUNT(*) FROM canonical_receipt_baseline_seal) AS baseline");
+   return Number(row?.version)>=RECEIPT_MIN_VERSION&&Number(row?.present)===1;
+  });
+  if(!installed)return 'no_schema';
+  row??=await one(db,'SELECT COUNT(*) AS baseline FROM canonical_receipt_baseline_seal');
   return Number(row?.baseline)===1?'ready':'no_baseline';
  }catch{return 'no_schema';}
 }
@@ -248,8 +255,8 @@ export const OPERATION_KEY_MIN_VERSION=39;
 // ADR 0252: a key has NO lifetime capacity (the former cap of 100 and its refusal `operation_key_history_exhausted` are removed). Growth is bounded by the callers' retry cadence, and reads are bounded by the protocol, never by the total.
 // Whether the receipt table has the operation key column (schema 39). An unreadable catalog throws (the caller's own query would fail the same way).
 async function keyedColumn(env){
- // A present column only moves forward. A positive answer is reused inside an existing gateReuse; absence is read every time and kept nowhere.
- return reuseSchemaFact(env,'receipt_keyed_column',async()=>Number((await one(database(env),"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1,value=>value===true);
+ // A present column only moves forward: a shared schema fact; absence is read every time and kept nowhere.
+ return readSchemaFact(database(env),'canonical_write_receipt.operation_key',async()=>Number((await one(database(env),"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1);
 }
 // The operation key of a stored receipt, or null (no key, or no such column).
 async function operationKeyOfReceipt(env,requestId){
@@ -293,6 +300,10 @@ function operationKeyObjects(raw){
 export async function operationKeyStatus(env){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
+ // AIR-946: `ready` is a forward-only schema fact (the database refuses to lower the contract); `absent` and `invalid` are read every time.
+ return readSchemaFact(db,'canonical_write_receipt.operation_key_status',()=>probeOperationKey(db),status=>status==='ready');
+}
+async function probeOperationKey(db){
  let row;
  try{
   row=await one(db,OPERATION_KEY_PROBE_SQL);
@@ -305,7 +316,7 @@ export async function operationKeyStatus(env){
  return 'invalid';
 }
 export async function assertOperationKeyReady(env){
- const status=await reuseSchemaFact(env,'operation_key',()=>operationKeyStatus(env),value=>value==='ready');
+ const status=await operationKeyStatus(env);
  if(status==='absent')throw failed('receipt_operation_key_missing');
  if(status!=='ready')throw failed('receipt_operation_key_invalid');
 }

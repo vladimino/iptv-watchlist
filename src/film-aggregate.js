@@ -60,6 +60,7 @@ export function countedDatabase(db,budget){
   async run(){throw sectionError('aggregate_write_refused');},
  });
  return {
+  [Symbol.for('iptv.d1.binding')]:db?.[Symbol.for('iptv.d1.binding')]??db,
   prepare(sql){guardSql(sql);return wrap(db.prepare(sql));},
   async batch(statements){
    if(!budget.take(statements.length))throw new BudgetExceeded();

@@ -121,9 +121,9 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const rows=await run("SELECT COUNT(*) AS n FROM prediction_batch_stage WHERE film_id LIKE 'film:%'",[]);
   return Number(rows[0]?.n)||0;
  }
- async function picture(){
+ async function picture(caller){
   const ctx=await active();
-  const diag=await planner.diagnostics(ctx);
+  const diag=await planner.diagnostics(ctx,{caller});
   const hot=fold(diag.categories,HOT),cold=fold(diag.categories,COLD);
   const retry=await retryAggregate(ctx.now);
   const held=await heldCount();
@@ -141,9 +141,9 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const outstanding=pic.eligible===null?null:pic.eligible+pic.retry.deferred;
   return {hotPending:pic.hotRemaining,coldPending:pic.coldRemaining,outstanding,eligibleNow:pic.eligible,deferredByRetry:pic.retry.deferred,retryExhausted:pic.retry.exhausted,nextRetryAt:pic.retry.nextRetryAt};
  }
- async function status(){return statusFrom(await picture());}
+ async function status(){return statusFrom(await picture('status'));}
  async function footerFacts(){
-  const pic=await picture();
+  const pic=await picture('footerFacts');
   return {status:statusFrom(pic),slices:slicesOf(pic)};
  }
  function statusFrom(pic){
@@ -158,11 +158,11 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   };
  }
  async function counts(){
-  const pic=await picture();
+  const pic=await picture('counts');
   return {hotRemaining:pic.hotRemaining,coldRemaining:pic.coldRemaining,pendingCount:pic.eligible,eligibleNow:pic.eligible,deferredByRetry:pic.retry.deferred,retryExhausted:pic.retry.exhausted,nextRetryAt:pic.retry.nextRetryAt,recoveryWaiting:pic.recoveryWaiting,stagedCount:pic.held,frontier:frontierOf(pic),provenEligible:pic.proven,unclassified:pic.unclassified,profileVersion:pic.ctx.profileVersion??null,programmeRunId:pic.ctx.programmeRunId??null,observedAt:iso(pic.ctx.now)};
  }
  async function monitorInputs(){
-  const pic=await picture();
+  const pic=await picture('monitorInputs');
   return {slices:slicesOf(pic),pendingCount:pic.eligible,frontier:frontierOf(pic)};
  }
 

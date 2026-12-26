@@ -10,6 +10,16 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "air-946-schema-facts.mjs": {
+  "suite": "core"
+ },
+ "display-counts.mjs": {
+  "suite": "core"
+ },
+ "migration-0115-display-count-summary.mjs": {
+  "suite": "core",
+  "note": "ADR 0315. Numbered 0115 display count summary: refusals, one empty table, two groups, no downgrade."
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },
@@ -78,6 +88,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-archive-old-flow-gone.mjs": {
+  "suite": "core"
+ },
+ "admin-limb-garden.mjs": {
   "suite": "core"
  },
  "admin-limb-startup.mjs": {
@@ -981,6 +994,14 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },
+  "owner-settings.mjs": {
+   "suite": "core",
+   "note": "ADR 0291 amendment 5. Numbered 0114, the owner settings store and history, the owner-only write route and the defaults without the table."
+  },
+  "migration-0113-film-catalog-removal.mjs": {
+   "suite": "core",
+   "note": "AIR-1195. Numbered 0113 catalogue removal decisions (ADR 0311): refusals, the objects, append only, one open remove per Film, no downgrade."
+  },
   "migration-0112-person-footer-counts.mjs": {
    "suite": "core",
    "note": "AIR-1184. Numbered 0112 Person footer counts: refusals, the staged statements unchanged, sixteen objects, no backfill, no downgrade."
@@ -1005,7 +1026,11 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
   },
-  "airing-history-attach.mjs": {
+  "published-epg-prune.mjs": {
+  "suite": "core",
+  "note": "AIR-1202 / ADR 0314. Bounded deletion of old published generations: off by default, kept set, history proof, partial steps, re-check inside the batch, never throws."
+ },
+ "airing-history-attach.mjs": {
    "suite": "core",
    "note": "AIR-1132. The gated one-off attach of unattached airing_history rows on the real migration chain: only unambiguous keys, dry run writes nothing, bounded statements seeking the primary key, resumable, verified, revertible from its manifest."
   },
@@ -2637,7 +2662,7 @@ export const FILES={
  },
  "admin-person-duplicates.mjs": {
   "suite": "core",
-  "note": "AIR-1113: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, and the block of «Люди»."
+  "note": "AIR-1113, AIR-1119: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, the block of «Люди», and «Это разные люди» with its take back (owner checks, one row, no identity fact)."
  },
  "admin-person-bundle.mjs": {
   "suite": "core",
