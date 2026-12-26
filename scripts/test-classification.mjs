@@ -2930,6 +2930,12 @@ export const FILES={
  "film-prediction-runtime-canary-lib.mjs": {
   "suite": "core"
  },
+ "taste-profile-preview-lib.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-store-switch.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },

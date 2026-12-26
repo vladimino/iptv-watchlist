@@ -306,4 +306,5 @@ console.log('prediction shadow final parity: ok');
 // ---- P11a W5: the built Worker on this fenced and flipped world. --------------------------------------------------------------------------------------------------------------------------------
 const {runtimeEndToEnd}=await import('./film-prediction-runtime-e2e-lib.mjs');
 const {consumersAfterFlip}=await import('./film-prediction-runtime-consumers-lib.mjs');
-await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:consumersAfterFlip});
+const {tasteProfilePreviewCounts}=await import('./taste-profile-preview-lib.mjs');
+await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:async context=>{await tasteProfilePreviewCounts(context);await consumersAfterFlip(context);}});

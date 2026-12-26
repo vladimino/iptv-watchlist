@@ -37,6 +37,7 @@ import {markerGuard,stageSettleStatements} from './prediction-aux-d1.js';
 import {BASIS_COLUMNS,BASIS_VERSION} from './prediction-model-input.js';
 import {verifyOperation,ACK_BATCH_STATEMENTS} from './prediction-shadow-backfill.js';
 import * as Rec from './film-prediction-reconciler.js';
+import {chunkText,PROFILE_CHUNK_BYTES,lineageWithoutPublication} from './prediction-profile-store.js';
 
 export const BIND_LIMIT=100;                    // equals PREDICTION_BIND_LIMIT of the legacy writer (asserted by the test)
 export const STATEMENT_BYTES=100*1024;          // equals PREDICTION_STATEMENT_BYTES
@@ -45,7 +46,7 @@ export const STATEMENT_BYTES=100*1024;          // equals PREDICTION_STATEMENT_B
 export const STATE_PAYLOAD_BYTES=STATEMENT_BYTES;
 export const HISTORY_WINDOW=80;                 // the existing retention window of the history a reader returns (PREDICTION_HISTORY_LIMIT); evidence rows beyond it are never deleted
 export const READ_CHUNK=200;                    // Films per addressed read statement: an engineering batch size, never a limit
-export const PROFILE_CHUNK_BYTES=32768;         // the chunk size the P1 measurement fixed (at most 6 rows for the 60,000 character validator cap)
+export {PROFILE_CHUNK_BYTES,chunkText};        // the chunk size the P1 measurement fixed (at most 6 rows for the 60,000 character validator cap)
 export const RECONCILIATION_PAGE=100;
 
 const encoder=new TextEncoder();
@@ -1100,8 +1101,8 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
 
  // ------------------------------------------------------------------ the D1-native profile (header plus bounded chunk rows, no R2 key)
- // A profile version is immutable: the same version with the same hash, digest, size and chunking is a replay, anything else is a collision. `active` is written 0: the legacy
- // prediction_profile stays the only active-profile authority until the P11 marker.
+ // A profile version is immutable: the same version with the same hash, digest, size and chunking is a replay, anything else is a collision. This writer writes `active` 0: only the
+ // AIR-1192 owner switch and a publication on the switched store activate a record (src/prediction-profile-store.js).
  async function saveProfile({version,profileHash,body,lineage=null,fence,now:at=stamp()}){
   if(!integer(version,1)||!HEX64.test(profileHash||'')||!text(body))return refuse('invalid_input','profile');
   const built=fenceOf(fence,{run:false});if(built.problem)return refuse(built.problem,built.detail);
@@ -1109,6 +1110,8 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   let lineageJson=null;if(lineage!=null){try{lineageJson=typeof lineage==='string'?lineage:JSON.stringify(lineage);JSON.parse(lineageJson);}catch{return refuse('invalid_input','profile_lineage');}}
   let header;try{header=await one(READ_STATEMENTS.profileHeader,[version]);}catch{return refuse('unavailable','pre_read_failed');}
   if(header){
+   // AIR-1192: once the store is switched the active record IS the authority the caller read; it is never rewritten and never a collision.
+   if(header.active===1&&header.profile_hash===profileHash)return {ok:true,outcome:'replay',wrote:false,version};
    const sameHeader=header.profile_hash===profileHash&&header.content_sha256===contentSha256&&header.total_bytes===total&&header.chunk_count===chunks.length&&header.origin==='d1'&&(header.lineage_json??null)===lineageJson;
    return sameHeader?{ok:true,outcome:'replay',wrote:false,version}:refuse('idempotency_collision','profile_version');
   }
@@ -1125,7 +1128,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const chunks=await many(READ_STATEMENTS.profileChunks,[version]);
    const body=chunks.map(chunk=>chunk.chunk_text).join('');
    if(chunks.length!==header.chunk_count||chunks.some((chunk,index)=>chunk.ordinal!==index)||bytesOf(body)!==header.total_bytes||sha256Hex(body)!==header.content_sha256)return {state:'unknown',reason:'profile_integrity'};
-   return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:JSON.parse(header.lineage_json)};
+   return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:lineageWithoutPublication(JSON.parse(header.lineage_json))};
   }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
 
@@ -1523,16 +1526,6 @@ function outcomeOf(row){
 }
 const basisMap=rows=>({generated_with:rows.find(row=>row.role==='generated_with')??null,observed_baseline:rows.find(row=>row.role==='observed_baseline')??null});
 // Splits text into chunks of at most `max` UTF-8 bytes on code point boundaries; joining them gives the text back exactly.
-export function chunkText(value,max=PROFILE_CHUNK_BYTES){
- const out=[];let current='',size=0;
- for(const char of value){
-  const length=bytesOf(char);
-  if(size+length>max){out.push(current);current='';size=0;}
-  current+=char;size+=length;
- }
- if(current!==''||!out.length)out.push(current);
- return out;
-}
 
 // ---- AIR-922 (ADR 0245 node P8, gap G1): the typed mapping of one P4 decision to the rows of a lease-free historical import -------------------------------------------------------------------------
 // PURE: no I/O, no clock. Inputs are the stored facts a loader handed to the comparator (`holders`) and the comparator's own output (`reconciled`: `result` and `records`). Every record is bound to the exact raw

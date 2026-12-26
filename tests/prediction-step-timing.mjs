@@ -177,7 +177,7 @@ await nonFunctional('prediction-step-timing-overhead',async()=>{
  w.call('globalThis.timer=createStepTimer()');
  assert.equal(w.call('stepTimedEnv({DB:fakeDb,BUCKET:env.BUCKET},timer).DB')===fake,true,'without the module the binding is the original');
  const {scoped,scopedImports}=await import('../scripts/bundle-scope.mjs');
- vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),w.ctx);
+ vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-profile-store.js','PredictionProfileStore','const {sha256Hex}=Sha256Sync;',{extra:['PROFILE_CHUNK_BYTES']})+scopedImports('src/prediction-d1.js','PredictionD1','const {sha256Hex}=Sha256Sync;const {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile}=PredictionProfileStore;const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),w.ctx);
  assert.notEqual(w.call('stepTimedEnv({DB:fakeDb,BUCKET:env.BUCKET},timer).DB'),fake,'with the module the binding is the timed one');
  assert.equal(w.call('stepTimedEnv({BUCKET:env.BUCKET},timer).DB'),undefined,'no binding, no wrapper');
 }

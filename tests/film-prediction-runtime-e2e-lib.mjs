@@ -34,7 +34,8 @@ export async function runtimeEndToEnd({file,db,profileHash,after=null,scenario:r
    let data=body.result.structuredContent;if(!data){try{data=JSON.parse(text);}catch{data={text};}}
    return {isError:body.result.isError===true,data,text};
   };
-  const profile={version:3,profileHash,profile:{ratingScale:'Half stars'}};
+  // a complete profile, so a later publication can declare a selective change of one field
+  const profile={version:3,profileHash,profile:{ratingScale:'Half stars',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Rules matter',scifiAdventurePreferences:'Concept driven',actionPreferences:'Readable action',anchorFilms:[{title:'Example',rating:4.5,reason:'Clever'}],hardSkips:['Gross-out'],calibration:'Be calibrated'}};
   env.BUCKET.records.set('enrichment/profile/versions/3.json',JSON.stringify(profile));
   await PredictionD1.saveMutable(env,'enrichment/profile/current.json',profile);
   env.BUCKET.records.set('programme.json',JSON.stringify({runId:'p1',films:[]}));env.BUCKET.records.set('sync.json',JSON.stringify({runId:'p1',stage:'complete'}));

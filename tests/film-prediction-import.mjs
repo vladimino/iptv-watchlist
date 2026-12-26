@@ -982,7 +982,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
 {
  const source=fs.readFileSync('src/film-prediction-repository.js','utf8');
  const importers=[...source.matchAll(/^import .* from '(.*)';/gm)].map(m=>m[1]).sort();
- assert.deepEqual(importers,['./catalog-enrichment-plan.js','./film-prediction-reconciler.js','./prediction-aux-d1.js','./prediction-d1.js','./prediction-migration-control.js','./prediction-model-input.js','./prediction-shadow-backfill.js','./sha256-sync.js'],'only the  P4/P8 imports of the repository are the shared pure identity helpers and the pure operation verification (no consumer, no ledger, no ack writer, no comparison)');
+ assert.deepEqual(importers,['./catalog-enrichment-plan.js','./film-prediction-reconciler.js','./prediction-aux-d1.js','./prediction-d1.js','./prediction-migration-control.js','./prediction-model-input.js','./prediction-profile-store.js','./prediction-shadow-backfill.js','./sha256-sync.js'],'only the  P4/P8 imports of the repository are the shared pure identity helpers and the pure operation verification (no consumer, no ledger, no ack writer, no comparison)');
  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
  const callers=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='src/prediction-shadow-operator.js'&&f!=='scripts/test-classification.mjs'&&/planHistoricalImport|importHistorical|composeImportPlans|historicalImportSetOf/.test(fs.readFileSync(f,'utf8')));

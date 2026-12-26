@@ -147,7 +147,8 @@ async function publishProfile(env,body){
  const record={version:body.version,schemaVersion:1,updatedAt:new Date().toISOString(),profileHash,profile:body.profile,changeImpact:current?impact:null,tasteProfileEventExpected:true,...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{publicationMode:2}:{})};
  const versionKey=ENRICHMENT_KEY+'profile/versions/'+body.version+'.json';
  let saved=record;
- if(await env.BUCKET.put(versionKey,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}})===null){
+ // AIR-1192: a switched store keeps the version in D1 only; its create-only rule is the record table's own.
+ if(!head?.store&&await env.BUCKET.put(versionKey,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}})===null){
   // A retry of the same publication finds its own record; any other record under this number is a conflict.
   const existing=await loadJSON(env,versionKey);
   if(!existing||existing.profileHash!==profileHash||JSON.stringify(canonical(existing.changeImpact??null))!==JSON.stringify(canonical(record.changeImpact)))return json({error:'Version record already exists',code:'version_exists'},409);
@@ -155,13 +156,28 @@ async function publishProfile(env,body){
  }
  const value={...saved,lineage:profileLineage(current,saved)};
  let routed={handled:false};
- try{if(head)routed=await PredictionD1.saveMutable(env,profileKey,value);}
- catch(error){if(error?.code==='prediction_domain_cas')return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);throw error;}
+ try{if(head)routed=await PredictionD1.saveMutable(env,profileKey,value,{predecessor:current?{version:current.version,profileHash:current.profileHash}:null});}
+ catch(error){if(error?.code==='prediction_domain_cas')return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);if(error?.code==='prediction_profile_version_exists')return json({error:'Version record already exists',code:'version_exists'},409);throw error;}
  const moved=routed.handled?{etag:'d1'}:await env.BUCKET.put(profileKey,JSON.stringify(value),{httpMetadata:{contentType:'application/json'},onlyIf:currentEtag?{etagMatches:currentEtag}:{etagDoesNotMatch:'*'}});
  if(moved===null)return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);
  try{await refreshPredictionQueue(env,await loadJSON(env,'programme.json'),'profile_updated');}catch{}
  if(!tasteProfileEventExpected(value))return json(value);
  return publishedProfileResponse(value,await ensureTasteProfileEvent(env,value));
+}
+// AIR-1192: the preview of a publication's reach over the current predictions (read only, nothing stored). Only the `film_id` serving route holds them relationally.
+async function profilePublicationImpact(env,current,args){
+ const serving=await filmServing(env);
+ if(!serving)return {state:'unknown',reason:'film_id_route_not_serving'};
+ if(serving.refused)return {state:'unknown',reason:'prediction_route_unreadable'};
+ const profileHash=await contentHash(args.profile),next={version:args.version,profileHash};
+ let impact=args.changeImpact??null,assumesApproval=false;
+ // A selective declaration still waiting for the owner's approval is previewed as if approved: the counts are what the owner decides on. Nothing of this is stored.
+ const declaration=impact?.scope==='selective'?profileDeclarationText(impact,next):null,declarationSha256=declaration?await profileDeclarationHash(declaration):null;
+ if(declarationSha256&&impact.approval?.declarationSha256!==declarationSha256){impact={...impact,approval:{approvedBy:'owner',approvedAt:new Date().toISOString(),reviewRef:'preview',declarationSha256}};assumesApproval=true;}
+ const rule=async profile=>predictionFreshnessWith(NO_RECOVERY_OVERLAY,profile,{excluded:true});
+ const nextProfile={...next,lineage:profileLineage(current,{...next,changeImpact:current?impact:null})};
+ try{return {...await FilmPredictionRuntime.profileImpactCounts(env,{currentRule:await rule(current),nextRule:await rule(nextProfile)}),...(assumesApproval?{assumesApproval:true}:{})};}
+ catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
 }
 async function profileDeclarationHash(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 const MECHANICS=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict'];
@@ -5626,6 +5642,8 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    const canonical=new Set(['metadata.json','titles.json']);
    const records=await Promise.all(keys.map(async key=>{
     if(canonical.has(key))return {key,uploadedAt:null,etag:filmPersonGate?.mode==='d1'?'d1:'+filmPersonGate.generation:null,value:null};
+    // AIR-1192: a switched profile store has no current R2 object; the record keeps its export name.
+    if(key===profileKey&&typeof PredictionD1!=='undefined'&&(await PredictionD1.openProfile(env)).store)return {key,uploadedAt:null,etag:null,value:await readLiveProfile(env)};
     const object=await env.BUCKET.get(key);
     return {key,uploadedAt:object?.uploaded?.toISOString?.()||null,etag:object?.etag||null,value:object?await object.json():null};
    }));

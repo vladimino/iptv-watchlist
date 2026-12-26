@@ -13,6 +13,7 @@ import {readRatingsAuthority} from './ratings-d1.js';
 import {readPredictionAuthority} from './prediction-d1.js';
 import {HISTORY_SOURCE_LIMITS} from './film-history-aggregate.js';
 import {stageBMarker,readOwned as readStageBOwned} from './personal-stage-b-route.js';
+import {readStoreProfile} from './prediction-profile-store.js';
 
 export const HISTORY_SOURCE_KEYS={
  legacyLog:'enrichment/diagnostics/rating-observations.json',
@@ -99,6 +100,9 @@ async function readAdmitted(bucket,key,admitted,limits,kind){
  return {status:'text',token:admitted.etag,bytes:admitted.size,text};
 }
 
+const storeToken=(authority,row)=>sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256}));
+// The active profile head in one statement: the switched store (`store` 1), else the legacy row with its R2 body key.
+const ACTIVE_HEAD_SQL='SELECT 1 AS store, version, profile_hash AS profileHash, NULL AS r2Key, content_sha256 AS contentSha256, total_bytes AS totalBytes, COALESCE(LENGTH(CAST(lineage_json AS BLOB)),0) AS lineageBytes FROM prediction_profile_record WHERE active=1 UNION ALL SELECT 0, version, profile_hash, r2_key, content_sha256, NULL, LENGTH(CAST(lineage_json AS BLOB)) FROM prediction_profile WHERE active=1 AND NOT EXISTS (SELECT 1 FROM prediction_profile_record WHERE active=1)';
 export function createFilmHistorySources(env,{predictionRead=null}={}){
  let acceptedBytes=0;
  const bodies=new Map();
@@ -338,8 +342,14 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   async profile(_args,{budget,limits}){return paid(async()=>{
    const {db,authority}=await predictionAuthority(budget,true);
    if(authority.mode!=='d1')return readText('profile',HISTORY_SOURCE_KEYS.profile,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}});
-   const row=await one(db,'SELECT version, profile_hash AS profileHash, r2_key AS r2Key, content_sha256 AS contentSha256, LENGTH(CAST(lineage_json AS BLOB)) AS lineageBytes FROM prediction_profile WHERE active=1');
+   const row=await one(db,ACTIVE_HEAD_SQL);
    if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0,value:null};
+   // AIR-1192: the switched store answers from D1 alone.
+   if(row.store===1){
+    const size=Number(row.totalBytes)+Number(row.lineageBytes);
+    if(size>limits.maxBytes||!admit(size))return {status:'over_cap',token:'over:profile:'+authority.profileGeneration,bytes:size,scanned:1};
+    return {status:'recorded',token:storeToken(authority,row),bytes:size,scanned:1,value:await readStoreProfile(db)};
+   }
    const lineageBytes=Number(row.lineageBytes);
    if(!integer(lineageBytes)||!etagOf(row.r2Key)||!etagOf(row.contentSha256)||!integer(Number(row.version))||!etagOf(row.profileHash))return unreadable('unreadable:profile:measure');
    if(lineageBytes>limits.maxBytes)return {status:'over_cap',token:'over:profile:'+authority.profileGeneration,bytes:lineageBytes,scanned:1};
@@ -402,8 +412,9 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
      if(item.source==='profile'){
       const {db,authority}=await predictionAuthority(budget,true);
       if(authority.mode!=='d1')return sameObject('profile',HISTORY_SOURCE_KEYS.profile,item);
-      const row=await one(db,'SELECT version, profile_hash AS profileHash, content_sha256 AS contentSha256, r2_key AS r2Key FROM prediction_profile WHERE active=1');
+      const row=await one(db,ACTIVE_HEAD_SQL);
       if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0};
+      if(row.store===1)return {status:'recorded',token:storeToken(authority,row),bytes:0,scanned:1};
       const head=await headOnly(row.r2Key,'profile');
       if(head.status!=='recorded')return head;
       return {status:'recorded',token:sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:head.token,bytes:head.size})),bytes:0,scanned:1};
