@@ -46,6 +46,8 @@ function logFailure(stage,error){
  try{console.warn(JSON.stringify({event:'person_enrichment_failed',stage,code:SAFE_CODE.test(String(error?.code??''))?String(error.code):null,name:SAFE_CODE.test(String(error?.name??''))?String(error.name):null,class:failureClass(error)}));}catch{/* logging never changes the outcome */}
 }
 
+// A page beside due history units is small: a full page costs about 40 s of D1 round trips and model time, more than a whole slice, and stalled the history queue.
+const BESIDE_PAGE=5;
 // ---- ONE slice ----
 // opts: {runId, clock:()=>iso, fetchImpl, coordinator, personAi, budget, shouldYield?, leaseId?, release?, gateReuse?} -> {stop, until?, workMs, counts}
 export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true}){
@@ -207,7 +209,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      if(walk.start===undefined)walk.start=w.after;
      const from=w.after;
      if(from===null)w.asked=false;
-     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null});
+     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(pick.beside?{limit:BESIDE_PAGE}:{})});
      w.after=page.next??(walk.wrapped?walk.start:null);
      await writeAiCursor(env,aiCursor);
      let ran;
