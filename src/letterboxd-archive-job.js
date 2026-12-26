@@ -10,7 +10,7 @@ import {readImportArchive,planImport} from './domain/letterboxd-archive-import.j
 import {readFactStates,bulkFactStatements,rowObservation} from './personal-facts.js';
 import {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS} from './personal-diary.js';
 import {pageEvidence} from './letterboxd-identity.js';
-import {pageTmdbObservation} from './domain/letterboxd-rated-admission.js';
+import {pageTmdbObservation,visibleTmdbLinks} from './domain/letterboxd-rated-admission.js';
 import {admitRatedArchiveUnified} from './letterboxd-rated-archive-unified.js';
 import {SYSTEMIC} from './film-admission-unified.js';
 
@@ -172,7 +172,7 @@ async function admitOne({db,env,counter},job,instanceNo,at,row,fetchImpl){
  // A failure while asking about this film. Its turn comes again after the films never tried and those that failed longer ago.
  const again=(reason,wait)=>{
   const seen=row.identity_json?JSON.parse(row.identity_json):null,firstAt=seen?.firstAt??at;
-  if(row.attempts+1>=FILM_ATTEMPTS&&(seen?.answered||Date.parse(at)-Date.parse(firstAt)>=FILM_GIVE_UP_MS))return listed('film_unavailable');
+  if(row.attempts+1>=FILM_ATTEMPTS&&(seen?.answered||Date.parse(at)-Date.parse(firstAt)>=FILM_GIVE_UP_MS))return listed('film_unavailable:'+(String(reason).startsWith('admission_')?'admission_failed':'no_answer'));
   return pause(db,job,instanceNo,at,reason,Date.parse(at)+wait,[['UPDATE letterboxd_import_film SET attempts=attempts+1,identity_json=? WHERE job_id=? AND code=?',[JSON.stringify({firstAt,lastAt:at,answered:seen?.answered??0}),job.id,row.code]]]);
  };
 
@@ -185,11 +185,13 @@ async function admitOne({db,env,counter},job,instanceNo,at,row,fetchImpl){
  // The cooldown is shared with the RSS and Watchlist reads.
  const coordinator=UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-identity:archive_import'});
  const net=coordinator.guard((url,init)=>{counter.statements++;return fetchImpl(url,init);});
- let out,until=null;
+ let out,until=null,noTmdbLink=false;
  try{
   const page=await LetterboxdRatedCandidates.follow(net,row.code);
   until=page.until??null;
   const fetched=page.html?{html:page.html,landing:page.landing,followCode:row.code}:page;
+  // A whole page with no TMDB link and no TMDB id is told apart from a page whose links cannot be read as one work.
+  noTmdbLink=!!page.html&&/<\/html\s*>\s*$/i.test(page.html)&&!visibleTmdbLinks(page.html).length&&!/data-tmdb-id="[^"]+"/.test(page.html);
   const seen=page.html?pageTmdbObservation(fetched,pageEvidence(page.html,page.landing,letterboxdPageTools())):null;
   let detail;
   if(seen?.state==='page_movie'||seen?.state==='page_tv'){
@@ -204,15 +206,17 @@ async function admitOne({db,env,counter},job,instanceNo,at,row,fetchImpl){
   else{console.log(JSON.stringify({event:'letterboxd_import',step:'admit',outcome:'error'}));await again('source_failed',PAUSE_SHORT_MS);}
   return true;
  }
- // The list keeps one coarse reason; the specific one is only in the log.
+ // The list keeps the coarse reason and, after a colon, the specific one; the log also has the detail and the TMDB id.
+ const specific=out.reason==='page_unreadable'&&noTmdbLink?'no_tmdb_link':out.reason;
+ const why=coarse=>specific?(coarse+':'+specific).slice(0,100):coarse;
  if(out.outcome==='conflict'||out.outcome==='refused')console.log(JSON.stringify({event:'letterboxd_import',step:'admit',outcome:out.outcome,code:row.code,reason:out.reason??null,detail:out.detail??null,tmdb:out.tmdb??null}));
  if((out.outcome==='admitted'||out.outcome==='attached'||out.outcome==='present')&&out.id)await found(out.id,out.outcome==='admitted'?1:0,[answered]);
  else if(out.outcome==='source_unavailable'){
   if(WAIT.has(out.reason))await pause(db,job,instanceNo,at,out.reason,Math.max(until??0,Date.parse(at)+(BLOCKED.has(out.reason)?PAUSE_BLOCKED_MS:PAUSE_SHORT_MS)));
   else await again(out.reason??'source_failed',PAUSE_SHORT_MS);
  }
- else if(out.outcome==='conflict')await listed('identity_ambiguous',[answered]);
- else if(out.outcome==='refused'&&out.retryClass!=='transport')await listed(out.retryClass==='gone'?'film_unavailable':'identity_unproven',[answered]);
+ else if(out.outcome==='conflict')await listed(why('identity_ambiguous'),[answered]);
+ else if(out.outcome==='refused'&&out.retryClass!=='transport')await listed(why(out.retryClass==='gone'?'film_unavailable':'identity_unproven'),[answered]);
  else await again('admission_'+out.outcome,PAUSE_RETRY_MS);
  return true;
 }
@@ -306,7 +310,44 @@ export const REASON_TEXT=Object.freeze({
  film_ambiguous:'Просмотр из дневника подходит к нескольким фильмам с таким названием и годом.',
  watched_date_missing:'У просмотра в дневнике нет даты.',
 });
+// The specific reason of a film that was not admitted (the part after the colon). A code without its own text keeps the coarse one.
+const NOT_ADMITTED=text=>text+' Не заведён.';
+const CODE_MISMATCH=NOT_ADMITTED('Код boxd.it не совпадает с тем, что указано на странице фильма.');
+const ADDRESS_MISMATCH=NOT_ADMITTED('Адреса на странице фильма в Letterboxd противоречат друг другу.');
+export const DETAIL_TEXT=Object.freeze({
+ no_tmdb_link:NOT_ADMITTED('На странице фильма в Letterboxd нет ссылки на TMDB.'),
+ page_unreadable:NOT_ADMITTED('Ссылки на TMDB на странице Letterboxd противоречат друг другу или не читаются.'),
+ title_missing:NOT_ADMITTED('На странице Letterboxd не удалось прочитать название.'),
+ page_year_missing:NOT_ADMITTED('Это сериал, а на странице Letterboxd не указан год.'),
+ page_year_inconsistent:NOT_ADMITTED('На странице Letterboxd указаны два разных года.'),
+ tmdb_contradiction:NOT_ADMITTED('Ссылка со страницы Letterboxd ведёт на запись, которой в TMDB нет.'),
+ tmdb_fetch_failed:NOT_ADMITTED('TMDB не отдал запись по ссылке со страницы Letterboxd.'),
+ tmdb_not_movie:NOT_ADMITTED('Letterboxd называет это фильмом, а TMDB отвечает сериалом.'),
+ tmdb_not_tv:NOT_ADMITTED('Letterboxd называет это сериалом, а TMDB отвечает фильмом.'),
+ detail_id_mismatch:NOT_ADMITTED('TMDB ответил другой записью, не той, на которую ведёт ссылка.'),
+ original_code_mismatch:CODE_MISMATCH,code_conflict:CODE_MISMATCH,code_invalid:CODE_MISMATCH,code_foreign:CODE_MISMATCH,
+ canonical_mismatch:ADDRESS_MISMATCH,og_url_conflict:ADDRESS_MISMATCH,og_url_invalid:ADDRESS_MISMATCH,og_url_foreign:ADDRESS_MISMATCH,og_url_disagrees_with_landing:ADDRESS_MISMATCH,
+ fetch_failed:NOT_ADMITTED('Letterboxd не отдал страницу фильма.'),
+ blocked_redirect:NOT_ADMITTED('Короткая ссылка boxd.it ведёт не на страницу фильма.'),
+ not_film_page:NOT_ADMITTED('Короткая ссылка boxd.it ведёт не на страницу фильма.'),
+ not_found:NOT_ADMITTED('Страницы фильма в Letterboxd нет.'),
+ no_answer:NOT_ADMITTED('Letterboxd или TMDB так и не ответили по этому фильму после нескольких попыток.'),
+ admission_failed:NOT_ADMITTED('Фильм проверен, но записать его в каталог после нескольких попыток не удалось.'),
+ code_on_other_film:NOT_ADMITTED('Этот код Letterboxd уже записан у другого фильма каталога.'),
+ other_code_on_film:NOT_ADMITTED('У этого фильма в каталоге уже другой код Letterboxd.'),
+ second_trusted_value:NOT_ADMITTED('У этого фильма в каталоге уже другой идентификатор.'),
+ split_owners:NOT_ADMITTED('Код Letterboxd и ссылка TMDB ведут на разные фильмы каталога.'),
+ claim_held_untrusted_or_conflicting:NOT_ADMITTED('Идентификатор этого фильма в каталоге спорный.'),
+ film_has_untrusted_claim:NOT_ADMITTED('Идентификатор этого фильма в каталоге спорный.'),
+ tmdb_retired:NOT_ADMITTED('TMDB убрал эту запись.'),
+ ledger_refuted:NOT_ADMITTED('Раньше эта связь уже была отклонена как неверная.'),
+});
 const UNREADABLE_ROW='Строку файла не удалось прочитать.';
+// One stored row of the list. A link only where the archive gave the film's own boxd.it code.
+function listedRow({code,reason,...row}){
+ const [coarse,detail]=String(reason).split(':');
+ return {...row,reason:coarse,message:DETAIL_TEXT[detail]??REASON_TEXT[coarse]??UNREADABLE_ROW,url:/^[A-Za-z0-9]{1,16}$/.test(code??'')?'https://boxd.it/'+code:null};
+}
 export async function readImportStatus(env){
  const db=database(env),closed={enabled:importEnabled(env),lastImportedAt:null,job:null};
  let watermark,job;
@@ -317,9 +358,9 @@ export async function readImportStatus(env){
  closed.lastImportedAt=watermark?.generated_at??null;
  if(!job)return closed;
  const done=await one(db,"SELECT COUNT(*) AS n FROM letterboxd_import_film WHERE job_id=? AND state<>'pending'",[job.id]);
- const list=await all(db,'SELECT reason,file,record,name,year FROM letterboxd_import_unrecognised WHERE job_id=? ORDER BY reason,name,item_key',[job.id]);
+ const list=await all(db,'SELECT reason,file,record,code,name,year FROM letterboxd_import_unrecognised WHERE job_id=? ORDER BY reason,name,item_key',[job.id]);
  return {...closed,job:{id:job.id,state:job.state,phase:job.phase.split(':')[0],pausedReason:job.state==='paused'?job.paused_reason:null,resumeAfter:job.state==='paused'?job.resume_after:null,generatedAt:job.generated_at,failureCode:job.failure_code,createdAt:job.created_at,finishedAt:job.finished_at,
   filmsTotal:job.films_total,filmsDone:job.state==='completed'?job.films_total:job.state==='failed'?Number(job.phase.split(':')[1]??0):done.n,newFilms:{total:job.new_films_total,done:job.new_films_done,added:job.new_films_added},
   counts:{ratingsAdded:job.ratings_added,ratingsChanged:job.ratings_changed,ratingsRemoved:job.ratings_removed,watchedMarked:job.watched_marked,viewingsAdded:job.viewings_added},
-  unrecognised:list.map(row=>({...row,message:REASON_TEXT[row.reason]??UNREADABLE_ROW}))}};
+  unrecognised:list.map(listedRow)}};
 }

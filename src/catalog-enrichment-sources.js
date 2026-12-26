@@ -124,34 +124,6 @@ export async function fetchImdbFromWikidata(env,{tmdbId,coordinator=null,fetchIm
  if(!Array.isArray(bindings))return failedAnswer('unexpected_document',{httpStatus:response.status});
  return {status:'ok',ids:[...new Set(bindings.map(item=>item?.imdb?.value).filter(value=>IMDB.test(String(value))))]};
 }
-// The Letterboxd page of the dead id (`letterboxd.com/tmdb/<id>/`). Its IMDb link counts only when the page itself names that movie id. Any refusal is no evidence: it is never read as absence and is not worked around.
-export async function fetchImdbFromLetterboxd(env,{tmdbId,coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
- if(!/^[1-9]\d{0,11}$/.test(String(tmdbId))||!tools||typeof tools.parseFilm!=='function')return failedAnswer('invalid_anchor');
- let url=new URL('https://letterboxd.com/tmdb/'+tmdbId+'/'),response;
- for(let hops=0;;hops++){
-  const sent=await send({coordinator,fetchImpl,url:url.href,init:{redirect:'manual',headers:{accept:'text/html'}},timeoutMs});
-  if(sent.answer)return sent.answer;
-  response=sent.response;
-  if(!(response.status>=300&&response.status<400))break;
-  const location=response.headers?.get?.('location'),hop=location&&hops<2?allowedHop(location,url):null;
-  if(!hop)return failedAnswer('unexpected_redirect',{httpStatus:response.status});
-  url=hop;
- }
- if(!response.ok)return failureOf(response.status);
- let html;
- try{html=await textOf(response);}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
- if(isChallenge(response.status,response.headers,html)){
-  if(coordinator)await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html}).catch(()=>{});
-  return transport('challenge',{kind:'challenge',httpStatus:response.status});
- }
- if(!isFilmPage(url))return failedAnswer('not_a_film_page',{httpStatus:response.status});
- const evidence=pageEvidence(html,url,tools);
- if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
- if(evidence.tmdbIds.length!==1||evidence.tmdbIds[0]!==String(tmdbId)||evidence.tmdbTypes.join()!=='movie')return failedAnswer('page_names_another_record',{httpStatus:response.status});
- // only the page's own IMDb button: a link to IMDb anywhere else (a review, a list) is somebody's text, not the record's id
- const buttons=[...html.matchAll(/<a\b[^<>]*>/g)].map(match=>match[0]).filter(tag=>/\sdata-track-action="IMDb"(?=[\s/>])/.test(tag));
- return {status:'ok',ids:[...new Set(buttons.map(tag=>/\shref="https?:\/\/(?:www\.)?imdb\.com\/title\/(tt\d{7,10})(?=[\/"?])/.exec(tag)?.[1]).filter(Boolean))]};
-}
 // A merged IMDb title id answers with a redirect to the surviving one. Only that id is read, from `Location`; the page is never followed or parsed. A refusal, a non-redirect or an unreadable target is no evidence.
 export async function fetchImdbRedirect(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.imdb}){
  if(!IMDB.test(String(imdbId)))return failedAnswer('invalid_anchor');

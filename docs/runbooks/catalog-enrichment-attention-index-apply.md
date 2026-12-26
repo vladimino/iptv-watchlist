@@ -4,7 +4,7 @@
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, accepted version 110 ([0110](background-pause-0110-apply.md)).
+- Target: production D1 `iptv`. Predecessor: a complete, accepted version 110 ([0110](background-pause-0110-apply.md); [acceptance of 26 Dec 2026](../evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)).
 - File [`migrations/0111_catalog_enrichment_attention_index.sql`](../../migrations/0111_catalog_enrichment_attention_index.sql): SHA-256 `3e81a94747c4097ab6a5e726725a5769133a0f272fc4e391f283275979922ac2`, git blob `24c786c78fa639ec0260b4f9a8b91066863b2c90`.
 - Three statements: the version guard, one `CREATE INDEX`, the version raise. No operator window: as for 0110, the whole file is applied as one batch. Never run the statements one by one, because the guard stops the other two only inside the same batch.
 - Accountable Controller and execution actor: the AIR-1181 stream Controller.

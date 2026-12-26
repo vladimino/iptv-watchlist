@@ -421,6 +421,7 @@
 .import-unknown ul{margin:0;padding-left:18px;font-size:14px}
 .import-unknown li{margin:0 0 8px}
 .import-unknown li span{display:block;color:var(--muted)}
+.import-unknown li a{display:inline-block;padding:4px 0;color:var(--lime)}
 .import-card>.import-actions{margin-top:16px}
 /* AIR-1112: «Фильмы» and «Люди» in the visual language of the public site: a wide search, a list of one line per person and a card. pl-* is the list, pc-* the card. */
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

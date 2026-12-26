@@ -425,6 +425,13 @@ for(const [stop,off] of [['not_selected',w=>Lane.setPersonExecutor(w.env,{on:fal
  assert.equal(count("status='due' AND source='tmdb'")<due,true,'the history units went on');
  assert.equal(pages,1,'one AI page per slice while history units are due');
 }
+// The page beside due history units is small, so it does not take the whole slice
+{
+ const w=await starved({history:40}),now=manual(),runner=model();
+ for(let n=101;n<=112;n++)exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='person:tmdb_actor/${n}' AND part='name';`);
+ await run(w,nameless,{personAi:runner,clock:now});
+ assert.ok(runner.asked.length&&runner.asked[0].length<=5,'small page: '+JSON.stringify(runner.asked.map(ids=>ids.length)));
+}
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
  assert.equal(second.status,0,'the same guarantees with 0092 applied');

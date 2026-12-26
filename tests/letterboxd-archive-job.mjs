@@ -326,6 +326,32 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
   assert.deepEqual(refusal.map(row => [row.code, row.reason, row.tmdb]), [['Sp3', 'detail_id_mismatch', '700203']]);
 }
 
+// ---- a series published as `movie` is admitted by its own TMDB button (ADR 0277 Amendment 2); each listed film says why and where to look ----
+{
+  const w = world(0);
+  // The page of `add`, with its body replaced.
+  const listed = (lid, tmdb, body, type = 'movie') => {
+    add(lid, tmdb, {type});
+    const item = site.get(lid);
+    item.html = item.html.replace(/<body[^]*$/, '<body class="film" data-tmdb-type="movie"' + body + '</body></html>');
+  };
+  listed('Se1', '800301', ' data-tmdb-id="22211"><a href="https://www.themoviedb.org/tv/800301/" data-track-action="TMDB">TMDB</a>', 'tv');
+  listed('No1', '700301', '>');
+  listed('Du1', '700302', ' data-tmdb-id="700302"><a href="https://www.themoviedb.org/movie/5/" data-track-action="TMDB">TMDB</a>');
+  assert.equal((await start(w, small([['Du1', 2], ['No1', 3], ['Se1', 4]]))).status, 202);
+  await runToEnd(w);
+  const done = await summaryOf(w);
+  assert.deepEqual(w.rows('SELECT code,film_id FROM letterboxd_film_code'), [{code: 'Se1', film_id: 'film:tmdb_tv:800301'}]);
+  assert.equal(w.rows("SELECT COUNT(*) AS n FROM film_external_id WHERE value='22211'")[0].n, 0, 'the contradicting data id is never used');
+  assert.deepEqual(done.unrecognised.map(row => [row.name, row.reason, row.message, row.url]), [
+    ['Film No1', 'identity_unproven', job.DETAIL_TEXT.no_tmdb_link, 'https://boxd.it/No1'],
+    ['Film Du1', 'identity_unproven', job.DETAIL_TEXT.page_unreadable, 'https://boxd.it/Du1']]);
+  assert.deepEqual(w.rows('SELECT reason FROM letterboxd_import_unrecognised ORDER BY code').map(row => row.reason), ['identity_unproven:page_unreadable', 'identity_unproven:no_tmdb_link']);
+  // A row stored before the specific reason was kept still reads, with the coarse words.
+  w.sql("UPDATE letterboxd_import_unrecognised SET reason='identity_unproven' WHERE code='Du1';");
+  assert.equal((await summaryOf(w)).unrecognised.find(row => row.name === 'Film Du1').message, job.REASON_TEXT.identity_unproven);
+}
+
 // ---- a challenge pauses the job, the tick resumes it by itself; closing the flag stops the next step ----
 {
   const w = world(0);

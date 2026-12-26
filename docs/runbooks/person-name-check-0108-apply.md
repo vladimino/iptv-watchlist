@@ -1,6 +1,6 @@
 # Person name check storage, migration 0108: apply plan (AIR-1115, AIR-1116)
 
-**Status: applied 25 Dec 2026 15:29:35 UTC ([evidence](../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); do not re-apply. Independent Controller acceptance (step 3) is pending.** The apply ran under the owner GO, by the Predictions session because 0108 blocked 0109. The sections below are the plan as written for the apply.
+**Status: applied 25 Dec 2026 15:29:35 UTC ([evidence](../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); do not re-apply. Accepted 26 Dec 2026 ([readback](../evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)).** The apply ran under the owner GO, by the Predictions session because 0108 blocked 0109. The sections below are the plan as written for the apply.
 
 ## Scope and pins
 

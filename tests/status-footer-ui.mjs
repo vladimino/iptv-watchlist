@@ -70,10 +70,10 @@ assert.equal(resolver({ready:0},{state:'off',code:'x'}),'');assert.equal(resolve
 // «Метаданные» counts Person tasks (work rows), never people: exact below the cap, above it the drain's fresh measurement with its time, otherwise «больше N».
 const metadata=(person,personBacklog)=>{const card=view({state:{integrations:{sources:[source('person_enrichment',person)]}},recognition:{personBacklog}}).cards[0];return [card.queue.replace(/[\u00a0\u202f]/g,' '),card.note];};
 const capped={names:{backlog:9000},portraits:{backlog:1001},lowerBound:true};
-assert.deepEqual(metadata({names:{backlog:2},portraits:{backlog:1},lowerBound:false}),['3 задачи по людям','']);
-assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T12:00:00Z'}),['936 371 задача по людям','на 13:00']);
-assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T08:00:00Z'}),['больше 10 000 задач по людям',''],'an old measurement is not shown');
-assert.deepEqual(metadata(capped),['больше 10 000 задач по людям','']);
+assert.deepEqual(metadata({names:{backlog:2},portraits:{backlog:1},lowerBound:false}),['3','']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T12:00:00Z'}),['936 371','замер 13:00']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T08:00:00Z'}),['больше 10 000',''],'an old measurement is not shown');
+assert.deepEqual(metadata(capped),['больше 10 000','']);
 const empty={names:{backlog:0},portraits:{backlog:0},lowerBound:false};
 assert.deepEqual(metadata(empty),['по людям пуста','']);
 assert.deepEqual(metadata({...empty,state:'waiting',code:'person_paused'}),['',''],'no «пуста» for a paused lane');
