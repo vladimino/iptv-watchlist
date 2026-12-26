@@ -198,8 +198,8 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal(queue.out.profileVersion,1);assert.equal(queue.out.programmeRunId,'run-1');
  assert.deepEqual(queue.legacy,[]);assert.deepEqual(queue.legacyR2,[]);assert.ok(queue.relational.length>0);
  const footer=await call(bundle,file,(b,env)=>b.footerStatus(env));
- assert.equal(footer.error,null);assert.equal(footer.out.predictions.pendingHot,0);assert.equal(footer.out.predictions.deferredByRetry,0);
- assert.deepEqual(footer.legacy,[]);assert.deepEqual(footer.legacyR2,[]);assert.ok(footer.relational.length>0);
+ assert.equal(footer.error,null);assert.equal(footer.out.predictions.pendingHot,null,'the public footer never runs the queue census');
+ assert.deepEqual(footer.legacy,[]);assert.deepEqual(footer.legacyR2,[]);
 }
 // Public pipeline status under `film_id`: Hot and Cold counts the computed reader cannot prove stay null (never a false zero); the next Hot ids are canonical film.id values of the hot provider.
 {
@@ -353,7 +353,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // Both routes take the watched and rated Films from `personal_fact` (Stage A open): film 5 is published, the watched film 9 is in no published document.
  assert.deepEqual(old.out.collection,{state:'ok',total:4,watched:2,rated:1,watchlist:0});
  assert.deepEqual(now.out.collection,old.out.collection,'the collection is Personal and catalog only: the same on both routes');
- assert.equal(now.out.predictions.pendingHot,0);assert.equal(now.out.predictions.pendingCold,null,'unclassified Cold Films: unknown, not zero');
+ assert.equal(now.out.predictions.pendingHot,null);assert.equal(now.out.predictions.pendingCold,null,'unclassified Cold Films: unknown, not zero');
  assert.deepEqual(now.legacy,[]);assert.deepEqual(now.legacyR2,[]);assert.ok(now.relational.length>0);assert.deepEqual(old.relational,[]);
  // A recorded flip that is not open, a facts table that cannot be read and a hold that lands while the facts are paged leave the collection unknown (null), never zero.
  const unknownCollection=async(label,change,during=null)=>{
