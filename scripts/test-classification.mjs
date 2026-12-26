@@ -1130,6 +1130,9 @@ export const FILES={
  "stage-a-consumed.mjs": {
   "suite": "core"
  },
+ "finds-film-id-seed.mjs": {
+  "suite": "core"
+ },
  "started-window-d1.mjs": {
   "suite": "core"
  },

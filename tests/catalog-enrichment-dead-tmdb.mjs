@@ -77,6 +77,14 @@ const attempt=(w,up,seconds=20,over)=>step(w,up,at(seconds),over);
 const later=days=>days*86400;
 const reset=w=>sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL WHERE part<>'film'");
 
+// ADR 0219 amendment 2026-12-26: the answer that stops the part still runs the lookup, and a proven successor reopens the stopped rows.
+for(const failures of [19,155]){
+ const w=await dead(),up=upstream();
+ sqlite(w.file,"UPDATE catalog_enrichment_state SET failures="+failures+",failure_signature='not_found' WHERE part<>'film' AND source='tmdb'");
+ assert.deepEqual((await attempt(w,up)).reason,'tmdb_successor');
+ assert.equal((await attempt(w,up,21)).state,'replan');
+ assert.deepEqual(rows(w.file,"SELECT DISTINCT status,failures FROM catalog_enrichment_state WHERE part<>'film' AND source='tmdb'").map(r=>[r.status,r.failures]),[['due',0]]);
+}
 // Wikidata proof: the same film.id takes the successor, the dead id is kept untrusted and still opens the Film.
 {
  const w=await dead(),up=upstream();

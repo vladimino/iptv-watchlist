@@ -25,7 +25,7 @@ assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the leg
 assert.equal(/alias_id>\?/.test(route),false);
 
 const enrichmentSrc=fs.readFileSync('src/enrichment.js','utf8');
-const viewStart=enrichmentSrc.indexOf('async function enrichmentView');
+const viewStart=enrichmentSrc.indexOf('async function viewScreen');
 const viewEnd=enrichmentSrc.indexOf('\nasync function attachEnrichmentPersonal');
 assert.ok(viewStart>0&&viewEnd>viewStart,'enrichmentView is present');
 const viewFn=enrichmentSrc.slice(viewStart,viewEnd);

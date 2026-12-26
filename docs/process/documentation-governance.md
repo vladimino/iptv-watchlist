@@ -11,10 +11,24 @@ This policy applies to every technical delivery, irrespective of agent, session 
 | Owner-authorized external ChatGPT Scheduled Task prompt, enabled status or schedule change | Compare the **live task registry** with [the Scheduled Task operational contract](../reference/scheduled-tasks.md), and update affected reference, Mermaid orchestration and runbook pages within the corresponding delivery. Record date and source of verification in evidence. A documentation merge never authorizes a task mutation. |
 | Operational procedure, recovery, deploy, access, scheduling or data-source procedure | Update relevant [runbook](../runbooks/README.md); validate safety and rollback/side effects. |
 | **Material architecture change**: component responsibilities, data authority, persistence or publication, security boundary, runtime topology, orchestration, cross-service flow or other architectural decision | **Mandatory new ADR** in [ADR register](../adr/README.md) with context, alternatives, rationale, consequences and superseded decision(s), plus updates to every affected [Mermaid architecture diagram](../architecture/README.md) and technical reference contracts. A comment or revised diagram alone is insufficient. Mermaid changes require actual rendered QA by the Executor, recorded in the PR, and independent semantic review (no duplicate rendering check); owner sign-off is needed only for a new material design decision or an explicitly scoped exceptional gate. |
-| Changing an earlier architectural decision | Create a **new** ADR that supersedes the earlier one; link both and preserve the original ADR as historical evidence. Do not silently rewrite accepted decisions. |
+| Changing an earlier architectural decision | Create a **new** ADR that supersedes the earlier one; link both and preserve the original ADR as historical evidence. Do not silently rewrite accepted decisions. Deleting presentation clauses is the exception: see [what an ADR records](#what-an-adr-records). |
 | Navigation, relocation or deletion of docs | Update indexes and all tracked internal links; do not add placeholder redirect stubs. |
 
 A pure internal refactor with unchanged architectural decisions, data flows, trust boundaries and public contracts does **not** need a new ADR. Record that classification and explain it when an architectural-looking code path changes. Documentation-only policy updates do not themselves require a new architecture ADR.
+
+## What an ADR records
+
+**An ADR records only an architecture decision:** data and storage, contracts between components, process or authority, security, cost or limits, or another choice that is hard to reverse.
+
+**Presentation is never an ADR or an amendment:** layout, labels, wording, colours, which rows or blocks are shown, and loading, empty or unread states. It belongs in [reference](../reference/README.md) or UI documentation and in the card. A product choice about it is still the owner's, and is recorded on the card.
+
+**Test question:** *set aside everything the user sees. Is there still a choice to make about stored data, component contracts, process or authority, security, cost or limits, or anything else hard to reverse?* No means no ADR. When a change has both parts, the ADR holds the architectural part only.
+
+Who may see data is security, not presentation. A data-honesty rule that constrains the backend stays architectural: for example, no counting pass to fill a screen, or a contract that keeps unknown distinct from zero. How that state looks on screen is presentation.
+
+Clauses in accepted ADRs that are purely presentation are not binding, and may be departed from or deleted without an amendment. A PR departing from such a clause quotes it, and the Reviewer confirms that it is purely presentation. A clause that is doubtful or mixed (it also concerns data, a contract, security or cost) stays binding.
+
+**Merge gate exception:** a PR whose only ADR edits delete purely presentation clauses, including their wording in the registry row, is outside the [ADR merge gate](agent-workflow.md#adr-merge-gate) and writes `ADR owner decision: none - presentation clauses removed`. The exception covers deletion only: no rewording, status change or new ADR text. The Controller and the Reviewer check this on the latest head.
 
 ## Required delivery checkpoints
 
@@ -25,7 +39,7 @@ A pure internal refactor with unchanged architectural decisions, data flows, tru
 
 ## ADR owner decision before merge
 
-A PR introducing or changing a numbered ADR, or adding/changing its registry entry, is a decision-bearing PR, **even when all changes are Markdown**. It can be opened and reviewed with `Status: Proposed`, but it MUST NOT be merged in that state. The Product Owner must first decide the ADR and selected alternative explicitly. Before merge, the ADR and the affected registry row must both say `Accepted` or `Rejected` and link to that particular dated owner decision, and the PR body must include `ADR owner decision: <URL>`. A link to a Trello card with no specific approval/rejection, a green CI or approval to draft or implement an option is not sufficient.
+A PR introducing or changing a numbered ADR, or adding/changing its registry entry, is a decision-bearing PR, **even when all changes are Markdown** (sole exception: deleting [presentation clauses](#what-an-adr-records)). It can be opened and reviewed with `Status: Proposed`, but it MUST NOT be merged in that state. The Product Owner must first decide the ADR and selected alternative explicitly. Before merge, the ADR and the affected registry row must both say `Accepted` or `Rejected` and link to that particular dated owner decision, and the PR body must include `ADR owner decision: <URL>`. A link to a Trello card with no specific approval/rejection, a green CI or approval to draft or implement an option is not sufficient.
 
 `Rejected` is an allowed final archival disposition, but its PR must be docs-only and contain no implementation or operational change for the rejected option. `Accepted` records an architectural decision, not permission for a separate production operation. A mixed PR with ready evidence and an undecided ADR must be split: merge the evidence through its own review and hold the ADR PR for the owner decision. Ordinary implementation PRs must not bypass an unresolved architecture gate by moving the ADR into another open PR. The Reviewer and Controller both check [the ADR merge gate](agent-workflow.md#adr-merge-gate) against the actual changed files and the current owner decision.
 

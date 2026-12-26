@@ -8,7 +8,7 @@
 //     and a send that throws (the instance is not running) is read as "no live owner" and creates one. A lost kick is recovered by the reconcile.
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
-import {backgroundHeld,backgroundPaused} from './background-pause.js';
+import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,readUniversal} from './catalog-enrichment-store.js';
 import {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked} from './catalog-enrichment-episode-d1.js';
@@ -159,16 +159,20 @@ async function ownerLive(env,record,now){
 }
 
 // ---- kick: called by a causal writer after its commit, best effort (ctx.waitUntil) ----
-export async function kick(env,{clock}={}){
+export async function kick(env,{clock,ownerAt=null}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
  if(control.state!=='active')return {kicked:false,reason:'not_active'};
- if(await backgroundHeld(env,'enrichment'))return {kicked:false,reason:'background_paused'};
+ if(await backgroundHeld(env,'enrichment',{ownerAt}))return {kicked:false,reason:'background_paused'};
  for(let round=0;round<4;round++){
   const run=await readRunRecord(env);
   const {record}=run;
   // A `running` record is believed only while its owner is alive: a live drainer lease, or a record moved within the grace window. A crashed instance never strands the work.
-  if(record.phase==='running'&&!record.successor&&await ownerLive(env,record,now))return {kicked:true,mode:'running'}; // that instance re-checks after it makes its intent durable
+  if(record.phase==='running'&&!record.successor&&await ownerLive(env,record,now)){
+   // ADR 0307: the owner's press looks up the live instance, which permits it; without that it would stop at its next round.
+   if(ownerAt&&record.instance)await env.CATALOG_ENRICHMENT_WORKFLOW?.get?.(record.instance)?.catch?.(()=>{});
+   return {kicked:true,mode:'running'}; // that instance re-checks after it makes its intent durable
+  }
   const target=record.successor||record.instance;
   if(record.phase==='parked'||record.successor){
    if(target&&await sendKick(env,target,now))return {kicked:true,mode:'event',instance:target};
@@ -184,7 +188,7 @@ export async function kick(env,{clock}={}){
  return {kicked:false,reason:'contended'};
 }
 // The safety net (the dedicated cron): a lost kick, an old Worker version or a crash after a commit never strands runnable work. Cheap and idle when nothing is runnable.
-export async function reconcile(env,{clock}={}){
+export async function reconcile(env,{clock,ownerAt=null}={}){
  const now=nowIso(clock);
  const control=await readControl(env);
  // the safety net also delivers any terminal outbox entry that a crashed instance left undelivered, ALSO while the control is paused or not active (an owed event is a past fact, not new work). It starts no producer.
@@ -193,7 +197,7 @@ export async function reconcile(env,{clock}={}){
  if(control.state!=='active'){await sealAt(env,{now,requireStopped:true});}
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
  if(!await recheckRunnable(env,{clock,requireRetired:true}))return {reconciled:true,created:false,reason:'nothing_runnable'};
- return {reconciled:true,...await kick(env,{clock})};
+ return {reconciled:true,...await kick(env,{clock,ownerAt})};
 }
 
 // ---- reconcileFast (ADR 0259): the domain-owned recovery path on the shared two-minute firing ----
@@ -291,8 +295,9 @@ export async function reconcileFast(env,{clock=Date.now}={}){
 // payload: {instance}. deps: {tools, fetchImpl, coordinator?:()=>coordinator, clock?, budget?}. step: the Workflow step (without one, an offline run executes the callbacks inline).
 export async function run(rawEnv,payload,step,deps={}){
  // Every orchestration call of the instance (control and run-record reads, compare-and-swaps, runnable checks, outbox delivery) is counted into the instance's statement accounting with the steps' own statements.
- const {env,counter:orchestration}=countingEnv(rawEnv);
  const id=typeof payload?.instance==='string'&&ID.test(payload.instance)?payload.instance:null;
+ if(id)rawEnv=ownerRunEnv(rawEnv,'CATALOG_ENRICHMENT_WORKFLOW','enrichment',{parent:id});
+ const {env,counter:orchestration}=countingEnv(rawEnv);
  if(!id)return {stop:'invalid_instance'};
  const clock=deps.clock||(()=>new Date().toISOString());
  const doStep=(name,fn)=>step&&step.do?step.do(name,fn):fn();
@@ -329,7 +334,7 @@ export async function run(rawEnv,payload,step,deps={}){
   if(!controlRead.ok)ended(round,'control');
   const control=controlRead.value;
   // AIR-1157 (ADR 0303): «stop all» ends the instance by the same path as the control pause; the reconcile cron starts a new one after the resume.
-  const held=await backgroundPaused(rawEnv,'enrichment');
+  const held=await backgroundPaused(rawEnv,'enrichment',{instanceId:id});
   if(held||control.state!=='active'){if(await required('retire',round,()=>settle(env,id,'retired'))===false)return {stop:'superseded',rounds:round};return {stop:held||control.state==='paused'?'paused':'not_active',rounds:round};}
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
@@ -379,6 +384,8 @@ export async function run(rawEnv,payload,step,deps={}){
    if(parked.value===false)return {stop:'superseded',rounds:round+1}; // the record names another owner: nothing more is moved here
    const verdict=await guarded('park_recheck',round,()=>runnableVerdict(env,{now:nowIso(clock)}));
    if(!verdict.ok||verdict.value==='unknown'){await guarded('retire',round,()=>settle(env,id,'retired'));ended(round,'park_recheck');}
+   // ADR 0307: the owner's run under a pause ends here; waiting for later work would be automatic work again.
+   if(verdict.value!=='runnable'&&await backgroundPaused(rawEnv,'enrichment')){await required('retire',round,()=>settle(env,id,'retired'));return {stop:'paused',rounds:round+1};}
    if(verdict.value==='runnable'){if(await required('park_resume',round,()=>settle(env,id,'running'))===false)return {stop:'superseded',rounds:round+1};continue;}
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);

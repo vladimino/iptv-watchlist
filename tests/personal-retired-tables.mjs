@@ -52,7 +52,7 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  assert.deepEqual([facts['movie-1'],facts.tmdb_900001],[{watched:true,actualRating:4.5},{watched:true,actualRating:4.5}],'the relational facts under both claim aliases');
  assert.deepEqual(await projectView(local,[{factKey:'k',links:{letterboxd:'movie-1'}}]),{owned:true,changed:0});
  const pin=await currentGeneration(local),now=Date.now();
- const page=await readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-96*3600000,to:now+96*3600000,now,predictionAuthority:'film_id'});
+ const page=await readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-96*3600000,to:now+96*3600000,now,minRating:4,minProbability:.7,predictionAuthority:'film_id'});
  assert.ok(Array.isArray(page.tmdbIds));
  // The Film aggregate without the view table: identity and sections are served, and the unflipped Personal path (this module has no Worker scope) refuses.
  const aggregate=await readFilmAggregate(local,'movie-1');

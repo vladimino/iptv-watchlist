@@ -89,7 +89,7 @@ The expected output is an informed, traceable decision per material choice, an i
 
 ### ADR merge gate
 
-**This is a mandatory exception to ordinary PR merge authorization, even for docs-only PRs.** A PR adding or modifying any numbered `docs/adr/NNNN-*.md` record, or adding or changing its registry row in `docs/adr/README.md`, MUST remain open while any affected ADR is `Proposed`, is undecided, or lacks verifiable owner disposition. A proposal may be reviewed and revised in an open PR, but it is not mergeable historical evidence.
+**This is a mandatory exception to ordinary PR merge authorization, even for docs-only PRs.** A PR adding or modifying any numbered `docs/adr/NNNN-*.md` record, or adding or changing its registry row in `docs/adr/README.md`, MUST remain open while any affected ADR is `Proposed`, is undecided, or lacks verifiable owner disposition. A proposal may be reviewed and revised in an open PR, but it is not mergeable historical evidence. The sole exception is a PR that only deletes [presentation clauses](documentation-governance.md#what-an-adr-records).
 
 Before merge the Delivery Controller MUST check the latest PR HEAD and the actual owner decision, not only an Executor report:
 
@@ -311,7 +311,7 @@ A new or changed GET, HEAD, page or MCP read tool must pass `tests/get-write-aud
 
 Before implementation, record the documentation impact in the Trello card and implementation handoff using the [documentation governance matrix](documentation-governance.md). At independent review, compare the actual diff with that matrix; require the matching source, contract, evidence, ADR and diagram changes in the same delivery. A claimed `Documentation impact: none` needs a reason that survives review. Missing required documentation is a blocking finding even when tests are green. Do not defer it to a future cleanup card.
 
-Every material architectural change requires a new ADR that records alternatives, rationale, trade-offs, and supersession where applicable, plus corresponding Mermaid diagrams and technical contracts. Pure refactoring that preserves architectural decisions does not require a new ADR. Mermaid modifications follow the Executor rendered QA and Independent Reviewer semantic review rule above; owner visual review applies only to a named exceptional gate.
+Every material architectural change requires a new ADR that records alternatives, rationale, trade-offs, and supersession where applicable, plus corresponding Mermaid diagrams and technical contracts. Pure refactoring that preserves architectural decisions does not require a new ADR. Presentation never does: see [what an ADR records](documentation-governance.md#what-an-adr-records). Mermaid modifications follow the Executor rendered QA and Independent Reviewer semantic review rule above; owner visual review applies only to a named exceptional gate.
 
 ## Visual QA
 

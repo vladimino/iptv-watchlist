@@ -192,7 +192,7 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
    };
    if(pinned.route!=='film_id')return {legacy:true,token:pinned.token,still:closeRoute};
    const captures=new Map(),owners=new Map();
-   let provider=null,pinnedRevision=null;
+   let provider=null,pinnedRevision=null,prepared=null;
    return {
     token:pinned.token,
     async read(keys,moodFacet=null,timings=null){
@@ -214,9 +214,19 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
     },
     // AIR-649: a caller that read one Film's facts in its own batch hands over their proved owner, so `recovery()` below judges them exactly like facts `read` returned. Keyed by the canonical id.
     adopt(filmId,facts){owners.set(filmId,ownerRecordOf(filmId,{...facts,currentGenerationId:facts.fingerprint?.generationEventId??null,fingerprintHash:facts.fingerprint?.fingerprintHash??null}));},
+    // AIR-891: the materially stale versions (`film.id|versionId`) for a page that excludes them before its LIMIT. The provider read here is the one the next `recovery()` judges with, so the request pays for it once;
+    // without a proving provider the list is empty and `recovery()` refuses as before.
+    async staleVersions(){
+     if(typeof recoveryFor!=='function')return [];
+     const candidate=await recoveryFor(env);
+     if(recoveryProblem(candidate))return [];
+     provider=prepared=candidate;pinnedRevision=candidate.revision;
+     return candidate.staleVersions?.()??[];
+    },
     async recovery(){
      if(typeof recoveryFor!=='function')throw refuse('prediction_view_recovery_unproven','no_provider');
-     const candidate=await recoveryFor(env);
+     const candidate=prepared??await recoveryFor(env);
+     prepared=null;
      const problem=recoveryProblem(candidate);
      if(problem)throw refuse('prediction_view_recovery_unproven',problem);
      if(provider&&candidate.revision!==pinnedRevision)throw refuse('prediction_view_recovery_moved');
