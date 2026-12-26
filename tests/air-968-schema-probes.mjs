@@ -189,7 +189,7 @@ const extrasMatch=sql=>/pragma_table_info\('discovery_epg_priority'\)/.test(sql)
  assert.equal(env.gateReuse,undefined,'the acknowledgement scope is not written back onto the caller env');
  const after=seen.length;
  await Ack.readAckSchema(env);
- assert.ok(seen.length>after,'a later catalogue read on the original env probes again');
+ assert.equal(seen.length,after,'AIR-946: a later read on the original env reuses the shared schema fact, with no scope');
 }
 {
  const file=path.join(root,'wake.sqlite');

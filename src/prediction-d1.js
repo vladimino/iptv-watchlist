@@ -296,6 +296,7 @@ function scopedDatabase(database,scope){
  const proxy=new Proxy(database,{get(target,prop){
   // AIR-553: the request scope is readable by name, so the auxiliary-state module can hold its one marker read in it (dropped by `forget` like this module's own).
   if(prop===REQUEST_SCOPE_KEY)return scope;
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   const value=Reflect.get(target,prop,target);
   if(typeof value!=='function')return value;
   if(prop==='prepare')return sql=>statementOf(value.call(target,sql),sql);

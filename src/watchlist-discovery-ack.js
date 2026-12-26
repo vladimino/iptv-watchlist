@@ -1,5 +1,6 @@
 // ADR 0232, AIR-697. Durable occurrence receipts and the contiguous watermark. Capture off and a schema below 59 make every entry point a no-op.
 // A deploy does not apply migration 0059 and does not set capture. Below schema 59 every call reports the contract absent and writes nothing.
+import {readSchemaFact} from './schema-fact.js';
 
 // Same exact-kind wake check as watchlist-d1.js (the bundle cannot import): the table plus two triggers attached to it. A same-name view is not the capability.
 const WAKE_KINDS={watchlist_discovery_wake:'table',watchlist_discovery_wake_forward:'trigger',watchlist_discovery_wake_no_delete:'trigger'};
@@ -27,19 +28,6 @@ export function servingClauses(guard){
 const HAS_ACK='EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version)';
 
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
-// AIR-968: this module is bundled without imports. Positive schema facts reuse the existing operation-scoped env.gateReuse; nothing is stored outside that scope.
-function peekSchemaFact(source,key){
- const scope=source?.gateReuse;
- if(!scope||!(scope.facts instanceof Map)||typeof scope.now!=='function')return undefined;
- const hit=scope.facts.get(key);
- if(hit&&scope.now()-hit.at<scope.ttlMs){if(scope.stats)scope.stats.factHits++;return hit.value;}
- if(scope.stats)scope.stats.factMisses++;
- return undefined;
-}
-function rememberSchemaFact(source,key,value){
- const scope=source?.gateReuse;
- if(scope&&scope.facts instanceof Map&&typeof scope.now==='function')scope.facts.set(key,{value,at:scope.now()});
-}
 // AIR-968: one acknowledgement operation reads the catalogue once, then every receipt re-reads it. A local scope reuses that positive answer for this operation only. A raw D1 binding is left unchanged. The caller's env is not mutated, so a later canonical writer still takes a fresh writer gate.
 export function withAckSchemaScope(source){
  if(!source||source.gateReuse||typeof source.prepare==='function')return source;
@@ -74,19 +62,21 @@ export async function readAckSchema(source){
  if(!db)return {ok:false,reason:'unavailable'};
  try{
   // AIR-968: a complete acknowledgement object set plus the exact wake singleton only moves FORWARD. That positive catalogue answer is reused inside an existing gateReuse. Absence, a partial set, a wrong kind and an unreadable catalogue are not kept. The wake mode, generation and watermark count stay fresh.
-  if(peekSchemaFact(source,'watchlist_ack_schema')!==true){
-   const catalogue=(await db.prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")").bind(...OBJECTS).all())?.results;
-   if(!Array.isArray(catalogue))return {ok:false,reason:'malformed'};
-   const found=catalogue;
-   if(found.length===0)return {ok:true,present:false};
-   if(found.length!==OBJECTS.length)return {ok:false,reason:'malformed'};
+  let refused=null;
+  const complete=await readSchemaFact(db,'watchlist_discovery_ack.objects',async()=>{
+   const found=(await db.prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+OBJECTS.map(()=>'?').join(',')+")").bind(...OBJECTS).all())?.results;
+   const bad={ok:false,reason:'malformed'};
+   if(!Array.isArray(found))return !(refused=bad);
+   if(found.length===0)return !(refused={ok:true,present:false});
+   if(found.length!==OBJECTS.length)return !(refused=bad);
    for(const row of found){
     const expected=ACK_KINDS[row.name];
-    if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return {ok:false,reason:'malformed'};
+    if(!expected||row.type!==expected[0]||row.tbl_name!==expected[1])return !(refused=bad);
    }
-   if(!wakeObjectsExact((await db.prepare(WAKE_CATALOGUE_SQL).all())?.results))return {ok:false,reason:'malformed'};
-   rememberSchemaFact(source,'watchlist_ack_schema',true);
-  }
+   if(!wakeObjectsExact((await db.prepare(WAKE_CATALOGUE_SQL).all())?.results))return !(refused=bad);
+   return true;
+  });
+  if(!complete)return refused;
   const wake=await one(db,"SELECT mode, generation FROM watchlist_discovery_wake WHERE id=1");
   const marks=Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark'))?.n);
   if(!wake||(wake.mode!=='off'&&wake.mode!=='capture')||!Number.isInteger(Number(wake.generation))||marks>1)return {ok:false,reason:'malformed'};
