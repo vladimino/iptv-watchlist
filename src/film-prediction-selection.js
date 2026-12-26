@@ -1,4 +1,4 @@
-// AIR-885 (ADR 0245 node P5): the DORMANT computed selection planner of the relational Predictions domain. No Worker file, route, runner, submit path or reader imports it; it only READS D1 (SELECT statements
+// AIR-885 (ADR 0245 node P5): the computed selection planner of the relational Predictions domain, composed by src/film-prediction-runtime.js behind the `film_id` serving marker; it only READS D1 (SELECT statements
 // only: no write, no memo, no queue row, no cursor row, no lease, no R2, no network, no model). Selection is computed from the authoritative facts every time; nothing about selection is persisted (INV-8).
 //
 // What the planner owns and what it reads from other domains (ADR 0245 decision 2 and 3; the owning domains are external gates X1 to X4 of decision 16):

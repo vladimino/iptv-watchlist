@@ -1,6 +1,6 @@
 # Prediction canonical model input and material basis
 
-Status: **dormant** (AIR-833, node P3 of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) sections 5, 7 and 14). Implementation: `src/prediction-model-input.js`. Nothing in the Worker imports it; the runner, the batch manifest and the queue builders still read the legacy film objects. P5 (planner), P6 (runner) and P10 (baseline) consume this contract. ADR 0245 stays normative: this page states how the adapter implements it and records the gaps. It is not a production-conformance claim.
+Status: **wired behind the `film_id` serving marker** (AIR-833, node P3 of [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) sections 5, 7 and 14). Implementation: `src/prediction-model-input.js`. In the Worker bundle the `film_id` runtime, runner and work providers use it; while the serving marker is absent or `legacy`, the runner, the batch manifest and the queue builders read the legacy film objects. P5 (planner), P6 (runner) and P10 (baseline) consume this contract. ADR 0245 stays normative: this page states how the adapter implements it and records the gaps. It is not a production-conformance claim.
 
 ## What it does
 
