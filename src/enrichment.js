@@ -2131,6 +2131,17 @@ async function pipelineQueueRead(env,pinned){
   filmId:async()=>{const queue={...await reader.status(),...scheduledRunFields()},page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
  });
 }
+// AIR-993: the computed queue facts are a census of every admitted Film (several statements of over a second each), and every open tab asks for them once a minute. The footer
+// reuses one computed answer per isolate for five minutes; its `observedAt` says when it was computed. Refusals and unfinished reads are not kept.
+const FOOTER_QUEUE_TTL_MS=5*60000;
+const footerQueueByDb=new WeakMap();
+async function footerQueueFacts(env,reader,now=Date.now()){
+ const db=env?.DB,held=db&&footerQueueByDb.get(db);
+ if(held&&now>=held.at&&now-held.at<FOOTER_QUEUE_TTL_MS)return structuredClone(held.facts);
+ const facts=await reader.footerFacts();
+ if(db)footerQueueByDb.set(db,{at:now,facts:structuredClone(facts)});
+ return facts;
+}
 async function footerQueueLoad(env){
  if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:await loadJSON(env,predictionQueueKey)};
  const reader=PredictionComputedDiagnostics.readerFor(env);
@@ -2138,7 +2149,7 @@ async function footerQueueLoad(env){
  try{
   return await reader.operation({
    legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
-   filmId:async()=>{const facts=await reader.footerFacts();return {computed:true,status:{...facts.status,...scheduledRunFields()},slices:facts.slices};},
+   filmId:async()=>{const facts=await footerQueueFacts(env,reader);return {computed:true,status:{...facts.status,...scheduledRunFields()},slices:facts.slices};},
   });
  }catch(error){
   if(error?.name==='ComputedDiagnosticsError')return {computed:true,refused:error.code,status:null,slices:null};
