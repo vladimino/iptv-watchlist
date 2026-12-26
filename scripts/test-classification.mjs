@@ -3093,6 +3093,9 @@ export const FILES={
   "kind": "performance",
   "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limb pair under a heap cap is scenario owner-limbo-memory-production-size."
  },
+ "footer-queue-cache.mjs": {
+  "suite": "core"
+ },
  "footer-resilience.mjs": {
   "suite": "split",
   "kind": "performance",
