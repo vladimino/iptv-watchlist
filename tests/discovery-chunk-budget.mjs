@@ -772,6 +772,86 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  assert.ok(changed.items.some(row=>row.candidate.key==='h-a'),'a new evidence_key lifts the terminal fence');
 }
 
+// 19b. ADR 0316: a terminal hold stored before the gate read the EPG description is selected once more, by SQL and by resolutionActionability alike; a fence holds it.
+{
+ const long='Длинное описание программы для проверки. '.repeat(8);
+ const spec=(key,extra={})=>({...hotItem({key,year:2017,lastAiring:hotStart+500000}),description:long,...extra});
+ const items=[spec('d-terminal'),spec('d-backoff'),spec('d-fenced'),spec('d-stamped'),spec('d-reason'),spec('d-short',{description:'коротко'}),spec('d-unscored')];
+ const {file,env}=await fixture({items});
+ const now=Date.now(),future=new Date(now+86400000).toISOString();
+ const decisions=Object.fromEntries(items.map(item=>[item.key,{status:'needs_verification',attempts:5,evidenceKey:sql(file,`SELECT evidence_key AS k FROM discovery_observation WHERE observation_key='${item.key}'`)[0].k,terminalReason:'awaiting_confirmation',retryAt:null,scoring:{status:'accepted',acceptedTmdbId:'1'}}]));
+ Object.assign(decisions['d-backoff'],{terminalReason:null,retryAt:future});
+ decisions['d-fenced'].retryAt=future;
+ decisions['d-stamped'].gateRevision=2;
+ decisions['d-reason'].reason='tv_show_cast';
+ decisions['d-unscored'].scoring={status:'ambiguous'};
+ const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ await Authority.routeWrite(env,'epg/discovery-resolution.json',decisions);
+ await Authority.releaseLease(env,lease.lease);
+ const selected=await Authority.selectActionableObservations(env,{now,pageSize:80});
+ const {context}=chunkContext({clock:{offset:0}});
+ for(const item of items){
+  const expected=item.key==='d-terminal';
+  assert.equal(selected.items.some(row=>row.candidate.key===item.key),expected,'SQL '+item.key);
+  context.item=item;context.decision=decisions[item.key];context.at=now;
+  assert.equal(vm.runInContext('resolutionActionability(item,decision,at)',context),expected,'JS '+item.key);
+ }
+ // A cursor in the middle wraps once: one actionable row is selected once, not once per side of the wrap.
+ const wrapped=await Authority.selectActionableObservations(env,{now,pageSize:80,after:'d-reason'});
+ assert.deepEqual(wrapped.items.map(row=>row.candidate.key).filter(key=>key.startsWith('d-')),['d-terminal']);
+ assert.equal(new Set(wrapped.items.map(row=>row.candidate.key)).size,wrapped.items.length);
+ const only=await Authority.selectActionableObservations(env,{now,pageSize:80,after:'d-s'});
+ assert.equal(only.items.filter(row=>row.candidate.key==='d-terminal').length,1);
+ restoreClock();
+}
+
+// 19c. ADR 0316 end to end on the paged path. The re-check verifies, or keeps the owner's hold exactly as it was, and asks TMDB once.
+{
+ const overview='Группа друзей неожиданно оказывается внутри телевизора и вынуждена пройти через все передачи подряд, чтобы вернуться домой. Пока зрители спорят о пульте, герои учатся слушать друг друга, ссорятся из-за рекламы и понимают, что выключить экран гораздо труднее, чем кажется на первый взгляд.';
+ const other='Совсем другая история о долгом путешествии по северной реке, где старый капитан ищет пропавший корабль своего брата, а молодая команда постепенно узнает правду о давней экспедиции, о которой в родном городе предпочитали никогда не вспоминать вслух при посторонних людях.';
+ const movie={id:500,title:'Zомбоящик',original_title:'Zомбоящик',release_date:'2018-01-01',runtime:62,overview,genres:[{id:35,name:'комедия'}]};
+ const remake={...movie,id:501,release_date:'1995-01-01',runtime:90};
+ const cases=[
+  {name:'match',status:'verified'},
+  {name:'other description',description:other},
+  {name:'older namesake',namesakes:[movie,remake]},
+  {name:'detail 404',detailStatus:404},
+  {name:'detail 429',detailStatus:429,retryable:true},
+  {name:'another title on the detail',detail:{...movie,title:'Другое',original_title:'Other'}},
+  {name:'documentary',detail:{...movie,genres:[{id:99,name:'документальный'}]}},
+ ];
+ for(const spec of cases){
+  const item={...hotItem({key:'zz',year:2017,lastAiring:hotStart+900000}),title:'Zомбоящик',normalizedTitle:'zомбоящик',durations:[59],description:spec.description||overview};
+  const {file,env}=await fixture({items:[item]});
+  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+  const evidenceKey=sql(file,"SELECT evidence_key AS k FROM discovery_observation WHERE observation_key='zz'")[0].k;
+  const before={status:'needs_verification',attempts:5,evidenceKey,terminalReason:'awaiting_confirmation',retryAt:null,scoring:{status:'accepted',acceptedTmdbId:'500'}};
+  await Authority.routeWrite(env,'epg/discovery-resolution.json',{zz:before});
+  const asked=[];
+  const {context}=chunkContext({clock:{offset:0},respond:url=>{
+   if(url.pathname.endsWith('/movie/500')){asked.push('detail');return spec.detail||movie;}
+   if(url.searchParams.get('query')!=='Zомбоящик')return {results:[]};
+   asked.push(url.searchParams.has('year')?'search':'namesakes');
+   return {results:url.searchParams.has('year')?[movie]:spec.namesakes||[movie]};
+  }});
+  if(spec.detailStatus){const plain=context.fetch;context.fetch=url=>new URL(url).pathname.endsWith('/movie/500')?(asked.push('detail'),Promise.resolve(new Response('{}',{status:spec.detailStatus}))):plain(url);}
+  await context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);
+  const stored=JSON.parse(sql(file,"SELECT payload_json AS p FROM discovery_decision WHERE observation_key='zz'")[0].p);
+  assert.equal(stored.status,spec.status||'needs_verification',spec.name+' '+JSON.stringify(stored));
+  assert.equal(asked.filter(kind=>kind==='detail').length,1,spec.name+': one detail request in the chunk');
+  if(spec.status==='verified'){assert.equal(stored.provenance.descriptionMatch,1);assert.ok(asked.includes('namesakes'));}
+  else if(spec.retryable){assert.equal(stored.gateRevision,undefined,spec.name+' stays to be looked at');assert.ok(Date.parse(stored.retryAt)>0);}
+  else{
+   assert.equal(stored.gateRevision,2,spec.name);
+   assert.deepEqual([stored.status,stored.terminalReason,stored.attempts,stored.retryAt??null,stored.deferReason],[before.status,before.terminalReason,5,null,undefined],spec.name+': the hold is unchanged');
+  }
+  // Past any backoff, still inside the window: only a retryable failure comes back.
+  assert.equal((await Authority.selectActionableObservations(env,{now:Date.now()+2*3600000,pageSize:80})).items.some(row=>row.candidate.key==='zz'),!!spec.retryable,spec.name);
+  await Authority.releaseLease(env,lease.lease);
+  restoreClock();
+ }
+}
+
 // 20. Verified touch cursor rotates: more than 38 current verified rows, two chunks, later keys get a turn.
 {
  const items=[],decisions={},catalog={};
