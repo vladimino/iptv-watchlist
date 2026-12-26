@@ -52,8 +52,9 @@ export const MANIFEST=[
 ];
 // The tables 0054 may drop, and the objects that must not exist for them (the same condition the file's own guard enforces).
 export const RETIRED_TABLES=['identity_assertion','identity_rule_version','identity_application'];
-// The hourly cron fires at :00 UTC (Producer reconcile, schema probes). No statement is sent within TICK_GUARD_MINUTES of it. A margin around a documented tick, not a quota.
+// The hourly cron fires at :08 UTC (AIR-993; :00 before) (Producer reconcile, schema probes). No statement is sent within TICK_GUARD_MINUTES of it. A margin around a documented tick, not a quota.
 export const TICK_GUARD_MINUTES=5;
+export const HOURLY_TICK_MINUTE=8;
 // The quiet-window observation is valid only briefly: the apply re-reads the real clock before every file and refuses when the reads took longer.
 export const PREFLIGHT_MAX_MS=60000;
 const OPTIONS={'--target':'target','--confirm':'confirm','--through':'through','--start':'start','--manifest-sha256':'manifestSha256','--operator-sha256':'operatorSha256','--window':'window','--quiet-until':'quietUntil','--flag-off-until':'flagOffUntil','--serving-until':'servingUntil'};
@@ -271,8 +272,8 @@ export function dormantProblems(state){
 }
 
 // ---- decisions ----
-// Inclusive on both sides: from :55:00.000 to :05:00.000 UTC the window is closed.
-export const nearHourlyTick=nowMs=>{const date=new Date(nowMs);const intoHour=(date.getUTCMinutes()*60+date.getUTCSeconds())*1000+date.getUTCMilliseconds();return intoHour<=TICK_GUARD_MINUTES*60000||intoHour>=(60-TICK_GUARD_MINUTES)*60000;};
+// Inclusive on both sides: from :03:00.000 to :13:00.000 UTC the window is closed.
+export const nearHourlyTick=nowMs=>{const date=new Date(nowMs);const intoHour=(date.getUTCMinutes()*60+date.getUTCSeconds())*1000+date.getUTCMilliseconds();const fromTick=(intoHour-HOURLY_TICK_MINUTE*60000+3600000)%3600000;return fromTick<=TICK_GUARD_MINUTES*60000||fromTick>=(60-TICK_GUARD_MINUTES)*60000;};
 export function busyReason(state,item,{nowMs}){
  const q=state.quiet;
  if(!q)return 'state_unreadable';

@@ -9,7 +9,7 @@
 **Superseded by:** None  
 **Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only the window condition of decision 4. The rest of this record stands.  
 **Qualified by:** [ADR 0259](0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md) (Accepted 2026-12-16): the shared two-minute firing also hosts an independent Catalog Enrichment recovery path; Discovery and Producer rules are unchanged. **Qualified by** [ADR 0299](0299-owner-started-person-search-parity-pass-on-the-two-minute-tick.md) (Accepted 2026-12-25): the shared two-minute firing also takes one portion of an owner-started Person search parity pass as its own promise; the rules of this record are unchanged.  
-**Amended by ADR 0310:** [ADR 0310](0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md) (Accepted 2026-12-26; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2362#issuecomment-8098597288)): decisions 1 and 2; at minutes 3, 15 and 27 the two-minute firing also repeats a Monitor tick that did not complete and may ping the dead-man URL. The Discovery rules are unchanged.
+**Amended by ADR 0310:** [ADR 0310](0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md) (Accepted 2026-12-26; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2362#issuecomment-8098597288)): decisions 1 and 2; at minutes 11, 23 and 35 the two-minute firing also repeats a Monitor tick that did not complete and may ping the dead-man URL. The Discovery rules are unchanged.
 
 ## Context
 

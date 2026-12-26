@@ -10,7 +10,7 @@ const Monitor=(()=>{
  const LEASE_MS=10*60000,TEXT_MAX=2000;
  // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace and more than the lease apart, so a repeat
  // that keeps its lease never blocks the next one.
- const RETRY_MINUTES=[3,15,27];
+ const HOURLY_MINUTE=8,RETRY_MINUTES=[11,23,35];
  const policy=()=>MonitorPolicy;
  const iso=ms=>new Date(ms).toISOString();
  const mode=env=>env?.MONITOR==='on'?'on':'off';
@@ -462,7 +462,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
   let lease=null;
   try{
    const control=await readControl(env);
-   if(!(Date.parse(control.heartbeat_at||'')>=now-now%3600000)){log({mode:'on',retry:'run'});return await run(env,{now});}
+   if(!(Date.parse(control.heartbeat_at||'')>=now-now%3600000+HOURLY_MINUTE*60000)){log({mode:'on',retry:'run'});return await run(env,{now});}
    if(!control.lease_token)return {ran:false,reason:'done'};
    await readState(env);
    lease=await takeLease(env);
