@@ -6,7 +6,8 @@
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2310#issuecomment-8075352637  
 **Related work:** AIR-1157 (https://trello.com/c/VRXRfExa)  
 **Supersedes:** None  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by:** [ADR 0315](0315-display-counts-come-from-one-stored-summary.md) (2026-12-26): the display-summary step is not held by the pause
 
 ## Context
 
