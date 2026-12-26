@@ -118,7 +118,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {exhausted:Number(row.exhausted)||0,deferred:Number(row.deferred)||0,nextRetryAt:stamp(row.next_retry_at)};
  }
  async function heldCount(){
-  const rows=await run('SELECT COUNT(*) AS n FROM prediction_batch_stage',[]);
+  const rows=await run("SELECT COUNT(*) AS n FROM prediction_batch_stage WHERE film_id LIKE 'film:%'",[]);
   return Number(rows[0]?.n)||0;
  }
  async function picture(){
