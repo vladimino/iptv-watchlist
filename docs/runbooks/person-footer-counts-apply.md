@@ -8,10 +8,25 @@
 2. A follow-up PR adds `migrations/NNNN_person_footer_counts.sql`: the version guard, the statements of [`staged/person-footer-counts.sql`](../../migrations/staged/person-footer-counts.sql) unchanged, the version raise.
 3. Predecessors: 0065, 0079 and 0092 applied, the Person search index built (`person_search_state`).
 4. Owner GO for the apply and owner GO for the backfill (they may be one message that names both).
+5. No Person search parity pass is running or waiting to be used: the new triggers change its schema pin, which ends it.
 
 ## Apply
 
-Record the Time Travel bookmark, run the numbered file once as one batch (`npx wrangler d1 execute iptv --remote --file=…`), then read back: the new version, the view, two tables and 14 triggers (`SELECT type,name FROM sqlite_master WHERE name LIKE 'person\_footer%' ESCAPE '\'`). The apply writes one row. From this moment the triggers run on live writes.
+Record the Time Travel bookmark, then run the numbered file once:
+
+```sh
+npx wrangler d1 execute iptv --remote --file=migrations/NNNN_person_footer_counts.sql
+```
+
+A remote `--file` runs through the D1 import path, and **the database does not answer other requests while it runs**. The file only creates objects and writes one row, so this should be seconds; choose a quiet moment. One attempt; on a failed or unclear answer read back before anything else.
+
+Read back: the new version, and 16 objects (the view, two tables and 13 triggers):
+
+```sql
+SELECT type,name FROM sqlite_master WHERE name LIKE 'person\_footer%' ESCAPE '\' AND sql IS NOT NULL ORDER BY type,name;
+```
+
+From this moment the triggers run on live writes.
 
 ## Backfill
 
@@ -20,7 +35,7 @@ node scripts/person-footer-counts.mjs status
 node scripts/person-footer-counts.mjs backfill --confirm-go
 ```
 
-500 Persons per page, one second between pages: about 520 pages for 260,620 ids, roughly 20 to 40 minutes (estimate). Estimated writes about 0.5 million rows, reads about 5 million, table size about 10 MB. It is safe to stop and run again. Stop on a D1 overload answer (`7429`), wait, resume; `--page=200 --pause-ms=3000` slows it. It may run while the drain works.
+**Run only one backfill or repair at a time.** Two runners move the same cursor and can skip a page. 500 Persons per page, one second between pages: about 520 pages for 260,620 ids, roughly 20 to 40 minutes (estimate). Estimated writes about 0.5 million rows, reads about 5 million, table size about 10 MB. It is safe to stop and run again. Stop on a D1 overload answer (`7429`), wait, resume; `--page=200 --pause-ms=3000` slows it. It may run while the drain works.
 
 Done when `status` shows `ready: 1`. Then open the footer details and run `check`.
 
@@ -36,3 +51,8 @@ A clean check has every `totalsDrift` value 0 and `driftedPersons` 0 (a write th
 ## Rollback
 
 `UPDATE person_footer_totals SET ready=0` hides the numbers. To stop the triggers, a forward migration (separate GO) drops the `person_footer_*` triggers, the view and the two tables. No source row is changed.
+
+## Other operations that meet these triggers
+
+- **Search index rollback** (`DELETE FROM person_search_term; DELETE FROM person_search_sort;`, [runbook](person-search-index-backfill.md)): every deleted name and sort row recomputes a Person, about half a million trigger runs in one batch. Its cost was not measured and it may exceed D1 limits. Drop `person_footer_term_delete` and `person_footer_sort_delete` first (and set `ready=0`); after the index is rebuilt, recreate them and run `repair`.
+- **Rebuild of a watched table** (`person`, `person_enrichment_state`, `person_search_sort`, `person_search_term`, `person_portrait_source`): drop the triggers and the view first, recreate them after, then `repair`.

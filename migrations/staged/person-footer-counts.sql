@@ -14,7 +14,7 @@ SELECT person_id,
  listed AND portrait_queue AS portrait_queue,
  listed AND (name_queue OR portrait_queue) AS queued,
  listed AND deferred AS deferred,
- listed AND NOT ru AND named_work AND NOT name_open AS no_source,
+ listed AND NOT ru AND answered AND NOT name_open AND NOT ai_awaited AS no_source,
  listed AND attention AS attention
 FROM (SELECT p.id AS person_id,
  EXISTS (SELECT 1 FROM person_search_sort o WHERE o.person_id = p.id) AS listed,
@@ -22,8 +22,10 @@ FROM (SELECT p.id AS person_id,
  EXISTS (SELECT 1 FROM person_portrait_source i WHERE i.person_id = p.id AND i.status = 'present') AS portrait,
  EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'name' AND s.status IN ('due', 'deferred_repair')) AS name_queue,
  EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'portrait' AND s.status IN ('due', 'deferred_repair')) AS portrait_queue,
- EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part <> 'person' AND (s.status = 'deferred_repair' OR (s.status = 'due' AND s.retry_at IS NOT NULL))) AS deferred,
- EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'name') AS named_work,
+ EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part <> 'person' AND (s.status = 'deferred_repair' OR (s.status = 'due' AND s.retry_at IS NOT NULL AND (s.reason IS NOT 'upstream_cooldown' OR s.transport_streak > 0)))) AS deferred,
+ EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'name' AND s.status IN ('complete', 'complete_with_gaps')) AS answered,
+ (EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'person' AND s.cohort = 'history')
+  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'name' AND s.source = 'ai' AND s.status IN ('complete', 'complete_with_gaps', 'not_applicable'))) AS ai_awaited,
  EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part = 'name' AND s.status IN ('due', 'deferred_repair', 'needs_attention')) AS name_open,
  EXISTS (SELECT 1 FROM person_enrichment_state s WHERE s.person_id = p.id AND s.part <> 'person' AND s.status = 'needs_attention') AS attention
  FROM person p);
@@ -70,9 +72,8 @@ BEGIN
  UPDATE person_footer_totals SET listed = listed - OLD.listed, ru_name = ru_name - OLD.ru_name, portrait = portrait - OLD.portrait, name_queue = name_queue - OLD.name_queue, portrait_queue = portrait_queue - OLD.portrait_queue, queued = queued - OLD.queued, deferred = deferred - OLD.deferred, no_source = no_source - OLD.no_source, attention = attention - OLD.attention WHERE id = 1;
 END;
 
--- Enrichment work: only a change that can move a flag recomputes (revision, clock and receipt writes do not).
+-- Enrichment work: an update recomputes only when it can move a flag (revision, clock and receipt writes do not).
 CREATE TRIGGER person_footer_state_insert AFTER INSERT ON person_enrichment_state
-WHEN NEW.part <> 'person'
 BEGIN
  INSERT INTO person_footer_flags (person_id,listed,ru_name,portrait,name_queue,portrait_queue,queued,deferred,no_source,attention)
  SELECT v.person_id,v.listed,v.ru_name,v.portrait,v.name_queue,v.portrait_queue,v.queued,v.deferred,v.no_source,v.attention FROM person_footer_flags_now v
@@ -81,8 +82,10 @@ BEGIN
   AND NOT EXISTS (SELECT 1 FROM person_footer_flags f WHERE f.person_id = v.person_id AND f.listed=v.listed AND f.ru_name=v.ru_name AND f.portrait=v.portrait AND f.name_queue=v.name_queue AND f.portrait_queue=v.portrait_queue AND f.queued=v.queued AND f.deferred=v.deferred AND f.no_source=v.no_source AND f.attention=v.attention)
  ON CONFLICT (person_id) DO UPDATE SET listed=excluded.listed, ru_name=excluded.ru_name, portrait=excluded.portrait, name_queue=excluded.name_queue, portrait_queue=excluded.portrait_queue, queued=excluded.queued, deferred=excluded.deferred, no_source=excluded.no_source, attention=excluded.attention;
 END;
-CREATE TRIGGER person_footer_state_update AFTER UPDATE OF status, retry_at ON person_enrichment_state
-WHEN NEW.part <> 'person' AND (OLD.status IS NOT NEW.status OR (OLD.retry_at IS NULL) IS NOT (NEW.retry_at IS NULL))
+CREATE TRIGGER person_footer_state_update AFTER UPDATE OF status, retry_at, reason, transport_streak, cohort ON person_enrichment_state
+WHEN (NEW.part <> 'person' AND (OLD.status IS NOT NEW.status OR (OLD.retry_at IS NULL) IS NOT (NEW.retry_at IS NULL)
+  OR (OLD.reason IS 'upstream_cooldown') IS NOT (NEW.reason IS 'upstream_cooldown') OR (OLD.transport_streak > 0) IS NOT (NEW.transport_streak > 0)))
+ OR (NEW.part = 'person' AND OLD.cohort IS NOT NEW.cohort)
 BEGIN
  INSERT INTO person_footer_flags (person_id,listed,ru_name,portrait,name_queue,portrait_queue,queued,deferred,no_source,attention)
  SELECT v.person_id,v.listed,v.ru_name,v.portrait,v.name_queue,v.portrait_queue,v.queued,v.deferred,v.no_source,v.attention FROM person_footer_flags_now v
@@ -92,7 +95,6 @@ BEGIN
  ON CONFLICT (person_id) DO UPDATE SET listed=excluded.listed, ru_name=excluded.ru_name, portrait=excluded.portrait, name_queue=excluded.name_queue, portrait_queue=excluded.portrait_queue, queued=excluded.queued, deferred=excluded.deferred, no_source=excluded.no_source, attention=excluded.attention;
 END;
 CREATE TRIGGER person_footer_state_delete AFTER DELETE ON person_enrichment_state
-WHEN OLD.part <> 'person'
 BEGIN
  INSERT INTO person_footer_flags (person_id,listed,ru_name,portrait,name_queue,portrait_queue,queued,deferred,no_source,attention)
  SELECT v.person_id,v.listed,v.ru_name,v.portrait,v.name_queue,v.portrait_queue,v.queued,v.deferred,v.no_source,v.attention FROM person_footer_flags_now v

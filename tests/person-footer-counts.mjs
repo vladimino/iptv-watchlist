@@ -28,9 +28,15 @@ assert.equal(await Counts.readPersonFooterCounts(env),null,'before the schema th
 
 let seed=7;const rnd=n=>{seed=(seed*48271)%2147483647;return seed%n;},pick=list=>list[rnd(list.length)];
 const PARTS=['name','portrait'],SOURCES=['tmdb','wikidata','ai'],STATUSES=['due','complete','complete_with_gaps','not_applicable','needs_attention','deferred_repair'];
+const REASONS=['upstream_cooldown','http_500',null];
 const operations=[
  i=>db.prepare('INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,due_since,updated_at) VALUES (?,?,?,?,?,?)').run(pid(i),pick(PARTS),pick(SOURCES),pick(STATUSES),at,at),
- i=>db.prepare('UPDATE person_enrichment_state SET status=?,retry_at=?,revision=revision+1 WHERE person_id=? AND part=? AND source=?').run(pick(STATUSES),rnd(3)?null:at,pid(i),pick(PARTS),pick(SOURCES)),
+ i=>db.prepare('UPDATE person_enrichment_state SET status=?,retry_at=?,reason=?,transport_streak=?,revision=revision+1 WHERE person_id=? AND part=? AND source=?').run(pick(STATUSES),rnd(3)?null:at,pick(REASONS),rnd(2),pid(i),pick(PARTS),pick(SOURCES)),
+ i=>db.prepare('UPDATE person_enrichment_state SET reason=? WHERE person_id=?').run(pick(REASONS),pid(i)),
+ i=>db.prepare('UPDATE person_enrichment_state SET transport_streak=? WHERE person_id=?').run(rnd(2),pid(i)),
+ i=>db.prepare("INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,cohort,due_since,updated_at) VALUES (?,'person','*','active',?,?,?)").run(pid(i),pick(['history','new']),at,at),
+ i=>db.prepare("UPDATE person_enrichment_state SET cohort=? WHERE person_id=? AND part='person'").run(pick(['history','new']),pid(i)),
+ i=>db.prepare("DELETE FROM person_enrichment_state WHERE person_id=? AND part='person'").run(pid(i)),
  i=>db.prepare("INSERT INTO person_enrichment_state (person_id,part,source,status,due_since,updated_at) VALUES (?,'name','ai',?,?,?) ON CONFLICT (person_id,part,source) DO UPDATE SET status=excluded.status").run(pid(i),pick(STATUSES),at,at),
  i=>db.prepare('DELETE FROM person_enrichment_state WHERE person_id=? AND part=?').run(pid(i),pick(PARTS)),
  i=>db.prepare('INSERT OR IGNORE INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES (?,?,0,0)').run(pid(i),'a'),
@@ -42,12 +48,13 @@ const operations=[
  i=>db.prepare('UPDATE person_portrait_source SET person_id=? WHERE person_id=?').run(pid(rnd(N)),pid(i)),
  i=>db.prepare('DELETE FROM person_portrait_source WHERE person_id=?').run(pid(i)),
 ];
+const indexed=i=>db.prepare('INSERT OR IGNORE INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES (?,?,0,0)').run(pid(i),'a');
 const churn=count=>{for(let k=0;k<count;k++)pick(operations)(rnd(N));};
 const recount=()=>all(`SELECT ${Counts.COLUMNS.map(c=>`COALESCE(SUM(${c}),0) AS ${c}`).join(',')} FROM person_footer_flags_now`)[0];
 const stored=()=>all(`SELECT ${Counts.COLUMNS.join(',')} FROM person_footer_totals`)[0];
 
 // Data that exists before the apply, then writes while the backfill is between pages.
-for(let i=0;i<N;i++){addPerson(i);if(rnd(10))operations[4](i);}
+for(let i=0;i<N;i++){addPerson(i);if(rnd(10))indexed(i);}
 churn(600);
 db.exec(carrier);
 assert.equal(await Counts.readPersonFooterCounts(env),null,'before the backfill there is no number');
@@ -55,7 +62,7 @@ churn(100);
 await run('backfill',{query,page:7,pauseMs:0,maxPages:2,log(){}});
 assert.equal(await Counts.readPersonFooterCounts(env),null,'a partial backfill shows no number');
 churn(200);
-addPerson(N);operations[4](N);
+addPerson(N);indexed(N);
 await run('backfill',{query,page:7,pauseMs:0,log(){}});
 assert.deepEqual(stored(),recount(),'totals equal a full recount after the backfill');
 assert.ok((await Counts.readPersonFooterCounts(env)).total>0);
@@ -76,7 +83,7 @@ db.exec(Counts.backfillStatements(2000)[1]);
 
 // Drift is detected and repaired.
 db.exec('DROP TRIGGER person_footer_state_update');
-db.exec("UPDATE person_enrichment_state SET status=CASE status WHEN 'due' THEN 'complete' ELSE 'due' END");
+db.exec("UPDATE person_enrichment_state SET status=CASE status WHEN 'due' THEN 'complete' ELSE 'due' END WHERE part<>'person'");
 db.exec('UPDATE person_footer_totals SET listed=listed+3');
 const dirty=await run('check',{query,page:9,pauseMs:0,log(){}});
 assert.ok(dirty.driftedPersons>0);assert.equal(dirty.totalsDrift.listed,3);
@@ -85,7 +92,7 @@ assert.deepEqual(stored(),recount(),'repaired');
 db.exec(carrier.slice(carrier.indexOf('CREATE TRIGGER person_footer_state_update'),carrier.indexOf('CREATE TRIGGER person_footer_state_delete')));
 
 // Write amplification, rows including the triggers' own: a clock write costs nothing extra, a change that moves no flag costs nothing extra, a flip costs two rows.
-addPerson(N+1);operations[4](N+1);
+addPerson(N+1);indexed(N+1);
 for(const source of ['tmdb','wikidata'])db.prepare("INSERT INTO person_enrichment_state (person_id,part,source,status,due_since,updated_at) VALUES (?,'name',?,'due',?,?)").run(pid(N+1),source,at,at);
 const where=source=>` WHERE person_id='${pid(N+1)}' AND source='${source}'`;
 const written=sql=>{const out=cost(sql);return [out.n-scratch,out.own];};
@@ -99,10 +106,29 @@ const plan=sqlite('EXPLAIN QUERY PLAN '+view+';').split('\n').map(line=>line.rep
 for(const detail of plan){assert.doesNotMatch(detail,/^SCAN (p|o|t|i|s|f|person)\b/,detail);assert.doesNotMatch(detail,/\(kind=\?\)/,'the names of one Person, never of every Person: '+detail);}
 assert.ok(plan.some(detail=>/t USING .*\(person_id=\?/.test(detail)));
 
-// A later migration that drops or renames a watched table must recreate its triggers.
-const watched=['person_enrichment_state','person_search_sort','person_search_term','person_portrait_source','person_footer_flags'];
-for(const name of fs.readdirSync('migrations').filter(n=>/^\d{4}_.*\.sql$/.test(n)&&Number(n.slice(0,4))>111)){
- const sql=fs.readFileSync('migrations/'+name,'utf8');
- for(const table of watched)if(new RegExp(`(DROP TABLE|ALTER TABLE)\\s+(IF EXISTS\\s+)?${table}\\b`,'i').test(sql))assert.match(sql,/CREATE TRIGGER person_footer_/,name+' rebuilds '+table+' without the footer count triggers');
-}
+// What the two judged rows count, state by state.
+let id=N+10;
+const flags=(states,cohort='new')=>{
+ const i=id++;addPerson(i);indexed(i);
+ db.prepare("INSERT INTO person_enrichment_state (person_id,part,source,status,cohort,due_since,updated_at) VALUES (?,'person','*','active',?,?,?)").run(pid(i),cohort,at,at);
+ for(const [source,status,reason=null,retry=null,streak=0] of states)db.prepare("INSERT INTO person_enrichment_state (person_id,part,source,status,reason,retry_at,transport_streak,due_since,updated_at) VALUES (?,'name',?,?,?,?,?,?,?)").run(pid(i),source,status,reason,retry,streak,at,at);
+ return rows(`SELECT no_source,deferred FROM person_footer_flags WHERE person_id='${pid(i)}'`)[0];
+};
+const answered=[['tmdb','complete','no_russian_name'],['wikidata','not_applicable','no_proven_key']];
+assert.equal(flags(answered).no_source,1);
+assert.equal(flags([['tmdb','not_applicable','no_proven_key'],['wikidata','not_applicable','no_proven_key']]).no_source,0,'nobody was asked');
+assert.equal(flags(answered,'history').no_source,0,'the AI step is still to come');
+assert.equal(flags([...answered,['ai','complete_with_gaps','model_null']],'history').no_source,1);
+assert.equal(flags([['tmdb','due','upstream_cooldown',at]]).deferred,0,'a cooldown wait is not an error');
+assert.equal(flags([['tmdb','due','upstream_cooldown',at,1]]).deferred,1,'a thrown attempt after it is');
+assert.equal(flags([['tmdb','due','http_500',at]]).deferred,1);
+
+// The view and the triggers make a rebuild of a watched table fail: a later migration must drop them first and recreate them.
+assert.throws(()=>db.exec('CREATE TABLE person_search_sort_new (person_id TEXT);DROP TABLE person_search_sort;ALTER TABLE person_search_sort_new RENAME TO person_search_sort'),/person_footer|no such table/);
+const watched=['person','person_enrichment_state','person_search_sort','person_search_term','person_portrait_source','person_footer_flags'];
+const rebuilds=(sql,table)=>new RegExp(`(DROP TABLE(\\s+IF EXISTS)?\\s+${table}\\b|ALTER TABLE\\s+${table}\\s+RENAME)`,'i').test(sql);
+const safe=sql=>watched.every(table=>!rebuilds(sql,table))||(/DROP VIEW\s+(IF EXISTS\s+)?person_footer_flags_now/i.test(sql)&&/CREATE VIEW person_footer_flags_now/i.test(sql)&&/CREATE TRIGGER person_footer_/i.test(sql));
+assert.equal(safe('DROP TABLE person;'),false);assert.equal(safe('ALTER TABLE person_search_term RENAME TO t_old;'),false);assert.equal(safe('ALTER TABLE person ADD COLUMN x TEXT;DROP TABLE person_redirect;'),true);
+const numbered=fs.readdirSync('migrations').filter(n=>/^\d{4}_.*\.sql$/.test(n)).sort(),admitted=numbered.find(n=>n.endsWith('_person_footer_counts.sql'));
+for(const name of admitted?numbered.filter(n=>n>admitted):[])assert.ok(safe(fs.readFileSync('migrations/'+name,'utf8')),name+' rebuilds a watched table without dropping and recreating the footer count view and triggers');
 console.log('person footer counts ok');
