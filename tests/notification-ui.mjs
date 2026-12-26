@@ -176,7 +176,7 @@ for(const [name,fetch] of [
  assert.match(html,/Любимая персона · 12 непрочитанных</);
  assert.match(html,/Пометить группу прочитанной/);
  assert.match(html,/осталось 11/);
- assert.match(html,/href="\/film\/film%3A7\?return=%2F%3Fq%3Da"/,'the Film page by film.id, with the way back');
+ assert.match(html,/href="\/film\/7\?return=%2F%3Fq%3Da"/,'the Film page by film.id, with the way back');
  assert.match(html,/также: исключительная находка \(прогноз 4\.5\) · <em>причина добавлена позже<\/em>/);
  assert.match(html,/<span>добавлено<\/span>/);
  assert.ok(!html.includes('<b>')&&!/Актёр|Актриса|Режиссёр/.test(html),'escaped; no role is named');
@@ -266,7 +266,7 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  assert.match(list.innerHTML,/сейчас недоступны[\s\S]*data-notify-retry/);
  fail=false;
  await history.press({'data-notify-retry':''});
- assert.match(list.innerHTML,/film%3A1/);
+ assert.match(list.innerHTML,/href="\/film\/1["?]/);
  assert.deepEqual([history.byId.get('notify-count-all').textContent,history.byId.get('notify-count-unread').textContent],['2','1']);
  assert.equal(history.byId.get('notify-view-all').getAttribute('aria-pressed'),'true','«Все» by default');
  // A group mark asks with the group's own count and sends the view's bound.

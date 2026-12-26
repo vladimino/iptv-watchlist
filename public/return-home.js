@@ -118,7 +118,11 @@ const ReturnHome = (() => {
     return target;
   }
 
-  return {PARAM, HOME, LABEL, homeOf, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
+  // The one browser builder of a Film page address (ADR 0243 decision 5): the `film.id` without `film:`, colons written literally
+  // (`/film/tmdb:643413`). The server twin is `filmPagePath`.
+  const filmPath = id => '/film/' + encodeURIComponent(String(id).replace(/^film:/, '')).replace(/%3A/g, ':');
+
+  return {filmPath, PARAM, HOME, LABEL, homeOf, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
 })();
 
 // AIR-1021. The one convention of `document.title`, kept in this file because every page already loads it. Pages build the title from the name

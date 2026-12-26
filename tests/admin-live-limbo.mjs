@@ -54,7 +54,7 @@ assert.equal(snapshotLoads, 0, 'Limb reads no snapshot');
 assert.ok(!access.seen.statements.some(text => /published_epg_document/.test(text)), 'no programme document');
 assert.deepEqual([first.body.pin, first.body.snapshot, first.body.filmRead.runId, first.body.total], [undefined, undefined, 'run1', 6]);
 assert.deepEqual(first.body.items.map(item => item.subjectId), ['film:a', 'film:b']);
-assert.deepEqual([first.body.items[0].film.title, first.body.items[0].film.identity.canonicalIdentity, first.body.items[0].links.film], ['a original', 'tmdb:97', '/admin?kind=film&id=a']);
+assert.deepEqual([first.body.items[0].film.title, first.body.items[0].film.identity.canonicalIdentity, first.body.items[0].links.film], ['a original', 'tmdb:97', '/admin?kind=film&id=film%3Aa']);
 assert.equal(first.body.items.some(item => item.reason === 'metadata_stale'), false, 'the age of stored metadata is not judged');
 const clock = first.body.filmRead.evaluatedAt;
 const work = await identity('&limit=2');

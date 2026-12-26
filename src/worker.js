@@ -84,7 +84,7 @@ const predictionReadOf=env=>typeof PredictionWiring!=='undefined'?PredictionWiri
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
 // A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
-const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_recovery_moved'];
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_identity_unread','prediction_view_recovery_moved'];
 // A legacy selection returns the closing route observation too: the consumer keeps its unchanged path and still refuses when the route moved during the request. `holder.legacy` carries it to the end of the response.
 const viewPredictionSelect=async(env,holder=null)=>{
  if(typeof PredictionViewRead==='undefined')return null;
@@ -643,11 +643,12 @@ function catalogFingerprintView(fingerprint,facet){return {plotMechanics:fingerp
 const catalogItemFingerprint=item=>item?.fingerprint&&typeof item.fingerprint==='object'&&item.fingerprint.fingerprintHash===item.fingerprintHash?item.fingerprint:null;
 // AIR-940 (ADR 0243 S10): HTTP status of the HTML document `/film/<id>` is the identity verdict's HTML status (decision 5). Membership of a
 // published generation is not the HTTP decision. A bundle that has not scoped FilmDetailRoute fails closed as HTML 200 (absence is not proven).
+// ADR 0243 decision 5: a found or redirected Film also names its canonical permalink, so the document can redirect every other spelling to it.
 async function filmDocumentStatus(env,id){
- if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
- if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
- const verdict=await FilmDetailRoute.filmDetailVerdict(env,id,{statusOnly:true});
- return verdict.htmlStatus;
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmPageVerdict!=='function')return {status:200};
+ const verdict=await FilmDetailRoute.filmPageVerdict(env,id);
+ if(!verdict)return {status:404};
+ return {status:verdict.htmlStatus,permalink:verdict.permalink??null};
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
 const filmPagePresent=()=>({
@@ -1846,8 +1847,8 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
-   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
-   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   // Every Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=titles.films instanceof Map?titles.films.get(ref.key):null;
    if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
@@ -3887,6 +3888,10 @@ function letterboxdPorts(env){
 async function handlePersonSearchIndexOperatorTool(env,args){
  return PersonSearchIndexOperator.personSearchIndexOperator()(env,args);
 }
+// AIR-1192: the owner-only switch of the taste-profile authority (MCP tool taste_profile_store_operator). Nothing calls it but the owner's tool call.
+async function handleTasteProfileStoreOperatorTool(env,args){
+ return TasteProfileStoreOperator.tasteProfileStoreOperator(env,args);
+}
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
 async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
@@ -3915,7 +3920,7 @@ if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeek
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(unlessHeld('letterboxd',()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(unlessHeld('discovery',()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
 // AIR-1193: a failed hourly Monitor run is repeated on the SAME firing (three minutes of the hour; no other firing reads anything). Like the hourly run, it never asks the owner's pause.
-execution.waitUntil(Promise.resolve().then(()=>typeof Monitor==='undefined'?undefined:Monitor.retry(env,{now:at})).catch(()=>{}));
+execution.waitUntil(Promise.resolve().then(()=>typeof Monitor==='undefined'?undefined:Monitor.retry(env,{now:at,rereadMs:5000})).catch(()=>{}));
 // AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
 if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.
@@ -3925,7 +3930,7 @@ execution.waitUntil(unlessHeld('enrichment',()=>typeof CatalogEnrichmentRunner!=
 // AIR-980: the owner-started Person search parity pass takes one portion on the SAME firing, as its own promise with its own catch. With no run started it is one R2 read.
 execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!=='undefined'?PersonSearchIndexOperator.advancePersonSearchAutorun(env):undefined).catch(()=>{}));return;}
 execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
-const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()]);})();execution.waitUntil(hourly);
+const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000}),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()]);})();execution.waitUntil(hourly);
 // AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.
 // AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
 execution.waitUntil(hourly.catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
@@ -4175,7 +4180,9 @@ async function routeRequest(request,env,execution){
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.
   const person=personDocument&&typeof PersonDocumentRoute!=='undefined'?await PersonDocumentRoute.personDocumentStatus(env,personDocument[1],url):null;
   if(person?.location)return new Response(null,{status:person.status,headers:{Location:person.location,'Cache-Control':'no-store'}});
-  const status=filmDocument?await filmDocumentStatus(env,filmDocument[1]):person?.status??200;
+  const film=filmDocument?await filmDocumentStatus(env,filmDocument[1]):null;
+  if(film?.permalink&&url.pathname!==film.permalink)return new Response(null,{status:302,headers:{Location:film.permalink+url.search,'Cache-Control':'no-store'}});
+  const status=film?.status??person?.status??200;
   return new Response(request.method==='HEAD'?null:asset.body,{status,headers:{'Content-Type':asset.type+'; charset=utf-8','Cache-Control':status===200?'no-cache':'no-store'}});
  }
  return json({error:'Not found'},404);

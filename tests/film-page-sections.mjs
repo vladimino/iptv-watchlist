@@ -118,8 +118,9 @@ const base = await world();
 // ---- every statement is a seek ----
 {
   // The marker rows and the current pointer are one-row tables; json_each, the materialized pin and the CTEs of the by-film read (anc, its alias a, anc_ids, capped, roots) are the driving sets. Nothing else may be scanned.
+  // `active_profile` is the at-most-one-row active taste profile (AIR-1192).
   // `g` is the ADR 0267 carry pick over `published_epg_generation` (one narrow row per published run, no showings): the text the Finds page already runs, asked only while the pinned run has no replay mark.
-  const small = /^SCAN (j|k|pin|g|a|c|v|r|anc|anc_ids|capped|\(subquery-\d+\)|(\d+-ROW|CONSTANT) .*|json_each|.*VIRTUAL TABLE INDEX.*)/;
+  const small = /^SCAN (j|k|pin|g|a|c|v|r|active_profile|anc|anc_ids|capped|\(subquery-\d+\)|(\d+-ROW|CONSTANT) .*|json_each|.*VIRTUAL TABLE INDEX.*)/;
   const planOf = async (bundle, file) => {
     const answer = await ask(bundle, file, 'tmdb_5');
     const seen = [];

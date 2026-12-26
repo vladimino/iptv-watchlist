@@ -2825,6 +2825,9 @@ export const FILES={
  "film-permalink.mjs": {
   "suite": "core"
  },
+ "film-link-producers.mjs": {
+  "suite": "core"
+ },
  "film-person-0019-preflight-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -2932,6 +2935,12 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-runtime-canary-lib.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-preview-lib.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-store-switch.mjs": {
   "suite": "core"
  },
  "film-prediction-runner.mjs": {
@@ -3085,6 +3094,9 @@ export const FILES={
   "suite": "core"
  },
  "footer-collection.mjs": {
+  "suite": "core"
+ },
+ "monitor-reread-unreadable.mjs": {
   "suite": "core"
  },
  "log-storage-cause-class.mjs": {

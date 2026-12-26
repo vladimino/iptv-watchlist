@@ -66,12 +66,12 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  const file=database();
  film(file,'film:local:1');
  const found=await resolve(file,'film:local:1');
- assert.equal(found.verdict,'found');assert.equal(found.filmId,'film:local:1');assert.deepEqual(found.claims,[]);assert.equal(found.permalink,null);
+ assert.equal(found.verdict,'found');assert.equal(found.filmId,'film:local:1');assert.deepEqual(found.claims,[]);assert.equal(found.permalink,'/film/local:1');
  assert.deepEqual(found.redirectedFrom,[]);
  film(file,'film:tmdb:7',[['tmdb','7'],['letterboxd','lid7']]);
  film(file,'film:merged:7');redirect(file,'film:merged:7','film:tmdb:7');
  const merged=await resolve(file,'film:merged:7');
- assert.deepEqual([merged.verdict,merged.filmId,merged.redirectedFrom,merged.permalink],['redirected','film:tmdb:7',['film:merged:7'],'/film/tmdb_7']);
+ assert.deepEqual([merged.verdict,merged.filmId,merged.redirectedFrom,merged.permalink],['redirected','film:tmdb:7',['film:merged:7'],'/film/tmdb:7']);
  assert.deepEqual(await verdict(file,'film:none:1'),['absent',null,404]);
  // A claim row naming the requested value as a VALUE does not make a film: id exist: absent is decided by the film and redirect rows only.
  claim(file,'film:tmdb:7','legacy_id','film:ghost:1',0);
@@ -99,7 +99,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   assert.deepEqual(r.authorized.tmdb_movie,[],id+': the retired movie claim is in no alias set');
   assert.deepEqual(r.authorized.letterboxd_lid,[lid]);
   assert.ok(r.claims.some(c=>c.scheme==='tmdb'&&c.retired===true),id+': reported as retired evidence');
-  assert.equal(r.permalink,'/film/'+lid,'no tmdb_<n> permalink for a retired movie claim');
+  assert.equal(r.permalink,'/film/'+survivor.slice(5),'the permalink is the survivor film.id, never an alias spelling');
   // The ledger is read by every claimed movie id of the survivor (here its retired movie claim), never by a TV number.
   assert.deepEqual(r.fence.keys.movies,[survivor.slice('film:tmdb:'.length)],id+': the ledger is read by the claimed movie id only');
  }
@@ -306,7 +306,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   return {display:{status:'present'}};
  }});
  assert.equal(out.http,200);assert.equal(out.body.identity.verdict,'found');assert.deepEqual(out.body.display,{status:'present'});
- assert.equal(out.body.identity.permalink,'/film/tmdb_30');assert.ok(!('fence' in out.body.identity)&&!('authorized' in out.body.identity));
+ assert.equal(out.body.identity.permalink,'/film/tmdb:30');assert.ok(!('fence' in out.body.identity)&&!('authorized' in out.body.identity));
  // A non-found identity returns no section and never calls the section readers.
  for(const id of ['tmdb_404404','not a lid','tmdb_0']){
   const res=await readFilmAggregateIdentity(env(file),id,{sections:()=>{throw new Error('must not read sections');}});
@@ -376,7 +376,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  // The ledger retires movie 70 under a historical Film id that no longer holds the claim; the current owner holds trusted tmdb 70.
  film(file,'film:cur:70',[['tmdb','70'],['letterboxd','l70']]);retire(file,'film:hist:70','70','7070','l70');
  const r=await resolve(file,'l70');
- assert.deepEqual([r.verdict,r.authorized.tmdb_movie,r.permalink],['found',[],'/film/l70'],'a retired movie id is never authorized, whatever Film the ledger names');
+ assert.deepEqual([r.verdict,r.authorized.tmdb_movie,r.permalink],['found',[],'/film/cur:70'],'a retired movie id is never authorized, whatever Film the ledger names');
  assert.ok(r.claims.some(c=>c.scheme==='tmdb'&&c.value==='70'&&c.retired));
  assert.deepEqual(await verdict(file,'tmdb_70'),['retired','tmdb_retired',410]);
  assert.equal((await resolve(file,'film:cur:70')).authorized.tmdb_movie.length,0);

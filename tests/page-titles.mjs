@@ -145,7 +145,7 @@ const header=async(page,id,body,status)=>{
  await page.go(`openPersonRoute('/people')`);
  assert.equal(page.title,'Люди · В эфире');
 
- const back=[['/','В эфире'],['/events','События · В эфире'],['/person/p2','Грета Гервиг · В эфире'],['/person/p1','Кристофер Нолан · В эфире'],['/film/tmdb_2','Без года · В эфире'],['/film/tmdb_1','Интерстеллар (2014) · В эфире']];
+ const back=[['/','В эфире'],['/events','События · В эфире'],['/person/p2','Грета Гервиг · В эфире'],['/person/p1','Кристофер Нолан · В эфире'],['/film/tmdb:2','Без года · В эфире'],['/film/tmdb:1','Интерстеллар (2014) · В эфире']];
  // A Person page that had not shown its films is read again, so it says «Человек» until its header answers.
  const step=async(move,path,title)=>{
   await page.go('window.history.'+move+'()');

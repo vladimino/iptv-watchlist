@@ -14,6 +14,7 @@ import {assertBatchInput} from './prediction-model-input.js';
 import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {sha256Hex} from './sha256-sync.js';
+import {ACTIVE_PROFILE_SQL} from './prediction-profile-store.js';
 
 export class FilmRuntimeError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='FilmRuntimeError';this.code=code;}}
 
@@ -60,6 +61,43 @@ export async function selectionContext(db,{profile,target,nowMs=Date.now()}){
 const VERDICT_SQL=`SELECT j.value AS film_id, v.payload_json AS payload, g.fingerprint_hash AS hash, g.schema_version AS schema, g.prompt_version AS prompt, g.invalidated_at AS invalidated, c.features_json AS features, m.genres_json AS genres
  FROM json_each(?) j JOIN film_prediction_pointer p ON p.film_id=j.value AND p.state='present' JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id
  JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash LEFT JOIN film_metadata m ON m.film_id=p.film_id`;
+// The stored facts of one row of VERDICT_SQL as the rule reads them: null when the prediction or its current fingerprint cannot be read.
+function verdictInputs(row){
+ const prediction=row&&parse(row.payload),features=row&&parse(row.features);
+ if(!prediction||!features)return null;
+ return {prediction,fingerprint:{...features,fingerprintHash:row.hash,fingerprintSchemaVersion:row.schema,fingerprintPromptVersion:row.prompt,invalidatedAt:row.invalidated},genres:parse(row.genres)??[]};
+}
+
+// AIR-1192: what a profile publication would do to the current predictions, with the SAME rule selection applies (`work` of the freshness rule, recovery excluded). `currentRule` is the active
+// profile's rule, `nextRule` the rule of the profile not yet published. Read only: keyset pages over the present pointers, nothing stored. `alreadyStale` are not current today (they wait for work
+// whatever is published); the other three partition the predictions that are current today. Material-basis and recovery refreshes do not depend on the profile and are not counted.
+export const IMPACT_PAGE=200;
+const PRESENT_PAGE_SQL="SELECT film_id FROM film_prediction_pointer WHERE state='present' AND film_id>? ORDER BY film_id LIMIT ?";
+export async function profileImpactCounts(env,{currentRule,nextRule}){
+ const db=env.DB;
+ let rowsRead=0,measured=true,after='';
+ const read=async(sql,args)=>{const out=await db.prepare(sql).bind(...args).all();if(Number.isFinite(out.meta?.rows_read))rowsRead+=out.meta.rows_read;else measured=false;return out.results||[];};
+ const counts={predictions:0,unaffected:0,affected:0,unknownFeatures:0,alreadyStale:0},reasons={};
+ const fresh=answer=>answer?.outcome==='current'||answer?.outcome==='compatible';
+ for(;;){
+  const ids=(await read(PRESENT_PAGE_SQL,[after,IMPACT_PAGE])).map(row=>row.film_id);
+  if(!ids.length)break;
+  after=ids[ids.length-1];
+  const stored=new Map((await read(VERDICT_SQL,[JSON.stringify(ids)])).map(row=>[row.film_id,row]));
+  for(const id of ids){
+   counts.predictions++;
+   const facts=verdictInputs(stored.get(id));
+   if(!facts||!fresh(currentRule.work(facts.prediction,facts.fingerprint,facts.genres))){counts.alreadyStale++;continue;}
+   const next=nextRule.work(facts.prediction,facts.fingerprint,facts.genres);
+   if(fresh(next)){counts.unaffected++;continue;}
+   counts[next?.reason==='film_features_unknown'?'unknownFeatures':'affected']++;
+   const reason=next?.reason??'unknown';reasons[reason]=(reasons[reason]||0)+1;
+  }
+  if(ids.length<IMPACT_PAGE)break;
+ }
+ return {state:'computed',...counts,reasons,rowsRead:measured?rowsRead:null};
+}
+
 export function plannerVerdicts(db,rule){
  return async facts=>{
   const out=new Map(),present=facts.filter(fact=>fact.pointerState==='present');
@@ -67,11 +105,10 @@ export function plannerVerdicts(db,rule){
   if(!present.length)return out;
   const current=await rule(),stored=new Map((await rowsOf(db)(VERDICT_SQL,[JSON.stringify(present.map(fact=>fact.filmId))])).map(row=>[row.film_id,row]));
   for(const fact of present){
-   const row=stored.get(fact.filmId),prediction=row&&parse(row.payload),features=row&&parse(row.features);
+   const facts=verdictInputs(stored.get(fact.filmId));
    // no readable current generation: the refresh is already proven by the planner, only its class is asked
-   if(!prediction||!features){if(fact.refreshProven)out.set(fact.filmId,{verdict:'stale',migration:false});continue;}
-   const fingerprint={...features,fingerprintHash:row.hash,fingerprintSchemaVersion:row.schema,fingerprintPromptVersion:row.prompt,invalidatedAt:row.invalidated};
-   const answer=current.work(prediction,fingerprint,parse(row.genres)??[]);
+   if(!facts){if(fact.refreshProven)out.set(fact.filmId,{verdict:'stale',migration:false});continue;}
+   const answer=current.work(facts.prediction,facts.fingerprint,facts.genres);
    if(!answer)continue;
    const stale=answer.outcome!=='current'&&answer.outcome!=='compatible';
    out.set(fact.filmId,{verdict:stale?'stale':'compatible',migration:stale&&!fact.refreshProven});
@@ -103,7 +140,7 @@ const TOKEN_SQL=Object.freeze({
  admission:'SELECT mode, generation FROM film_person_authority WHERE id=1',
  membership:'SELECT mode, generation FROM watchlist_membership_authority WHERE id=1',
  watched:"SELECT state, generation, flip_generation FROM personal_stage WHERE stage='A'",
- need:'SELECT version, profile_hash FROM prediction_profile WHERE active=1',
+ need:'SELECT version, profile_hash FROM '+ACTIVE_PROFILE_SQL,
 });
 export function observationSources(db){
  const rows=rowsOf(db);
@@ -126,7 +163,7 @@ export async function createFilmRuntime(env,{contracts,presentation,rule,verdict
  return Object.freeze({runner,repository,context});
 }
 
-// The legacy `prediction_profile` stays the active-profile authority; the runner and the model view read the immutable D1 record of that version. Idempotent: an equal record is a replay.
+// The runner and the model view read the immutable D1 record of the active version (AIR-1192: after the owner switch that record is itself the authority). Idempotent: an equal record is a replay.
 export async function ensureProfileRecord(repository,profile,{journalActive=false}={}){
  const out=await repository.saveProfile({version:profile.version,profileHash:profile.profileHash,body:JSON.stringify(profile.profile),lineage:Array.isArray(profile.lineage)?profile.lineage:null,fence:{control:{journalActive}}});
  if(!out.ok)throw new FilmRuntimeError('profile_record_'+out.refusal,out.detail);

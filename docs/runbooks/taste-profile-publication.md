@@ -35,6 +35,8 @@ The body above is the **first** publication only. Every later version adds a `ch
 
 ## Publish a later version
 
+After the [D1 store switch](taste-profile-store-switch.md) (AIR-1192) a version is kept in D1 only; the request and the answers below do not change.
+
 1. Read `GET /api/enrichment/profile` and note `version` and `profileHash`; they become `changeImpact.from`.
 2. **Default to `global`.** Unless the owner has decided otherwise for this edit, send `{"impactSchemaVersion": 1, "from": {...}, "scope": "global", "changedFields": [...], "selectors": []}`. `changedFields` lists every top-level profile field whose value changes; the Worker computes the same list and refuses a mismatch (`changed_fields_mismatch`, the answer names the fields it found). Use `identity` only when the profile body is unchanged.
 3. **Selective scope needs the owner's review of the exact declaration.**

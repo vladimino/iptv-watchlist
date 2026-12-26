@@ -11,6 +11,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readEventAuthority,eventRoute} from './event-authority.js';
 import {CHECKPOINT_KEY,parseCheckpoint,undelivered} from './catalog-poster-weekly.js';
+import {STORE_PROFILE_SQL,profileOfStoreRows,storeAbsent} from './prediction-profile-store.js';
 
 const D1_CARRIERS=Object.freeze([
  ['letterboxd_slot_event',"SELECT COUNT(*) AS n, MIN(at) AS oldest FROM letterboxd_slot_event WHERE status='pending'"],
@@ -148,6 +149,9 @@ async function readCurrentProfile(env){
   }catch{return {state:'unknown'};}
  }
  if(mode==='d1'){
+  // AIR-1192: a switched store is the only authority; the legacy row no longer follows publications.
+  try{const current=profileOfStoreRows((await env.DB.prepare(STORE_PROFILE_SQL).bind().all()).results||[]);if(current)return {state:'ok',current};}
+  catch(error){if(!storeAbsent(error))return {state:'unknown'};}
   let row;
   try{row=await first(env,'SELECT version, profile_hash AS profileHash, r2_key AS r2Key, content_sha256 AS contentSha256 FROM prediction_profile WHERE active=1');}
   catch{return {state:'unknown'};}

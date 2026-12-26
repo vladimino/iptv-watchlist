@@ -49,7 +49,7 @@ const Notifications=(()=>{
   return {text:'Название недоступно',note:''};
  }
  // The permanent Film page by film.id; a Person page by its canonical id (ADR 0271 decision 1: never by name).
- const filmHref=id=>/^film:[\x21-\x7e]{1,200}$/.test(String(id))?'/film/'+encodeURIComponent(id):null;
+ const filmHref=id=>/^film:[\x21-\x7e]{1,200}$/.test(String(id))?ReturnHome.filmPath(id):null;
  const personHref=id=>/^person:[\x21-\x7e]{1,300}$/.test(String(id))?'/person/'+encodeURIComponent(id):null;
  const personName=person=>typeof person?.name==='string'&&person.name.trim()?person.name.trim():'Имя неизвестно';
 

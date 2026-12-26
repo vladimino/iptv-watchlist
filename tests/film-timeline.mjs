@@ -25,14 +25,14 @@ const requests=[];let scripted=null;
 const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,
  window:{scrollY:0,scrollTo(){},location:{href:'https://iptv.example/film/dia'},history:{state:null,pushState(){},replaceState(){},back(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:query,querySelectorAll(){return [];},addEventListener(){}},
- async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}],sections:sectionsOf({shows:[]},vm.runInContext('enrichment',ui).films?.[segment]||{})})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
+ async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]).replace(/^film:/,'');return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}],sections:sectionsOf({shows:[]},vm.runInContext('enrichment',ui).films?.[segment]||{})})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const run=code=>vm.runInContext(code,ui);
 const html=()=>query('#film-screen-history').innerHTML;
 const text=()=>html().replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
 const order=(...parts)=>{const page=text();let at=-1;for(const part of parts){const next=page.indexOf(part,at+1);assert.ok(next>at,'"'+part+'" after the previous part in: '+page);at=next;}};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const open=async id=>{run(`filmScreen=${JSON.stringify(id)};renderFilmShell()`);await tick();await tick();await run('loadFilmHistory(String(filmScreen))');};
+const open=async id=>{run(`filmScreen=${JSON.stringify(id)};renderFilmShell()`);await tick();await tick();await run('loadFilmHistory(String(currentFilm().id))');};
 
 // Film `dia` (lid) with TMDB 501: two predictions, a rating first seen from the Diary and changed by the owner, Diary entries.
 const d=(day,h=10)=>'2026-09-'+String(day).padStart(2,'0')+'T'+String(h).padStart(2,'0')+':00:00.000Z';
