@@ -93,7 +93,7 @@ This ADR authorizes nothing in production. Under B, applying `0038` is a separat
 
 **Status:** Accepted  
 **Decision date:** 2026-12-26  
-**Approval source:** APPROVAL_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2397#issuecomment-8103739476  
 
 **Owner decision:** «A stop must be published at the moment it happens. If recovery is possible, say so. The second message, with the terminal status, comes when it actually happens.»
 
