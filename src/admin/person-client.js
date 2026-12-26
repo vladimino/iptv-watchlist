@@ -136,3 +136,9 @@ async function adminListRead(task) {
     else adminListGate.active -= 1;
   }
 }
+// A read of those lists is given up after this long, so a request that hangs on D1 does not hold a place of the gate.
+const ADMIN_LIST_TIMEOUT_MS = 20000;
+function adminListOptions(fetchImpl) {
+  const signal = typeof AbortSignal === 'function' && AbortSignal.timeout ? AbortSignal.timeout(ADMIN_LIST_TIMEOUT_MS) : undefined;
+  return {fetch: fetchImpl, signal};
+}

@@ -11,7 +11,7 @@ const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: 
 const adminDuplicatesKey = pair => [...pair].sort().join(' ');
 
 async function adminDuplicatesPerson(id) {
-  const person = adminPersonDetailView(await adminCall(adminPersonPath(id), {}, {fetch: adminDuplicates.deps.fetch})).person;
+  const person = adminPersonDetailView(await adminCall(adminPersonPath(id), {}, adminListOptions(adminDuplicates.deps.fetch))).person;
   if (!person) return null;
   const name = (person.name && person.name.value) || adminPersonLatinName(person.originalName, person.aliases) || person.originalName || 'без имени';
   return {name, roles: person.roles || []};
@@ -87,7 +87,7 @@ async function adminDuplicatesFetch() {
   const seq = ++adminDuplicates.seq;
   adminDuplicates.status = 'loading';
   adminDuplicatesPaint();
-  const result = await adminCall('/people/duplicates', {}, {fetch: adminDuplicates.deps.fetch});
+  const result = await adminCall('/people/duplicates', {}, adminListOptions(adminDuplicates.deps.fetch));
   if (seq !== adminDuplicates.seq) return;
   const body = result.body;
   adminDuplicates.people = new Map();

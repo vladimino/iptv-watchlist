@@ -8,7 +8,7 @@ import vm from 'node:vm';
 const sources = ['client', 'person-client', 'person-view', 'person-missing-names'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
 const page = fs.readFileSync('public/admin.js', 'utf8');
 const pick = name => page.match(new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n\\}'))[0];
-const ctx = vm.createContext({console, setTimeout, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, AbortController});
+const ctx = vm.createContext({console, setTimeout, AbortSignal, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, AbortController});
 vm.runInContext(pick('adminEscape') + '\nfunction adminUrl(state){return "/admin/people?id="+encodeURIComponent(state.id||"");}\n' + sources
   + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}function adminRefreshSaved(p){calls.push("refresh:"+p.personId)}\n'
   + pick('adminNameSaved')
@@ -137,13 +137,68 @@ assert.match(html, /Вручную называть некого/);
     if (n === 2) api.adminNamelessSync({view: 'people', q: 'x', id: ''});
     return ok({items: n === 1 ? [{personId: 'person:c', original: 'Name C'}] : [], nextCursor: 'c' + n});
   });
-  assert.match(html, /data-nameless-row="person:c"[\s\S]*Name C[\s\S]*<span class="pl-role"><\/span>/, 'not read yet');
+  assert.match(html, /data-nameless-row="person:c"/, 'what was read stays');
   plan = (n, ok) => ok({items: [], nextCursor: null});
   asked = [];
   api.adminNamelessSync({view: 'people', q: '', id: ''});
   await settle();
   assert.deepEqual(asked, ['c1'], 'from the saved cursor, not from the start');
-  assert.match(html, /data-nameless-row="person:c"[\s\S]*Name C[\s\S]*актёр/, 'the line left unread is read');
+  assert.match(html, /data-nameless-row="person:c"[\s\S]*Name C[\s\S]*актёр/, 'its card is shown');
+  // «Показать ещё» while cards are still read takes no card twice.
+  {
+    const cards = [];
+    let pages = 0;
+    api.adminNameless.deps.fetch = async (path, init = {}) => {
+      const url = new URL(String(path), 'https://admin.test');
+      assert.ok(init.signal, 'every read of the list can be given up');
+      if (url.pathname === '/api/admin/people/name-dead-end') {
+        const page = pages++;
+        return answer({items: Array.from({length: 20}, (_, i) => ({personId: 'person:p' + page + '-' + i, original: 'N'})), nextCursor: page ? null : 'n1'});
+      }
+      cards.push(url.pathname);
+      await new Promise(done => setTimeout(done, 2));
+      return {ok: false, status: 503, json: async () => ({})};
+    };
+    const first = api.adminNamelessLoad(true);
+    await settle();
+    await Promise.all([first, press('[data-nameless-more]')]);
+    assert.equal(cards.length, 40);
+    assert.equal(new Set(cards).size, 40);
+  }
+  // The first line is offered and its card read after the first batch with anyone, not at the end of the walk.
+  {
+    let cardsAtSecond = null, cards = 0;
+    ready.length = 0;
+    api.adminNameless.deps.fetch = async path => {
+      const url = new URL(String(path), 'https://admin.test');
+      if (url.pathname !== '/api/admin/people/name-dead-end') { cards += 1; return fetch(path); }
+      if (url.searchParams.get('cursor')) { await settle(); cardsAtSecond = [cards, ready.length]; return answer({items: [], nextCursor: null}); }
+      return answer({items: [{personId: 'person:b', original: 'B'}], nextCursor: 'm1'});
+    };
+    await api.adminNamelessLoad(true);
+    assert.deepEqual(cardsAtSecond, [1, 1]);
+  }
+  // Emptying the list does not start a walk again after «Остановить», the cap, or while the list is away.
+  {
+    let pages = 0, stop = false;
+    api.adminNameless.deps.fetch = async path => {
+      const url = new URL(String(path), 'https://admin.test');
+      if (url.pathname !== '/api/admin/people/name-dead-end') return fetch(path);
+      pages += 1;
+      if (stop && pages === 2) press('[data-nameless-stop]');
+      return answer({items: pages === 1 ? [{personId: 'person:b', original: 'B'}] : [], nextCursor: 'e' + pages});
+    };
+    for (const [label, stopped, away, expected] of [['stopped', true, false, 2], ['away', false, true, 6]]) {
+      pages = 0;
+      stop = stopped;
+      await api.adminNamelessLoad(true);
+      if (away) api.adminNamelessSync({view: 'people', q: 'x', id: ''});
+      api.adminNameSaved({personId: 'person:b'}, {value: 'Б'}, false);
+      await settle();
+      assert.equal(pages, expected, label);
+      if (away) { api.adminNamelessSync({view: 'people', q: '', id: ''}); await settle(); assert.ok(pages > expected, 'it goes on when the list is back'); }
+    }
+  }
   // Never more than two card reads at once, however many lines there are.
   let flying = 0, most = 0;
   api.adminNameless.deps.fetch = async (path, init) => {
