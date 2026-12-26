@@ -217,6 +217,33 @@ route.route='film_id';
  assert.deepEqual({...setEntries.byKey},{...plainEntries.byKey},'the same view entries for every key');
  assert.equal(await closeIdentity(env,setEntries.captures),true);
  assert.ok(setWise.factless.has('film:noscope')&&!setWise.factless.has('film:b'),'only a Film without prediction rows is read as absent without a facts read');
+ // pair ledgers: asserting and lifted rows are no refusal and are decided set-wise; every refusing shape stays with the resolver, with the same answer
+ {
+  const row=(filmId,lid,movie,polarity,route,method,{root=true,origin='live',supersedes=null,scope=null}={})=>{const key=sha256Hex(['ev',filmId,n++].join('|'));sql(file,`INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,scope_evidence_key,supersedes_key,observed_at,origin,reconstruction_run,reconstructed_from,request_id,recorded_at) VALUES ('${key}','${filmId}','letterboxd_lid','${lid}','same_work','tmdb_movie','${movie}','${polarity}','${route}','${method}',${root?q(sha256Hex(key)):'NULL'},'x',${q(scope)},${q(supersedes)},${origin==='live'?q(T):'NULL'},'${origin}',${origin==='live'?'NULL,NULL':"'run-1','record-1'"},'req-${key}','${T}')`);return key;};
+  const pairs={lidAsserts:'801',lidRestricts:'802',lidLifted:'803',lidOwnerRefutes:'804',lidPageRefutes:'805',lidSuperseded:'806',lidWithdrawn:'807'};
+  for(const [lid,movie] of Object.entries(pairs))film('film:'+lid,[['letterboxd',lid],['tmdb',movie]]);
+  row('film:lidAsserts','lidAsserts','801','asserts','ratings_diary','page_check');
+  row('film:lidRestricts','lidRestricts','802','restricts','letterboxd_export_import','title_year_search');
+  row('film:lidLifted','lidLifted','803','restricts','letterboxd_export_import','title_year_search');
+  row('film:lidLifted','lidLifted','803','asserts','ratings_diary','page_check');
+  row('film:lidOwnerRefutes','lidOwnerRefutes','804','refutes','owner_action','owner_statement');
+  row('film:lidPageRefutes','lidPageRefutes','805','refutes','ratings_diary','page_check');
+  const old=row('film:lidSuperseded','lidSuperseded','806','restricts','ratings_diary','title_year_search');
+  row('film:lidSuperseded','lidSuperseded','806','asserts','ratings_diary','page_check',{supersedes:old});
+  const gone=row('film:lidWithdrawn','lidWithdrawn','807','refutes','owner_action','owner_statement');
+  row('film:lidWithdrawn','lidWithdrawn','807','refutes','owner_action','owner_statement',{scope:gone});
+  const ledgerKeys=Object.entries(pairs).flatMap(([lid,movie])=>[lid,'tmdb_'+movie]);
+  const one=await resolveStorageKeys(env,ledgerKeys),many=await resolveStorageKeysSetWise(env,ledgerKeys);
+  assert.deepEqual({...many.byKey},{...one.byKey},'the same typed answer for every ledger shape');
+  assert.equal(one.byKey.lidAsserts.state,'resolved');assert.equal(one.byKey.lidRestricts.state,'identity_conflict');
+  const setKeys=new Set(many.captures.filter(c=>c.setWise).flatMap(c=>c.keys));
+  for(const lid of ['lidAsserts','lidLifted','lidSuperseded','lidWithdrawn'])assert.ok(setKeys.has(lid)&&setKeys.has('tmdb_'+pairs[lid]),lid+' is decided set-wise');
+  for(const lid of ['lidRestricts','lidOwnerRefutes','lidPageRefutes'])assert.ok(!setKeys.has(lid),lid+' stays with the resolver');
+  assert.equal(await closeIdentity(env,many.captures),true,'unchanged facts close cleanly, set-wise and resolver captures alike');
+  // a later refutation of a clean pair is identity movement
+  row('film:lidAsserts','lidAsserts','801','refutes','owner_action','owner_statement');
+  await assert.rejects(()=>closeIdentity(env,many.captures),/prediction_view_identity_moved/);
+ }
  // movement of a set-wise answer refuses: an unclaimed key gets a claim, and a clean Film gets a rival
  const late=await resolveStorageKeysSetWise(env,['lidAppears','lidPlain']);
  film('film:appears',[['letterboxd','lidAppears']]);

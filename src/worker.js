@@ -84,7 +84,7 @@ const predictionReadOf=env=>typeof PredictionWiring!=='undefined'?PredictionWiri
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
 // A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
-const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_recovery_moved'];
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_identity_unread','prediction_view_recovery_moved'];
 // A legacy selection returns the closing route observation too: the consumer keeps its unchanged path and still refuses when the route moved during the request. `holder.legacy` carries it to the end of the response.
 const viewPredictionSelect=async(env,holder=null)=>{
  if(typeof PredictionViewRead==='undefined')return null;
