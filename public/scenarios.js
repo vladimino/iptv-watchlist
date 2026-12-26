@@ -24,7 +24,8 @@ const Scenarios = (() => {
     const {details} = menu, box = details.querySelector?.('div'), summary = details.querySelector?.('summary');
     if (!box?.style || !summary?.getBoundingClientRect || typeof window === 'undefined') return;
     const at = summary.getBoundingClientRect(), list = details.closest?.('.preset-list')?.getBoundingClientRect();
-    // A row scrolled out of its list takes the menu with it.
+    // A row scrolled out of the screen or of its list takes the menu with it.
+    if (at.bottom <= 0 || at.top >= window.innerHeight) return closeMenu();
     if (list && (at.bottom <= list.top || at.top >= list.bottom)) return closeMenu();
     const below = at.bottom + 4, height = box.offsetHeight;
     box.style.top = Math.max(8, below + height > window.innerHeight - 8 ? at.top - 4 - height : below) + 'px';
