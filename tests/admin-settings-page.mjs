@@ -11,7 +11,8 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(build, /assets\['\/admin\/settings'\]=\{body:fs\.readFileSync\('public\/admin-settings\.html'/);
 assert.match(build, /assets\['\/admin-settings\.js'\]=\{body:fs\.readFileSync\('public\/admin-settings\.js'/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
-assert.match(html, /Уведомления[\s\S]*Только просмотр/);
+assert.match(html, /Уведомления[\s\S]*id="settings-values"[\s\S]*id="settings-bar"/);
+assert.doesNotMatch(html, /<dialog/);
 assert.doesNotMatch(html, /fetch\(|\/api\/|Фоновые процессы|background-/);
 for (const file of fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name) && name !== 'admin-actions.html')) {
   assert.match(fs.readFileSync('public/' + file, 'utf8'), /<a href="\/admin\/settings"[^>]*data-return-carry>Настройки<\/a><\/nav>/, file + ' links the settings page');
@@ -163,11 +164,12 @@ const rows = view => view.panel().split('<li ').slice(1);
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
     schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3},
+    editable: {available: false, reason: 'schema_missing'},
     features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
   const open = async ({lost = false, unread = false} = {}) => {
     const nodes = {}, listeners = {}, calls = [];
-    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {listeners[type] = handler;}};
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {if (selector === '#settings-notifications') listeners[type] = handler; else listeners[selector + ' ' + type] = handler;}, showModal() {this.open = true;}, close() {this.open = false;}, focus() {}};
     const fetch = async (path, init = {}) => {
       calls.push([init.method || 'GET', path, init.body ? JSON.parse(init.body) : null]);
       if (unread) return new Response('{}', {status: 503});
@@ -182,11 +184,13 @@ const rows = view => view.panel().split('<li ').slice(1);
   const page = await open();
   assert.deepEqual(page.calls.map(call => call[0]), ['GET', 'GET']);
   const shown = page.node('#settings-values').innerHTML;
-  assert.match(shown, /&lt;owner&gt;[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*от 4,5 или от 4,0 уверенно[\s\S]*включены, Telegram/);
+  assert.match(shown, /&lt;owner&gt;[\s\S]*Обычный прогноз[\s\S]*4,5[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*включены, Telegram/);
+  // Before the migration nothing can be changed, and the page says so.
+  assert.doesNotMatch(shown, /data-step|data-reset|<input/);
+  assert.match(page.node('#settings-status').textContent, /база ещё не обновлена/);
   assert.doesNotMatch(page.node('#settings-notifications').innerHTML, /Люди/, 'person only when the server lists it');
   await page.toggle('find', false);
   assert.deepEqual(page.calls.at(-1), ['POST', '/api/notification-settings', {kind: 'find', enabled: false}]);
-  assert.equal(page.node('#settings-status').hidden, true);
   const lost = await open({lost: true});
   await lost.toggle('find', false);
   assert.deepEqual(lost.calls.slice(2).map(call => call[0]), ['POST', 'GET']);
@@ -196,6 +200,215 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.match(dead.node('#settings-notifications').innerHTML, /не прочитаны/);
   assert.match(dead.node('#settings-values').innerHTML, /неизвестно/);
   assert.doesNotMatch(dead.node('#settings-values').innerHTML, /задан/);
+}
+// The owner's values: changed in place with no write; one bar saves them as single writes in an order the server takes; a failure stops, re-reads and waits; undo is new writes.
+{
+  const script = fs.readFileSync('public/admin-settings.js', 'utf8');
+  const defaults = {'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3};
+  const names = {'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays'};
+  // A small server with the real pair rules. `fail(n)` answers the n-th write: 'lost' (stored, no answer), 'conflict', 'offline'.
+  const open = async ({stored = {}, fail = () => null, readable = () => true} = {}) => {
+    const rows = Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, {value, revision: 1}]));
+    const effective = key => rows[key]?.value ?? defaults[key];
+    const answer = () => ({contract: 'admin-settings-values/1', owner: 'o', set: {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true}, letterboxdUsername: 'login',
+      schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: Object.fromEntries(Object.keys(defaults).map(key => [names[key], effective(key)])),
+      editable: {available: true, items: {...Object.fromEntries(Object.keys(defaults).map(key => [key, {value: effective(key), default: defaults[key], custom: rows[key]?.value != null, revision: rows[key]?.revision ?? 0}])),
+        'epg.xml_url': {custom: rows['epg.xml_url']?.value != null, revision: rows['epg.xml_url']?.revision ?? 0}}},
+      features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}});
+    const nodes = {}, listeners = {}, posts = [];
+    let reads = 0, focused = '';
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, value: '', attributes: {}, setAttribute(name, value) {this.attributes[name] = value;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}, focus() {focused = selector;}};
+    const fetch = async (path, init = {}) => {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        const mode = fail(posts.length, rows);
+        if (mode === 'offline') throw new TypeError('offline');
+        if (mode === 'conflict') return new Response(JSON.stringify({ok: false, outcome: 'rejected', values: answer()}), {status: 409});
+        const now = {...Object.fromEntries(Object.keys(defaults).map(key => [key, effective(key)])), [body.key]: body.value ?? defaults[body.key]};
+        assert.ok(now['find.high_rating'] <= now['find.rating'] && now['reminder.anticipated_gap_days'] <= now['reminder.gap_days'], 'every single write keeps the pairs: ' + init.body);
+        assert.equal(body.expectedRevision, rows[body.key]?.revision ?? 0);
+        assert.equal(init.headers['X-IPTV-Admin-Action'], 'owner_setting');
+        rows[body.key] = {value: body.value, revision: body.expectedRevision + 1};
+        if (mode === 'lost') return new Response('bad gateway', {status: 502});
+        return new Response(JSON.stringify({ok: true, outcome: 'applied', values: answer()}));
+      }
+      if (!path.endsWith('values')) return new Response(JSON.stringify({contract: 'notification-settings/1', settings: []}));
+      return readable(++reads) ? new Response(JSON.stringify(answer())) : new Response('{}', {status: 503});
+    };
+    vm.runInContext(script, vm.createContext({document: {querySelector: node}, fetch, Response, URL}));
+    await settle();
+    const target = (name, value, extra = {}) => ({...extra, closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null});
+    const step = (id, direction, times = 1) => {for (let n = 0; n < times; n++) listeners['#settings-values click']({target: target('data-step', id + ':' + direction)});};
+    const reset = id => listeners['#settings-values click']({target: target('data-reset', id)});
+    const type = (id, value) => listeners['#settings-values input']({target: target('data-field', id, {value})});
+    const press = async name => {await listeners['#settings-bar click']({target: target(name, '')}); await settle();};
+    const bar = () => node('#settings-bar').hidden ? '' : node('#settings-bar').innerHTML;
+    const key = async (id, name) => {await listeners['#settings-values keydown']({key: name, preventDefault() {}, target: target('data-field', id, {value: ''})}); await settle();};
+    return {focused: () => focused, key, node, posts, step, reset, type, press, bar, rows, reads: () => reads, html: () => node('#settings-values').innerHTML};
+  };
+
+  const page = await open({stored: {'reminder.gap_days': 21}});
+  assert.equal(page.html().match(/role="spinbutton"/g).length, 4);
+  assert.doesNotMatch(page.html(), /i-letterboxd/);
+  assert.equal(page.bar(), '');
+  assert.match(page.node('#c-g').innerHTML, /обычно 14 · .*сбросить/);
+  assert.equal(page.node('#dec-a').disabled, false);
+  page.step('h', -1, 2);
+  assert.equal(page.node('#i-h').value, '3,8');
+  assert.equal(page.node('#row-h').className, 'sv-row dirty');
+  assert.match(page.bar(), /1 изменение не сохранено.*Находок станет больше/);
+  assert.equal(page.posts.length, 0, 'nothing is written before «Сохранить»');
+  await page.press('data-cancel');
+  assert.deepEqual([page.bar(), page.node('#i-h').value], ['', '4,0']);
+
+  // Both of a pair down, then both up: each order keeps the pair valid (the server above checks every write).
+  page.step('h', -1, 5); page.step('r', -1, 8);
+  await page.press('data-save');
+  assert.deepEqual(page.posts.map(p => [p.key, p.value]), [['find.high_rating', 3.5], ['find.rating', 3.7]]);
+  assert.match(page.bar(), /Сохранено.*Вернуть как было/);
+  await page.press('data-undo');
+  assert.deepEqual(page.posts.slice(2).map(p => [p.key, p.value, p.expectedRevision]), [['find.rating', null, 1], ['find.high_rating', null, 1]]);
+  assert.equal(page.bar(), '');
+
+  // Typed values: below the floor or across the pair is said on the row and cannot be saved.
+  page.type('g', '10');
+  assert.equal(page.node('#c-g').innerHTML, 'меньше 14 нельзя');
+  assert.match(page.bar(), /Проверь значение[\s\S]*data-save disabled/);
+  await page.press('data-save');
+  page.type('g', '15'); page.type('a', '40');
+  assert.equal(page.node('#c-a').innerHTML, 'не больше 15');
+  await page.press('data-cancel');
+  assert.equal(page.posts.length, 4);
+
+  page.type('url', 'guide.example.test/a');
+  assert.match(page.node('#c-url').innerHTML, /https:\/\//);
+  page.type('url', 'https://guide.example.test/a.xml?token=1');
+  assert.match(page.bar(), /со следующей загрузки/);
+  await page.press('data-save');
+  assert.deepEqual(page.posts.at(-1), {key: 'epg.xml_url', value: 'https://guide.example.test/a.xml?token=1', expectedRevision: 0});
+  assert.match(page.bar(), /со следующей загрузки.*Вернуть как было/);
+  await page.press('data-undo');
+  assert.deepEqual(page.posts.at(-1), {key: 'epg.xml_url', value: null, expectedRevision: 1});
+  // A replaced own address is hidden, so it cannot be taken back.
+  const own = await open({stored: {'epg.xml_url': 'https://old.example.test/a.xml'}});
+  assert.match(own.node('#c-url').innerHTML, /вернуть исходный/);
+  own.type('url', 'https://new.example.test/a.xml');
+  await own.press('data-save');
+  assert.match(own.bar(), /Прежний адрес вернуть нельзя/);
+  assert.doesNotMatch(own.bar(), /data-undo/);
+
+  // The second of three writes is refused: the first stays, the rest waits for «Повторить».
+  const half = await open({fail: n => n === 2 ? 'conflict' : null});
+  half.step('h', -1); half.step('a', 1); half.type('url', 'https://guide.example.test/a.xml');
+  await half.press('data-save');
+  assert.equal(half.posts.length, 2);
+  assert.match(half.bar(), /Не удалось сохранить.*изменилось.*Сохранено: 1 из 3.*Повторить/);
+  await half.press('data-save');
+  assert.deepEqual(half.posts.slice(2).map(p => p.key), ['reminder.anticipated_gap_days', 'epg.xml_url']);
+  assert.match(half.bar(), /Сохранено/);
+  // «Вернуть как было» takes back what both attempts stored.
+  await half.press('data-undo');
+  assert.deepEqual(half.posts.slice(4).map(p => [p.key, p.value]), [['find.high_rating', null], ['reminder.anticipated_gap_days', null], ['epg.xml_url', null]]);
+
+  // A lost answer is read back: what was stored is not sent again.
+  const lost = await open({fail: n => n === 1 ? 'lost' : null});
+  lost.step('g', 1);
+  await lost.press('data-save');
+  assert.deepEqual([lost.posts.length, lost.reads()], [1, 2]);
+  assert.match(lost.bar(), /Сохранено/);
+  // Nothing readable afterwards: «Повторить» reads first and sends nothing until the read works.
+  const blind = await open({fail: n => n === 1 ? 'offline' : null, readable: n => n === 1 || n > 3});
+  blind.step('g', 1);
+  await blind.press('data-save');
+  assert.match(blind.bar(), /Нет связи.*неизвестно.*Повторить/);
+  await blind.press('data-save');
+  assert.equal(blind.posts.length, 1, 'no read, no write');
+  await blind.press('data-save');
+  assert.equal(blind.posts.length, 2);
+  assert.match(blind.bar(), /Сохранено/);
+
+  // A write that was never stored is not claimed later: the refused address is dropped, the bar speaks of the number only.
+  const dropped = await open({fail: n => n === 1 ? 'conflict' : null});
+  dropped.type('url', 'https://guide.example.test/never.xml');
+  await dropped.press('data-save');
+  assert.match(dropped.node('#c-url').innerHTML, /Не сохранено/);
+  dropped.type('url', ''); dropped.step('g', 1);
+  await dropped.press('data-save');
+  assert.match(dropped.bar(), /Сохранено.*следующей проверки/);
+  assert.doesNotMatch(dropped.bar(), /адрес/);
+  await dropped.press('data-undo');
+  assert.deepEqual(dropped.posts.slice(2).map(p => p.key), ['reminder.gap_days']);
+
+  // A refused number waits in its field, marked, beside the stored one.
+  const refused = await open({fail: n => n === 1 ? 'conflict' : null});
+  refused.step('g', 1);
+  await refused.press('data-save');
+  assert.equal(refused.node('#c-g').innerHTML, 'записано 14');
+  assert.doesNotMatch(refused.bar(), /Показано то/);
+
+  // «Отменить» after an unknown outcome reads first; without a read the doubt stays, with one the stored value is shown.
+  const doubt = await open({fail: n => n === 1 ? 'lost' : null, readable: n => n === 1 || n > 3});
+  doubt.step('g', 1);
+  await doubt.press('data-save');
+  doubt.step('g', -1);
+  assert.match(doubt.bar(), /неизвестно/, 'an edit does not turn the doubt into «not saved»');
+  await doubt.key('g', 'Escape');
+  assert.equal(doubt.node('#c-g').innerHTML, 'не подтверждено');
+  await doubt.press('data-cancel');
+  assert.match(doubt.bar(), /неизвестно/);
+  assert.equal(doubt.node('#c-g').innerHTML, 'не подтверждено');
+  await doubt.press('data-cancel');
+  await doubt.press('data-cancel');
+  assert.deepEqual([doubt.bar(), doubt.node('#i-g').value, doubt.posts.length], ['', '15', 1]);
+
+  // A new address whose answer was lost is «не подтверждено», also after a good re-read and after another edit; a confirmed reset counts as saved.
+  const address = await open({fail: n => n === 1 ? 'lost' : null});
+  address.type('url', 'https://guide.example.test/new.xml');
+  await address.press('data-save');
+  assert.equal(address.node('#c-url').innerHTML, 'Не подтверждено');
+  address.step('g', 1);
+  assert.equal(address.node('#c-url').innerHTML, 'Не подтверждено');
+  const reset = await open({stored: {'epg.xml_url': 'https://old.example.test/a.xml'}, fail: n => n === 1 ? 'lost' : null});
+  reset.reset('url');
+  await reset.press('data-save');
+  assert.match(reset.bar(), /Сохранено.*Исходный адрес вернётся.*Прежний адрес вернуть нельзя/);
+  assert.equal(reset.posts.length, 1);
+
+  // Emptying the draft by Escape or by stepping back forgets the failed save: a later undo takes back only the later save.
+  for (const empty of [view => view.key('g', 'Escape'), view => view.step('g', -1)]) {
+    const later = await open({fail: n => n === 2 ? 'conflict' : null});
+    later.step('h', -1); later.step('g', 1);
+    await later.press('data-save');
+    await empty(later);
+    assert.equal(later.bar(), '');
+    later.step('a', 1);
+    await later.press('data-save');
+    await later.press('data-undo');
+    assert.deepEqual(later.posts.slice(3).map(p => p.key), ['reminder.anticipated_gap_days']);
+  }
+
+  const other = await open({fail: (n, rows) => n === 1 ? (rows['epg.xml_url'] = {value: 'https://other.example.test/o.xml', revision: 1}, 'conflict') : null});
+  other.type('url', 'https://guide.example.test/new.xml');
+  await other.press('data-save'); await other.press('data-save');
+  assert.match(other.bar(), /Прежний адрес вернуть нельзя/);
+  assert.doesNotMatch(other.bar(), /data-undo/);
+
+  // Escape takes back one field; Enter keeps the focus; a button at its limit hands the focus on.
+  const keys = await open();
+  keys.step('g', 1); keys.step('a', 1);
+  await keys.key('g', 'Escape');
+  assert.deepEqual([keys.node('#i-g').value, keys.node('#i-a').value], ['14', '4']);
+  await keys.key('a', 'Enter');
+  assert.equal(keys.focused(), '#i-a');
+  keys.step('a', -1, 3);
+  assert.equal(keys.focused(), '#inc-a');
+
+  const custom = await open({stored: {'reminder.gap_days': 30}});
+  custom.reset('g');
+  assert.equal(custom.node('#i-g').value, '14');
+  await custom.press('data-save');
+  assert.deepEqual(custom.posts, [{key: 'reminder.gap_days', value: null, expectedRevision: 1}]);
 }
 // GET /api/admin/settings/values on the built Worker: owner only, verified in the Worker (a real RS256 Access token), and no secret or address in the answer.
 {
@@ -218,7 +431,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.equal((await read(null)).status, 403);
   assert.equal((await read(await jwt('someone@example.test'))).status, 403);
   assert.equal((await read(owner, {ADMIN_OWNER_EMAIL: ''})).status, 503);
-  assert.equal((await read(owner, {}, 'POST')).status, 405);
+  assert.equal((await read(owner, {}, 'PUT')).status, 405);
   const answer = await read(owner);
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.equal(answer.body.contract, 'admin-settings-values/1');

@@ -1248,6 +1248,8 @@ There is no foreign key to `person`: a later reader resolves merges through `per
 
 Indexes: `airing_history_by_film` `(canonical_film_id, start_ms)` and `airing_history_by_start` `(start_ms)`. There is no foreign key: a reader resolves `canonical_film_id` through `film_redirect`. There is no `CHECK` constraint, so a refused history row is never classified as a refused publication fence.
 
+**Old generations (ADR 0314).** With the [`PUBLISHED_EPG_PRUNE`](../feature-flags.md) variable on, a bounded step deletes the show, member and document rows of generations outside the kept set ([rules](../../architecture/epg-and-availability.md#pruning-old-generations-adr-0314)); a generation without document rows is a pruned one. No schema change.
+
 **Writer.** The pointer-moving publish batch of `PublishedEpg.publishGeneration` upserts the outgoing run's `published_epg_show` rows whose `start_ms` is not later than that run's `published_at` (`created_at` if null). It probes `sqlite_master` first and omits the statement while the table is absent. A later capture of a slot wins and an unchanged row is not rewritten; a capture of the same `film_id` without `source_lid`, `source_tmdb` or `canonical_film_id` keeps the known value (a reference-less or not yet attached generation erases nothing). If the batch fails with the statement, it is retried without it: the publication succeeds, the result carries `historyMissed: true` and the Worker logs `airing_history_capture_missed`. A committed capture logs `airing_history_capture` with `commitMs`, the duration of the whole commit batch. No reader exists yet. The one-time backfill from retained runs is a separate operation ([plan](../../runbooks/airing-history-backfill.md)), run on 25 Dec 2026. A separate one-off can attach rows left NULL from other rows of the same `film_id` ([runbook](../../runbooks/airing-history-attach.md)), run on 25 Dec 2026 ([evidence](../../evidence/d1-migration/air-1132-attach-2026-12-25.md)); 6,379 rows stayed NULL.
 
 A row means "a run published at or after the start time still listed this Film in this slot", not proof of broadcast; the other limits are in the ADR.
@@ -1277,9 +1279,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence. Written and deleted only by `POST /api/admin/people/duplicates` and read by the [possible-duplicates read](../api/admin.md#possible-duplicates) (AIR-1119), which resolves a retired id through `person_redirect`.
 
-## Catalogue removal decisions (migration 0113, not applied)
+## Catalogue removal decisions (migration 0113, applied 26 Dec 2026)
 
-[`migrations/0113_film_catalog_removal.sql`](../../../migrations/0113_film_catalog_removal.sql) (AIR-1195, ADR 0311, [PR 2372](https://github.com/vladimino/iptv-watchlist/pull/2372)) adds the STRICT table `film_catalog_removal_decision`: one append-only row per owner decision, `remove` or `restore`; a restore supersedes the remove it undoes. Triggers refuse update, delete, replace, a second open remove and a restore of anything but the open remove. The view `film_removed` lists the Films with an open remove (`film_id`, `seq`, `removed_at`). No existing row changes. Schema version 113.
+[`migrations/0113_film_catalog_removal.sql`](../../../migrations/0113_film_catalog_removal.sql) (AIR-1195, ADR 0311, [PR 2372](https://github.com/vladimino/iptv-watchlist/pull/2372)) adds the STRICT table `film_catalog_removal_decision`: one append-only row per owner decision, `remove` or `restore`; a restore supersedes the remove it undoes. Triggers refuse update, delete, replace, a second open remove and a restore of anything but the open remove. The view `film_removed` lists the Films with an open remove (`film_id`, `seq`, `removed_at`). No existing row changes. Schema version 113; [apply runbook](../../runbooks/film-catalog-removal-apply.md). Applied 26 December 2026 and confirmed by an independent readback ([evidence](../../evidence/d1-migration/air-1195-0113-apply-2026-12-26.md)).
 
 ## Footer Person counts (migration 0112, applied 26 Dec 2026)
 
@@ -1304,3 +1306,14 @@ A row means "a run published at or after the start time still listed this Film i
 | `new_commits` | 1 after the first relational prediction write under `film_id`; from then `film_id` cannot be left. |
 
 Triggers: the row is permanent; the change to `film_id` needs a fenced control row with no new-authority commit; while `film_id` serves, inserts, updates and deletes of `prediction_queue`, `prediction_pointer`, `prediction_lineage` and `prediction_fingerprint` are refused. Readers: [`src/film-prediction-serving.js`](../../../src/film-prediction-serving.js). Only writer: the [cutover operator](../../runbooks/prediction-cutover-closure.md).
+
+## Owner settings (migration 0114)
+
+[`migrations/0114_owner_setting.sql`](../../../migrations/0114_owner_setting.sql) ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5) adds two STRICT tables and follows a complete version 113. Not applied ([apply runbook](../../runbooks/owner-setting-0114-apply.md)).
+
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `owner_setting` | `key` (primary key, `a-z0-9_.`), `value` (JSON text or `NULL`), `revision`, `changed_at`, `changed_by` | The first revision is 1 and each update adds 1; no delete. |
+| `owner_setting_history` | `key`, `revision`, `value`, `changed_at`, `changed_by` | Written by triggers; append only, also against `INSERT OR REPLACE`. |
+
+Keys and their checks are the registry of [`src/owner-settings.js`](../../../src/owner-settings.js): `epg.xml_url`, `find.rating`, `find.high_rating`, `reminder.gap_days`, `reminder.anticipated_gap_days`. A new key needs no migration; an unregistered or invalid stored value is ignored. No secret belongs in this table. No row, `NULL` or no table means the default.

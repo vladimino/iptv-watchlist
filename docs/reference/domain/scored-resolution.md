@@ -51,6 +51,7 @@ These results do not create a canonical film:
 | Runtime missing or outside the tolerance | `duration_mismatch` |
 | Another indexed edition is compatible | `ambiguous` |
 | Identity collision | no decision |
+| A top-billed (first ten) cast role naming both Self and Host, Judge or Contestant, or the Russian equivalents ([ADR 0150](../../adr/0150-documentary-and-concert-film-exclusion.md), amendment 2026-12-26), until this observation is confirmed | `needs_verification` (`tv_show_cast`); no catalog film |
 | Short title and a release year one away, without an owner review or this observation's verified decision | `needs_verification`, reason `short_title_adjacent_year`; no catalog film |
 | TMDB 429 or a network error | chunk `error` and `retryAt`; the attempt counter stays |
 | Published generation changes before the catalog, programme, or decision write | `programme_changed` and no decision |

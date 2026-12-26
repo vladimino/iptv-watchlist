@@ -507,6 +507,7 @@ function countExecutions(statement,meter){
 function meterD1(db,meter){
  if(!db||typeof db.prepare!=='function')return db;
  return new Proxy(db,{get(target,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   if(prop==='prepare')return sql=>{meter.statements++;return countExecutions(target.prepare(sql),meter);};
   if(prop==='batch')return statements=>{meter.batches++;return target.batch(statements);};
   if(prop==='exec')return (...args)=>{meter.statements++;meter.requests=(meter.requests||0)+1;return target.exec(...args);};   // `exec` stays in `statements` (the 6 000 rollover meter) and is also one executed request

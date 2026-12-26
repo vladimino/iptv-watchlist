@@ -101,6 +101,7 @@ function ownerMarkerCarry(previous){
  if(!previous||typeof previous!=='object')return {};
  const carried={};
  if(previous.ownerIsFilm&&typeof previous.ownerIsFilm==='object')carried.ownerIsFilm=previous.ownerIsFilm;
+ if(previous.ownerNotFilm&&typeof previous.ownerNotFilm==='object')carried.ownerNotFilm=previous.ownerNotFilm;
  if(previous.ownerIdentity&&typeof previous.ownerIdentity==='object')carried.ownerIdentity=previous.ownerIdentity;
  if(Array.isArray(previous.rejectedTmdbIds)&&previous.rejectedTmdbIds.length)carried.rejectedTmdbIds=previous.rejectedTmdbIds.slice(0,8);
  // ADR 0178: the fence of a revoked owner assign survives every later decision of this observation. Only an owner assign of the same id removes it.
@@ -112,6 +113,7 @@ function ownerMarkerCarry(previous){
 // ADR 0301: the owner's «Это фильм» survives the same transitions.
 function fenceCarry(previous){
  return {...(previous?.ownerIsFilm&&typeof previous.ownerIsFilm==='object'?{ownerIsFilm:previous.ownerIsFilm}:{}),
+  ...(previous?.ownerNotFilm&&typeof previous.ownerNotFilm==='object'?{ownerNotFilm:previous.ownerNotFilm}:{}),
   ...(previous&&previous.revokedOwnerAssign&&typeof previous.revokedOwnerAssign==='object'&&!Array.isArray(previous.revokedOwnerAssign)?{revokedOwnerAssign:previous.revokedOwnerAssign}:{})};
 }
 function ownerRejected(decision,tmdbId){
@@ -304,10 +306,12 @@ function detailCompetitors(aliasIndex,candidate,tmdbId,forms=[]){
 }
 function structuralCompetitorForms(score){const form=score?.titleBasis?.structural?.form;return form?[form]:[];}
 // Policy holds that keep their own reason on the durable decision (ADR 0150, ADR 0168).
-const POLICY_HOLD_REASONS=new Set(['concert_recording_ambiguous','genre_evidence_missing','new_film_title_not_exact','new_film_year_unknown','new_film_runtime_mismatch']);
+// The TV-show hold reads the ten top-billed role names from the credits that the detail request already carries.
+const TOP_BILLED_ROLES=10;
+const POLICY_HOLD_REASONS=new Set(['concert_recording_ambiguous','genre_evidence_missing','tv_show_cast','new_film_title_not_exact','new_film_year_unknown','new_film_runtime_mismatch']);
 function tmdbDetailFromMovie(movie){
  const aliases=[...(movie?.alternative_titles?.titles||[]).map(item=>item?.title),...(movie?.translations?.translations||[]).map(item=>item?.data?.title)].filter(Boolean);
- return {authority:'tmdb_detail',tmdbId:movie?.id==null?null:String(movie.id),evidence:{movie:{id:movie?.id??null,title:movie?.title||'',original:movie?.original_title||'',aliases,year:Number(String(movie?.release_date||'').slice(0,4))||null,runtime:movie?.runtime??null,overview:typeof movie?.overview==='string'?movie.overview.slice(0,2000):'',genres:(movie?.genres||[]).map(genre=>genre&&typeof genre==='object'?{id:genre.id??null,name:genre.name||''}:genre).filter(Boolean),genreIds:(movie?.genres||[]).map(genre=>Number(genre?.id)).filter(id=>Number.isFinite(id)&&id>0),video:movie?.video===true}}};
+ return {authority:'tmdb_detail',tmdbId:movie?.id==null?null:String(movie.id),evidence:{movie:{id:movie?.id??null,title:movie?.title||'',original:movie?.original_title||'',aliases,year:Number(String(movie?.release_date||'').slice(0,4))||null,runtime:movie?.runtime??null,overview:typeof movie?.overview==='string'?movie.overview.slice(0,2000):'',genres:(movie?.genres||[]).map(genre=>genre&&typeof genre==='object'?{id:genre.id??null,name:genre.name||''}:genre).filter(Boolean),genreIds:(movie?.genres||[]).map(genre=>Number(genre?.id)).filter(id=>Number.isFinite(id)&&id>0),video:movie?.video===true,characters:(movie?.credits?.cast||[]).slice(0,TOP_BILLED_ROLES).map(role=>role?.character||'')}}};
 }
 function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extra={}){
  const tmdbId=score.acceptedTmdbId==null?null:String(score.acceptedTmdbId),film=tmdbId?films['tmdb_'+tmdbId]||null:null,decision=decisions[candidate.key];

@@ -90,6 +90,12 @@ function independentlyRecorded(titles,overview){
 }
 function genreListPresent(movie){return Array.isArray(movie?.genres)||Array.isArray(movie?.genreIds);}
 function overviewConcertToken(text){return !!text&&text.split(' ').some(token=>token==='concert'||token.startsWith('концерт'));}
+// ADR 0150 amendment 2026-12-26: a top-billed role that says both "Self" and Host, Judge or Contestant marks a likely TV show. It only holds for the owner.
+const SELF_ROLE_TOKENS=new Set(['self','himself','herself','themselves','себя']);
+const SHOW_ROLE_TOKENS=new Set(['host','hosts','cohost','judge','judges','contestant','contestants','ведущий','ведущая','судья','судьи','жюри','участник','участница','конкурсант','конкурсантка']);
+function selfShowRole(movie){
+ return (movie?.characters||[]).some(character=>{const tokens=detailNorm(character).split(' ');return tokens.some(token=>SELF_ROLE_TOKENS.has(token))&&tokens.some(token=>SHOW_ROLE_TOKENS.has(token));});
+}
 function admissionPolicy(movie,observation){
  const facts=genreFacts(movie);
  if(listedGenre(facts,TMDB_GENRE_DOCUMENTARY,DOCUMENTARY_GENRE_NAMES))return 'documentary';
@@ -228,6 +234,7 @@ function acceptScoredIdentity(input={}){
   if(!film&&ownerPolicyExcludedTmdb(tmdbId))return retiredFilmDecision(result,observationKey,score,provenance,'tmdb_detail');
   if(policy==='ambiguous'&&!confirmed)return {...result,outcome:'needs_verification',reason:'concert_recording_ambiguous'};
   if(policy==='unclassified'&&!confirmed)return {...result,outcome:'needs_verification',reason:'genre_evidence_missing'};
+  if(!confirmed&&selfShowRole(input.tmdbDetail.evidence.movie))return {...result,outcome:'needs_verification',reason:'tv_show_cast'};
   const observationYear=detailNumber(input.observation?.year),yearGap=observationYear==null||detail.releaseYear==null?null:Math.abs(observationYear-detail.releaseYear);
   if(!confirmed&&yearGap===1&&shortTitle(input.observation?.normalizedTitle||input.observation?.title)){
    const competingEditions=(input.competitors||[]).filter(film=>String(film?.tmdbId)!==tmdbId&&detailTitles(film).some(title=>detailNorm(title)===detail.matchedTitle)).map(film=>({tmdbId:String(film.tmdbId),year:detailNumber(film.year)}));
