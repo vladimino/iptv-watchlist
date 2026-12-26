@@ -282,11 +282,11 @@ const store=(run,specs)=>{
  assert.throws(()=>plannerOf(dbOf(file),{hot:{...plain.hot,keyed:{sql:'DELETE FROM film'}}}),/provider_invalid/);
 }
 
-// ---- 10. Dormant ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- 10. Reach ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const users=fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js')&&!String(name).endsWith('film-prediction-availability-provider.js')).filter(name=>/film-prediction-availability-provider\.js['"]|availabilityProviders|readAvailabilityPriority/.test(fs.readFileSync(path.join('src',String(name)),'utf8')));
  assert.deepEqual(users,['film-prediction-runtime.js'],'only the runtime assembly uses the relations');
- assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-availability-provider/,'and the Worker bundle does not carry them');
+ assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-availability-provider/,'and build.mjs does not name them (scripts/bundle-scope.mjs scopes them)');
  const text=fs.readFileSync('src/film-prediction-availability-provider.js','utf8');
  assert.doesNotMatch(text,/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\s+(INTO|TABLE|INDEX|OR|FROM|published|film)/,'the module only reads');
 }
