@@ -17,6 +17,7 @@ import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carr
 
 export const CODE_VERSION='c1-2';
 export const REPAIR_WAKE_LIMIT=20;
+const STOPPED_PAGE_PARK_MS=24*3600000;
 export const REPAIR_WAKE_MIN_AGE_MS=15*60000;
 const CORE_FIELDS=Plan.CORE_FIELDS;
 const db=env=>{const handle=database(env);if(!handle)throw failed('film_person_unavailable');return handle;};
@@ -270,7 +271,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbStored=applicable.includes('letterboxd')&&context.credits.some(item=>Plan.namespaceOf(item.person_id)==='letterboxd');
  // a settled row with no stored Letterboxd credit (an empty list) is no answer
  const lbSettled=row=>(lbStored&&['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace')||(row.status==='due'&&row.reason==='name_link_pending');
- const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention')&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
+ const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention'&&!Plan.notFoundStopped(row))&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
  const tmdbEmpty=[...byKey.values()].some(row=>row.part==='credits'&&row.source==='tmdb'&&row.status==='complete_with_gaps'&&row.reason==='tmdb_no_credits');
  const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource,letterboxdKept,tmdbEmpty});
  let gapSettled=0;
@@ -384,16 +385,23 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    if(readable.localization)recovered.push(['localization',source]);
    if(answer.credits?.status==='ok')recovered.push(['credits',source]);
   }
+  let notFoundEnded=false;
   for(const row of rows){
    if(ok&&!readable[row.part])continue;
    const next=Plan.afterOutcome(row,outcome,now);
    if(answer.status==='disagreement')next.status='due'; // the Film row carries the disagreement; the part rows stay due until the owner retries
+   if(Plan.notFoundStopped(next))notFoundEnded=true;
    if(JSON.stringify(next)!==JSON.stringify(row)){await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);}
+  }
+  // ADR 0219, amendment of 2026-12-26: one answer covers every part of the source, so a part that has just stopped takes the source's other runnable parts with it, a pick restricted to some parts included.
+  if(notFoundEnded)for(const row of [...byKey.values()].filter(item=>item.source===source&&item.part!=='film'&&['due','deferred_repair'].includes(item.status)&&!Plan.resumableChunk(item))){
+   const next={...row,status:'needs_attention',reason:Plan.NOT_FOUND_STOPPED,failureClass:'repairable',failureSignature:'not_found',pendingSince:null,retryAt:null};
+   await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
   }
   // Agreement still open: a Letterboxd transport or repair outcome must land on the core row even when core is already settled, so the existing 72 h fallback clock can start and its retry_at can park credits. Status stays settled.
   if(source==='letterboxd'&&agreementNeeded&&answer.status!=='ok'&&answer.status!=='disagreement'){
    const core=rowOf('core','letterboxd');
-   if(core&&!['due','deferred_repair'].includes(core.status)){
+   if(core&&!['due','deferred_repair'].includes(core.status)&&!Plan.notFoundStopped(core)){
     const next=Plan.afterOutcome(core,outcome,now);
     const kept={...next,status:core.status,reason:core.reason};
     if(JSON.stringify(kept)!==JSON.stringify(core)){await putRow(env,ctx,kept,{expectEpoch:core.refreshEpoch});byKey.set(key(core),kept);}
@@ -401,11 +409,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  // SOURCE RECOVERY (ADR 0219 decision 7), classified per part and BOUNDED: a valid section of a source wakes only the deferred repairable items of THAT part and source in other Films, at most REPAIR_WAKE_LIMIT per success, and
- // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched.
+ // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched. An item that answers `not found` is never woken (amendment of 2026-12-26):
+// another Film's success says nothing about an entity its source does not have.
  // One statement for the whole fetch round, not one per section. Each valid pair seeks the repair index and keeps its own oldest LIMIT, including held rows (a wake does not unhold them).
  if(recovered.length){
   const guard=guardSql(ctx),cutoff=new Date(Date.parse(now)-REPAIR_WAKE_MIN_AGE_MS).toISOString();
-  const ordered=`SELECT rowid AS id FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at,rowid LIMIT ?`;
+  const ordered=`SELECT rowid AS id FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND COALESCE(failure_signature,'')<>'not_found' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at,rowid LIMIT ?`;
   const arms=recovered.map(()=>`SELECT id FROM (${ordered})`).join(' UNION ALL ');
   await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT id FROM (${arms})) AND ${guard.sql}`)
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
@@ -840,8 +849,10 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(hasLb&&!agreed&&!core.complete){
   const stored=await readRows(env,filmId);
   const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
-  if((lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
-   await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
+  // ADR 0219, amendment of 2026-12-26: a page that stopped as `not found` has no retry time and will not confirm the agreement by waiting. The TMDB core waiting for it is not stopped (it did not fail): it is parked for a day at a time.
+  const lbUntil=Plan.notFoundStopped(lbCore)?new Date(Date.parse(now)+STOPPED_PAGE_PARK_MS).toISOString():(lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now?lbCore.retryAt:null;
+  if(lbUntil&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+   await putRow(env,ctx,{...tmdbCore,retryAt:lbUntil},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
  return {state:'done',report};
