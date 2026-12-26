@@ -17,6 +17,52 @@ const Scenarios = (() => {
     + `<p class="preset-status" role="status"></p>${note ? `<p class="presets-note">${escape(note)}</p>` : ''}`;
   const renderAll = () => {for (const view of views) view.render();};
 
+  // AIR-1203: the «⋯» menu floats over the page (position: fixed), so a scrolling list, sidebar or drawer never clips it. One is open at a time;
+  // a click outside, Escape or moving the focus away closes it.
+  let menu = null, watching = false;
+  function place() {
+    const {details} = menu, box = details.querySelector?.('div'), summary = details.querySelector?.('summary');
+    if (!box?.style || !summary?.getBoundingClientRect || typeof window === 'undefined') return;
+    const at = summary.getBoundingClientRect(), list = details.closest?.('.preset-list')?.getBoundingClientRect();
+    // A row scrolled out of its list takes the menu with it.
+    if (list && (at.bottom <= list.top || at.top >= list.bottom)) return closeMenu();
+    const below = at.bottom + 4, height = box.offsetHeight;
+    box.style.top = Math.max(8, below + height > window.innerHeight - 8 ? at.top - 4 - height : below) + 'px';
+    box.style.left = Math.max(8, at.right - box.offsetWidth) + 'px';
+  }
+  function closeMenu(refocus = false) {
+    if (!menu) return;
+    const {details, reset} = menu;
+    menu = null;
+    details.open = false;
+    reset(details);
+    if (refocus) details.querySelector?.('summary')?.focus?.();
+  }
+  // A menu replaced by a re-render is gone already.
+  const openedMenu = () => {if (menu && menu.details.isConnected === false) menu = null; return menu;};
+  function showMenu(details, reset) {
+    if (openedMenu() && menu.details !== details) closeMenu();
+    menu = {details, reset};
+    place();
+  }
+  function watch() {
+    if (watching || typeof document === 'undefined' || !document.addEventListener) return;
+    watching = true;
+    const outside = event => {if (openedMenu() && !menu.details.contains(event.target)) closeMenu();};
+    const follow = () => {if (openedMenu()) place();};
+    document.addEventListener('pointerdown', outside, true);
+    // Only a real move: a browser that does not focus a clicked button reports no next target.
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !openedMenu()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    }, true);
+    document.addEventListener('scroll', follow, true);
+    if (typeof window !== 'undefined') window.addEventListener?.('resize', follow);
+  }
+
   // One read at a time unless a `fresh` one is asked for; the answer replaces the shared list.
   function load(fresh = false) {
     if (store.loading && !fresh) return store.loading;
@@ -83,6 +129,23 @@ const Scenarios = (() => {
       return page === 'main' ? query : 'page=' + page + (query ? '&' + query : '');
     };
     const focus = selector => $(selector)?.focus?.();
+    const actionsOf = action => action ? `<p class="preset-confirm">${action === 'delete' ? 'Удалить этот сценарий?' : 'Заменить сохранённые условия текущими?'}</p><button type="button" data-preset-confirm="${action}">Да</button><button type="button" data-preset-dismiss>Нет</button>` : '<button type="button" data-preset-rename>Переименовать</button><button type="button" data-preset-update>Обновить</button><button type="button" data-preset-delete>Удалить</button>';
+    // A closed menu forgets its question; only its own content changes, so the click that closed it still lands.
+    const forget = details => {
+      if (!prompt) return;
+      prompt = null;
+      const box = details.querySelector?.('div');
+      if (box) box.innerHTML = actionsOf();
+    };
+    // The question replaces the actions of the menu that stays open.
+    function ask(id, action) {
+      prompt = {id, action};
+      render();
+      const details = $(applyButton(id))?.closest?.('.preset-row')?.querySelector('.preset-actions');
+      if (!details) return;
+      showMenu(details, forget);
+      details.querySelector('[data-preset-confirm]')?.focus?.();
+    }
     const applyButton = id => '[data-preset-apply="' + String(id).replace(/"/g, '') + '"]';
     function render() {
       const items = own(), empty = $('.presets-empty'), line = $('.preset-status'), form = $('.preset-editor'), add = $('[data-preset-save]');
@@ -93,8 +156,7 @@ const Scenarios = (() => {
       add.hidden = !!editor;
       $('.preset-list').innerHTML = items.map(item => {
         const asked = prompt?.id === item.id, on = current(item);
-        const actions = asked ? `<p class="preset-confirm">${prompt.action === 'delete' ? 'Удалить этот сценарий?' : 'Заменить сохранённые условия текущими?'}</p><button type="button" data-preset-confirm="${prompt.action}">Да</button><button type="button" data-preset-dismiss>Нет</button>` : '<button type="button" data-preset-rename>Переименовать</button><button type="button" data-preset-update>Обновить</button><button type="button" data-preset-delete>Удалить</button>';
-        return `<li class="preset-row${on ? ' is-current' : ''}"><button type="button" class="preset-apply" data-preset-apply="${escape(item.id)}" title="${escape(item.name)}"${on ? ' aria-current="true"' : ''}>${escape(item.name)}</button><details class="preset-actions"${asked ? ' open' : ''}><summary aria-label="Действия: ${escape(item.name)}">⋯</summary><div>${actions}</div></details></li>`;
+        return `<li class="preset-row${on ? ' is-current' : ''}"><button type="button" class="preset-apply" data-preset-apply="${escape(item.id)}" title="${escape(item.name)}"${on ? ' aria-current="true"' : ''}>${escape(item.name)}</button><details class="preset-actions"${asked ? ' open' : ''}><summary aria-label="Действия: ${escape(item.name)}">⋯</summary><div>${actionsOf(asked && prompt.action)}</div></details></li>`;
       }).join('');
     }
     // Only the «current» mark follows a changed filter: an open action menu stays.
@@ -159,12 +221,20 @@ const Scenarios = (() => {
       if (button) return choose(button.dataset.presetApply);
       const id = target.closest?.('.preset-row')?.querySelector('[data-preset-apply]')?.dataset.presetApply;
       if (target.closest?.('[data-preset-rename]')) openEditor({mode: 'rename', id}, find(id)?.name || '');
-      else if (target.closest?.('[data-preset-update]')) {prompt = {id, action: 'update'}; render();}
-      else if (target.closest?.('[data-preset-delete]')) {prompt = {id, action: 'delete'}; render();}
-      else if (target.closest?.('[data-preset-dismiss]')) {prompt = null; render();}
+      else if (target.closest?.('[data-preset-update]')) ask(id, 'update');
+      else if (target.closest?.('[data-preset-delete]')) ask(id, 'delete');
+      else if (target.closest?.('[data-preset-dismiss]')) {prompt = null; render(); $(applyButton(id))?.closest?.('.preset-row')?.querySelector('summary')?.focus?.();}
       else if (target.closest?.('[data-preset-confirm="update"]')) return update(id);
       else if (target.closest?.('[data-preset-confirm="delete"]')) return remove(id);
     });
+    // `toggle` does not bubble.
+    $('.preset-list').addEventListener('toggle', event => {
+      const details = event.target;
+      if (details.isConnected === false) return;
+      if (details.open) showMenu(details, forget);
+      else if (menu?.details === details) {menu = null; forget(details);}
+    }, true);
+    watch();
     const view = {render, refresh, create, rename, update, remove, items: own};
     views.add(view);
     render();
