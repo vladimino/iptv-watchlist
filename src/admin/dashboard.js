@@ -129,8 +129,11 @@ function dashboardBuild(facts,env,now){
  const enrichmentState=control==='inactive'?'n':paused?'y':dashboardReadable(control!==null,stream('catalog_enrichment'));
  const personState=stream('person_enrichment');
  const posters=value('posters'),posterState=!posters?'n':posters.state==='healthy_idle'||posters.state==='waiting'?'g':posters.state==='overdue'||posters.state==='stalled'?'y':posters.state==='failed'?'r':'n';
- const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionState=dashboardReadable(value('clocks'),stream('predictions'));
- const idleDays=predictionAt?Math.floor((now-Date.parse(predictionAt))/(24*DASHBOARD_HOUR)):null;
+ const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionVerdict=dashboardReadable(value('clocks'),stream('predictions'));
+ const idleMs=predictionAt?now-Date.parse(predictionAt):null;
+ // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».
+ const predictionRecent=idleMs!==null&&idleMs<DASHBOARD_HOUR,predictionState=predictionRecent&&predictionVerdict==='r'?'y':predictionVerdict;
+ const idleDays=idleMs===null?null:Math.floor(idleMs/(24*DASHBOARD_HOUR));
  const undelivered=monitor?.lastDeliveryFailure??null;
  const monitoring=!monitor?dashboardTile('monitoring','Мониторинг','n','—','не прочитан')
   :monitor.mode!=='on'?dashboardTile('monitoring','Мониторинг','y','выключен')
@@ -149,7 +152,7 @@ function dashboardBuild(facts,env,now){
   dashboardTile('people','Имена и портреты',personState,word(personState),value('personTick')?.at?{prefix:'запуск ',at:value('personTick').at}:''),
   dashboardTile('producer','Обработка каталога',stream('canonical_producer'),word(stream('canonical_producer'))),
   ...(typeof CatalogPosterWeekly==='undefined'?[]:[dashboardTile('posters','Постеры',posterState,dashboardTime(posters?.freshnessAt),'раз в неделю')]),
-  dashboardTile('predictions','Прогнозы',predictionState,predictionState==='r'&&idleDays!==null?{days:idleDays,prefix:'стоят '}:word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
+  dashboardTile('predictions','Прогнозы',predictionState,predictionState==='r'&&idleDays>=1?{days:idleDays,prefix:'стоят '}:word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
   monitoring,
  ];
 
@@ -184,7 +187,7 @@ function dashboardBuild(facts,env,now){
   for(const issue of issues)covered.add(issue.key);
   const problems=[...new Set(issues.map(issue=>dashboardIssueText(issue.key)))];
   if(item.id==='predictions'){
-   todo.push({kind:'predictions',state:item.state,title:'Прогнозы не считаются',days:item.state==='r'&&idleDays!==null?idleDays:null,lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
+   todo.push({kind:'predictions',state:item.state,title:'Прогнозы не считаются',days:item.state==='r'&&idleDays>=1?idleDays:null,hours:item.state==='r'&&idleDays===0?Math.floor(idleMs/DASHBOARD_HOUR):null,recovered:predictionRecent&&(predictionVerdict==='r'||issues.some(issue=>String(issue.key).startsWith('predictions_no_progress'))),lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
    continue;
   }
   if(item.id==='monitoring'){
