@@ -53,6 +53,31 @@ assert.equal(await parkWhileHeld(env, 'epg', {sleep: async () => {}}, {count: BA
 const broken = {DB: {prepare: () => { throw new Error('D1_ERROR: overloaded'); }}};
 assert.equal(await parkWhileHeld(broken, 'epg', {sleep: async () => assert.fail('a running instance is not parked by a failed read')}, {count: 0}), true);
 
+// ADR 0307: the owner's run passes a pause set before the press, only for the instances it permits, and a successor inherits the permit.
+{
+ const ownFile = migrated(110), own = {DB: d1Standin(ownFile)};
+ const {ownerRunEnv} = await import('../src/background-pause.js');
+ await setBackgroundPause(own, {process: 'all', paused: true, by: 'owner', at});
+ const press = '2026-12-25T13:00:00.000Z', seen = [];
+ const env_ = {...own, W: {create: async options => { seen.push(options.id); }, get: async id => ({id})}};
+ assert.equal(ownerRunEnv(env_, 'W', 'epg', {}), env_, 'no press, no parent: nothing changes');
+ assert.equal(await backgroundHeld(own, 'epg', {ownerAt: press}), null);
+ assert.equal(await backgroundHeld(own, 'epg', {instanceId: 'a'}), 'all', 'no permit: held');
+ const pressed = ownerRunEnv(env_, 'W', 'epg', {at: press});
+ await pressed.W.create({id: 'a'});
+ await pressed.W.get('parked');
+ assert.equal(await backgroundHeld(own, 'epg', {instanceId: 'a'}), null);
+ assert.equal(await parkWhileHeld(own, 'epg', {sleep: async () => assert.fail('permitted')}, {count: 0}, {instanceId: 'parked'}), true);
+ assert.equal(await backgroundHeld(own, 'discovery', {instanceId: 'a'}), 'all', 'another process is not permitted');
+ await ownerRunEnv(env_, 'W', 'epg', {parent: 'a'}).W.create({id: 'a-next'});
+ await ownerRunEnv(env_, 'W', 'epg', {parent: 'scheduled'}).W.create({id: 'scheduled-next'});
+ assert.equal(await backgroundHeld(own, 'epg', {instanceId: 'a-next'}), null);
+ assert.equal(await backgroundHeld(own, 'epg', {instanceId: 'scheduled-next'}), 'all');
+ assert.equal(await backgroundHeld(own, 'epg'), 'all', 'the pause stays');
+ await setBackgroundPause(own, {process: 'all', paused: true, by: 'owner', at: '2026-12-25T14:00:00.000Z'});
+ assert.equal(await backgroundHeld(own, 'epg', {instanceId: 'a'}), 'all', 'a later pause holds the run again');
+}
+
 // The wiring that must not be lost: the Monitor never asks, a prediction start does.
 const worker = fs.readFileSync('src/worker.js', 'utf8');
 assert.ok(!/unlessHeld\([^)]*Monitor\.run/.test(worker));

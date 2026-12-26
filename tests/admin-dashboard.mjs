@@ -242,13 +242,18 @@ for (const [control, stopped] of [[null, false], [{state: 'active'}, null]]) ass
 }
 const processes = run('overviewProcessesHtml(overviewState)');
 assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
-// «Запустить сейчас»: every startable process that is not paused; never predictions, the Monitor or a paused one.
-assert.deepEqual([...processes.matchAll(/data-run="(\w+)"/g)].map(match => match[1]).sort(), ['epg', 'letterboxd', 'notifications', 'posters', 'producer']);
+// «Запустить сейчас»: every startable process, a paused one included; never predictions or the Monitor, nor enrichment and people under enrichment's own pause.
+const runnable = () => [...run('overviewProcessesHtml(overviewState)').matchAll(/data-run="(\w+)"/g)].map(match => match[1]).sort();
+const before = runnable();
+assert.ok(before.includes('discovery'), 'a paused row keeps the button');
+assert.ok(!before.includes('predictions') && !before.includes('monitor'));
 assert.equal(run('overviewRunText(null,input.data.checkedAt)'), 'Ответ не получен. Проверь статус перед повтором.');
 assert.equal(run('overviewRunText({ok:true,outcome:"paused",text:"Процесс на паузе."},input.data.checkedAt)'), 'Процесс на паузе.');
 run('overviewState.background.stopAll={paused:true}');
-assert.doesNotMatch(run('overviewProcessesHtml(overviewState)'), /data-run/);
-run('overviewState.background.stopAll={paused:false}');
+assert.deepEqual(runnable(), before, '«Остановить всё» keeps the buttons');
+run('overviewState.background.stopAll={paused:false};input.was=overviewState.data.control.state;overviewState.data.control.state="paused"');
+assert.ok(!runnable().includes('enrichment') && !runnable().includes('people'));
+run('overviewState.data.control.state=input.was');
 assert.match(processes, /ov-proc ov-hold"><span class="ov-dot ov-y"[^>]*><\/span><span class="ov-title">Находки/);
 assert.match(processes, /data-monitor-test/);
 assert.doesNotMatch(processes, /—/, 'a text value of a row is never read as a time');

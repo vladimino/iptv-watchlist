@@ -149,7 +149,7 @@ The manifest part readback and the outbox status read the auxiliary D1 tables on
 
 `GET /api/admin/background` reads `background_pause` (all rows) and the Watchlist drain column of `letterboxd_sync_mode`. It issues only `SELECT` statements. `POST /api/admin/background` `{process, paused}` is the only writer of `background_pause` ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)): same-origin, `X-IPTV-Admin-Action: background_pause`, JSON, Access, owner.
 
-`POST /api/admin/background/run` `{process}` ([ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md)) writes its claim row `owner_run:<process>` in `projection_run` and then does exactly what that process's scheduled firing does, including its writes, upstream requests and Workflow create.
+`POST /api/admin/background/run` `{process}` ([ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md)) writes its claim row `owner_run:<process>` in `projection_run` (under a pause also the permit rows `owner_permit:<process>:<instance id>`) and then does exactly what that process's scheduled firing does, including its writes, upstream requests and Workflow create.
 
 The `/mcp/site` tools `admin_inventory` and `admin_settings` run those same admin read handlers, plus the `writes:false` status handler of the Letterboxd identity step (one candidate document read). They have no write and no outbound request beyond the Access signing keys; `tests/mcp-admin-reads.mjs` requires no effect for every view, and the GET write audit calls both tools.
 

@@ -38,11 +38,12 @@ function overviewSwitch(rows,key,busy){
  if(!row?.action)return '';
  return `<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-switch="${key}" aria-label="${overviewEscape(row.button+': '+row.name)}"${busy?' disabled':''}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${row.button}</span></button>`;
 }
-// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), and not while it is paused.
+// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), a paused one included.
+// Not while enrichment's own control is paused: that control is read by the run itself, for enrichment and for people.
 const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
 function overviewRunControl(key,state){
  const background=state.background;
- if(!background?.runNow?.[key]?.available||background.stopAll?.paused||overviewSwitches(state.data,background).find(row=>row.key===key)?.paused)return '';
+ if(!background?.runNow?.[key]?.available||(['enrichment','people'].includes(key)&&state.data?.control?.state==='paused'))return '';
  return `<button type="button" class="ov-btn" data-run="${key}" aria-label="${overviewEscape('Запустить сейчас: '+overviewRunName(key,state))}"${state.busy?' disabled':''}>Запустить сейчас</button>`;
 }
 // The server's own sentence; a lost answer proves nothing and is never resent.
@@ -350,7 +351,9 @@ if(typeof document!=='undefined'){
  function askRun(key){
   if(!state.background?.runNow?.[key]?.available||state.busy)return;
   state.pending={kind:'run',process:key};
-  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.','Запустить','ov-btn main','');
+  const row=overviewSwitches(state.data,state.background).find(item=>item.key===key);
+  const pause=state.background.stopAll?.paused?' Всё фоновое остановлено и останется остановленным: выполнится только этот запуск.':row?.paused?' Процесс на паузе и останется на паузе: выполнится только этот запуск.':'';
+  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.'+pause,'Запустить','ov-btn main','');
  }
  function askRetry(films){
   if(!films.length||state.busy)return;
