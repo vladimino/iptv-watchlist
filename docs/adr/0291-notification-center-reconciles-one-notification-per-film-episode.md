@@ -313,4 +313,5 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 - The EPG feed address saved by the owner wins over the Worker variable `EPG_XML_URL`. It is never answered back to a reader.
 - No table, no row or a `NULL` value: the default. A read that **fails** is not a default: the notification pass and the programme load fail and retry at their next natural run.
 - A change applies from the next pass or load. Stored episodes, reasons and notifications are not recomputed or withdrawn; `find` stays once per Film ever. Lowering a find threshold can therefore notify several Films already in the programme.
+- The page asks for no confirmation: it names the consequence beside «Сохранить» and offers to take a save back (owner-approved mockup, 26 December 2026). The decision above is unchanged.
 - The one writer is the owner-verified `POST /api/admin/settings/values` (compare-and-swap on the revision). The migration's assignment authorizes no production apply.

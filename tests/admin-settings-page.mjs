@@ -11,7 +11,8 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(build, /assets\['\/admin\/settings'\]=\{body:fs\.readFileSync\('public\/admin-settings\.html'/);
 assert.match(build, /assets\['\/admin-settings\.js'\]=\{body:fs\.readFileSync\('public\/admin-settings\.js'/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
-assert.match(html, /Уведомления[\s\S]*id="settings-values"[\s\S]*id="settings-confirm"/);
+assert.match(html, /Уведомления[\s\S]*id="settings-values"[\s\S]*id="settings-bar"/);
+assert.doesNotMatch(html, /<dialog/);
 assert.doesNotMatch(html, /fetch\(|\/api\/|Фоновые процессы|background-/);
 for (const file of fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name) && name !== 'admin-actions.html')) {
   assert.match(fs.readFileSync('public/' + file, 'utf8'), /<a href="\/admin\/settings"[^>]*data-return-carry>Настройки<\/a><\/nav>/, file + ' links the settings page');
@@ -183,9 +184,9 @@ const rows = view => view.panel().split('<li ').slice(1);
   const page = await open();
   assert.deepEqual(page.calls.map(call => call[0]), ['GET', 'GET']);
   const shown = page.node('#settings-values').innerHTML;
-  assert.match(shown, /&lt;owner&gt;[\s\S]*Находка: оценка от[\s\S]*4,5[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*включены, Telegram/);
+  assert.match(shown, /&lt;owner&gt;[\s\S]*Обычный прогноз[\s\S]*4,5[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*включены, Telegram/);
   // Before the migration nothing can be changed, and the page says so.
-  assert.doesNotMatch(shown, /data-edit|data-reset/);
+  assert.doesNotMatch(shown, /data-step|data-reset|<input/);
   assert.match(page.node('#settings-status').textContent, /база ещё не обновлена/);
   assert.doesNotMatch(page.node('#settings-notifications').innerHTML, /Люди/, 'person only when the server lists it');
   await page.toggle('find', false);
@@ -200,68 +201,137 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.match(dead.node('#settings-values').innerHTML, /неизвестно/);
   assert.doesNotMatch(dead.node('#settings-values').innerHTML, /задан/);
 }
-// The owner's values: nothing is written before the confirmation that names the consequence; one write; a refusal and a lost answer are said, re-read and not resent.
+// The owner's values: changed in place with no write; one bar saves them as single writes in an order the server takes; a failure stops, re-reads and waits; undo is new writes.
 {
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
-  const item = (value, fallback, custom = false) => ({value, default: fallback, custom, revision: custom ? 2 : 0});
-  const values = {contract: 'admin-settings-values/1', owner: 'o', set: {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true}, letterboxdUsername: 'login',
-    schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 20, anticipatedGapDays: 3},
-    editable: {available: true, items: {'find.rating': item(4.5, 4.5), 'find.high_rating': item(4, 4), 'reminder.gap_days': item(20, 14, true), 'reminder.anticipated_gap_days': item(3, 3), 'epg.xml_url': {custom: false, revision: 0}}},
-    features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
-  const open = async (answer = {status: 200, body: {ok: true, outcome: 'applied', values}}) => {
+  const defaults = {'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3};
+  const names = {'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays'};
+  // A small server with the real pair rules. `fail(n)` answers the n-th write: 'lost' (stored, no answer), 'conflict', 'offline'.
+  const open = async ({stored = {}, fail = () => null, readable = () => true} = {}) => {
+    const rows = Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, {value, revision: 1}]));
+    const effective = key => rows[key]?.value ?? defaults[key];
+    const answer = () => ({contract: 'admin-settings-values/1', owner: 'o', set: {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true}, letterboxdUsername: 'login',
+      schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: Object.fromEntries(Object.keys(defaults).map(key => [names[key], effective(key)])),
+      editable: {available: true, items: {...Object.fromEntries(Object.keys(defaults).map(key => [key, {value: effective(key), default: defaults[key], custom: rows[key]?.value != null, revision: rows[key]?.revision ?? 0}])),
+        'epg.xml_url': {custom: rows['epg.xml_url']?.value != null, revision: rows['epg.xml_url']?.revision ?? 0}}},
+      features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}});
     const nodes = {}, listeners = {}, posts = [];
     let reads = 0;
-    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}, showModal() {this.open = true;}, close() {this.open = false;}, focus() {}};
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, value: '', attributes: {}, setAttribute(name, value) {this.attributes[name] = value;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}};
     const fetch = async (path, init = {}) => {
-      if (init.method === 'POST') {posts.push({path, headers: init.headers, body: JSON.parse(init.body)}); return new Response(answer.raw ?? JSON.stringify(answer.body), {status: answer.status});}
-      if (path.endsWith('values')) reads++;
-      return new Response(JSON.stringify(path.endsWith('values') ? values : {contract: 'notification-settings/1', settings: []}));
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        const mode = fail(posts.length);
+        if (mode === 'offline') throw new TypeError('offline');
+        const now = {...Object.fromEntries(Object.keys(defaults).map(key => [key, effective(key)])), [body.key]: body.value ?? defaults[body.key]};
+        assert.ok(now['find.high_rating'] <= now['find.rating'] && now['reminder.anticipated_gap_days'] <= now['reminder.gap_days'], 'every single write keeps the pairs: ' + init.body);
+        assert.equal(body.expectedRevision, rows[body.key]?.revision ?? 0);
+        assert.equal(init.headers['X-IPTV-Admin-Action'], 'owner_setting');
+        if (mode === 'conflict') return new Response(JSON.stringify({ok: false, outcome: 'rejected', values: answer()}), {status: 409});
+        rows[body.key] = {value: body.value, revision: body.expectedRevision + 1};
+        if (mode === 'lost') return new Response('bad gateway', {status: 502});
+        return new Response(JSON.stringify({ok: true, outcome: 'applied', values: answer()}));
+      }
+      if (!path.endsWith('values')) return new Response(JSON.stringify({contract: 'notification-settings/1', settings: []}));
+      return readable(++reads) ? new Response(JSON.stringify(answer())) : new Response('{}', {status: 503});
     };
     vm.runInContext(script, vm.createContext({document: {querySelector: node}, fetch, Response, URL}));
     await settle();
-    const click = (name, value = '') => listeners['#settings-values click']({target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
-    const submit = async (key, text) => {click('data-edit', key); listeners['#settings-values input']({target: {id: 'set-input', value: text}}); listeners['#settings-values submit']({preventDefault() {}}); await settle();};
-    const press = async id => {await listeners[id + ' click'](); await settle();};
-    return {node, posts, click, submit, press, reads: () => reads, html: () => node('#settings-values').innerHTML, asked: () => node('#settings-confirm-text').textContent};
+    const target = (name, value, extra = {}) => ({...extra, closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null});
+    const step = (id, direction, times = 1) => {for (let n = 0; n < times; n++) listeners['#settings-values click']({target: target('data-step', id + ':' + direction)});};
+    const reset = id => listeners['#settings-values click']({target: target('data-reset', id)});
+    const type = (id, value) => listeners['#settings-values input']({target: target('data-field', id, {value})});
+    const press = async name => {await listeners['#settings-bar click']({target: target(name, '')}); await settle();};
+    const bar = () => node('#settings-bar').hidden ? '' : node('#settings-bar').innerHTML;
+    return {node, posts, step, reset, type, press, bar, rows, reads: () => reads, html: () => node('#settings-values').innerHTML};
   };
-  const page = await open();
-  assert.equal(page.html().match(/data-edit=/g).length, 5);
-  assert.doesNotMatch(page.html(), /data-edit="letterboxd|<input/);
-  assert.match(page.html(), /data-reset="reminder.gap_days"[^>]*>Вернуть 14</);
-  await page.submit('find.rating', '4,3');
-  assert.equal(page.posts.length, 0, 'asks first');
-  assert.match(page.asked(), /Было 4,5, станет 4,3\. Находок станет больше, и несколько могут прийти сразу/);
-  await page.press('#settings-confirm-no');
-  await page.press('#settings-confirm-yes');
-  assert.equal(page.posts.length, 0, 'cancelled');
-  await page.submit('find.rating', '4,3');
-  await page.press('#settings-confirm-yes');
-  assert.deepEqual(page.posts.map(p => p.body), [{key: 'find.rating', value: 4.3, expectedRevision: 0}]);
-  assert.equal(page.posts[0].headers['X-IPTV-Admin-Action'], 'owner_setting');
-  assert.match(page.html(), /Сохранено/);
-  await page.submit('epg.xml_url', 'http://guide.example.test/a.xml');
-  assert.match(page.html(), /начинается с https:\/\//);
-  assert.equal(page.node('#settings-confirm').open, false);
-  await page.submit('epg.xml_url', 'https://guide.example.test/a.xml?token=1');
-  assert.match(page.asked(), /будет читаться с guide\.example\.test\. Если новый файл заметно беднее/);
-  await page.press('#settings-confirm-no');
-  page.click('data-reset', 'reminder.gap_days');
-  assert.match(page.asked(), /Было 20, станет 14\..*чаще/);
-  await page.press('#settings-confirm-yes');
-  assert.deepEqual(page.posts.at(-1).body, {key: 'reminder.gap_days', value: null, expectedRevision: 2});
 
-  const clash = await open({status: 400, body: {error: 'conflicting_values', code: 'conflicting_values', other: 'find.high_rating', otherValue: 4}});
-  await clash.submit('find.rating', '3.9');
-  await clash.press('#settings-confirm-yes');
-  assert.match(clash.html(), /Не меньше порога для уверенного прогноза: 4,0/);
-  const lost = await open({status: 502, raw: 'bad gateway'});
-  await lost.submit('reminder.gap_days', '13');
-  assert.match(lost.html(), /Нужно целое число от 14 до 90/);
-  assert.match(lost.html(), /не меньше 14/);
-  await lost.submit('reminder.gap_days', '15');
-  await lost.press('#settings-confirm-yes');
-  assert.match(lost.html(), /не подтверждено/);
+  const page = await open({stored: {'reminder.gap_days': 21}});
+  assert.equal(page.html().match(/role="spinbutton"/g).length, 4);
+  assert.doesNotMatch(page.html(), /i-letterboxd/);
+  assert.equal(page.bar(), '');
+  assert.match(page.node('#c-g').innerHTML, /обычно 14 · .*сбросить/);
+  assert.equal(page.node('#dec-a').disabled, false);
+  page.step('h', -1, 2);
+  assert.equal(page.node('#i-h').value, '3,8');
+  assert.equal(page.node('#row-h').className, 'sv-row dirty');
+  assert.match(page.bar(), /1 изменение не сохранено.*Находок станет больше/);
+  assert.equal(page.posts.length, 0, 'nothing is written before «Сохранить»');
+  await page.press('data-cancel');
+  assert.deepEqual([page.bar(), page.node('#i-h').value], ['', '4,0']);
+
+  // Both of a pair down, then both up: each order keeps the pair valid (the server above checks every write).
+  page.step('h', -1, 5); page.step('r', -1, 8);
+  await page.press('data-save');
+  assert.deepEqual(page.posts.map(p => [p.key, p.value]), [['find.high_rating', 3.5], ['find.rating', 3.7]]);
+  assert.match(page.bar(), /Сохранено.*Вернуть как было/);
+  await page.press('data-undo');
+  assert.deepEqual(page.posts.slice(2).map(p => [p.key, p.value, p.expectedRevision]), [['find.rating', null, 1], ['find.high_rating', null, 1]]);
+  assert.equal(page.bar(), '');
+
+  // Typed values: below the floor or across the pair is said on the row and cannot be saved.
+  page.type('g', '10');
+  assert.equal(page.node('#c-g').innerHTML, 'меньше 14 нельзя');
+  assert.match(page.bar(), /Проверь значение[\s\S]*data-save disabled/);
+  await page.press('data-save');
+  page.type('g', '15'); page.type('a', '40');
+  assert.equal(page.node('#c-a').innerHTML, 'не больше 15');
+  await page.press('data-cancel');
+  assert.equal(page.posts.length, 4);
+
+  page.type('url', 'guide.example.test/a');
+  assert.match(page.node('#c-url').innerHTML, /https:\/\//);
+  page.type('url', 'https://guide.example.test/a.xml?token=1');
+  assert.match(page.bar(), /со следующей загрузки/);
+  await page.press('data-save');
+  assert.deepEqual(page.posts.at(-1), {key: 'epg.xml_url', value: 'https://guide.example.test/a.xml?token=1', expectedRevision: 0});
+  assert.match(page.bar(), /со следующей загрузки.*Вернуть как было/);
+  await page.press('data-undo');
+  assert.deepEqual(page.posts.at(-1), {key: 'epg.xml_url', value: null, expectedRevision: 1});
+  // A replaced own address is hidden, so it cannot be taken back.
+  const own = await open({stored: {'epg.xml_url': 'https://old.example.test/a.xml'}});
+  assert.match(own.node('#c-url').innerHTML, /вернуть исходный/);
+  own.type('url', 'https://new.example.test/a.xml');
+  await own.press('data-save');
+  assert.match(own.bar(), /Прежний адрес вернуть нельзя/);
+  assert.doesNotMatch(own.bar(), /data-undo/);
+
+  // The second of three writes is refused: the first stays, the rest waits for «Повторить».
+  const half = await open({fail: n => n === 2 ? 'conflict' : null});
+  half.step('h', -1); half.step('a', 1); half.type('url', 'https://guide.example.test/a.xml');
+  await half.press('data-save');
+  assert.equal(half.posts.length, 2);
+  assert.match(half.bar(), /Не удалось сохранить.*изменилось.*Сохранено: 1 из 3.*Повторить/);
+  await half.press('data-save');
+  assert.deepEqual(half.posts.slice(2).map(p => p.key), ['reminder.anticipated_gap_days', 'epg.xml_url']);
+  assert.match(half.bar(), /Сохранено/);
+  // «Вернуть как было» takes back what both attempts stored.
+  await half.press('data-undo');
+  assert.deepEqual(half.posts.slice(4).map(p => [p.key, p.value]), [['find.high_rating', null], ['reminder.anticipated_gap_days', null], ['epg.xml_url', null]]);
+
+  // A lost answer is read back: what was stored is not sent again.
+  const lost = await open({fail: n => n === 1 ? 'lost' : null});
+  lost.step('g', 1);
+  await lost.press('data-save');
   assert.deepEqual([lost.posts.length, lost.reads()], [1, 2]);
+  assert.match(lost.bar(), /Сохранено/);
+  // Nothing readable afterwards: «Повторить» reads first and sends nothing until the read works.
+  const blind = await open({fail: n => n === 1 ? 'offline' : null, readable: n => n === 1 || n > 3});
+  blind.step('g', 1);
+  await blind.press('data-save');
+  assert.match(blind.bar(), /Нет связи.*неизвестно.*Повторить/);
+  await blind.press('data-save');
+  assert.equal(blind.posts.length, 1, 'no read, no write');
+  await blind.press('data-save');
+  assert.equal(blind.posts.length, 2);
+  assert.match(blind.bar(), /Сохранено/);
+
+  const custom = await open({stored: {'reminder.gap_days': 30}});
+  custom.reset('g');
+  assert.equal(custom.node('#i-g').value, '14');
+  await custom.press('data-save');
+  assert.deepEqual(custom.posts, [{key: 'reminder.gap_days', value: null, expectedRevision: 1}]);
 }
 // GET /api/admin/settings/values on the built Worker: owner only, verified in the Worker (a real RS256 Access token), and no secret or address in the answer.
 {
