@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import * as R from '../src/film-prediction-repository.js';
 import * as PD from '../src/prediction-d1.js';
 import {createPredictionReadFacade} from '../src/film-prediction-read-facade.js';
-import {resolveStorageKeys,readViewEntries,viewEntryOf,isStorageKey,createPredictionViewRead,closeIdentity} from '../src/prediction-view-reader.js';
+import {resolveStorageKeys,readViewEntries,viewEntryOf,isStorageKey,createPredictionViewRead,closeIdentity,resolveStorageKeysSetWise} from '../src/prediction-view-reader.js';
 import {sha256Hex} from '../src/sha256-sync.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {d1Standin} from './d1-standin.mjs';
@@ -195,6 +195,34 @@ route.route='film_id';
  sql(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:late',1,'late','"+T+"')");
  sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:late','letterboxd','lidNoClaim',1,0)");
  await assert.rejects(()=>negative.still(),/prediction_view_identity_moved/);
+}
+// The footer's set-wise identity (26 December 2026) is the SAME contract as the per-key resolution: every key, clean or not, answers the same state and Film, the view entries are equal, and identity movement
+// during the request refuses. The set-wise statement only decides the clean and the unclaimed keys; everything unusual goes to the resolver.
+{
+ const film=(id,claims)=>{sql(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${id}',1,'t','${T}')`);for(const [scheme,value,trusted=1,conflicting=0] of claims)sql(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting})`);};
+ film('film:retired',[['letterboxd','lidRetired'],['tmdb','603']]);
+ sql(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r1','film:retired','retire','lidRetired','603','77','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
+ film('film:refuted',[['letterboxd','lidRefuted'],['tmdb','604']]);
+ sql(file,`INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,source_ref,observed_at,origin,request_id,recorded_at) VALUES ('${sha256Hex('refute')}','film:refuted','letterboxd_lid','lidRefuted','same_work','tmdb_movie','604','refutes','owner_action','owner_statement','${sha256Hex('root')}','owner','${T}','live','req1','${T}')`);
+ film('film:pair',[['letterboxd','lidPair'],['tmdb','605']]);
+ film('film:wide',Array.from({length:12},(_,i)=>['tmdb',String(700+i)]));
+ film('film:shared',[['letterboxd','lidShared'],['tmdb','606']]);film('film:rival',[['tmdb','606',0,0]]);
+ film('film:noscope',[['letterboxd','lidPlain']]);
+ const keys=[...all.map(c=>c.key),'tmdb_555','lidOld','lidRetired','tmdb_603','lidRefuted','tmdb_604','lidPair','tmdb_605','tmdb_700','tmdb_711','lidShared','tmdb_606','lidPlain','lidMissing','tmdb_999999','tmdb_tv:5','film:a','bad key'];
+ const perKey=await resolveStorageKeys(env,keys),setWise=await resolveStorageKeysSetWise(env,keys);
+ assert.deepEqual({...setWise.byKey},{...perKey.byKey},'the same typed answer for every key');
+ for(const state of ['resolved','unresolved','identity_conflict','unknown'])assert.ok(Object.values(perKey.byKey).some(row=>row.state===state),'the parity set covers '+state);
+ const plainEntries=await readViewEntries({env,facade,keys,moodFacet:mood}),setEntries=await readViewEntries({env,facade,keys,moodFacet:mood,setWise:true});
+ assert.deepEqual({...setEntries.byKey},{...plainEntries.byKey},'the same view entries for every key');
+ assert.equal(await closeIdentity(env,setEntries.captures),true);
+ assert.ok(setWise.factless.has('film:noscope')&&!setWise.factless.has('film:b'),'only a Film without prediction rows is read as absent without a facts read');
+ // movement of a set-wise answer refuses: an unclaimed key gets a claim, and a clean Film gets a rival
+ const late=await resolveStorageKeysSetWise(env,['lidAppears','lidPlain']);
+ film('film:appears',[['letterboxd','lidAppears']]);
+ await assert.rejects(()=>closeIdentity(env,late.captures),/prediction_view_identity_moved/);
+ const rivalled=await resolveStorageKeysSetWise(env,['lidPlain']);
+ film('film:plain_rival',[['letterboxd','lidPlain',0,0]]);
+ await assert.rejects(()=>closeIdentity(env,rivalled.captures),/prediction_view_identity_moved/);
 }
 // the pure layout: no facts, no entry; an undesignated fingerprint contributes nothing
 assert.equal(viewEntryOf(null),null);assert.equal(viewEntryOf({prediction:null,fingerprint:null}),null);

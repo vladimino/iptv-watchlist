@@ -3073,6 +3073,9 @@ export const FILES={
  "footer-canonical-producer.mjs": {
   "suite": "core"
  },
+ "footer-coverage-movie-key.mjs": {
+  "suite": "core"
+ },
  "footer-collection.mjs": {
   "suite": "core"
  },

@@ -2201,7 +2201,9 @@ function footerCollection({report,catalog,watchlist,index,metadata}){
 // AIR-519: under the completed-only rule a film's showings are those of the completed programme for its TMDB id (withCompletedShows), so whether it airs
 // in the window is decided from that list directly. The film is not copied with its showings (that copied the whole catalogue on every footer read); the
 // answer is the one the overlaid copy gave: the copy kept every field but `shows`, and filmIsHot reads only `shows` of a film that has the array.
-function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false){
+// `movieKeys` (the `film_id` route): a group is one TMDB movie and its facts are the Film's. A record id that no claim names (a Letterboxd slug the Film does not hold) has no entry of its own, so the movie key
+// `tmdb_<n>` is asked too; without it that Film counted as not predicted.
+function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false,movieKeys=false){
  const groups=new Map();
  const completed=completedOnly&&typeof withCompletedShows==='function'&&typeof completedShowsByTmdb==='function'?completedShowsByTmdb(report):null;
  const hot=film=>{
@@ -2216,8 +2218,9 @@ function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),fr
  for(const film of report?.films||[])add(film);
  for(const film of Object.values(catalog||{}))add(film);
  let currentPredictionsTotal=0,windowFilmsTotal=0,windowCurrentPredictions=0,cacheOffWindowTotal=0,pendingOffWindowTotal=0;
- for(const group of groups.values()){
-  const current=[...group.ids].some(id=>freshness.indexed(index?.[id],group.byId.get(id)));
+ for(const [identity,group] of groups){
+  const movie='tmdb_'+identity.slice('tmdb:'.length);
+  const current=[...group.ids].some(id=>freshness.indexed(index?.[id],group.byId.get(id)))||(movieKeys&&!group.ids.has(movie)&&freshness.indexed(index?.[movie],{...group.byId.values().next().value,id:movie}));
   const inWindow=group.hot;
   if(current)currentPredictionsTotal++;
   if(inWindow){windowFilmsTotal++;if(current)windowCurrentPredictions++;}
@@ -2929,7 +2932,7 @@ async function canonicalFooterIndex(env,scope,documents,stages=null){
  const keys=new Set([...canonicalIdentityIds(documents),...Object.keys(personal||{})]);
  for(const doc of documents)if(doc&&typeof doc==='object'&&!Array.isArray(doc.films))for(const item of Object.values(doc))if(/^[1-9]\d{0,11}$/.test(String(item?.tmdbId??'')))keys.add('tmdb_'+item.tmdbId);
  for(const doc of documents)if(Array.isArray(doc?.films))for(const film of doc.films)if(/^[1-9]\d{0,11}$/.test(String(film?.tmdbId??'')))keys.add('tmdb_'+film.tmdbId);
- const answer=await scope.read([...keys],null,timings);
+ const answer=await scope.read([...keys],null,timings,{setWise:true});
  if(stages){stages.index_keys=keys.size;for(const [name,ms] of Object.entries(timings))stages['index_'+name]=ms;}
  const index={};
  for(const key of keys){
@@ -3110,7 +3113,7 @@ async function footerStatus(env,part=null,backlogCapped=false){
  if((stateRead||indexRead)&&!footerPlainObject(profile)&&!degraded.includes('profile'))degraded.push('profile_missing');
  const coverageReadable=indexRead&&!['programme','catalog','index','profile','freshness','programme_missing','catalog_missing','index_missing','profile_missing'].some(name=>degraded.includes(name))&&!!freshness;
  const unknownCoverage={confirmedFilmsTotal:null,currentPredictionsTotal:null,windowFilmsTotal:null,windowCurrentPredictions:null,cacheOffWindowTotal:null,pendingOffWindowTotal:null};
- const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly),null)||unknownCoverage:unknownCoverage;
+ const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly,canonicalIndex),null)||unknownCoverage:unknownCoverage;
  const coverageKnown=coverage!==unknownCoverage;
  const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;
  const queueNotRead=filmIdQueue&&queueLoad?.refused==='queue_census_not_computed';

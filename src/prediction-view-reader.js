@@ -9,7 +9,8 @@
 //   4. `createPredictionViewRead`: the Worker-facing seam, with the canonical recovery provider.
 // The `film.id` to legacy key mapping is presentation only: it names where a consumer's key points, it is not an identity authority and nothing is stored.
 import {MAX_FILMS_PER_CALL} from './film-prediction-read-facade.js';
-import {resolveFilmIdentityBatch,fenceFilmIdentities,createStatementBudget,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS} from './film-aggregate-resolver.js';
+import {FILM_HAS_VIEW_FACTS_SQL} from './film-prediction-repository.js';
+import {resolveFilmIdentityBatch,fenceFilmIdentities,createStatementBudget,classifyStorageKeys,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS} from './film-aggregate-resolver.js';
 
 export class PredictionViewError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='PredictionViewError';this.code=code;}}
 
@@ -60,8 +61,34 @@ export async function resolveStorageKeys(env,keys,{budget=null}={}){
  return {byKey:result,captures:[...captures.values()]};
 }
 
+// The same answers for a whole-catalogue reader (the footer): the clean and the unclaimed keys are classified by one set-wise batch, every other key goes through `resolveStorageKeys` unchanged. `factless` are the Films
+// proved to have no prediction pointer and no generation. A failed or unsupported classification resolves every key as before. The set-wise answers are one capture that `closeIdentity` reads again.
+export async function resolveStorageKeysSetWise(env,keys,{budget=null}={}){
+ const unique=[...new Set(keys)],storage=unique.filter(isStorageKey);
+ let set=null;
+ try{set=await classifyStorageKeys(env,storage,{flag:FILM_HAS_VIEW_FACTS_SQL});}catch{/* the ordinary resolution answers and types the failure */}
+ const result=Object.create(null),factless=new Set(),rest=[];
+ for(const key of unique){
+  const row=isStorageKey(key)?set?.byKey.get(key):null;
+  if(!row){rest.push(key);continue;}
+  if(row.state==='absent')result[key]={state:'unresolved',reason:'no_claim'};
+  else{result[key]={state:'resolved',filmId:row.filmId};if(!row.flag)factless.add(row.filmId);}
+ }
+ const slow=await resolveStorageKeys(env,rest,{budget});
+ Object.assign(result,slow.byKey);
+ const captures=[...slow.captures];
+ if(set?.byKey.size)captures.push({setWise:true,keys:[...set.byKey.keys()],digest:set.digest});
+ return {byKey:result,captures,factless};
+}
+
 // The closing observation of identity: every captured read-set is read again with the existing fence, after the consumer composed its whole response. A moved or unreadable identity refuses.
 export async function closeIdentity(env,captures){
+ for(const capture of captures.filter(item=>item.setWise)){
+  let now;
+  try{now=await classifyStorageKeys(env,capture.keys);}catch{throw new PredictionViewError('prediction_view_identity_moved','canonical_read_unavailable');}
+  if(now.digest!==capture.digest)throw new PredictionViewError('prediction_view_identity_moved','identity_moved');
+ }
+ captures=captures.filter(item=>!item.setWise);
  if(!captures.length)return true;
  const budget=createStatementBudget(captures.length);
  budget.reserve(captures.length);
@@ -89,32 +116,41 @@ export function viewEntryOf(facts,moodFacet=null){
  return item;
 }
 
+export const SET_WISE_PAGES=4;
 // The scoped read: for the keys a consumer actually needs, the typed state per key and the view entry. `facade` is the P17a facade. Nothing is read for a key that is not `resolved`, and one Film reached by two keys
 // is read once. Films are read in pages of the facade's allowance under ONE route observation (a page that answers another route or token refuses the whole answer): the candidate set is never truncated.
 // A route or token problem is every key's `unknown`, never a partial or mixed answer.
-export async function readViewEntries({env,facade,keys,moodFacet=null,budget=null,pageSize=MAX_FILMS_PER_CALL,timings=null}){
+export async function readViewEntries({env,facade,keys,moodFacet=null,budget=null,pageSize=MAX_FILMS_PER_CALL,timings=null,setWise=false}){
  // AIR-993: `timings`, when given, receives the milliseconds of the identity, facts and spelling steps (no key or payload).
  let mark=Date.now();const took=name=>{if(timings){const now=Date.now();timings[name]=now-mark;mark=now;}};
  const db=env?.DB??null;
  if(!db||typeof db.prepare!=='function')throw new PredictionViewError('d1_binding_required');
  if(!facade||typeof facade.viewFacts!=='function')throw new PredictionViewError('facade_required');
- const {byKey:resolved,captures}=await resolveStorageKeys(env,keys,{budget});
+ const resolve=setWise?resolveStorageKeysSetWise:resolveStorageKeys;
+ const {byKey:resolved,captures,factless=new Set()}=await resolve(env,keys,{budget});
  took('identity');
  const filmIds=[...new Set(Object.values(resolved).filter(row=>row.state==='resolved').map(row=>row.filmId))];
  const films={};let route=null,token=null;
- for(let at=0;at<filmIds.length;at+=pageSize){
-  const page=await facade.viewFacts(filmIds.slice(at,at+pageSize));
-  if(at>0&&(page.route!==route||page.token!==token))throw new PredictionViewError('prediction_view_route_moved');
-  route=page.route;token=page.token;
-  Object.assign(films,page.films);
+ // A Film proved to have no pointer and no generation needs no read: `viewFacts` would answer exactly this.
+ for(const id of factless)films[id]={state:'absent',prediction:null,fingerprint:null,fingerprintState:'none'};
+ const unread=filmIds.filter(id=>!factless.has(id)),pages=[];
+ for(let at=0;at<unread.length;at+=pageSize)pages.push(unread.slice(at,at+pageSize));
+ // The set-wise reader sends a few pages together (D1 round trips, not statements, are the cost); all of them answer under one route observation.
+ const width=setWise?SET_WISE_PAGES:1;
+ for(let at=0;at<pages.length;at+=width){
+  for(const page of await Promise.all(pages.slice(at,at+width).map(ids=>facade.viewFacts(ids)))){
+   if(route!==null&&(page.route!==route||page.token!==token))throw new PredictionViewError('prediction_view_route_moved');
+   route=page.route;token=page.token;
+   Object.assign(films,page.films);
+  }
  }
  took('facts');
  // A historical payload spelling of an imported version is proved through the SAME shared identity contract (one batch for all such spellings): it must resolve to exactly the Film that owns the version. A spelling that
  // resolves elsewhere, is retired, conflicting, absent or unreadable leaves the version unproved (typed `unknown`, never guessed). Its read-set is closed with the others.
  const spellings=[...new Set(Object.values(films).map(f=>f.payloadFilmSpelling).filter(Boolean))];
  if(spellings.length){
-  const proved=await resolveStorageKeys(env,spellings,{budget});
-  for(const capture of proved.captures)if(!captures.some(c=>c.digest===capture.digest))captures.push(capture);
+  const proved=await resolve(env,spellings,{budget});
+  for(const capture of proved.captures)if(!captures.some(c=>c.digest===capture.digest&&!c.setWise===!capture.setWise))captures.push(capture);
   for(const [filmId,facts] of Object.entries(films)){
    const spelling=facts.payloadFilmSpelling;
    if(!spelling)continue;
@@ -195,8 +231,8 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
    let provider=null,pinnedRevision=null,prepared=null;
    return {
     token:pinned.token,
-    async read(keys,moodFacet=null,timings=null){
-     const answer=await readViewEntries({env,facade,keys,moodFacet,timings});
+    async read(keys,moodFacet=null,timings=null,{setWise=false}={}){
+     const answer=await readViewEntries({env,facade,keys,moodFacet,timings,setWise});
      if(answer.route!==null&&(answer.route!==pinned.route||answer.token!==pinned.token))throw refuse('prediction_view_route_moved');
      for(const capture of answer.captures)captures.set(capture.digest,capture);
      for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,ownerRecordOf(state.filmId,state));

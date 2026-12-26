@@ -580,6 +580,57 @@ export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger
  };
 }
 
+// The footer's set-wise identity (incident of 26 December 2026): the storage keys of a whole-catalogue reader, classified by ONE D1 batch instead of one snapshot per few keys. It answers only the two cases that
+// need no evaluation, and is deliberately narrower than `evaluate`; every other key is left out and the caller resolves it with `resolveFilmIdentityBatch` as before.
+//  - `clean`: the authority is open and the key has a claim whose Film exists, is no redirect source, has at most SET_CLEAN_CLAIMS claims, ALL of them trusted, not conflicting, claimed by no other Film and
+//    naming no movie id of the retirement ledger, and no (lid, movie) pair with a ledger row. `evaluate` with the pair veto answers `found` with that Film. `facts`: `flag`: the value of the caller's SQL expression over `e.film_id`.
+//  - `absent`: the authority is open and no Film claims the key: no Film, so no facts.
+export const SET_CLEAN_CLAIMS=8;
+export const SET_CLEAN_KEY_CHUNK=4000;
+const setKeysStatement=flag=>'SELECT json_extract(j.value,\'$[0]\') AS k,e.film_id AS film,a.generation AS generation,'
+ +'CASE WHEN e.film_id IS NULL THEN 0 WHEN NOT EXISTS (SELECT 1 FROM film f WHERE f.id=e.film_id)'
+ +' OR EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=e.film_id)'
+ +' OR (SELECT COUNT(*) FROM (SELECT 1 FROM film_external_id n WHERE n.film_id=e.film_id LIMIT '+(SET_CLEAN_CLAIMS+1)+'))>'+SET_CLEAN_CLAIMS
+ +' OR EXISTS (SELECT 1 FROM film_external_id o WHERE o.film_id=e.film_id AND (o.trusted<>1 OR o.conflicting<>0'
+ +' OR EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=o.scheme AND x.value=o.value AND x.film_id<>o.film_id)'
+ +" OR (o.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=o.value))))"
+ +" OR EXISTS (SELECT 1 FROM film_external_id l CROSS JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' CROSS JOIN film_identity_evidence v ON v.subject_kind='letterboxd_lid' AND v.subject_value=l.value"
+ +" AND v.relation='same_work' AND v.object_kind='tmdb_movie' AND v.object_value=t.value WHERE l.film_id=e.film_id AND l.scheme='letterboxd')"
+ +' THEN 1 ELSE 0 END AS other,'
+ +'CASE WHEN e.film_id IS NULL THEN 0 ELSE '+flag+' END AS flag'
+ +' FROM (SELECT generation FROM film_person_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\') a CROSS JOIN json_each(?) j'
+ +' LEFT JOIN film_external_id e ON e.scheme=json_extract(j.value,\'$[1]\') AND e.value=json_extract(j.value,\'$[2]\')';
+// `keys` are storage keys (`tmdb_<n>` or a Letterboxd id). Returns {byKey: Map key -> {state:'clean',filmId,flag}|{state:'absent'}, digest}. All statements travel in one batch (one snapshot).
+export async function classifyStorageKeys(env,keys,{flag='0'}={}){
+ const typed=[];
+ for(const key of [...new Set(keys)].sort()){
+  try{const request=parseTypedFilmId(key);if(request.scheme==='tmdb_movie'||request.scheme==='letterboxd_lid')typed.push([key,DB_SCHEME[request.scheme],request.value]);}catch{/* not a key: the resolver types it */}
+ }
+ const byKey=new Map();
+ if(!typed.length)return {byKey,digest:'sha256:'+sha256Hex('[]')};
+ const db=database(env),statements=[];
+ for(let at=0;at<typed.length;at+=SET_CLEAN_KEY_CHUNK)statements.push(db.prepare(setKeysStatement(flag)).bind(JSON.stringify(typed.slice(at,at+SET_CLEAN_KEY_CHUNK))));
+ const answers=await db.batch(statements);
+ const rows=new Map(),other=new Set();
+ for(const answer of answers){
+  if(!Array.isArray(answer?.results))throw new Error('canonical_read_unavailable');
+  for(const row of answer.results){
+   if(Number(row.other)!==0||rows.has(row.k))other.add(row.k);
+   rows.set(row.k,row);
+  }
+ }
+ // A key with more than one row (several claimants) or one unusual row is left to the resolver.
+ const seen=[];
+ for(const [key,row] of rows){
+  if(other.has(key))continue;
+  byKey.set(key,row.film==null?{state:'absent'}:{state:'clean',filmId:String(row.film),flag:Number(row.flag)===1});
+  seen.push([key,row.film??null,row.generation]);
+ }
+ // The digest is over the identity answers only: a key, its Film (or none) and the authority generation. `flag` is not identity.
+ const body=seen.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+ return {byKey,digest:'sha256:'+sha256Hex(JSON.stringify(body))};
+}
+
 // AIR-847: the captured ledger input of a pair-veto resolution, in the form a write guard can re-check in SQL without the digest: per queried pair the ledger row count and
 // the highest `seq` read with the claims (the ledger is append-only, so a new row of the proposition always moves both).
 function ledgerContract(snapshot,keys){
