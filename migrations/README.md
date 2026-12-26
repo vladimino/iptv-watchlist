@@ -1,5 +1,7 @@
 # D1 migrations
 
+**Staged, unnumbered (AIR-1181):** [`staged/catalog-enrichment-attention-index.sql`](staged/catalog-enrichment-attention-index.sql) adds the partial index `catalog_enrichment_state_attention`. No number is assigned or reserved and nothing applies it. Plan and rollback: [runbook](../docs/runbooks/catalog-enrichment-attention-index-apply.md).
+
 **Numbered, not applied (schema v110; [ADR 0303](../docs/adr/0303-owner-pause-of-background-work.md), AIR-1157):** the owner assigned number 0110 on 25 Dec 2026; that is not an apply GO. [`0110_background_pause.sql`](0110_background_pause.sql) adds the table `background_pause`; until it is applied nothing is paused and the Settings page says so. Procedure: [apply runbook](../docs/runbooks/background-pause-0110-apply.md).
 
 **Applied 25 Dec 2026 17:18:36 UTC, schema v109 (ADR 0245 P11a; [evidence](../docs/evidence/d1-migration/air-891-0109-apply-2026-12-25.md)); do not re-apply:** the owner assigned number 0109 on 25 Dec 2026. [`0109_prediction_serving_marker.sql`](0109_prediction_serving_marker.sql) adds the one-row table `prediction_serving` (the Predictions serving marker, inert as `legacy`) and its triggers. It was applied under its own owner GO ([runbook](../docs/runbooks/prediction-serving-marker-0109-apply.md), operator window `--window v108`). It follows a complete version 108. Independent Controller acceptance is pending.
