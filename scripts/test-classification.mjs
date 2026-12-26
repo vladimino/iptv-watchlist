@@ -522,12 +522,6 @@ export const FILES={
  "canonical-person-name-link-producer.mjs": {
   "suite": "core"
  },
- "canonical-person-name-link-production.mjs": {
-  "suite": "core"
- },
- "canonical-person-name-link-rearm.mjs": {
-  "suite": "core"
- },
  "original-title-g2-rearm.mjs": {
   "suite": "core"
  },

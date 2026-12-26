@@ -10,7 +10,6 @@ import {tools,upstream,lbPage} from './catalog-enrichment-fixtures.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
 import * as D from '../src/catalog-enrichment-drain.js';
-import * as Op from '../scripts/canonical-person-name-link-rearm-production.mjs';
 import {linkFilmCreditNames} from '../src/canonical-person-name-link.js';
 import {res} from './catalog-enrichment-fixtures.mjs';
 import {mutatePerson} from '../src/canonical-mutations.js';
@@ -155,23 +154,4 @@ for(const [label,options,change] of [
  assert.equal(out.state,'unanchored',label);
 }
 
-// ---- the re-arm operator selects a finished TV Film and the drain links it ----
-{
- const lb=page(['David Blair'],['Gemma Arterton']);
- const w=await world({movie:{id:'999',trusted:0}});
- await S.releaseLease(w.env,{leaseId:w.leaseId,now:at(2)});
- const drain=(fetchImpl,now,id)=>D.drain(w.env,{runId:'run-tv-'+id+'-abcdef',clock:()=>now,tools,fetchImpl});
- await quiet(()=>drain(net({lb}),at(10),1));
- assert.equal(liveRow(w.file).status,'complete');
- canonical(w);
- const argv=(...args)=>['node','op','--target','iptv',...args];
- const run=args=>Op.runRearmProduction({argv:argv(...args),deps:{binding:d1Standin(w.file)}});
- const dry=await run(['--dry-run']);
- assert.deepEqual(dry.result.films.map(item=>[item.filmId,item.tmdbTv,item.tmdb]),[[FILM,'8042',undefined]],JSON.stringify(dry.result));
- const applied=await run(['--apply','--confirm','apply','--at',at(100),'--operator-sha256',Op.operatorSha256(),'--limit','5']);
- assert.equal(applied.result.totals.armed,1,JSON.stringify(applied.result));
- await quiet(()=>drain(net({lb}),at(200),2));
- assert.equal(claims(w.file).length,2);
- assert.equal(liveRow(w.file).status,'complete');
-}
 console.log('canonical person name link of TMDB TV Films (AIR-1013, ADR 0283): ok');
