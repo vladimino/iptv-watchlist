@@ -7,7 +7,8 @@ import {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable} from './ca
 
 const TMDB_ID=/^[1-9]\d{0,11}$/;
 const FILM_ID=/^film:[^\s]{1,190}$/;
-const STOPPED_SQL="SELECT failures FROM catalog_enrichment_state WHERE film_id=? AND part='core' AND source='tmdb' AND slot=0 AND status='needs_attention' AND reason='not_found_stopped'";
+// A stop says nothing about an id the Film took after it: while the `anchor_changed` signal of an id change is unconsumed (under a pause, for as long as the pause lasts) the row still says «stopped», so the Film is not.
+const STOPPED_SQL="SELECT failures FROM catalog_enrichment_state s WHERE s.film_id=? AND s.part='core' AND s.source='tmdb' AND s.slot=0 AND s.status='needs_attention' AND s.reason='not_found_stopped' AND NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind='anchor_changed' AND g.subject=s.film_id AND g.acked_version<g.version)";
 const RETIRED_MOVIE_SQL="EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
 
 // A bare id is a movie id. A themoviedb.org address says what it is. -> {id} | {reason:'bad_input'|'series'}

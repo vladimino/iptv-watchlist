@@ -266,7 +266,7 @@ async function catalogAttentionFilms(env){
  try{
   const dead=[...films.values()].filter(film=>film.rows.some(row=>row.part==='core'&&row.source==='tmdb'&&row.reason==='not_found_stopped'));
   if(dead.length){
-   const ids=(await env.DB.prepare("SELECT film_id,value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(dead.map(film=>film.filmId))).all()).results||[];
+   const ids=(await env.DB.prepare("SELECT film_id,value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind='anchor_changed' AND g.subject=film_external_id.film_id AND g.acked_version<g.version)").bind(JSON.stringify(dead.map(film=>film.filmId))).all()).results||[];
    for(const row of ids)films.get(row.film_id).missingTmdbId=String(row.value);
   }
  }catch{/* the row is shown without the id */}

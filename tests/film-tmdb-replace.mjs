@@ -22,8 +22,8 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 // The replacement and the card check run as the BUILT Worker bundle holds them.
 const bundle=workerBundle();
 fs.copyFileSync(bundle.workflow,path.join(root,'workflow-entry.js'));
-fs.writeFileSync(path.join(root,'index.js'),fs.readFileSync(bundle.index,'utf8')+'\nexport {FilmTmdbReplace, FilmLetterboxdCheck};\n');
-const {default:worker,FilmTmdbReplace:R,FilmLetterboxdCheck:LB}=await import(pathToFileURL(path.join(root,'index.js')).href);
+fs.writeFileSync(path.join(root,'index.js'),fs.readFileSync(bundle.index,'utf8')+'\nexport {FilmTmdbReplace, FilmLetterboxdCheck, catalogAttentionFilms};\n');
+const {default:worker,FilmTmdbReplace:R,FilmLetterboxdCheck:LB,catalogAttentionFilms}=await import(pathToFileURL(path.join(root,'index.js')).href);
 const template=path.join(root,'template.sqlite');
 migratedCopy(template);
 run(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
@@ -50,7 +50,7 @@ async function stopped({old='494058',lid=null,seed=''}={}){
  assert.equal((await step(w,up,10)).state,'replan');
  await step(w,up,11);
  run(file,"UPDATE catalog_enrichment_state SET status='needs_attention',reason='not_found_stopped',failure_class='repairable',failure_signature='not_found',failures=20,retry_at=NULL WHERE part<>'film' AND source<>'letterboxd'");
- if(seed)run(file,seed.replaceAll('$F',FILM));
+ if(seed)run(file,seed.replaceAll('$F',FILM)+';DELETE FROM enrichment_signal');
  return w;
 }
 const step=(w,fetchImpl,seconds)=>PR.processFilm(w.env,{filmId:w.FILM,leaseId:w.leaseId,generation:w.generation,now:at(seconds),tools,fetchImpl,env:w.env});
@@ -86,16 +86,25 @@ async function replace(w,to,{up=upstream({old:w.old}),from=w.old,revision=null}=
 assert.deepEqual([R.parseTmdbInput(' 1889702 '),R.parseTmdbInput('https://www.themoviedb.org/movie/1889702-selfie?language=ru'),R.parseTmdbInput('themoviedb.org/movie/5/'),R.parseTmdbInput('https://www.themoviedb.org/tv/49426'),R.parseTmdbInput('https://example.com/movie/5'),R.parseTmdbInput('0'),R.parseTmdbInput('tt123')],
  [{id:'1889702'},{id:'1889702'},{id:'5'},{reason:'series'},{reason:'bad_input'},{reason:'bad_input'},{reason:'bad_input'}]);
 
+const missingOnPanel=async w=>(await catalogAttentionFilms(w.env)).films.find(film=>film.filmId===w.FILM)?.missingTmdbId??null;
+
 // The three acceptance cases: the same film.id takes the new id; ratings and history stay; the old address opens it; core, credits and localization of TMDB and Wikidata reopen; the old id is not asked again.
 for(const [old,next] of [['1370704','1168720'],['494058','1889702'],['1382341','1300891']]){
  const w=await stopped({old,seed:"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+T+"');INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('$F','rating',4,'"+T+"','owner','owner:x','"+'a'.repeat(64)+"',1,'"+T+"')"});
  assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'stopped',tmdbId:old,failures:20});
+ assert.equal(await missingOnPanel(w),old);
  const before=snapshot(w);
  // the title does not match: a warning, never a refusal, and the preview writes nothing
  const found=await preview(w,'https://www.themoviedb.org/movie/'+next,upstream({old,title:'Другое название'}));
  assert.deepEqual([found.result,found.from,found.to,found.match.title,found.match.year],['found',old,next,'differs','unknown']);
  assert.equal(snapshot(w),before);
  assert.deepEqual(await replace(w,next),{result:'replaced',from:old,to:next});
+ // before enrichment runs the stopped row is still there, but it is about the old id: the card, the panel and a second press do not treat the new id as missing
+ assert.equal(rows(w.file,"SELECT status FROM catalog_enrichment_state WHERE part='core' AND source='tmdb'")[0].status,'needs_attention');
+ assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'none'});
+ assert.equal((await missingOnPanel(w)),null);
+ assert.deepEqual(await replace(w,'801',{from:next}),{result:'refused',reason:'changed'});
+ assert.equal(claims(w).some(row=>row.endsWith('tmdb_dead '+next+' 0')),false);
  assert.deepEqual(claims(w),[w.FILM+' tmdb '+next+' 1',w.FILM+' tmdb_dead '+old+' 0']);
  assert.equal(rows(w.file,'SELECT canonical_identity AS c FROM film')[0].c,'tmdb:'+next);
  assert.equal(rows(w.file,`SELECT value FROM personal_fact WHERE film_id='${w.FILM}'`)[0].value,4);
@@ -109,6 +118,15 @@ for(const [old,next] of [['1370704','1168720'],['494058','1889702'],['1382341','
  assert.equal(rows(w.file,"SELECT status FROM catalog_enrichment_state WHERE part='core' AND source='tmdb'")[0].status,'complete');
  assert.equal(up.calls.some(url=>url.includes('/movie/'+old)),false);
  assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'none'});
+}
+
+// A new id that really is missing stops again after enrichment reopened the Film, and can then be replaced.
+{
+ const w=await stopped();
+ await replace(w,'800');
+ await step(w,upstream({old:w.old}),30);
+ run(w.file,"DELETE FROM enrichment_signal;UPDATE catalog_enrichment_state SET status='needs_attention',reason='not_found_stopped',failures=20 WHERE part='core' AND source='tmdb'");
+ assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'stopped',tmdbId:'800',failures:20});
 }
 
 // Every refusal is typed and writes nothing.
@@ -147,6 +165,7 @@ for(const [change,reason] of [
  ["INSERT INTO film_external_id VALUES ('$F','tmdb_tv','5',0,0,NULL)",'changed'],
  ["UPDATE catalog_enrichment_state SET status='due',reason=NULL WHERE part='core' AND source='tmdb'",'changed'],
  ["INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:800',2,'"+T+"')",'changed'],
+ ["INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('anchor_changed','$F','','',1,'pending','"+T+"')",'changed'],
 ]){
  const w=await stopped();
  let done=false;
