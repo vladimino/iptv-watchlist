@@ -1,5 +1,7 @@
 # Apply migration 0110 (background pause)
 
+**Status: applied 25 December 2026 (schema 109 to 110, [record](https://trello.com/c/VRXRfExa)); do not re-apply.** The text below is the procedure as delivered.
+
 Production D1 is changed only after a separate owner GO for this operation. Merge and deploy never apply it.
 
 Before the apply the Worker behaves as before: nothing is paused, the Settings buttons of the new processes are off and the page says why. No Worker change or deploy is needed after the apply.

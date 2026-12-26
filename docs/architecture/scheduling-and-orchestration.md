@@ -641,7 +641,7 @@ flowchart LR
     state -->|"read only"| readers["Status route and footer"]
 ```
 
-## Owner pause of background work ([ADR 0303](../adr/0303-owner-pause-of-background-work.md), Accepted; code, migration 0110 not applied)
+## Owner pause of background work ([ADR 0303](../adr/0303-owner-pause-of-background-work.md), Accepted; migration 0110 applied 25 December 2026)
 
 Every cron branch, Workflow step boundary and prediction batch start asks `backgroundHeld` first: one read of at most two rows of `background_pause` (the process and `all`).
 
