@@ -1825,13 +1825,19 @@ function recountCanonicalPosterCoverage(answer){
 async function presentEventFilmTitles(env,events){
  try{
   if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
-  const refs=[],queries=[];
+  const refs=[],queries=[],canonical=[];
   for(const ref of eventFilmRefs(events)){
    const id=typeof ref.id==='string'?ref.id:'',tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id),stated=ref.film.tmdb!=null&&/^[1-9]\d{0,11}$/.test(String(ref.film.tmdb))?String(ref.film.tmdb):null;
+   // A film_id prediction Event names the canonical film.id itself: its current title is read directly.
+   if(ref.eventType==='enrichment'&&id.startsWith('film:')){canonical.push(ref);continue;}
    if(tmdb){if(stated!==null&&stated!==tmdb[1])continue;ref.key=CanonicalCatalogReader.eventFilmKey('tmdb',tmdb[1]);queries.push({scheme:'tmdb',value:tmdb[1]});}
    else if(/^[A-Za-z0-9_-]{1,80}$/.test(id)&&!id.startsWith('tmdb_')){ref.key=CanonicalCatalogReader.eventFilmKey('letterboxd',id,stated);queries.push({scheme:'letterboxd',value:id,tmdb:stated});}
    else continue;
    refs.push(ref);
+  }
+  for(let i=0;i<canonical.length;i+=200){
+   const page=canonical.slice(i,i+200),{titles}=await canonicalDisplayTitles(env,[...new Set(page.map(ref=>ref.id))]);
+   for(const ref of page){const title=titles.get(ref.id)?.value;if(typeof title==='string'&&title)ref.film.title=title;}
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}

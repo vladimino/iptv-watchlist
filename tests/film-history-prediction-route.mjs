@@ -270,8 +270,8 @@ const sqlSeen=[];
  assert.equal(ok.body.history.current.prediction.status,'present',JSON.stringify(ok.body.history));
  const plain=await historyOf(file);
  assert.ok(ok.calls.queries+ok.calls.statements>plain.calls.queries+plain.calls.statements,'route statements are paid by the request');
- // The flipped Personal part reads the Stage B rows too: 41 statements in this world.
- assert.ok(ok.calls.queries+ok.calls.statements<=41);
+ // The flipped Personal part reads the Stage B rows too, and the current version's narrative fields once: 42 statements in this world.
+ assert.ok(ok.calls.queries+ok.calls.statements<=42);
 }
 // 7. Read-only.
 {
@@ -324,7 +324,7 @@ const sqlSeen=[];
  const world=worldOf();relational(world,'film:tmdb:5',{replaced:[[3,1]]});
  const full=await historyOf(world,{predictionRead:counted});
  const used=full.calls.queries+full.calls.statements;
- assert.ok(used<=41,'a normal film stays about half of the request ceiling (the flipped Personal part reads the Stage B rows too): '+used);
+ assert.ok(used<=42,'a normal film stays about half of the request ceiling (the flipped Personal part reads the Stage B rows too, and the history reads the current version\'s narrative fields once): '+used);
  const reasons=new Set();
  for(let limit=1;limit<=used+1;limit++){
   const r=await historyOf(world,{predictionRead:counted,budgetLimit:limit});

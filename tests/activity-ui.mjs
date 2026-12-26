@@ -299,3 +299,14 @@ assert.match(delayedHTML,/<time datetime="2026-11-29T12:00:00.000Z">/);
 assert.doesNotMatch(delayedHTML,/Произошло:/);
 assert.doesNotMatch(vm.runInContext('eventHTML({id:"same",type:"epg",at:"2026-11-29T12:00:00.000Z",occurredAt:"2026-11-29T12:00:00.000Z",films:1,archive:0,future:0,broadcasts:1})',context),/Произошло:/);
 console.log('Activity UI: taste-profile publication event, unknown scope, unknown type and the Discovery tick card passed');
+// A film_id terminal Event (canonical film.id rows, no queue remainder): the named films with this run's rating, the folded sources and failures, and no «Осталось в очереди» row.
+{
+ context.filmIdEvent={id:'enrichment-run',type:'enrichment',at:'2026-12-26T10:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',keyScheme:'film_id',stage:'complete',stopReason:'batch_complete',selectedCount:2,added:1,updated:0,failed:1,delta:{added:1,updated:0,failed:1},
+  details:{processed:2,success:[{filmId:'film:tmdb:9',title:'Новое дело',year:2021,status:'created',rating:4,source:{kinds:['metadata','web_research'],accesses:['full_text'],authors:['Jane Reviewer']}}],failure:[{filmId:'film:tmdb:8',title:'Другой',year:2020,kind:'parse_error',attempts:2}]}};
+ const card=vm.runInContext('eventHTML(filmIdEvent)',context);
+ assert.match(card,/Спрогнозирован 1 фильм/);assert.match(card,/href="\/film\/film%3Atmdb%3A9">Новое дело \(2021\)<\/a>/);assert.match(card,/прогноз 4 из 5/);
+ assert.match(card,/<dt>Обработано<\/dt><dd>2<\/dd>/);assert.doesNotMatch(card,/Осталось в очереди|В окне просмотра/);
+ assert.match(card,/Источники прогнозов/);assert.match(card,/метаданные, веб-исследование \(полный текст\) · Jane Reviewer/);
+ assert.match(card,/Не удалось получить прогноз · 1/);assert.match(card,/Не удалось разобрать ответ модели · неудачных попыток: 2/);
+ console.log('Activity UI: film_id prediction card passed');
+}
