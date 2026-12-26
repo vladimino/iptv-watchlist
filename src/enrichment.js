@@ -4551,7 +4551,7 @@ async function filmRuntime(env){
 async function filmContract(){return batchContractBlock(enrichmentSchemaDocument(),(await fingerprintRegistryDigests()).registry);}
 // The model-facing parts of a stored run manifest, in the shape of the legacy answer: canonical ids in their wire spelling, the input digest kept by the Worker.
 async function filmModelView(runtime){
- const view=FilmPredictionModelView.createModelView({readProfile:runtime.repository.readProfile,readGeneration:runtime.repository.readGeneration,contract:await filmContract()});
+ const view=FilmPredictionModelView.createModelView({readProfile:runtime.repository.readProfile,readGeneration:runtime.reads.repository.readGeneration,contract:await filmContract()});
  return async(manifest,name,filmId)=>{
   const out=await view.part(manifest,name,filmId);
   if(out.ok&&out.part.film){const {inputDigest,...film}=out.part.film,id=filmWireId(film.filmId);out.part.film={...film,filmId:id,modelMetadata:{...film.modelMetadata,id}};}
@@ -4577,8 +4577,9 @@ async function filmManifest(env,runId,taskId){
 // Films left out because their eligibility cannot be decided (at most `size` of them): the caller sees them instead of a silently shorter or empty batch.
 const filmUnknownEligibility=ids=>Array.isArray(ids)&&ids.length?{unknownEligibility:ids.map(filmWireId)}:{};
 async function filmStartAnswer(runtime,manifest,{lease,size,envelope}){
- const part=await filmModelView(runtime),profilePart=await part(manifest,'profile'),contractPart=await part(manifest,'contract'),films=[];
- for(const entry of manifest.films){const film=await part(manifest,'film',entry.filmId);if(film.ok)films.push(film.part.film);}
+ const part=await filmModelView(runtime);
+ const [profilePart,contractPart,...filmParts]=await Promise.all([part(manifest,'profile'),part(manifest,'contract'),...manifest.films.map(entry=>part(manifest,'film',entry.filmId))]);
+ const films=filmParts.filter(film=>film.ok).map(film=>film.part.film);
  const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
  const answer=batchStartAnswer({...head,films,...(profilePart.ok?{profile:profilePart.part.profile}:{}),...(contractPart.ok?{contract:contractPart.part.contract}:{})});
  const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;

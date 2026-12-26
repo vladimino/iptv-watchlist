@@ -75,9 +75,10 @@ export function createObservationProvider({db,sources}){
   async read(pins){
    const row=await db.prepare(REVISION_SQL).first();
    if(!Number.isInteger(row?.revision))throw new RunnerProviderError('recovery_revision_unreadable');
-   const tokens={};
-   for(const name of PROVIDER_SOURCES){
-    const token=await sources[name](pins);
+   const tokens={},got=await Promise.allSettled(PROVIDER_SOURCES.map(async name=>sources[name](pins)));
+   for(const [at,name] of PROVIDER_SOURCES.entries()){
+    if(got[at].status==='rejected')throw got[at].reason;
+    const token=got[at].value;
     if(typeof token!=='string'||!token)throw new RunnerProviderError('source_unavailable',name);
     tokens[name]=token;
    }

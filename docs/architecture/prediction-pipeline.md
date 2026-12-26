@@ -16,6 +16,8 @@ The batch preflight and the per-film `validation_failure` of the batch submit sh
 
 ## Batch runner v2
 
+**Start cost at `film_id`.** The start reads and judges the selected Films together: independent read-only statements issued in the same turn travel as one D1 batch (`src/d1-read-coalescer.js`, one instance per request, writes untouched), so the number of D1 round trips does not grow with the number of Films. The statements, rules and manifest are unchanged; a failing batch is repeated per caller so each read keeps its own error.
+
 [ADR 0122](../adr/0122-prediction-batch-runner-v2-dual-protocol.md) defines the batch protocol and [ADR 0167](../adr/0167-retire-prediction-runner-v5.md) makes it the only one. It uses the queue, the runner lease, the retry records and the D1/R2 persistence of the retired v5 runner. Contract: [batch runner v2](../reference/api/prediction-runner.md#batch-runner-v2).
 
 ```mermaid

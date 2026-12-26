@@ -625,6 +625,13 @@ async function titlesOf(env,ids){
  return out;
 }
 
+// Independent per-Film work runs together (with a coalescing binding its reads travel as one batch per step); every task settles before the first failure, in list order, is thrown.
+export async function inOrder(list,work){
+ const settled=await Promise.allSettled(list.map(async(item,at)=>work(item,at)));
+ const bad=settled.find(one=>one.status==='rejected');
+ if(bad)throw bad.reason;
+ return settled.map(one=>one.value);
+}
 async function readChunk(env,db,chunk,{creditPage,pinned}){
  const gate=await readAuthority(env);
  if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
@@ -657,7 +664,7 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
  for(const row of fieldRows){if(!fieldBy.has(row.film_id))fieldBy.set(row.film_id,{});fieldBy.get(row.film_id)[row.field]={valueDigest:row.value_digest,tier:row.tier,source:row.source,observedAt:row.observed_at,updatedAt:row.updated_at};}
  // per Film: the complete credits, the resolved names, and the revisions of the credited Persons (display witness)
  const assembled=new Map(),failed1=new Map();
- for(const id of ready){
+ await inOrder(ready,async id=>{
   try{
    const raw=canonical?await rawRecordCredits(db,id,creditPage):null;
    const holders=canonical?await currentHolders(db,raw.map(row=>row.holder)):null;
@@ -676,7 +683,7 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
    const witnessed=await personRevisions(db,people);
    assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed,form});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
- }
+ });
  // closing witnesses, after credits, names and the opening person revisions, before the per-Film display re-read
  const revisionAfter=existing.length?revisionMap(await many(db,REVISION_SQL,[bind])):new Map();
  const proofAfter=await catalogFilmIdentityProofs(env,existing);
@@ -684,26 +691,25 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
  const end=await readAuthority(env);
  if(end.state!=='open'||end.generation!==gate.generation)throw failed('film_person_generation_moved');
  const out=new Map();
- for(const id of chunk){
+ const closing=await inOrder(chunk,async id=>{
   const redirect=redirects.get(id);
-  if(redirect.state==='cycle'||redirect.state==='too_deep'){out.set(id,refusedRecord(id,'redirect_'+redirect.state,{chain:redirect.chain}));continue;}
-  if(redirect.state==='redirected'){out.set(id,refusedRecord(id,'redirected',{to:redirect.id,chain:redirect.chain}));continue;}
-  if(!filmBy.has(id)){out.set(id,buildModelInput({filmId:id,view:null}));continue;}
+  if(redirect.state==='cycle'||redirect.state==='too_deep')return refusedRecord(id,'redirect_'+redirect.state,{chain:redirect.chain});
+  if(redirect.state==='redirected')return refusedRecord(id,'redirected',{to:redirect.id,chain:redirect.chain});
+  if(!filmBy.has(id))return buildModelInput({filmId:id,view:null});
   const proof=proofBefore.get(id);
-  if(proof.state!=='ok'){out.set(id,refusedRecord(id,proof.state==='conflict'?'identity_conflict':proof.state,{detail:proof.reason}));continue;}
-  if(failed1.has(id)){out.set(id,unknownRecord(id,'read_failed',failed1.get(id)));continue;}
+  if(proof.state!=='ok')return refusedRecord(id,proof.state==='conflict'?'identity_conflict':proof.state,{detail:proof.reason});
+  if(failed1.has(id))return unknownRecord(id,'read_failed',failed1.get(id));
   // material coherence: the Film revision, the typed identity read-set and the marker did not move between the first and the last read
   const proofSame=JSON.stringify(proofBefore.get(id))===JSON.stringify(proofAfter.get(id));
-  if((revisionBefore.get(id)??0)!==(revisionAfter.get(id)??0)){out.set(id,unknownRecord(id,'revision_moved'));continue;}
-  if(!proofSame){out.set(id,unknownRecord(id,'identity_moved'));continue;}
+  if((revisionBefore.get(id)??0)!==(revisionAfter.get(id)??0))return unknownRecord(id,'revision_moved');
+  if(!proofSame)return unknownRecord(id,'identity_moved');
   const item=assembled.get(id),row=metaBy.get(id);
   let genres=[];try{genres=JSON.parse(row?.genres_json||'[]');}catch{}
   const title=titles.get(id);
   if(canonical&&item.form?.state==='unknown'){
    const modeAfter=await personMode(db);
    if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');
-   out.set(id,unknownRecord(id,item.form.reason||'canonical_only_credits'));
-   continue;
+   return unknownRecord(id,item.form.reason||'canonical_only_credits');
   }
   const record=buildModelInput({
    filmId:id,view:{originalTitle:filmBy.get(id).original_title??null},
@@ -728,8 +734,9 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
   record.revision=revisionBefore.get(id)??0;record.generation=gate.generation;
   record.inputCoherent=displaySame;
   if(!displaySame){record.modelInputDigest=null;record.inputReason='display_moved';}
-  out.set(id,record);
- }
+  return record;
+ });
+ chunk.forEach((id,at)=>out.set(id,closing[at]));
  const modeClose=await personMode(db);
  if(!samePersonMode(pinned,modeClose))throw failed('person_reader_moved');
  return out;
@@ -756,18 +763,18 @@ export async function readModelInputs(env,filmIds,options={}){
  if(!db)throw failed('film_person_unavailable');
  const pinned=await personMode(db);
  const out=new Map();
- for(const chunk of batches(ids,FILM_CHUNK)){
+ await inOrder(batches(ids,FILM_CHUNK),async chunk=>{
   try{for(const [id,record] of await readChunk(env,db,chunk,{creditPage,pinned}))out.set(id,record);}
   catch(error){
    if(GATE_ERRORS.has(error.code))throw error;
-   if(chunk.length===1){out.set(chunk[0],unknownRecord(chunk[0],'read_failed',error));continue;}
+   if(chunk.length===1){out.set(chunk[0],unknownRecord(chunk[0],'read_failed',error));return;}
    for(const id of chunk){
     try{for(const [key,record] of await readChunk(env,db,[id],{creditPage,pinned}))out.set(key,record);}
     catch(single){if(GATE_ERRORS.has(single.code))throw single;out.set(id,unknownRecord(id,'read_failed',single));}
    }
   }
- }
+ });
  const closed=await personMode(db);
  if(!samePersonMode(pinned,closed))throw failed('person_reader_moved');
- return out;
+ return new Map(ids.filter(id=>out.has(id)).map(id=>[id,out.get(id)]));
 }
