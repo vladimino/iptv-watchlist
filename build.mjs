@@ -420,7 +420,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement}=FilmAggregateResolver;\n'+
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
   'const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),

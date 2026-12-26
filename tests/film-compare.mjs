@@ -196,7 +196,8 @@ assert.equal(dialog.open,false);
 assert.equal(focused.at(-1),'#film-screen-compare-link','the focus returns to the link');
 assert.equal(run('JSON.stringify({mechanics:[...state.mechanics],moods:[...state.moods],execution:[...state.execution.pace]})'),before);
 assert.equal(window.location.href,'https://iptv.example/film/heat-1995');
-assert.deepEqual(pushed,[]);
+// The legacy route id takes the Film's own id in place (ADR 0243 decision 5): one replaceState, the same address.
+assert.deepEqual(pushed,['replace']);
 assert.ok(fetches.every(item=>item.method==='GET'&&/^\/api\/catalog\/(film-id\/|search\?)/.test(item.url)),'comparing only reads');
 assert.equal(run('films.length'),1,'no catalog entry joins the programme list');
 // The page's own column while the view is not read or failed: said so, never «нет данных».

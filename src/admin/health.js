@@ -109,7 +109,7 @@ function adminHealthLinkKeys(groups,films){
 // The metadata age is not evaluated (D1 keeps no fetch time). A `needs_attention` enrichment state is a failed, terminal metadata dimension, as the `metadata-failed` queue reads it.
 function adminHealthRecord(record,now){
  const proven=scheme=>record.state?null:record.externalIds?.find(item=>item.scheme===scheme&&item.trusted&&!item.conflicting)?.value??null;
- const film={id:record.id,storedId:record.storedId,identity:identityState({letterboxdId:proven('letterboxd'),tmdbId:proven('tmdb'),tmdbTvId:proven('tmdb_tv'),now})};
+ const film={id:record.id,storedId:record.storedId,filmId:record.state==='not_found'?null:record.filmId,identity:identityState({letterboxdId:proven('letterboxd'),tmdbId:proven('tmdb'),tmdbTvId:proven('tmdb_tv'),now})};
  if(record.filmId===null||record.state)return film;
  const stored=record.stored;
  const metadata=metadataState({present:!!stored,ageUnevaluated:true,peopleVersion:stored?.peopleVersion??(stored?.creditsPresent?1:null),synopsisPresent:stored?.synopsisPresent===true,failure:record.metadata.failed?'needs_attention':null,now});
@@ -193,6 +193,9 @@ async function adminHealthRoute(request,env,url){
  // The fingerprint and prediction dimensions are derived from the view index and the profile. Without either the
  // films carry no such envelope, so the subsystems are unknown, not clear.
  if(!freshness)for(const name of ['fingerprint','prediction'])subsystems[name]={...subsystems[name],evidence:index===null||profileBody===null?'object_missing':'not_supplied',status:'unknown',derived:'view_index'};
+ // The `film_id` route reads no queue census on a page load, so the queue as a whole is unknown, never clear.
+ const censusSkipped=queue.present&&queue.body?.census==='not_read';
+ if(censusSkipped)subsystems.prediction_queue={...subsystems.prediction_queue,evidence:'not_supplied',status:'unknown'};
  // A fact domain the live read could not answer is unknown, never clear (the records then carry nothing about it).
  for(const [code,name] of [['localization-conflict','localization'],['metadata-failed','metadata']])if(live.unavailable[code])subsystems[name]={...subsystems[name],evidence:'unreadable',status:'unknown'};
  const groups=adminHealthLinkKeys(adminHealthGroups(result.issues),films);
@@ -205,7 +208,7 @@ async function adminHealthRoute(request,env,url){
    films:{key:'published_epg_member',evidence:'observed',count:films.length,coverage:'complete',observedAt:now},
    viewIndex:{key:ENRICHMENT_KEY+'view-index.json',evidence:index?'observed':'object_missing',present:!!index,entries:viewIndex.population?viewIndex.population.pointers:index?Object.keys(index).length:0,version:viewIndex.version,...(viewIndex.population?{population:viewIndex.population}:{}),observedAt:now},
    profile:{key:profileKey,evidence:profileBody?'observed':'object_missing',present:!!profileBody,version:profileBody?.version??null,observedAt:now},
-   predictionQueue:{key:predictionQueueKey,evidence:queue.present?'observed':'object_missing',present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
+   predictionQueue:{key:censusSkipped?'computed_queue':predictionQueueKey,evidence:censusSkipped?'not_supplied':queue.present?'observed':'object_missing',...(censusSkipped?{reason:'census_not_read_on_page_load'}:{}),present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
    discovery:{key:'discovery_records',source:continuation.source,evidence:continuation.present?'observed':'object_missing',present:continuation.present,queue:continuation.queue?{state:continuation.queue.state,reason:continuation.queue.reason}:null,observedAt:now},
    posters:{key:'film_metadata',evidence:posters.coverage?.complete?'observed':'unreadable',...(posters.coverage?.complete?{}:{reason:posters.coverage?.problems[0]??'module_unavailable'}),films:posters.coverage?.films??null,observedAt:now},
    observations:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.observations},

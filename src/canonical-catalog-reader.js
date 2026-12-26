@@ -500,6 +500,8 @@ export async function applySurfaceTitles(env,films,titleReader,posterReader,alia
  list.forEach((film,index)=>{
   const slot=titles.get(String(index));
   if(slot)paintSurfaceTitle(film,slot.display||{});
+  // ADR 0243 decision 5: the proven `film.id` travels with the row, so the page links the canonical Film page. An unproven row gets none.
+  if(slot?.filmId)film.filmId=slot.filmId;
   const own=variants?.get(slot?.filmId);
   if(own?.length)film.aliases=[...new Set([...(Array.isArray(film.aliases)?film.aliases:[]),...own])];
   if(posters)paintSurfacePoster(film,slot,posters);

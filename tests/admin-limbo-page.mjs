@@ -215,7 +215,7 @@ assert.match(results.innerHTML, /data-limbo-jump="[^"]+" aria-controls="limbo-de
 assert.match(results.innerHTML, /data-limbo-jump="[^"]+" aria-controls="limbo-detail-[^"]+" hidden>К объяснению:/);
 assert.doesNotMatch(limboVisible(results.innerHTML), /Требует моего решения/);
 assert.doesNotMatch(limboVisible(results.innerHTML), /не применимо|недопустимо|Identity Review|admin-status-plain/);
-assert.match(results.innerHTML, /href="\/admin\?kind=film&amp;id=stuck"/, 'a link to the film detail');
+assert.match(results.innerHTML, /href="\/admin\?kind=film&amp;id=film%3Astuck"/, 'a link to the film detail');
 assert.match(results.innerHTML, /доверенная идентичность tmdb:1/);
 assert.doesNotMatch(results.innerHTML, /Позже/, 'a valid backoff is not stalled');
 assert.equal(nodes.get('#limbo-total').textContent, '2');

@@ -636,14 +636,27 @@ function computedQueueIssues(context, queue) {
   const issues = [];
   const observed = clock.at(queue.raw.observedAt);
   const counts = isObject(queue.raw.counts) ? queue.raw.counts : {};
+  // A page load reads no catalogue census: nothing about the queue as a whole is claimed, only the exhausted retries the retry table proves.
+  const censusRead = counts.census !== 'not_read';
   const unclassified = Number(counts.unclassified) || 0;
   const proven = Number.isInteger(counts.provenEligible) ? counts.provenEligible : 0;
-  const deferred = Number(counts.deferred) || 0;
+  const deferred = censusRead ? Number(counts.deferred) || 0 : 0;
   const exhausted = Number(counts.exhausted) || 0;
   const recovery = Number(counts.recoveryWaiting) || 0;
   const held = Number(counts.staged) || 0;
   const evidence = filmEvidence(queue.raw, observed, 'predictionQueue');
   const last = clock.latest(queue.raw.lastCheckAt, queue.raw.lastBatch?.finishedAt, queue.raw.lastBatch?.startedAt);
+  if (!censusRead) {
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
+      subject: {kind: 'queue', id: 'prediction_census'},
+      evidence: evidenceOf('partial', 'predictionQueue', {missing: ['predictionQueue.census'], anomalies: evidence.anomalies}),
+      observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.census_not_read'},
+      affected: {count: null, sample: []},
+      action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+    }));
+  }
   if (unclassified > 0) {
     issues.push(issue({
       subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',

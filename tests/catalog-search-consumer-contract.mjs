@@ -47,7 +47,7 @@ const authority=async()=>({state:'open',generation:2});
 const searchBody=async(params)=>{const answer=await Reader.filmSearchResponse(env,params,{authority,displayTitles});assert.equal(answer.http,200,JSON.stringify(answer.body));return answer.body;};
 const detail=async segment=>{const verdict=await filmDetailVerdict(env,segment,{displayTitles});return {status:verdict.apiStatus,body:verdict};};
 
-const CS=new Function(fs.readFileSync('public/catalog-search.js','utf8')+'\nreturn CatalogSearch;')();
+const CS=new Function(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/catalog-search.js','utf8')+'\nreturn CatalogSearch;')();
 
 // ---- 1. a real search page, rendered by the consumer, opens a real detail read of the same Film --------------------------------
 const browse=await searchBody({sort:'alphabetical',limit:25});
@@ -61,8 +61,8 @@ assert.equal(matrix.inWatchlist,true);assert.equal(heat.inWatchlist,false,'outsi
 assert.equal(matrix.permalink,null,'the reader emits no permalink; the consumer derives it from film.id only');
 for(const item of [matrix,heat]){
  const href=CS.filmLink(item.filmId);
- assert.equal(href,'/film/'+encodeURIComponent(item.filmId));
- const segment=decodeURIComponent(href.slice('/film/'.length));
+ assert.equal(href,'/film/'+item.filmId.slice('film:'.length));
+ const segment='film:'+decodeURIComponent(href.slice('/film/'.length));
  const opened=await detail(segment);
  assert.equal(opened.status,200);assert.equal(opened.body.verdict,'found');assert.equal(opened.body.filmId,item.filmId);
  assert.equal(opened.body.permalink,href,'the card link equals the detail route\'s own canonical permalink');
@@ -108,33 +108,33 @@ async function canonicalize(segment,at){
 }
 {
  // found: the explicitly opened canonical Film route stays, even though the Film has exactly one verified TMDB claim
- const kept=await canonicalize('film:tmdb:603','/film/film%3Atmdb%3A603'+RETURN);
+ const kept=await canonicalize('film:tmdb:603','/film/tmdb:603'+RETURN);
  assert.equal(kept.body.verdict,'found');
- assert.equal(kept.url.pathname,'/film/film%3Atmdb%3A603','the film.id permalink is not rewritten to /film/tmdb_603');
+ assert.equal(kept.url.pathname,'/film/tmdb:603','the film.id permalink is not rewritten to /film/tmdb_603');
  assert.equal(kept.screen,'film:tmdb:603');assert.deepEqual(kept.history,[],'no history write at all');
  assert.equal(kept.url.searchParams.get('return'),TARGET,'the return target is intact');
  // a Film outside the Watchlist with no shows behaves the same
- const outside=await canonicalize('film:tmdb:700','/film/film%3Atmdb%3A700'+RETURN);
- assert.equal(outside.url.pathname,'/film/film%3Atmdb%3A700');assert.deepEqual(outside.history,[]);
+ const outside=await canonicalize('film:tmdb:700','/film/tmdb:700'+RETURN);
+ assert.equal(outside.url.pathname,'/film/tmdb:700');assert.deepEqual(outside.history,[]);
  // redirected: a merged Film moves in place to the surviving Film's own film.id route, same entry, same return target
- const moved=await canonicalize('film:old:603','/film/film%3Aold%3A603'+RETURN);
+ const moved=await canonicalize('film:old:603','/film/old:603'+RETURN);
  assert.equal(moved.body.verdict,'redirected');
- assert.equal(moved.url.pathname,'/film/film%3Atmdb%3A603');assert.equal(moved.screen,'film:tmdb:603');
+ assert.equal(moved.url.pathname,'/film/tmdb:603');assert.equal(moved.screen,'film:tmdb:603');
  assert.deepEqual(moved.history.map(entry=>entry[0]),['replace'],'replaceState, never a new history entry');
  assert.equal(moved.url.searchParams.get('return'),TARGET);
- // legacy spellings keep their behaviour: a Letterboxd id with one verified TMDB claim is still moved to the TMDB permalink
+ // a legacy spelling moves to the Film's own film.id address (ADR 0243 decision 5)
  const legacy=await canonicalize('matrix1999','/film/matrix1999'+RETURN);
  assert.equal(legacy.body.verdict,'found');
- assert.equal(legacy.url.pathname,'/film/tmdb_603','legacy canonicalisation is unchanged');
+ assert.equal(legacy.url.pathname,'/film/tmdb:603','a legacy address moves to the canonical one');
 }
 {
  // direct reload and a copied link: the grammar reads the canonical route back to the same Film id
- const app=appContext('https://iptv.example/film/film%3Atmdb%3A603'+RETURN);
+ const app=appContext('https://iptv.example/film/tmdb:603'+RETURN);
  assert.equal(app.run('filmIdFromLocation()'),'film:tmdb:603','a reload of the permalink resolves the same Film');
  // modified click / open in a new tab: the browser keeps the real href, the SPA does not intercept it
  app.run(`globalThis.__opened=[];openFilm=id=>__opened.push(id)`);
  let prevented=0;
- const link={dataset:{filmId:'film:tmdb:603'},href:'/film/film%3Atmdb%3A603'};
+ const link={dataset:{filmId:'film:tmdb:603'},href:'/film/tmdb:603'};
  const target=sel=>({closest(selector){return selector==='a.film-open'?link:null;}});
  for(const event of [{metaKey:true},{ctrlKey:true},{shiftKey:true},{button:1}]){
   app.ctx.__event={target:target(),preventDefault(){prevented++;},stopPropagation(){},...event};

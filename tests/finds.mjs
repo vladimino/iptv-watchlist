@@ -32,12 +32,12 @@ assert.doesNotMatch(app,/finds-card[^`]*film-open/,'a find never opens the watch
 const nodes={'#finds':{hidden:true},'#finds-cards':{innerHTML:''},'#finds-caption':{textContent:''}};
 const ui=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
-vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+app.replace(/init\(\);\s*$/,''),ui);
 vm.runInContext(`viewClock=${now}`,ui);
 ui.now=now;
 
 const show=(startOffsetHours,channel='Один',length=2)=>({channelId:channel,channel,start:now+startOffsetHours*hour,end:now+(startOffsetHours+length)*hour,status:startOffsetHours>0?'future':startOffsetHours+length>0?'on_air':'archive'});
-const film=(id,tmdb,title,rating,probability,confidence,shows,extra={})=>({id,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title,original:extra.original||title,year:extra.year||2020,runtime:extra.runtime??100,genres:extra.genres||['Драма'],poster:extra.poster||null,url:'https://www.themoviedb.org/movie/'+tmdb,directors:[],actors:[],shows,availableNow:true,nextStart:null,availableUntil:null,prediction:{predictedRating:rating,probability4Plus:probability,confidence,matchSignals:[],mainRisk:null,moodIds:extra.moods||['dark'],...(extra.prediction||{})},fingerprint:extra.fingerprint===null?null:{plotMechanics:extra.mechanics||['heist'],moodIds:extra.moods||['dark'],execution:{}}});
+const film=(id,tmdb,title,rating,probability,confidence,shows,extra={})=>({id,filmId:'film:tmdb:'+tmdb,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title,original:extra.original||title,year:extra.year||2020,runtime:extra.runtime??100,genres:extra.genres||['Драма'],poster:extra.poster||null,url:'https://www.themoviedb.org/movie/'+tmdb,directors:[],actors:[],shows,availableNow:true,nextStart:null,availableUntil:null,prediction:{predictedRating:rating,probability4Plus:probability,confidence,matchSignals:[],mainRisk:null,moodIds:extra.moods||['dark'],...(extra.prediction||{})},fingerprint:extra.fingerprint===null?null:{plotMechanics:extra.mechanics||['heist'],moodIds:extra.moods||['dark'],execution:{}}});
 const run=(expression,input)=>{ui.input=input;return vm.runInContext(expression,ui);};
 const ids=list=>Array.from(list).map(item=>item.id);
 
@@ -135,15 +135,15 @@ assert.doesNotMatch(run('findsCard(input,now)',rich),/МОЯ ОЦЕНКА|has-bo
 vm.runInContext("enrichment={profile:null,films:{}};",ui);
 assert.match(card,/<div class="finds-poster"><span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW<\/span>(?:<span class="soon-badge"[^>]*>[\s\S]*?<\/span>)?<img class="poster" src="https:\/\/img.example\/p.jpg"/);
 assert.match(card,/score-predicted[^>]*><span>ПРОГНОЗ<\/span><strong>4\.7<\/strong><small>82% на 4\.0\+<\/small>/);
-assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb_71" data-film-id="tmdb_71">Богатый<\/a><a class="letterboxd-link"/,'AIR-387: the title opens the internal film page, then the icon');
+assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb:71" data-film-id="film:tmdb:71">Богатый<\/a><a class="letterboxd-link"/,'AIR-387: the title opens the internal film page, then the icon');
 assert.doesNotMatch(card.slice(0,card.indexOf('class="finds-actions"')),/themoviedb\.org|finds-title-link|<button/,'AIR-387: the title never jumps to TMDB');
 // AIR-384: a verified TMDB movie without a stored canonical URL gets Letterboxd's own /tmdb/<id> redirect; the TMDB `url` itself is never a Letterboxd link.
-assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb_71" data-film-id="tmdb_71">Богатый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/71" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd по TMDB id" aria-label="Открыть в Letterboxd по TMDB id">/,'redirect icon beside a plain-text title');
+assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb:71" data-film-id="film:tmdb:71">Богатый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/71" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd по TMDB id" aria-label="Открыть в Letterboxd по TMDB id">/,'redirect icon beside a plain-text title');
 assert.equal((card.match(/<a /g)||[]).length,2,'the internal title link and the icon are the only links in the card');
 {
  const lb='https://letterboxd.com/film/rich-film/',target=(f,o)=>JSON.parse(run('JSON.stringify(letterboxdTarget(input,'+JSON.stringify(o||{})+'))',f)||'null');
  const withIcon=run('findsCard(input,now)',{...rich,letterboxdUrl:lb});
- assert.match(withIcon,new RegExp('<h3><a class="film-open" href="/film/tmdb_71" data-film-id="tmdb_71">Богатый</a><a class="letterboxd-link" href="'+lb.replace(/[.\/]/g,'\\$&')+'" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd" aria-label="Открыть в Letterboxd"'),'a stored canonical URL always wins and keeps the plain label');
+ assert.match(withIcon,new RegExp('<h3><a class="film-open" href="/film/tmdb:71" data-film-id="film:tmdb:71">Богатый</a><a class="letterboxd-link" href="'+lb.replace(/[.\/]/g,'\\$&')+'" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd" aria-label="Открыть в Letterboxd"'),'a stored canonical URL always wins and keeps the plain label');
  assert.doesNotMatch(withIcon,/letterboxd\.com\/tmdb\//,'no redirect next to a known canonical URL');
  assert.equal((withIcon.match(/<a /g)||[]).length,2,'the internal title link and the icon');
  // A catalog film's `url` is its TMDB page, not provenance: even a syntactically valid Letterboxd-looking `url` cannot override the verified redirect.
@@ -193,7 +193,7 @@ assert.match(card,/data-started-id="tmdb_71"/,'a find has the started control');
 assert.doesNotMatch(card,/Последний шанс/,'no last-chance control on a find');
 assert.equal((card.match(/data-film-id=/g)||[]).length,1,'the title link is the only film opener');
 const bare=run('findsCard(input,now)',{...film('tmdb_72',72,'Голый',4.0,.7,'medium',[show(-30)],{fingerprint:null,moods:[]}),url:null,poster:null,runtime:null,genres:[]});
-assert.match(bare,/<h3><a class="film-open" href="\/film\/tmdb_72" data-film-id="tmdb_72">Голый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/72"/,"a missing url does not matter: the verified TMDB id still gives the redirect icon");
+assert.match(bare,/<h3><a class="film-open" href="\/film\/tmdb:72" data-film-id="film:tmdb:72">Голый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/72"/,"a missing url does not matter: the verified TMDB id still gives the redirect icon");
 assert.match(bare,/no-poster/);
 assert.doesNotMatch(bare,/finds-labels/,'no labels block without known facets');
 assert.match(bare,/<span class="film-year">2020<\/span>/);
