@@ -1,5 +1,5 @@
 // AIR-1113 (ADR 0296 decision 5): «Возможные дубли» of «Люди». The GET of the BUILT Worker over the real migration chain: which pairs are offered, nothing written, what it reads; a merge and its undo through the real
-// Admin client and write route; the list of the page over a string-backed host. Offline only.
+// Admin client and write route; the list of the page over a string-backed host; «Это разные люди» and «Вернуть» (AIR-1119). Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -14,6 +14,7 @@ const first = await get();
 assert.equal(first.status, 200, JSON.stringify(first.body));
 assert.equal(first.body.contract, 'admin-person-duplicates/1');
 assert.equal(first.body.runId, 'run1');
+assert.deepEqual(first.body.dismissed, []);
 assert.deepEqual(first.body.pairs, [[LB2, TMDB2], [LB, TMDB]], 'namesakes of the programme; two TMDB keys are never offered; a Person outside the programme is not listed');
 assert.equal(access.seen.written, 0);
 assert.ok(access.seen.statements.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'the read writes nothing');
@@ -29,7 +30,7 @@ exec(file, "UPDATE person_search_state SET state='open';");
 const sources = ['client', 'person-name-client', 'person-client', 'person-owner-client', 'person-view', 'person-merge-view', 'person-merge-client', 'person-duplicates'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, Intl, Date, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminPersonMergeMount,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
+vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminPersonMergeMount,adminDuplicatesDismiss,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
 const api = ctx.api;
 const settle = () => new Promise(resolve => setTimeout(resolve, 300));
 const until = async done => { for (let i = 0; i < 500 && !done(); i += 1) await new Promise(resolve => setTimeout(resolve, 20)); };
@@ -55,7 +56,7 @@ assert.deepEqual(opened, [[LB, TMDB]]);
 const card = async id => api.adminPersonDetailView({ok: true, body: await (await fetch('/api/admin/person-id/' + encodeURIComponent(id))).json()}).person;
 const mount = async (id, deps = {}) => {
   let html = '<start>';
-  const host = {addEventListener() {}, querySelector: selector => (selector === '[data-merge-editor]' ? {set outerHTML(value) { html = String(value); }} : null)};
+  const host = {addEventListener() {}, querySelector: selector => (selector === '[data-merge-editor]' ? {set outerHTML(value) { html = String(value); deps.onPaint?.(); }} : null)};
   const merge = api.adminPersonMergeMount(host, await card(id), {fetch, reload: async () => {}, ...deps});
   await settle();
   return {merge, press: attrs => merge.click({target: {closest: () => ({getAttribute: name => attrs[name] ?? null})}}), html: () => html};
@@ -142,4 +143,101 @@ for (const remount of [false, true]) {
   await pending;
   assert.equal(box.wanted(), null);
 }
+// ---- AIR-1119: «Это разные люди» ----
+const post = async (body, headers = {}) => {
+  const answer = await fetch('/api/admin/people/duplicates', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-IPTV-Admin-Action': 'person_name_review', ...headers}, body: JSON.stringify(body)});
+  return {status: answer.status, body: await answer.json()};
+};
+const stored = () => rows(file, 'SELECT person_low,person_high FROM person_duplicate_dismissal').map(row => [row.person_low, row.person_high]);
+const lists = async () => { const {body} = await get(); return [body.pairs, body.dismissed]; };
+assert.deepEqual(await lists(), [[[LB2, TMDB2], [LB, TMDB]], []]);
+const identity = () => JSON.stringify(['person', 'person_record', 'person_redirect', 'person_merge', 'person_record_external_id'].map(table => rows(file, 'SELECT * FROM ' + table)));
+const identityBefore = identity();
+// The same owner checks as the other Person writes, and a closed body.
+for (const [body, headers, status] of [
+  [{action: 'dismiss', personIds: [LB, TMDB]}, {Origin: 'https://other.test'}, 403], [{action: 'dismiss', personIds: [LB, TMDB]}, {'X-IPTV-Admin-Action': 'x'}, 403],
+  [{action: 'dismiss', personIds: [LB, TMDB]}, {'Content-Type': 'text/plain'}, 400], [{action: 'other', personIds: [LB, TMDB]}, {}, 400], [{action: 'dismiss', personIds: [LB, LB]}, {}, 400],
+  [{action: 'dismiss', personIds: [LB]}, {}, 400], [{action: 'dismiss', personIds: [LB, TMDB], x: 1}, {}, 400], [{action: 'dismiss', personIds: [LB, 'person:actor/nobody']}, {}, 409],
+]) assert.equal((await post(body, headers)).status, status, JSON.stringify([body, headers]));
+assert.deepEqual(stored(), []);
+// Either order, twice: one row. The pair leaves the offer and is still listed for taking back, also after a new published run.
+for (const ids of [[TMDB, LB], [LB, TMDB]]) assert.equal((await post({action: 'dismiss', personIds: ids})).status, 200);
+assert.deepEqual(stored(), [[LB, TMDB].sort()]);
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+exec(file, "UPDATE published_epg_authority SET generation=generation+1 WHERE id=1;");
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+assert.equal(identity(), identityBefore, 'a queue preference changes no identity fact');
+// A side that a later merge retired into the one on screen keeps its pair, and «Вернуть» removes that row.
+const OLD = 'person:actor/old-john';
+exec(file, `DELETE FROM person_duplicate_dismissal; INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('${OLD}','${TMDB}','2026-01-01T00:00:00.000Z'); INSERT INTO person_duplicate_dismissal VALUES ('${LB}','${OLD}','2026-01-01T00:00:00.000Z');`);
+assert.deepEqual(await lists(), [[[LB2, TMDB2]], [[LB, TMDB]]]);
+for (let again = 0; again < 2; again += 1) assert.equal((await post({action: 'restore', personIds: [TMDB, LB]})).status, 200);
+assert.deepEqual(stored(), []);
+exec(file, `DELETE FROM person_redirect WHERE from_id='${OLD}';`);
+assert.deepEqual(await lists(), [[[LB2, TMDB2], [LB, TMDB]], []]);
+
+// The comparison of the card: «Это разные люди» beside «Объединить», one press, «Вернуть» on the list.
+const at = (name, value) => api.adminDuplicatesClick({target: {closest: selector => (selector === name ? {getAttribute: () => value} : null)}});
+const KEY = [LB, TMDB].sort().join(' ');
+await press('[data-duplicates-restart]');
+assert.doesNotMatch(listHost.innerHTML, /Это разные люди|data-different=/, 'nothing about it on the list line');
+let left = 0;
+const options = {different: api.adminDuplicatesDismiss, removed: async () => { left += 1; }};
+let repaints = 0;
+const compare = await mount(LB, {...options, touched: () => repaints, onPaint: () => { repaints += 1; }});
+await compare.merge.offer(TMDB);
+assert.match(compare.html(), /First Film[\s\S]*Second Film[\s\S]*>Объединить<\/button><button[^>]*data-merge-act="different">Это разные люди</);
+assert.deepEqual(stored(), []);
+const computed = duplicateReads();
+await compare.press({'data-merge-act': 'different'});
+assert.equal(stored().length, 1, 'one press');
+assert.equal(left, 1, 'the card is left');
+assert.equal(compare.merge.state.phase, 'idle');
+assert.match(listHost.innerHTML, /Разные люди: John Doe[\s\S]*Вернуть[\s\S]*Отмеченные как разные люди: 1/);
+assert.doesNotMatch(listHost.innerHTML, /data-duplicate="person:actor\/john-doe"/);
+assert.equal(duplicateReads(), computed, 'the pairs are not computed again');
+await at('[data-different-restore]', KEY);
+assert.deepEqual(stored(), []);
+assert.match(listHost.innerHTML, /data-duplicate="person:actor\/john-doe"/);
+assert.doesNotMatch(listHost.innerHTML, /Отмеченные|Разные люди:/);
+// A removed pair whose names are not read is still listed and can be taken back.
+assert.equal((await post({action: 'dismiss', personIds: [LB, TMDB]})).status, 200);
+api.adminDuplicates.people = new Map();
+api.adminDuplicates.deps.fetch = (path, init = {}) => (String(path).includes('/person-id/') ? Promise.resolve({ok: false, status: 503, json: async () => ({})}) : fetch(path, init));
+await press('[data-duplicates-restart]');
+await press('[data-different-list]');
+assert.match(listHost.innerHTML, /Имена не прочитаны<\/span><button[^>]*data-different-restore/);
+api.adminDuplicates.deps.fetch = fetch;
+await at('[data-different-restore]', KEY);
+await press('[data-different-list]');
+assert.deepEqual(stored(), []);
+// The answer arrives after the owner has left the card and the list was asked again: the pair still leaves the list and is named.
+await press('[data-duplicates-restart]');
+let release;
+api.adminDuplicates.deps.fetch = (path, init = {}) => (init.method === 'POST' ? new Promise(resolve => { release = () => resolve(fetch(path, init)); }) : fetch(path, init));
+let touched = 0;
+const host = {addEventListener() {}, removeEventListener() {}, querySelector: selector => (selector === '[data-merge-editor]' ? {set outerHTML(value) {}} : null)};
+const gone = api.adminPersonMergeMount(host, await card(LB), {fetch, reload: async () => {}, touched: () => touched, ...options});
+await gone.offer(TMDB);
+left = 0;
+const flying = gone.click({target: {closest: () => ({getAttribute: name => (name === 'data-merge-act' ? 'different' : null)})}});
+await until(() => release);
+touched += 1;
+api.adminPersonMergeMount(host, await card(LB), {fetch, reload: async () => {}});
+await press('[data-duplicates-restart]');
+release();
+await flying;
+assert.equal(left, 0, 'the owner is elsewhere: nothing moves');
+assert.doesNotMatch(listHost.innerHTML, /data-duplicate="person:actor\/john-doe"/);
+assert.match(listHost.innerHTML, /Разные люди: John Doe[\s\S]*Вернуть/);
+api.adminDuplicates.deps.fetch = fetch;
+await at('[data-different-restore]', KEY);
+// A failed write keeps the comparison and says so.
+const failing = await mount(LB, {different: api.adminDuplicatesDismiss});
+await failing.merge.offer(TMDB);
+api.adminDuplicates.deps.fetch = (path, init = {}) => (init.method === 'POST' ? Promise.resolve({ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})}) : fetch(path, init));
+await failing.press({'data-merge-act': 'different'});
+assert.match(failing.html(), /Не получилось\. Нажмите ещё раз\.[\s\S]*data-merge-act="different"/);
+assert.deepEqual(stored(), []);
+api.adminDuplicates.deps.fetch = fetch;
 console.log('admin person duplicates OK');

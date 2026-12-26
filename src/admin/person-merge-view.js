@@ -76,8 +76,11 @@ function adminMergePeople(count) {
   const last = count % 10, tail = count % 100;
   return count + (last >= 2 && last <= 4 && (tail < 12 || tail > 14) ? ' человека' : ' человек');
 }
-function adminMergeButtons(confirm, cancel) {
-  return `<div class="pc-actions"><button type="button" class="pc-button" data-merge-act="confirm">${confirm}</button><button type="button" class="pc-link" data-merge-act="cancel">${cancel}</button></div>`;
+// «Это разные люди» (AIR-1119) stands beside «Объединить», where the two are compared; `state.differ` says the page can store it.
+function adminMergeButtons(confirm, cancel, state) {
+  const off = state && state.dismissing ? ' disabled' : '';
+  const differ = state && state.differ ? `<button type="button" class="pc-button is-quiet" data-merge-act="different"${off}>Это разные люди</button>` : '';
+  return `<div class="pc-actions"><button type="button" class="pc-button" data-merge-act="confirm"${off}>${confirm}</button>${differ}<button type="button" class="pc-link" data-merge-act="cancel"${off}>${cancel}</button></div>`;
 }
 // One of the two People of a merge: photo, name, original, roles and films, so that two People of one name can be told apart.
 function adminMergeSide(side, survivor) {
@@ -113,7 +116,7 @@ function adminMergePreviewPanel(state, person) {
   if (p.action === 'merge') {
     const question = sides.length === 2 ? `Объединить ${adminEscape(sides[0].name)} и ${adminEscape(sides[1].name)}?` : 'Объединить этих людей?';
     const foreign = (e.foreignSame || []).length ? '<p class="pc-warn" data-merge-foreign>Есть и другие решения «это тот же человек» рядом с этими людьми.</p>' : '';
-    return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">${question}</h4><div class="pc-sides">${sides.map(side => adminMergeSide(side, side.id === e.survivor)).join('')}</div>${foreign}${adminMergeButtons('Объединить', 'Отмена')}</div>`;
+    return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">${question}</h4><div class="pc-sides">${sides.map(side => adminMergeSide(side, side.id === e.survivor)).join('')}</div>${foreign}${state.notice ? `<p class="pc-warn" role="alert">${adminEscape(state.notice)}</p>` : ''}${adminMergeButtons('Объединить', 'Отмена', state)}</div>`;
   }
   const who = adminMergeWho(person, (e.restored || []).map(group => group.recordIds));
   return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">Отменить объединение?</h4><p>Вернутся отдельно: ${adminEscape(who)}.</p>${adminMergeButtons('Отменить объединение', 'Оставить как есть')}</div>`;
