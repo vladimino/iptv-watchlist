@@ -76,7 +76,7 @@ This replaces the title and year agreement in decision 2 and the last sentence o
 
 **Context.** Some series are published by Letterboxd as `data-tmdb-type="movie"` with a numeric `data-tmdb-id`, while the page's TMDB button links `tv/<id>`. They were refused as unreadable.
 
-**Decision.** A page of type `movie` with one numeric `data-tmdb-id`, whose only visible TMDB link is its TMDB button (`data-track-action="TMDB"`) naming `tv/<id>`, is that TV series. The TV id is taken from the link; the `data-tmdb-id` is not used. This is one page-reading rule, so it holds in every path that reads the page through `pageTmdbObservation` (archive import and rated archive, Watchlist, Diary bridge, owner check; lid-only and lid attach see a TV page and attach nothing).
+**Decision.** A page of type `movie` with one numeric `data-tmdb-id`, whose only visible TMDB link is its TMDB button (`data-track-action="TMDB"`) naming exactly `tv/<id>` (an optional trailing slash; a season or episode address does not count), is that TV series. The TV id is taken from the link; the `data-tmdb-id` is not used. This is one page-reading rule, so it holds in every path that reads the page through `pageTmdbObservation` (archive import and rated archive, Watchlist, Diary bridge, owner check; lid-only and lid attach see a TV page and attach nothing).
 
 **Unchanged.** A link that is not the button, a second TMDB link, or a movie link naming another id stay refused. A TV proof needs exactly one page year and an existing TV document with that id (ADR 0262). Discovery stays movie-only. No migration, rule-version or digest change.
 

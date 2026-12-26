@@ -252,8 +252,8 @@ export function visibleTmdbLinks(html) {
   return [...new Map([...String(html ?? '').matchAll(/<a\b[^>]*?\shref="https:\/\/(?:www\.)?themoviedb\.org\/(movie|tv)\/(\d+)(?:[/?#][^"]*)?"/g)].map(match => [match[1] + '/' + match[2], {type: match[1], id: match[2]}])).values()];
 }
 
-// The film page's own TMDB button (`data-track-action="TMDB"`), not a link somebody wrote in a text on the page.
-const tmdbButtonNames = (html, link) => [...html.matchAll(/<a\b[^>]*>/g)].some(([tag]) => /\sdata-track-action="TMDB"/.test(tag) && new RegExp('\\shref="https://(?:www\\.)?themoviedb\\.org/' + link.type + '/' + link.id + '[/?#"]').test(tag));
+// The film page's own TMDB button (`data-track-action="TMDB"`), not a link somebody wrote in a text on the page. Its path ends at the id: a season or episode is not the series.
+const tmdbButtonNames = (html, link) => [...html.matchAll(/<a\b[^>]*>/g)].some(([tag]) => /\sdata-track-action="TMDB"/.test(tag) && new RegExp('\\shref="https://(?:www\\.)?themoviedb\\.org/' + link.type + '/' + link.id + '/?"').test(tag));
 
 const pageTv = tmdbId => ({state: 'page_tv', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb_tv'});
 const pageMovie = tmdbId => ({state: 'page_movie', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb'});

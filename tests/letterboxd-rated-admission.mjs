@@ -177,7 +177,10 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
     ['a series button beside a movie link', button('tv/45608') + bare('movie/22211')],
     ['two series links', button('tv/45608') + bare('tv/45609')],
     ['a movie button naming another id', button('movie/5')],
+    ['a season button', button('tv/45608/season/1')],
+    ['an episode button', button('tv/45608/season/0/episode/5')],
   ]) assert.equal(seenOf(links).state, 'tmdb_unreadable', label);
+  assert.equal(seenOf(button('tv/45608').replace('45608/"', '45608"')).state, 'page_tv', 'the trailing slash is optional');
   assert.equal(seenOf(button('movie/22211')).state, 'page_movie', 'an agreeing movie page is unchanged');
   for (const [label, fetched, evidence] of [
     ['truncated body', {html: markup(['900001'], ['movie']).replace('</html>', '')}, evidenceOf(['900001'], ['movie'])],
