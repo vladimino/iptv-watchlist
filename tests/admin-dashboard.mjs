@@ -47,8 +47,9 @@ assert.deepEqual(access.seen.statements.filter(text => LARGE.test(text)), []);
 const source = fs.readFileSync('src/admin/dashboard.js', 'utf8');
 const statements = [...source.matchAll(/^const (DASHBOARD_\w+_SQL)=(["'])(.*)\2;$/gm)].map(match => [match[1], match[3]]);
 assert.equal(statements.length, 5);
-// The attention rows of Catalog Enrichment have no index: the Overview never asks for them, neither here nor from the page.
-assert.doesNotMatch(source + fs.readFileSync('public/admin-overview.js', 'utf8'), /catalog_enrichment_state|loadCatalogSettings\(|\/api\/admin\/settings['?]/);
+// The attention rows of Catalog Enrichment: the dashboard route never reads them; the page asks only for the bounded `view=attention` (AIR-1185), never the whole settings state.
+assert.doesNotMatch(source, /catalog_enrichment_state|\/api\/admin\/settings/);
+assert.doesNotMatch(fs.readFileSync('public/admin-overview.js', 'utf8'), /catalog_enrichment_state|loadCatalogSettings\(|\/api\/admin\/settings(?!\?view=attention)/);
 for (const [name, text] of statements) {
   const run = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + text.replace(/\?/g, "''") + ';', encoding: 'utf8'});
   assert.equal(run.status, 0, run.stderr);
@@ -162,6 +163,83 @@ assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
 assert.match(todo, /href="\/events\?result=error"[^>]*>.*1\+ ошибка/);
 assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
+// «Повторить» per Film (AIR-1185). Unread is said and is never «nothing to sort».
+assert.match(todo, /Фильмы, которые перестали обновляться, не прочитаны/);
+assert.doesNotMatch(run('overviewTodoHtml({...overviewState,data:{...overviewState.data,todo:[],unread:[],processes:[]},fresh:null})'), /Разбирать нечего/);
+const T1 = '2026-11-26T10:00:00.000Z', T2 = '2026-11-26T11:00:00.000Z';
+page.films = {available: true, truncated: false, films: [
+  {filmId: 'film:a', title: '<i>The Trip</i>', rows: [{part: 'ratings', source: 'tmdb', slot: 0, status: 'deferred_repair', reason: 'http_404', failures: 3, updatedAt: T1}]},
+  {filmId: 'film:b', title: null, rows: [{part: 'film', source: '*', slot: 0, status: 'identity_disagreement', reason: 'x_code', failures: 0, updatedAt: T2}]},
+]};
+run('overviewState.attention=films');
+const listed = run('overviewTodoHtml(overviewState)');
+for (const expected of [/2 фильма перестали обновляться/, /Повторить оба/, /href="\/admin\/films\?id=film%3Aa"[^>]*>&lt;i&gt;The Trip/, /оценки · TMDB · 3 неудачи, последняя отметка/, /какой это фильм: источники расходятся, последняя отметка/, /Название не прочитано/, /data-retry-film="1"/, /Открыть фильм/]) assert.match(listed, expected);
+assert.doesNotMatch(listed, /http_404|x_code|deferred_repair|identity_disagreement|не прочитаны/);
+assert.ok(listed.indexOf('перестали обновляться') < listed.indexOf('без категории') || !listed.includes('без категории'));
+assert.match(run('overviewTabsHtml(overviewState)'), new RegExp('Разобрать · ' + (page.input.data.todo.length + 1)));
+assert.match(run('overviewTodoHtml({...overviewState,attention:{...films,truncated:true}})'), /Не меньше 2 фильма[\s\S]*Повторить показанные/);
+assert.doesNotMatch(run('overviewTodoHtml({...overviewState,attention:{...films,films:[films.films[0]]}})'), /data-retry-all/);
+assert.match(run('overviewTodoHtml({...overviewState,data:{...overviewState.data,todo:[],unread:[],processes:[]},attention:{available:true,films:[]}})'), /Разбирать нечего/);
+assert.equal(run('JSON.stringify(overviewRetryBody(films.films[0],"req-00000001"))'), JSON.stringify({action: 'retry', filmId: 'film:a', expectedRows: [{part: 'ratings', source: 'tmdb', slot: 0, status: 'deferred_repair', updatedAt: T1}], requestId: 'req-00000001'}));
+// One request per Film, none resent: a refusal is counted, an unknown answer stops the run.
+for (const [answers, sent, text] of [
+  [['applied', 'applied'], 2, /^Повторено: 2 из 2\.$/],
+  [['rejected', 'applied'], 2, /Повторено: 1 из 2\. Не записано: 1/],
+  [['unknown', 'applied'], 1, /ответ не получен.*Остальные \(1\) не отправлены/],
+]) {
+  const calls = [];
+  page.send = async body => { calls.push(body.filmId); return {evidence: answers[calls.length - 1]}; };
+  assert.match(await run('overviewRetry(films.films,send)'), text);
+  assert.equal(calls.length, sent);
+}
+// The confirmation does not promise a start that a pause, a stop-all or an unread state holds back.
+const note = (control, stopped) => run(`overviewRetryNote({data:{control:${JSON.stringify(control)}},background:${stopped === null ? 'null' : `{stopAll:{paused:${stopped}}}`}})`);
+assert.match(note({state: 'active'}, false), /начнётся заново/);
+assert.match(note({state: 'paused'}, false), /записан, но обновление не начнётся, пока обогащение на паузе/);
+assert.match(note({state: 'active'}, true), /пока всё фоновое остановлено/);
+assert.match(note({state: 'inactive'}, false), /не активировано/);
+for (const [control, stopped] of [[null, false], [{state: 'active'}, null]]) assert.match(note(control, stopped), /неизвестно/);
+// Re-reads on the running page: while a newer list is still being read, a click resolves against the list on screen; an overtaken read is dropped.
+{
+  const listeners = {}, nodes = {};
+  const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, setAttribute() {}, showModal() {}, close() {}, addEventListener(type, handler) { listeners[selector + ' ' + type] = handler; }};
+  const list = (...names) => ({available: true, truncated: false, films: names.map(name => ({filmId: 'film:' + name, title: 'Film ' + name, rows: [{part: 'core', source: 'tmdb', slot: 0, status: 'needs_attention', failures: 1, updatedAt: T1}]}))});
+  let films = list('A', 'B'), gate = null;
+  const answer = body => ({ok: true, status: 200, json: async () => body});
+  const live = vm.createContext({Intl, Date, URL, URLSearchParams, crypto: webcrypto, TextEncoder,
+    document: {querySelector: node}, window: {location: {search: '', href: 'https://admin.test/admin'}}, localStorage: {getItem: () => null, setItem() {}},
+    fetch: async path => {
+      if (path.startsWith('/api/admin/dashboard')) return answer({contract: 'admin-dashboard/2', checkedAt: T2, unread: [], processes: [], control: {state: 'active', revision: 1}, todo: [{kind: 'channels', state: 'y', total: 2, count: 1}]});
+      if (path.startsWith('/api/admin/settings')) return answer(films);
+      if (path.startsWith('/api/admin/channels')) { const held = gate; gate = null; await held; return answer({available: true, revision: 1, categories: [], channels: []}); }
+      return answer({head: {seq: 1}, events: []});
+    }});
+  vm.runInContext(bundle, live);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const click = (name, value) => listeners['#overview click']({preventDefault() {}, target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
+  const hold = () => { let release; gate = new Promise(resolve => { release = resolve; }); return release; };
+  const asked = () => node('#background-confirm-title').textContent;
+  await settle();
+  assert.match(node('#overview').innerHTML, /Film A[\s\S]*Film B/);
+  let release = hold();
+  films = list('NEW', 'A', 'B');
+  click('data-reread'); await settle();
+  assert.doesNotMatch(node('#overview').innerHTML, /Film NEW/);
+  click('data-retry-film', '0');
+  assert.match(asked(), /«Film A»/);
+  click('data-retry-all');
+  assert.match(asked(), /Повторить 2 фильма/);
+  release(); await settle();
+  assert.match(node('#overview').innerHTML, /Film NEW/);
+  release = hold();
+  films = list('OLD');
+  click('data-reread'); await settle();
+  films = list('LAST');
+  click('data-reread'); await settle();
+  release(); await settle();
+  assert.match(node('#overview').innerHTML, /Film LAST/);
+  assert.doesNotMatch(node('#overview').innerHTML, /Film OLD/);
+}
 const processes = run('overviewProcessesHtml(overviewState)');
 assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
 // «Запустить сейчас»: every startable process that is not paused; never predictions, the Monitor or a paused one.
@@ -216,7 +294,7 @@ for (const [name, extra] of [['process reads failed', {monitor: healthy}], ['mon
   assert.doesNotMatch(html, /Разбирать нечего/, name);
 }
 page.body.processes.forEach(tile => { tile.state = 'g'; });
-assert.match(run('overviewState.data=body;overviewTodoHtml(overviewState)'), /Разбирать нечего/);
+assert.match(run('overviewState.data=body;overviewState.attention={available:true,films:[]};overviewTodoHtml(overviewState)'), /Разбирать нечего/);
 // An unread Events page says so and counts nothing.
 const lost = run('overviewState.fresh={failed:true};overviewSinceHtml(overviewState)');
 assert.match(lost, /События не прочитаны/);
