@@ -8,6 +8,8 @@ function sourceConfig(env={}){
  if(!/^https:\/\//.test(epgUrl))throw new Error('EPG_XML_URL is not configured');
  return {letterboxdUsername,epg:epgUrl,watchlist:`https://letterboxd.com/${letterboxdUsername}/watchlist/`};
 }
+// ADR 0291 amendment 5: the programme address the owner saved wins over EPG_XML_URL.
+async function epgAddress(env){return (typeof OwnerSettings!=='undefined'?(await OwnerSettings.readOwnerSettings(env)).rows['epg.xml_url']?.value:null)??sourceConfig(env).epg;}
 const attr=(tag,key)=>decode(tag.match(new RegExp('\\b'+key+'=(?:"([^"\\n]*)"|\x27([^\x27\\n]*)\x27)'))?.slice(1).find(x=>x!==undefined)||'');
 const field=(xml,tag)=>plain(xml.match(new RegExp('<'+tag+'(?:\\s[^>]*)?>([\\s\\S]*?)</'+tag+'>'))?.[1]||'');
 const extractYear=title=>Number(title.match(/\((19\d{2}|20\d{2})\)\s*$/)?.[1])||null;

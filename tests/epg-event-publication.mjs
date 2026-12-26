@@ -124,6 +124,7 @@ let eventWrites=0;failPublish=key=>{if(key.startsWith('events/items/')){eventWri
 const killed=await post('/api/sync/epg',{runId});assert.equal(killed.status,200,JSON.stringify(killed.data));
 failPublish=null;
 assert.equal(records.get('programme.json').runId,runId,'the generation is published');
+assert.ok(!JSON.stringify(records.get('programme.json')).includes(env.EPG_XML_URL),'the published programme never holds the feed address');
 assert.equal(epgEvents().filter(event=>event.id===runId+'-epg').length,0,'no event yet');
 // A run saved by earlier code can carry an EPG event of a superseded scan: finishSync rebuilds it from the published report.
 const savedRun=records.get('sync.json');savedRun.events=savedRun.events.map(event=>event.type==='epg'?{...event,at:'2026-01-01T00:00:00.000Z',broadcasts:99}:event);set('sync.json',savedRun);
