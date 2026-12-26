@@ -2,6 +2,7 @@
 
 **Status:** Accepted  
 **Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017))  
+**Amended 2026-12-26:** Decision 8 for a TMDB crew without a director only: the cast is written and the director is a gap ([amendment](#amendment-of-2026-12-26-a-tmdb-crew-without-a-director); [Approval source]())  
 **Amended by ADR 0252:** Amended in part by [ADR 0252](0252-operation-key-history-has-no-lifetime-cap.md) (Accepted 2026-12-09; decisions 7 and 11: the generation rollover becomes unreachable for new exhaustion and is retired separately; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081); accepted design only, the runtime described here is unchanged until the AIR-826 change set is delivered)  
 **Original decision date:** 2026-11-26  
 **Recorded at:** 2026-11-25, from `main` `40c8a3a`. Rewritten as one coherent contract for the Product Owner's directions: the [selections 1B / 2A / 3A / 4A / T1-a](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7174458421), the [resource-bounded draining correction](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7175276886) and the [strategic decisions P1 to P6 with the event-driven contract](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7176847638). The earlier observation-and-intake design (1C) and the polling-first revision (reviewed at `46fadce`) are kept only as unselected alternatives  
@@ -329,6 +330,20 @@ Four Films whose TMDB movie ids answer `404` reached 75 to 155 failures, growing
 6. A stopped item is not `due`, so the hourly report of stuck items no longer lists it. It is shown in the Admin attention list.
 
 Every other repairable failure keeps decision 7 unchanged: never terminal. A new code version still wakes `deferred_repair` rows, `not_found` ones below the bound included; stopped rows are not woken.
+
+## Amendment of 2026-12-26: a TMDB crew without a director
+
+**Status:** Accepted 2026-12-26  
+**Approval source:**  (Product Owner, choice picker: write the actors)
+
+Some real films have a TMDB crew and no `Director` job in it (TMDB movies 534866, 921254, 281649, 1364113). Such a list was treated as unreadable: no actor was recorded and the Film was retried for ever. Decision 8 changes for this case only:
+
+1. A crew that names no recognized director is a **readable** list. Its cast is written; the missing director is the typed gap `directors_not_recognized` in the credits state. It is not a failure: no backoff and no stuck item.
+2. A missing or malformed section, or a supported entry without an id, stays unreadable.
+3. Credits remain add-only, so a stored director is never removed.
+4. The source choice of [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) is unchanged. A list with neither a cast nor a director is a verified empty TMDB list and hands the credits to Letterboxd where the Film has one. A list with a cast keeps TMDB as the source, so a Letterboxd director is not added beside it.
+5. The director is rechecked by the ordinary source-change observation (decision 2): a director that appears in a later TMDB response changes the credits version and reopens the part.
+6. A row already in `unreadable_credits` settles on its own next retry (at most 24 hours on the repair ladder, sooner through source recovery). No migration and no data write.
 
 ## Alternatives considered (not selected; not normative)
 
