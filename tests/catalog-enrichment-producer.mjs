@@ -1591,11 +1591,42 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
   await step(w,lost,at(11));
   set(w.file,"UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',failure_signature='not_found',failures=19,retry_at=NULL WHERE source='letterboxd' AND part<>'film'");
   await step(w,lost,at(20));
-  assert.deepEqual(rows(w.file,"SELECT source,status,reason FROM catalog_enrichment_state WHERE part='core' ORDER BY source").map(r=>[r.source,r.status,r.reason]),[['letterboxd','needs_attention','not_found_stopped'],['tmdb','needs_attention','not_found_stopped']]);
-  for(let i=1;i<4;i++)await later(w,upstream({lb:'404'}),i);
-  const quiet=upstream({lb:'404'});
-  await later(w,quiet,30);
-  assert.equal(quiet.calls.length,0,'no sibling row re-selects the stopped Film: '+quiet.calls.join(' '));
+  const core=source=>PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE part='core' AND source='${source}'`)[0]);
+  assert.deepEqual([core('letterboxd').status,core('letterboxd').reason],['needs_attention','not_found_stopped']);
+  assert.deepEqual([core('tmdb').status,core('tmdb').failures],['due',0],'the TMDB core that only waits for the agreement is not stopped');
+  assert.equal(core('tmdb').retryAt,at(20+86400),'it is parked for a day');
+  const soon=upstream({lb:'404'});
+  await later(w,soon,0.5);
+  assert.equal(soon.calls.length,0,'no sibling row re-selects the Film inside the park: '+soon.calls.join(' '));
+  const next=upstream({lb:'404'});
+  await later(w,next,2);
+  assert.ok(next.calls.every(url=>!url.includes('boxd')),'the stopped page is not asked again');
+  assert.equal(core('tmdb').retryAt,at(3*86400),'and parked again: once a day, not every tick');
+ }
+ // only CONSECUTIVE `not found` answers count
+ {
+  const w=await make();
+  set(w.file,"UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',failure_signature='unreadable_translations',failures=60,retry_at=NULL WHERE source='tmdb' AND part<>'film'");
+  await step(w,gone(),at(20));
+  assert.deepEqual(tmdbRows(w.file).map(r=>[r.status,r.failures]),[['deferred_repair',61],['deferred_repair',61],['deferred_repair',61]],'one 404 after other failures stops nothing');
+  assert.equal(tmdbRows(w.file)[0].retry_at,at(20+86400),'and the backoff stays');
+  set(w.file,"UPDATE catalog_enrichment_state SET failures=failures+18,retry_at=NULL WHERE source='tmdb' AND part<>'film'");
+  await step(w,gone(),at(21));
+  assert.deepEqual(tmdbRows(w.file).map(r=>r.status),['needs_attention','needs_attention','needs_attention'],'the twentieth `not found` in a row stops');
+ }
+ // a published credits chunk is completed from D1 whatever the source answers: neither the outcome nor the sweep stops it
+ {
+  const w=await world({lid:null});
+  await step(w,upstream({}));
+  await step(w,upstream({}),at(11));
+  set(w.file,"UPDATE catalog_enrichment_state SET status='due',failures=40,failure_class='repairable',failure_signature='not_found',retry_at=NULL WHERE source='tmdb' AND part IN ('core','credits')");
+  assert.ok(rows(w.file,"SELECT expected_json FROM catalog_enrichment_state WHERE part='credits' AND source='tmdb'")[0].expected_json);
+  const lost=gone();
+  await later(w,lost,1,{budget:{canStart:()=>false}});
+  const got=tmdbRows(w.file);
+  assert.deepEqual([got.find(r=>r.part==='core').status,got.find(r=>r.part==='credits').status],['needs_attention','deferred_repair']);
+  await later(w,gone(),3);
+  assert.equal(tmdbRows(w.file).find(r=>r.part==='credits').status,'complete','the chunk resumes from D1');
  }
 }
 

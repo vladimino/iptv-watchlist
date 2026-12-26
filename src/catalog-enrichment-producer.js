@@ -17,6 +17,7 @@ import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carr
 
 export const CODE_VERSION='c1-2';
 export const REPAIR_WAKE_LIMIT=20;
+const STOPPED_PAGE_PARK_MS=24*3600000;
 export const REPAIR_WAKE_MIN_AGE_MS=15*60000;
 const CORE_FIELDS=Plan.CORE_FIELDS;
 const db=env=>{const handle=database(env);if(!handle)throw failed('film_person_unavailable');return handle;};
@@ -393,7 +394,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    if(JSON.stringify(next)!==JSON.stringify(row)){await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);}
   }
   // ADR 0219, amendment of 2026-12-26: one answer covers every part of the source, so a part that has just stopped takes the source's other runnable parts with it, a pick restricted to some parts included.
-  if(notFoundEnded)for(const row of [...byKey.values()].filter(item=>item.source===source&&item.part!=='film'&&['due','deferred_repair'].includes(item.status))){
+  if(notFoundEnded)for(const row of [...byKey.values()].filter(item=>item.source===source&&item.part!=='film'&&['due','deferred_repair'].includes(item.status)&&!Plan.resumableChunk(item))){
    const next={...row,status:'needs_attention',reason:Plan.NOT_FOUND_STOPPED,failureClass:'repairable',failureSignature:'not_found',pendingSince:null,retryAt:null};
    await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
   }
@@ -848,10 +849,10 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(hasLb&&!agreed&&!core.complete){
   const stored=await readRows(env,filmId);
   const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
-  // ADR 0219, amendment of 2026-12-26: a page that stopped as `not found` will not confirm the agreement by waiting, so the TMDB core waiting for it stops too (without a failure of its own) instead of being asked for ever.
-  if(Plan.notFoundStopped(lbCore)&&['due','deferred_repair'].includes(tmdbCore?.status)&&!tmdbCore.failureClass)await putRow(env,ctx,{...tmdbCore,status:'needs_attention',reason:Plan.NOT_FOUND_STOPPED,pendingSince:null,retryAt:null},{expectEpoch:tmdbCore.refreshEpoch});
-  if((lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
-   await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
+  // ADR 0219, amendment of 2026-12-26: a page that stopped as `not found` has no retry time and will not confirm the agreement by waiting. The TMDB core waiting for it is not stopped (it did not fail): it is parked for a day at a time.
+  const lbUntil=Plan.notFoundStopped(lbCore)?new Date(Date.parse(now)+STOPPED_PAGE_PARK_MS).toISOString():(lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now?lbCore.retryAt:null;
+  if(lbUntil&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+   await putRow(env,ctx,{...tmdbCore,retryAt:lbUntil},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
  return {state:'done',report};
