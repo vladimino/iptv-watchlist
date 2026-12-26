@@ -118,7 +118,7 @@ function buildCommit(item,{runId,trigger,generatedAt=item.generatedAt}){
 }
 
 // ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,observation,now=()=>Date.now()}){
+export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,observation,presentation=null,now=()=>Date.now()}){
  if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw new RunnerError('d1_binding_required');
  for(const method of ['commitVersion','saveRetry','readCurrent','readRetry','readVersion','readGeneration','readVersionPairs','versionPairsCountGuard'])if(!repository||typeof repository[method]!=='function')throw new RunnerError('repository_required');
  if(!planner||typeof planner.select!=='function'||typeof planner.inspect!=='function')throw new RunnerError('planner_required');
@@ -218,19 +218,51 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  const isFilmStageRow=item=>typeof item.filmId==='string'&&item.filmId.startsWith('film:')&&Boolean(item.body&&item.expected);
  const readFilmStage=async()=>(await readStage(db)).items.filter(isFilmStageRow);
 
- // The terminal Event of a run (one outbox identity per run; the insert-or-nothing makes a repeat a no-op). Counters are the run's receipts, not guesses.
- function eventOf(run,{status,stopReason,at}){
+ // The named films of the terminal Event, read at the terminal commit of THIS run: the rating and source kinds come from the immutable version row each receipt names (never a later current pointer), the title is
+ // the canonical display title of this moment. A title that cannot be read is omitted and never blocks the run's close.
+ async function eventDetails(run){
+  const selected=run.selectedIds||[],results=run.results||{},failures=run.failures||{};
+  const issued=selected.filter(id=>results[id]?.kind==='created'||results[id]?.kind==='recalculated'),failedIds=selected.filter(id=>failures[id]&&!results[id]),named=[...issued,...failedIds];
+  const titles=new Map(),years=new Map(),versions=new Map();
+  if(named.length){
+  }
+  const facts=named.length?await repository.readEventFacts(named,issued.map(id=>[id,results[id].versionId])):{years:[],versions:[],originals:new Map()};
+  for(const row of facts.years)if(Number.isInteger(row.year))years.set(row.film_id,row.year);
+  // Canonical display title; a Film with no resolved title (`title_missing`) is named by its original title, an owner conflict is never resolved by a guess.
+  let canonical=new Map();
+  if(named.length)try{canonical=(await presentation?.titles?.(named))?.titles??canonical;}catch{/* the original title below */}
+  for(const id of named){const entry=canonical.get(id),value=entry?.tier==='owner_conflict'?null:entry?.value||facts.originals.get(id);if(typeof value==='string'&&value.trim())titles.set(id,value.trim().slice(0,200));}
+  for(const row of facts.versions)versions.set(row.film_id,row);
+  const identity=id=>({filmId:id,...(titles.has(id)?{title:titles.get(id)}:{}),...(years.has(id)?{year:years.get(id)}:{})});
+  const success=issued.map(id=>{
+   const row=versions.get(id);let source={};
+   try{if(row?.assessment_json)source=presentation?.source?.(JSON.parse(row.assessment_json))??{};}catch{source={};}
+   return {...identity(id),status:results[id].kind,...(typeof row?.predicted_rating==='number'?{rating:row.predicted_rating}:{}),source};
+  });
+  const failure=failedIds.map(id=>{
+   const record=failures[id],claimed=record.validation?.claimed?.reason;
+   return {...identity(id),kind:record.kind??null,...(integer(record.attempts,1)?{attempts:record.attempts,...(record.attempts>=RETRY_BUDGET?{exhausted:true}:{})}:{}),...(typeof claimed==='string'?{claimed}:{})};
+  });
+  return {processed:selected.filter(id=>results[id]||failures[id]).length,success,failure};
+ }
+ // The terminal Event of a run (one outbox identity per run; the insert-or-nothing makes a repeat a no-op), in the shape of the batch_v2 terminal Event the Events screen reads. Counters are the run's receipts, not
+ // guesses. No queue remainder: the only source of it is the planner's census of every admitted Film, which a terminal commit does not run.
+ async function eventOf(run,{status,stopReason,at}){
   const receipts=Object.values(run.results||{});
+  const added=receipts.filter(r=>r.kind==='created').length,updated=receipts.filter(r=>r.kind==='recalculated').length,failed=Object.keys(run.failures||{}).length,selected=(run.selectedIds||[]).length;
   return {id:'enrichment-'+run.runId,type:'enrichment',runId:run.runId,at,stage:status,trigger:run.trigger||'manual',protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,manifestHash:run.manifestHash??null,
-   added:receipts.filter(r=>r.kind==='created').length,updated:receipts.filter(r=>r.kind==='recalculated').length,alreadyCurrent:receipts.filter(r=>r.kind==='already_current').length,
-   failed:Object.keys(run.failures||{}).length,checked:(run.selectedIds||[]).length,stopReason:stopReason??null};
+   presentation:'batch_v2_terminal',queueSchemaVersion:6,title:status==='complete'?(failed?'Пакет прогнозов обработан с ошибками':'Пакет прогнозов обработан'):'Пакет прогнозов прерван',
+   added,updated,alreadyCurrent:receipts.filter(r=>r.kind==='already_current').length,failed,checked:selected,selectedCount:selected,delta:{added,updated,failed},stopReason:stopReason??null,details:await eventDetails(run)};
  }
  async function terminalExtra(run,{status,stopReason,authority,guardRecovered=true,pre=[]}){
-  const event=eventOf(run,{status,stopReason,at:run.completedAt}),journalKey=journalKeyOf(event);
+  const pres=[...(guardRecovered?[runNotSupersededGuard(run.runId)]:[]),...pre];
+  // AIR-1108: a completed run that added, recalculated and failed nothing is not news: no terminal Event and no outbox row.
+  if(status==='complete'&&!Object.keys(run.failures||{}).length&&!Object.values(run.results||{}).some(r=>r.kind==='created'||r.kind==='recalculated'))return {event:null,extra:{pre:pres,statements:[],journal:[],journalActive:authority.journalActive===true}};
+  const event=await eventOf(run,{status,stopReason,at:run.completedAt}),journalKey=journalKeyOf(event);
   const observed=await readOutboxRow(db,outboxKey('stop',run.runId));
   const admission=await outboxAdmission(authority,{kind:'stop',identity:run.runId,event,journalKey,runId:run.runId,now},{expectInsert:authority.journalActive===true&&!observed});
   const journal=admission.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:admission.eventKey,state:'pending',row:{eventKey:admission.eventKey,kind:'stop',eventId:String(event.id),at:admission.at,journalKey,runId:run.runId,state:'pending',attempts:0,since:admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:admission.digest,compacted:false,event}}}]:[];
-  return {event,extra:{pre:[...(guardRecovered?[runNotSupersededGuard(run.runId)]:[]),...pre],statements:admission.statements,journal,journalActive:authority.journalActive===true}};
+  return {event,extra:{pre:pres,statements:admission.statements,journal,journalActive:authority.journalActive===true}};
  }
 
  // ------------------------------------------------------------------------------------------------------------------------------ recovery of the previous run
@@ -765,7 +797,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const terminal=await terminalExtra(closed,{status,stopReason,authority,pre:rec.guard?[rec.guard]:[]});
    try{await persistRun(closed,{lease:held,gate,expectRevision:current.revision??null,extra:terminal.extra});}
    catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')continue;throw error;}   // a submit raced the close: re-read and settle again
-   return {ok:true,replay:false,status,stopReason,event:'pending',wrote:true};
+   return {ok:true,replay:false,status,stopReason,event:terminal.event?'pending':null,wrote:true};
   }
   return refuse('run_changed','complete_raced',{wrote:tally.wrote});
  }

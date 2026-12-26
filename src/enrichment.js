@@ -4496,7 +4496,8 @@ async function filmRuntime(env){
  const profile=await loadJSON(env,profileKey);
  if(!profile)throw new FilmPredictionRuntime.FilmRuntimeError('profile_not_configured');
  const contracts={fingerprintIssues,predictionIssues,assessmentIssues,pickPrediction,deriveFingerprintSource,callerFailureIssues,callerFailureClaim,assessPredictionConfidence};
- const runtime=await FilmPredictionRuntime.createFilmRuntime(env,{contracts,profile,rule:FilmPredictionRunnerProviders.workerFingerprintRule(),verdictRule:()=>predictionFreshnessWith(NO_RECOVERY_OVERLAY,profile,{excluded:true})});
+ const presentation={titles:ids=>CanonicalReadModel.displayTitles(env,ids),source:compactEventSource};
+ const runtime=await FilmPredictionRuntime.createFilmRuntime(env,{contracts,presentation,profile,rule:FilmPredictionRunnerProviders.workerFingerprintRule(),verdictRule:()=>predictionFreshnessWith(NO_RECOVERY_OVERLAY,profile,{excluded:true})});
  return {...runtime,profile};
 }
 async function filmContract(){return batchContractBlock(enrichmentSchemaDocument(),(await fingerprintRegistryDigests()).registry);}

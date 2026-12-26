@@ -112,7 +112,9 @@ export const READ_STATEMENTS=Object.freeze({
  generationCount:'SELECT COUNT(*) AS n FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
  generationTokens:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.invalidated_at'],[]),
  // The history read of the window (P17a): the version FACTS of each replaced version, never the payload body, and `detail_json` only up to a byte bound (its length is always reported).
- lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256 FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
+ lineageFacts:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,CASE WHEN LENGTH(CAST(t.detail_json AS BLOB))<=? THEN t.detail_json END AS detail_json,v.predicted_rating,v.probability_4plus,v.confidence,v.profile_version,v.profile_hash,v.prediction_prompt_version,v.run_id,v.generated_at,v.bound_fingerprint_generation_id,v.bound_fingerprint_hash,v.bound_fingerprint_schema_version,v.payload_sha256,json_extract(v.payload_json,'$.matchSignals') AS match_signals_json,json_extract(v.payload_json,'$.mainRisk') AS main_risk,json_extract(v.payload_json,'$.moodLabels') AS mood_labels_json FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.detail_json','r.confidence','r.profile_hash','r.run_id','r.generated_at','r.bound_fingerprint_generation_id','r.bound_fingerprint_hash','r.payload_sha256','r.match_signals_json','r.main_risk','r.mood_labels_json'],['r.detail_bytes','r.predicted_rating','r.probability_4plus','r.profile_version','r.prediction_prompt_version','r.bound_fingerprint_schema_version']),
+ // The model's narrative fields of the CURRENT version, for the same history read (the window above holds replaced versions only). Bounded by the payload's own validation.
+ currentNarrative:"SELECT json_extract(v.payload_json,'$.matchSignals') AS match_signals_json,json_extract(v.payload_json,'$.mainRisk') AS main_risk,json_extract(v.payload_json,'$.moodLabels') AS mood_labels_json FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id=?",
  // The recheck of that window: only what identifies and fences it.
  lineageTokens:guardedRows(LINEAGE_ORDER,`SELECT t.version_id,t.replaced_at,t.reason,LENGTH(CAST(t.detail_json AS BLOB)) AS detail_bytes,v.payload_sha256,v.bound_fingerprint_generation_id FROM (${LINEAGE_WINDOW_SQL}) t JOIN film_prediction_version v ON v.film_id=t.film_id AND v.version_id=t.version_id`,['r.version_id','r.replaced_at','r.reason','r.payload_sha256','r.bound_fingerprint_generation_id'],['r.detail_bytes']),
  // P17b (AIR-918): the narrow addressed projections of `readState`, keyed through the pointer in the SAME D1 batch as the pointer reads (one coherent observation, no second round trip that a concurrent commit could split).
@@ -712,10 +714,10 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  const plain=rows=>rows.map(({rb,run,total_rows,...rest})=>rest);
  async function readLineageFacts(filmId,{limit=HISTORY_WINDOW,detailMaxBytes=2000,tokensOnly=false,maxBytes=2**31}={}){
   const reserve=(limit+1)*PROBE_ENTRY_OCTETS,allowance=Math.max(0,maxBytes-reserve);
-  const [rows,probe]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit,allowance]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit,allowance]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]]]);
+  const [rows,probe,narrative=[]]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit,allowance]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit,allowance]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]],...(tokensOnly?[]:[[READ_STATEMENTS.currentNarrative,[filmId]]])]);
   const total=probe.length,matched=rows.length?Number(rows[0].total_rows):Math.min(limit,total);
   const probeOctets=probe.reduce((sum,row)=>sum+Buffer.byteLength(String(row.version_id),'utf8'),0);
-  return {window:limit,total,more:total>limit,rows:plain(rows),bytes:octetsOf(rows)+probeOctets,truncated:rows.length<Math.min(limit,Math.max(total,matched))};
+  return {window:limit,total,more:total>limit,rows:plain(rows),currentNarrative:narrative[0]??null,bytes:octetsOf(rows)+probeOctets+rowOctets(narrative),truncated:rows.length<Math.min(limit,Math.max(total,matched))};
  }
  async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000,maxBytes=2**31}={}){
   const ids=[...new Set((eventIds||[]).filter(id=>typeof id==='string'&&id))];
@@ -723,6 +725,13 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const json=JSON.stringify(ids);
   const [rows,count]=await batchRead([tokensOnly?[READ_STATEMENTS.generationTokens,[filmId,json,Math.max(0,maxBytes)]]:[READ_STATEMENTS.generationFacts,[producedFieldsMaxBytes,filmId,json,Math.max(0,maxBytes)]],[READ_STATEMENTS.generationCount,[filmId,json]]]);
   return {rows:plain(rows),bytes:octetsOf(rows),truncated:rows.length<Number(count[0]?.n??0)};
+ }
+ // The rows the terminal Event names: the Films' years and, per `[filmId,versionId]` pair of this run, that immutable version's rating and assessment.
+ async function readEventFacts(filmIds,pairs){
+  const years=await many('SELECT film_id,year FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(filmIds)]);
+  const versions=pairs.length?await many("SELECT v.film_id,v.predicted_rating,a.assessment_json FROM json_each(?) j CROSS JOIN film_prediction_version v ON v.film_id=json_extract(j.value,'$[0]') AND v.version_id=json_extract(j.value,'$[1]') LEFT JOIN film_prediction_assessment a ON a.film_id=v.film_id AND a.version_id=v.version_id",[JSON.stringify(pairs)]):[];
+  const originals=new Map((await many('SELECT id,original_title FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(filmIds)])).map(row=>[row.id,row.original_title]));
+  return {years,versions,originals};
  }
  async function readRetry(filmIds){
   const out=Object.create(null);
@@ -1500,7 +1509,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,rewriteArtifactBaseline,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readEventFacts,readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,rewriteArtifactBaseline,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,commitHistoricalImport,importHistorical};
 }
 

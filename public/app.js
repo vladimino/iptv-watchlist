@@ -856,7 +856,7 @@ function eventResultFrom(search){
 // (`failed`/`stalled`) beats a soft one (`waiting`/`blocked`), which beats an incomplete or unreadable report. Anything not listed has no status.
 const PRESENTATION_ERROR_CODES=['api_error','storage_error','model_error','model_unavailable','format_error_storm'];
 const PRESENTATION_INTERRUPTED_CODES=['priority_changed','profile_changed','runner_aborted','external_termination'];
-const PRESENTATION_WARNING_CODES=['quota','time_budget','parse_error','lease_lost','lease_expired'];
+const PRESENTATION_WARNING_CODES=['lease_lost_recovered','selected_not_settled','quota','time_budget','parse_error','lease_lost','lease_expired'];
 // AIR-1108 (ADR 0297): the Diary items of a Ratings run that are unmatched and new; an event without `unresolvedNew` states only the unmatched count.
 function ratingsUnmatched(event){
  const d=event?.diary,count=d?.unresolvedNew??d?.unresolved;
@@ -4014,7 +4014,7 @@ function skippedStartCard(event){
  return {title:'Запуск прогнозов пропущен',lines:['Предыдущий ещё выполняется'],notes};
 }
 // AIR-508. The system codes a batch v2 terminal Event may show beside its sentence. Only a stored `stopReason`/`reason` that is in this list is printed; anything else reads «код не указан».
-const BATCH_V2_STOP_CODES=['quota','time_budget','parse_error','storage_error','model_error','model_unavailable','api_error','lease_lost','lease_expired','runner_aborted','priority_changed','profile_changed','format_error_storm','external_termination'];
+const BATCH_V2_STOP_CODES=['quota','time_budget','parse_error','storage_error','model_error','model_unavailable','api_error','lease_lost','lease_expired','runner_aborted','priority_changed','profile_changed','format_error_storm','external_termination','lease_lost_recovered','selected_not_settled'];
 const predictedTitle=n=>`${pluralRu(n,'Спрогнозирован','Спрогнозировано','Спрогнозировано')} ${countRu(n,'фильм','фильма','фильмов')}`;
 const windowWaitLine=hot=>eventInt(hot)&&hot>0?`В окне просмотра ждут ещё ${hot}`:null;
 function coverageNotes(coverage){
@@ -4037,11 +4037,12 @@ function batchV2TerminalCard(event,delta,outcome,reason,hot,cold){
  const rows=[];
  if(details)rows.push(['Обработано',eventCount(details.processed,'нет данных')]);
  else{if(selected!==null)rows.push(['В пакете',String(selected)]);rows.push(['Новых прогнозов',eventCount(added,'нет данных')],['Пересчитано',eventCount(updated,'нет данных')],['Не удалось',String(failed)]);}
- rows.push(['Осталось в очереди',`hot ${eventCount(hotLeft,'нет данных')} · cold ${eventCount(coldLeft,'нет данных')}`]);
+ // A film_id run states no queue remainder at all (it is a census of the whole catalog), so the row is not drawn as unknown.
+ if(event.keyScheme!=='film_id')rows.push(['Осталось в очереди',`hot ${eventCount(hotLeft,'нет данных')} · cold ${eventCount(coldLeft,'нет данных')}`]);
  const notes=[...(details?[]:coverageNotes(event.snapshot?.coverage)),...(ok&&explain?[explain]:[]),...(code?[code]:[])];
  return {title,lines,body:details?predictionDetailsHTML(details):'',rows,notes,extra:details?predictionTechnicalHTML(details):''};
 }
-const PREDICTION_STOP_TEXT={quota:'Достигнут доступный лимит. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Некоторые ответы не удалось разобрать; фильмы остаются для повторной попытки.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Модель не завершила часть прогнозов. Следующий запуск продолжит очередь.',model_unavailable:'Модель временно недоступна. Сохранённый прогресс не потерян.',api_error:'Сервис временно недоступен. Сохранённый прогресс не потерян.',lease_lost:'Запуск потерял право записи и безопасно остановлен.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',runner_aborted:'Запуск оборвался до завершения. Сохранённый прогресс не потерян.',priority_changed:'Очередь изменилась; следующий запуск продолжит с актуального приоритета.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.',external_termination:'Запуск остановлен извне. Сохранённый прогресс не потерян.'};
+const PREDICTION_STOP_TEXT={lease_lost_recovered:'Запуск потерял право записи; следующий запуск закрыл его. Сохранённые прогнозы на месте.',selected_not_settled:'Запуск завершён раньше, чем обработаны все фильмы пакета.',quota:'Достигнут доступный лимит. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Некоторые ответы не удалось разобрать; фильмы остаются для повторной попытки.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Модель не завершила часть прогнозов. Следующий запуск продолжит очередь.',model_unavailable:'Модель временно недоступна. Сохранённый прогресс не потерян.',api_error:'Сервис временно недоступен. Сохранённый прогресс не потерян.',lease_lost:'Запуск потерял право записи и безопасно остановлен.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',runner_aborted:'Запуск оборвался до завершения. Сохранённый прогресс не потерян.',priority_changed:'Очередь изменилась; следующий запуск продолжит с актуального приоритета.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.',external_termination:'Запуск остановлен извне. Сохранённый прогресс не потерян.'};
 function predictionCard(event,olderEnrichment){
  if(event.presentation==='batch_v2_skipped')return skippedStartCard(event);
  const version=event.queueSchemaVersion;

@@ -297,6 +297,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const prev=await runOf(w,'run1');
  assert.equal(prev.status,'partial');assert.equal(prev.recoveredByRunId,'run2');assert.equal(prev.retryHeal,undefined);
  assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
+ {const failed=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).details.failure;assert.deepEqual(failed.map(row=>[row.filmId,row.kind,row.attempts]),[['film:1','parse_error',1]],'the terminal Event names the failed Film with its stored attempts');}
  assert.equal(sql(w.file,"SELECT run_id FROM prediction_run WHERE latest=1")[0].run_id,'run2');
  // a lease that moves before the recovery close closes nothing
  const f=world();

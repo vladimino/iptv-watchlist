@@ -39,7 +39,7 @@ function dashboardDeliveryText(reason){
 // The newest ended prediction run: when it ended and why. Starts, progress and skipped starts say nothing about the end.
 const DASHBOARD_STOP_TEXT={api_error:'ошибка API на стороне ChatGPT',storage_error:'ошибка хранилища',model_error:'ошибка модели',model_unavailable:'модель недоступна',format_error_storm:'модель отвечала в неверном формате',
  quota:'кончилась квота ChatGPT',time_budget:'не хватило времени на запуск',parse_error:'ответ модели не разобран',lease_lost:'запуск потерял блокировку',lease_expired:'запуск не уложился в срок блокировки',lease_lost_recovered:'запуск потерял блокировку',
- external_termination:'ChatGPT прервал задачу',runner_aborted:'запуск отменён',client_state_lost:'ChatGPT потерял состояние задачи',manifest_unusable:'задача не смогла разобрать список фильмов',priority_changed:'поменялся порядок очереди',profile_changed:'поменялся профиль вкуса'};
+ external_termination:'ChatGPT прервал задачу',lease_lost_recovered:'запуск потерял блокировку',selected_not_settled:'обработаны не все фильмы пакета',runner_aborted:'запуск отменён',client_state_lost:'ChatGPT потерял состояние задачи',manifest_unusable:'задача не смогла разобрать список фильмов',priority_changed:'поменялся порядок очереди',profile_changed:'поменялся профиль вкуса'};
 function dashboardPredictionRun(events){
  const run=(events??[]).find(event=>event?.presentation!=='batch_v2_skipped'&&['complete','completed','partial','blocked','interrupted'].includes(event?.stage));
  if(!run)return {runAt:null,runEnd:null,reason:null};
