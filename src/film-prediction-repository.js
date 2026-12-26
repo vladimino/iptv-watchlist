@@ -323,6 +323,8 @@ export function viewFactsOfRows(id,row,g){
  return entry;
 }
 // AIR-649: the two view statements of ONE Film for a caller's own D1 batch. The caller has already proved the Film exists and is no redirect source.
+// The footer's set-wise identity flag (SQL over `e.film_id`): the Film has a prediction pointer or a fingerprint generation. Without either, `readViewFacts` answers `absent` and `none`.
+export const FILM_HAS_VIEW_FACTS_SQL='(EXISTS (SELECT 1 FROM film_prediction_pointer p WHERE p.film_id=e.film_id) OR EXISTS (SELECT 1 FROM film_prediction_fingerprint_generation g WHERE g.film_id=e.film_id))';
 export const filmViewStatements=filmId=>[[VIEW_STATEMENTS.prediction,[VIEW_PAYLOAD_MAX_BYTES,JSON.stringify([filmId])]],[VIEW_STATEMENTS.fingerprint,[VIEW_FEATURES_MAX_BYTES,JSON.stringify([filmId])]]];
 export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[runId,filmId,inputDigest,String(discriminator)].join('|');
 
