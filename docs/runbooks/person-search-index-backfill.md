@@ -161,6 +161,8 @@ Each planned batch runs as ONE D1 batch that first asserts the authority generat
 | `unavailable_units`, `over_reference_batch` (409) | nothing of that page was written | report to the owner |
 | `authority_generation_moved`, `schema_version_moved` (409) | the pins are old | stop, read `status`, ask why they moved |
 
+**Footer Person counts (AIR-1184), if applied:** drop their two delete triggers before this rollback, see [the footer counts runbook](person-footer-counts-apply.md#other-operations-that-meet-these-triggers).
+
 Rollback, as ONE batch so that the marker is never open over a partly deleted index:
 
 ```sql

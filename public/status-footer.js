@@ -48,6 +48,9 @@ function footerPlural(n,[one,few,many]){const ten=n%10,hundred=n%100;return `${n
 // Open Person work rows (tasks, not people), as {queue,note}. The footer's own bounded read is exact below its cap; above it the drain's last hourly measurement is shown with its time, and without a fresh one «больше N».
 function footerPersonTasks(facts,sources,level,now){
  const answer=(queue,note='',queueLabel='задач по людям в очереди')=>({queue,note,queueLabel});
+ // ADR 0309: once the stored counts are ready the queue is named in people.
+ const queued=footerInt(facts.recognition?.people?.queued);
+ if(queued!==null)return queued?answer(queued.toLocaleString('ru'),'','людей в очереди'):answer(level==='ok'?'по людям пуста':'','','очередь');
  const s=sources.person_enrichment,names=footerInt(s?.names?.backlog),portraits=footerInt(s?.portraits?.backlog);
  if(names===null||portraits===null)return answer('');
  if(!s.lowerBound)return names+portraits?answer((names+portraits).toLocaleString('ru')):answer(level==='ok'?'по людям пуста':'','','очередь');
@@ -86,7 +89,7 @@ function footerView(facts,now=Date.now()){
   missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localMeter:fill(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),
   window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowMeter:fill(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),
   taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${footerNowrap(madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,''))}`:''}`:'Модель вкуса: нет данных',
-  cards:[],line:null,finds:[]};
+  cards:[],line:null,finds:[],people:[]};
  const sources=Object.fromEntries((state?.integrations?.sources||[]).map(source=>[source.id,source])),schedule=state?.schedule||{};
  for(const item of FOOTER_AUTOMATIONS){
   const own=item.ids.map(id=>sources[id]).filter(Boolean);if(!own.length)continue;
@@ -105,6 +108,10 @@ function footerView(facts,now=Date.now()){
   }else view.line={level,text:broken.length===1?`${broken[0].name}: ${broken[0].problem}`:[['Требуют внимания',broken.filter(card=>FOOTER_RANK[card.level]>=FOOTER_RANK.warn)],['На паузе',broken.filter(card=>card.paused)],['Не всё идёт',broken.filter(card=>FOOTER_RANK[card.level]<FOOTER_RANK.warn&&!card.paused)]].filter(([,cards])=>cards.length).map(([title,cards])=>`${title}: ${cards.map(card=>card.name).join(', ')}`).join(' · '),extra:view.cards.length>broken.length?`остальное работает · ${view.cards.length-broken.length} из ${view.cards.length}`:''};
  }
  const add=(list,label,value,tone='')=>{if(footerInt(value)!==null)list.push({label,value:value.toLocaleString('ru'),tone:tone==='warn'&&!value?'':tone});};
+ // ADR 0309: the stored Person counts; absent until they are ready, so the block is hidden rather than zero.
+ const people=facts.recognition?.people||{};
+ add(view.people,'всего людей',people.total);add(view.people,'с русским именем',people.ruName);add(view.people,'с портретом',people.portrait);add(view.people,'имя в очереди',people.nameQueue);add(view.people,'портрет в очереди',people.portraitQueue);
+ add(view.people,'отложены после ошибки',people.deferred);add(view.people,'нет в источниках',people.noSource,'muted');if(people.attention>0)add(view.people,'требуют твоего решения',people.attention,'warn');
  const finds=facts.recognition?.epgTmdb?.finds||{};
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');
@@ -123,7 +130,7 @@ function footerQueueBlock(title,help,rows){return rows.length?`<section class="f
 let footerFindsFailed=false;
 function paintFooterQueues(view){
  const title='Фильмы из «Находок»',queues=$('#footer-queues'),heading=$('#footer-queues-title');if(heading)heading.hidden=false;
- if(queues)queues.innerHTML=footerQueueBlock(title,['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds)||`<section class="footer-box"><h3>${title}</h3><p>${footerFacts.recognition||footerFindsFailed?'не прочитано':'читаю…'}</p></section>`;
+ if(queues)queues.innerHTML=footerQueueBlock('Люди','имена и портреты',view.people)+(footerQueueBlock(title,['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds)||`<section class="footer-box"><h3>${title}</h3><p>${footerFacts.recognition||footerFindsFailed?'не прочитано':'читаю…'}</p></section>`);
 }
 const FOOTER_VALUES=['total','watched','rated','watchlist','missing','local','localNote','window','windowNote','taste'];
 // AIR-993: the footer is read in parts, one after another. `state` and `index` are read on every refresh; `recognition` (the Discovery ledger) only while the details are open.

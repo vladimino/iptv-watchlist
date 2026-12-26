@@ -91,7 +91,7 @@ const empty={names:{backlog:0},portraits:{backlog:0},lowerBound:false};
 assert.deepEqual(metadata(empty),['по людям пуста','']);
 assert.deepEqual(metadata({...empty,state:'waiting',code:'person_paused'}),['',''],'no «пуста» for a paused lane');
 assert.deepEqual(metadata({names:{backlog:null},portraits:{backlog:null}},{count:5,at:'2026-11-08T12:00:00Z'}),['',''],'an unread backlog has no number');
-assert.equal('people' in v,false);
+assert.deepEqual(v.people,[],'without stored counts there is no «Люди» block');
 // With nothing working there is no «остальное работает · 0 из N».
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});
 assert.equal(v.line.extra,'');
@@ -262,3 +262,18 @@ details.open=false;details.dispatch('toggle');
 assert.equal(textOf('status-details-label'), 'Показать детали');
 assert.equal(listeners.filter(item=>item.type==='visibilitychange').length, 1);
 console.log('Status footer UI: always-visible blocks, lazy details, named problems, unknown is never zero, stale snapshot, admin parity');
+
+// AIR-1184 (ADR 0309): the «Люди» block and the queue in people come from the stored counts; without them there is no block and no zero.
+{
+ const facts=people=>({state:{integrations:{sources:[{id:'person_enrichment',state:'healthy',code:'ok',names:{backlog:2},portraits:{backlog:1}}]}},recognition:{epgTmdb:{finds:{}},...(people?{people}:{})}});
+ const context=vm.createContext({Intl,Date});
+ const from=app.indexOf('const FOOTER_STATE_TEXT='),to=app.indexOf('async function loadPredictionQueue');
+ vm.runInContext('const $=()=>null;'+['madridStamp','madridDay'].map(name=>app.slice(app.indexOf(`function ${name}(`),app.indexOf('\n',app.indexOf(`function ${name}(`)))).join('\n')+'\n'+app.slice(from,to),context);
+ const viewOf=people=>JSON.parse(JSON.stringify(context.footerView(facts(people))));
+ assert.deepEqual(viewOf(null).people,[]);
+ const full=viewOf({total:10,ruName:4,portrait:3,nameQueue:5,portraitQueue:6,queued:7,deferred:0,noSource:1,attention:0});
+ assert.deepEqual(full.people.map(row=>row.label),['всего людей','с русским именем','с портретом','имя в очереди','портрет в очереди','отложены после ошибки','нет в источниках']);
+ assert.deepEqual([full.cards[0].queueLabel,full.cards[0].queue],['людей в очереди','7']);
+ assert.equal(viewOf({total:1,attention:2}).people.at(-1).label,'требуют твоего решения');
+ assert.equal(viewOf(null).cards[0].queueLabel,'задач по людям в очереди');
+}
