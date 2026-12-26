@@ -336,14 +336,14 @@ The new admin home has traffic-light tiles for every Admin section and backgroun
 - **No cheap number, no number.** Films, People and Limb have no bounded honest count, so their tiles are grey. Catalog Enrichment disagreements and its queue size are not shown for the same reason: counting them walks `catalog_enrichment_state`.
 - **The health page is retired.** `/admin/health` redirects to `/admin`. `GET /api/admin/health` and its evaluator stay for the MCP Admin reads.
 
-## Amendment 2026-12-25 (11): «Обзор» in tabs
+## Amendment 2026-12-25 (11): «Обзор» in three tabs
 
 **Status:** Accepted, 2026-12-25 (owner; selected option: variant B, tabs, of the shown mockups). **Approval source:** the owner's selection «B: по вкладкам» in the delivery session.
 
 This replaces the tiles of amendment 10. Its bounded-read rules stay.
 
-- **Two tabs.** «Разобрать» lists only what waits for the owner, with the action in place, and names every process with no verdict; «nothing to sort» is said only when nothing is unread or unknown. «Процессы» lists the background processes with their switches. The third tab of the shown mockup, a short Events feed, was removed by the owner on review because it repeated «События»; only the «since the last visit» counts stay, each linking to the filtered Events page.
-- **Bounded reads.** The dashboard adds at most five `enrichment` Events by the type index. The page reads the Events feed and at most five pages after the last seen number, and three unsorted channels without show presence.
+- **Three tabs.** «Разобрать» lists only what waits for the owner, with the action in place, and names every process with no verdict; «nothing to sort» is said only when nothing is unread or unknown. «Журнал» is technical: the stored run records of the background processes (start, end, duration, outcome, stop code, counters, run id, stored error text and the raw record), filtered by process on the server and by failures among the loaded records. The owner rejected on review the first form of this tab, a short copy of «События». Cloudflare log lines are not shown; that is a later step. «Процессы» lists the background processes with their switches.
+- **Bounded reads.** A journal page is at most 30 records by `(type, sort_key)`, or in feed order for all processes. The dashboard adds at most five `enrichment` Events by the type index. The page reads the Events feed and at most five pages after the last seen number, and three unsorted channels without show presence.
 - **Films that exhausted their attempts are not listed here.** Their read (`GET /api/admin/settings`) walks `catalog_enrichment_state`, about 45,000 to 90,000 rows: over the 20,000 limit. A list with a retry per Film needs a partial index, which is a migration and is not part of this change.
 - **No new writes.** Every action is an existing owner route, including «Запустить сейчас» ([ADR 0307](0307-owner-run-now-of-background-processes.md)), which asks first and is never resent by the page. Nothing is copied to the clipboard.
 

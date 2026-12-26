@@ -85,13 +85,16 @@
 .ov-seen button,.ov-foot button{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
 .ov-proc{min-height:64px}.ov-proc.ov-hold{background:#3a2c10;box-shadow:inset 4px 0 #f0b43c}.ov-proc small b{color:var(--text)}.ov-hold small b{color:#ffc95c}
 .ov-page #overview-status{position:sticky;top:8px;z-index:5}
+.ov-rows>li+li{border-top:1px solid var(--line)}.ov-rec summary{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 16px;cursor:pointer}
+.ov-rec time{flex:none;width:130px;color:var(--muted);font-size:13px}.ov-rec pre{margin:0;padding:10px;max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ov-since select{min-height:44px;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
 .ov-controls{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .ov-foot{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;font-size:14px;color:var(--muted)}.ov-foot a{color:inherit}.ov-foot .ov-btn.plain{border:0;padding:0;min-height:0;text-decoration:underline}
 @media(max-width:800px){.ov-page .admin-views{flex-direction:row;flex-wrap:wrap}.ov-page .admin-views a{min-height:40px;padding:6px 10px}
 .ov-tabs button{padding:10px 8px}.ov-head{flex-wrap:wrap}.ov-head .ov-title{flex-basis:calc(100% - 30px)}.ov-head>.ov-btn,.ov-head>.background-button{margin-left:22px}
 .ov-body,.ov-card .ov-row{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}.ov-acts>*{flex:1 1 auto}
 .ov-wrap{flex-wrap:wrap}.ov-wrap .ov-title{flex-basis:100%}.ov-wrap select{flex:1}
-.ov-seen{margin-left:0;width:100%}
+.ov-seen{margin-left:0;width:100%}.ov-rec summary{flex-wrap:wrap}.ov-rec time{width:calc(100% - 30px)}.ov-rec .ov-title{flex-basis:100%}
 .ov-proc{flex-wrap:wrap}.ov-proc .ov-title{flex-basis:calc(100% - 30px)}.ov-proc .ov-controls{width:100%;justify-content:flex-start;padding-left:22px}}
 /* Limb inventory */
 .limbo-filters h2{margin-bottom:4px}

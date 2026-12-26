@@ -209,9 +209,22 @@ function dashboardBuild(facts,env,now){
   control:stored?{state:stored.state,revision:Number(stored.revision),updatedAt:stored.updatedAt??null}:null};
 }
 
+// «Журнал»: the stored run records of the background processes, one page of at most 30, by the type index (or the feed order for all). Owner actions are not runs.
+const DASHBOARD_JOURNAL_TYPES=['epg','discovery','ratings','watchlist','enrichment','catalog_enrichment','canonical_producer','catalog_posters'];
+async function dashboardJournal(env,params){
+ const type=params.get('journal'),cursor=params.get('cursor');
+ if(type!=='all'&&!DASHBOARD_JOURNAL_TYPES.includes(type))return adminError('invalid_request',400);
+ try{
+  const page=await EventRecordReader.readEventFeed(env,{type:type==='all'?null:type,cursor,limit:30});
+  return json({contract:'admin-journal/1',events:page.events.filter(event=>DASHBOARD_JOURNAL_TYPES.includes(event.type)).map(event=>EventLegacyShape.legacyShape(event,event.refs||[])),cursor:page.cursor??null});
+ }catch(error){return error?.code==='invalid_cursor'?adminError('invalid_request',400):adminError('unavailable',503);}
+}
+
 async function adminDashboardRoute(request,env){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  if(!env.DB)return adminError('storage_unavailable',503);
+ const params=new URL(request.url).searchParams;
+ if(params.has('journal'))return dashboardJournal(env,params);
  const now=Date.now();
  return json(dashboardBuild(await dashboardFacts(env,now),env,now));
 }

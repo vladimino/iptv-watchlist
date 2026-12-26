@@ -132,7 +132,7 @@ assert.equal(context.__build(facts({monitor: healthy, pause: pauseRows('notifica
 const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
 assert.ok(pausedWithIssue.todo.some(row => row.kind === 'issue' && row.state === 'r'), 'a critical issue of a paused process stays listed');
 
-// The page, built as served: the two tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
+// The page, built as served: the three tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
 const WB = workerBundle();
 const served = vm.createContext({module: {}});
 vm.runInContext(fs.readFileSync(WB.index, 'utf8').replace(/^export default /m, 'module.exports=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '') + '\nglobalThis.__assets=ASSETS;', Object.assign(served, {console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone}));
@@ -175,8 +175,17 @@ assert.match(processes, /Логи в Cloudflare/);
 assert.doesNotMatch(processes, /ov-dot ov-g[^>]*><\/span><span class="ov-title">Центр уведомлений/, 'no verdict is never green');
 run('overviewState.background=null;overviewState.data.control=null');
 assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('Мониторинг и сообщения')).join(), /ov-dot ov-g/, 'unread switches are never green');
-assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Процессы/);
-assert.doesNotMatch(run('overviewTabsHtml(overviewState)'), /Журнал/);
+assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Журнал[\s\S]*Процессы/);
+// «Журнал»: the stored run record in technical words, escaped, with what is not stored said.
+page.record = {id: 'r1', type: 'enrichment', stage: 'partial', stopReason: 'api_error', runId: 'run-<7>', trigger: 'scheduled', startedAt: '2026-12-25T10:00:00.000Z', at: '2026-12-25T10:02:05.000Z', added: 3, failed: 1, error: '<script>'};
+const journal = run('overviewState.journal={type:"all",failed:false,events:[record,{id:"w",type:"watchlist",outcome:"committed",status:"success",added:[],removed:[],at:record.at}],cursor:"c",error:false,loading:false};overviewJournalHtml(overviewState)');
+for (const expected of [/2 мин 5 с/, /api_error: ошибка API на стороне ChatGPT/, /run-&lt;7&gt;/, /added=3 · failed=1/, /&lt;script&gt;/, /не записано/, /data-journal-more/]) assert.match(journal, expected);
+assert.doesNotMatch(journal, /<script>/);
+assert.equal(run('overviewState.journal.failed=true;overviewJournalHtml(overviewState)').match(/class="ov-rec"/g).length, 1);
+// The route: a bounded page by the type index; anything else is refused.
+const journalRead = query => context.__route(new context.Request('https://admin.test/api/admin/dashboard?' + query), env);
+assert.equal((await journalRead('journal=started')).status, 400);
+assert.ok([200, 503].includes((await journalRead('journal=epg')).status));
 // Processes with no verdict are named, and «nothing to sort» is said only when there is none.
 const quiet = extra => JSON.parse(JSON.stringify(context.__build(facts({channels: ok({total: 3, unclassified: 0}), archive: ok({job: null}), ...extra}), {MONITOR: 'on'}, now)));
 for (const [name, extra] of [['process reads failed', {monitor: healthy}], ['monitor never stored', {monitor: monitor({stored: false})}]]) {
