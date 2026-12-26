@@ -222,13 +222,13 @@ const rows = view => view.panel().split('<li ').slice(1);
       if (init.method === 'POST') {
         const body = JSON.parse(init.body);
         posts.push(body);
-        const mode = fail(posts.length);
+        const mode = fail(posts.length, rows);
         if (mode === 'offline') throw new TypeError('offline');
+        if (mode === 'conflict') return new Response(JSON.stringify({ok: false, outcome: 'rejected', values: answer()}), {status: 409});
         const now = {...Object.fromEntries(Object.keys(defaults).map(key => [key, effective(key)])), [body.key]: body.value ?? defaults[body.key]};
         assert.ok(now['find.high_rating'] <= now['find.rating'] && now['reminder.anticipated_gap_days'] <= now['reminder.gap_days'], 'every single write keeps the pairs: ' + init.body);
         assert.equal(body.expectedRevision, rows[body.key]?.revision ?? 0);
         assert.equal(init.headers['X-IPTV-Admin-Action'], 'owner_setting');
-        if (mode === 'conflict') return new Response(JSON.stringify({ok: false, outcome: 'rejected', values: answer()}), {status: 409});
         rows[body.key] = {value: body.value, revision: body.expectedRevision + 1};
         if (mode === 'lost') return new Response('bad gateway', {status: 502});
         return new Response(JSON.stringify({ok: true, outcome: 'applied', values: answer()}));
@@ -344,7 +344,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   const refused = await open({fail: n => n === 1 ? 'conflict' : null});
   refused.step('g', 1);
   await refused.press('data-save');
-  assert.equal(refused.node('#c-g').innerHTML, 'не сохранено · записано 14');
+  assert.equal(refused.node('#c-g').innerHTML, 'записано 14');
   assert.doesNotMatch(refused.bar(), /Показано то/);
 
   // «Отменить» after an unknown outcome reads first; without a read the doubt stays, with one the stored value is shown.
@@ -361,6 +361,38 @@ const rows = view => view.panel().split('<li ').slice(1);
   await doubt.press('data-cancel');
   await doubt.press('data-cancel');
   assert.deepEqual([doubt.bar(), doubt.node('#i-g').value, doubt.posts.length], ['', '15', 1]);
+
+  // A new address whose answer was lost is «не подтверждено», also after a good re-read and after another edit; a confirmed reset counts as saved.
+  const address = await open({fail: n => n === 1 ? 'lost' : null});
+  address.type('url', 'https://guide.example.test/new.xml');
+  await address.press('data-save');
+  assert.equal(address.node('#c-url').innerHTML, 'Не подтверждено');
+  address.step('g', 1);
+  assert.equal(address.node('#c-url').innerHTML, 'Не подтверждено');
+  const reset = await open({stored: {'epg.xml_url': 'https://old.example.test/a.xml'}, fail: n => n === 1 ? 'lost' : null});
+  reset.reset('url');
+  await reset.press('data-save');
+  assert.match(reset.bar(), /Сохранено.*Прежний адрес вернуть нельзя/);
+  assert.equal(reset.posts.length, 1);
+
+  // Emptying the draft by Escape or by stepping back forgets the failed save: a later undo takes back only the later save.
+  for (const empty of [view => view.key('g', 'Escape'), view => view.step('g', -1)]) {
+    const later = await open({fail: n => n === 2 ? 'conflict' : null});
+    later.step('h', -1); later.step('g', 1);
+    await later.press('data-save');
+    await empty(later);
+    assert.equal(later.bar(), '');
+    later.step('a', 1);
+    await later.press('data-save');
+    await later.press('data-undo');
+    assert.deepEqual(later.posts.slice(3).map(p => p.key), ['reminder.anticipated_gap_days']);
+  }
+
+  const other = await open({fail: (n, rows) => n === 1 ? (rows['epg.xml_url'] = {value: 'https://other.example.test/o.xml', revision: 1}, 'conflict') : null});
+  other.type('url', 'https://guide.example.test/new.xml');
+  await other.press('data-save'); await other.press('data-save');
+  assert.match(other.bar(), /Прежний адрес вернуть нельзя/);
+  assert.doesNotMatch(other.bar(), /data-undo/);
 
   // Escape takes back one field; Enter keeps the focus; a button at its limit hands the focus on.
   const keys = await open();

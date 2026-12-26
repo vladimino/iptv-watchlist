@@ -74,7 +74,9 @@ if(typeof document!=='undefined')startSettings();
 function startSettings(){
  const el=selector=>document.querySelector(selector);
  // `draft` holds only what differs from the stored values (url: a new address, or null for the built-in one); `typed` what is in a number field being typed.
- const state={switches:null,values:null,busy:true,notice:'Читаем…',draft:{},typed:{},phase:'idle',failure:'',undo:null,stale:false,origin:null,pending:null};
+ // `batch` is all that a failed save leaves behind: what it stored (`sent`, with the values `before`), whether the address was the owner's own (`custom`) and the one write
+ // whose outcome is unknown (`unsure`). It lives only while something of that save still waits in the draft.
+ const state={switches:null,values:null,busy:true,notice:'Читаем…',draft:{},typed:{},phase:'idle',failure:'',undo:null,stale:false,batch:null};
  async function call(path,options){
   try{const response=await fetch(path,{cache:'no-store',...options});return response.ok?await response.json():null;}catch{return null;}
  }
@@ -83,6 +85,9 @@ function startSettings(){
  const editable=()=>!!(state.values?.editable?.available&&state.values.rules);
  const savedOf=values=>Object.fromEntries(Object.entries(SETTINGS_NUMBERS).map(([id,field])=>[id,values.rules[field.rule]]));
  const curOf=()=>{const saved=savedOf(state.values);return Object.fromEntries(Object.keys(saved).map(id=>[id,state.draft[id]??saved[id]]));};
+ // The waiting value of this field may or may not be stored.
+ const unsure=id=>{const write=state.batch?.unsure;return !!write&&write.id===id&&state.draft[id]===write.value;};
+ const doubt=()=>state.stale||!!state.batch?.unsure&&unsure(state.batch.unsure.id);
  const problems=cur=>{
   const found={};
   for(const id in SETTINGS_NUMBERS){const text=state.typed[id];if(id in state.draft||text!==undefined){const said=settingsProblem(id,cur,text);if(said)found[id]=said;}}
@@ -98,14 +103,14 @@ function startSettings(){
    input.setAttribute('aria-valuenow',value);input.setAttribute('aria-invalid',!!bad[id]);
    el('#w-'+id).innerHTML=field.why(shown,value);
    // A value that waits beside a failed save is named as such, with what is stored.
-   el('#c-'+id).innerHTML=bad[id]?bad[id]:state.phase==='error'&&id in state.draft?(state.stale?'не подтверждено':`не сохранено · записано ${settingsShown(id,saved[id])}`):value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
+   el('#c-'+id).innerHTML=bad[id]?bad[id]:state.phase==='error'&&id in state.draft?(state.stale||unsure(id)?'не подтверждено':`записано ${settingsShown(id,saved[id])}`):value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
    el('#dec-'+id).disabled=state.busy||value<=field.min(cur);el('#inc-'+id).disabled=state.busy||value>=field.max(cur);
   }
   const url=state.draft.url,input=el('#i-url'),custom=items['epg.xml_url'].custom;
   el('#row-url').className='sv-row addr'+(bad.url?' bad':url!==undefined?' dirty':'');
   input.value=url||'';input.disabled=state.busy;
   input.placeholder=url===null?'Будет исходный адрес':state.values.set.epgXmlUrl?'Задан и скрыт':'Не задан';
-  el('#c-url').innerHTML=bad.url?bad.url:state.phase==='error'&&url!==undefined?(state.stale?'Не подтверждено':'Не сохранено'):url===null?'Свой адрес будет убран':url?'Заменит нынешний после сохранения':custom?`Сейчас свой адрес · <button type="button" class="sv-reset" data-reset="url"${state.busy?' disabled':''}>вернуть исходный</button>`:'';
+  el('#c-url').innerHTML=bad.url?bad.url:state.phase==='error'&&url!==undefined?(state.stale||unsure('url')?'Не подтверждено':'Не сохранено'):url===null?'Свой адрес будет убран':url?'Заменит нынешний после сохранения':custom?`Сейчас свой адрес · <button type="button" class="sv-reset" data-reset="url"${state.busy?' disabled':''}>вернуть исходный</button>`:'';
  }
  function paintBar(bad){
   const bar=el('#settings-bar'),count=Object.keys(state.draft).length,invalid=Object.keys(bad).length,off=state.busy?' disabled':'';
@@ -132,14 +137,18 @@ function startSettings(){
  // The rows are built once per read of the values; afterwards they are only repainted, so focus and caret stay.
  function render(){renderSwitches();renderStatus();paint();}
  function show(values){state.values=values;el('#settings-values').innerHTML=settingsValuesHtml(values);}
- // An edit leaves a failed save behind, unless what is stored is still unknown.
- function edited(){if(!state.stale)state.phase='idle';}
+ // An edit leaves a failed save behind, unless what is stored is still unknown; with nothing left waiting it is forgotten, as by «Отменить».
+ function edited(){
+  if(doubt())return;
+  if(Object.keys(state.draft).length)state.phase='idle';else forget();
+ }
  // A change that already matches what is stored is no change.
  function set(id,value){
   if(value===undefined||!state.stale&&id!=='url'&&value===savedOf(state.values)[id])delete state.draft[id];
   else state.draft[id]=value;
   edited();
  }
+ function forget(){state.batch=null;state.phase='idle';state.failure='';}
  async function post(id,value,values){
   const key=id==='url'?'epg.xml_url':SETTINGS_NUMBERS[id].key,item=values.editable.items[key];
   let status=0,body=null;
@@ -156,20 +165,23 @@ function startSettings(){
    :body?.error==='schema_missing'||body?.error==='invalid_value'?'Сайт не принял значение.':'Сайт не подтвердил запись. Значение осталось в поле.';
   return {failure,unknown:!refused};
  }
- // Only a write known to be stored counts towards «Сохранено» and «Вернуть как было».
+ // Only a write known to be stored counts towards «Сохранено» and «Вернуть как было», and it no longer waits.
  function record(id,value,before){
-  if(!(id in state.origin.sent))state.origin.before[id]=before;
-  state.origin.sent[id]=value;
+  if(!(id in state.batch.sent))state.batch.before[id]=before;
+  state.batch.sent[id]=value;
+  if(state.draft[id]===value)delete state.draft[id];
  }
- // An unanswered write is settled by the next read, where the read can tell: a number, or the built-in address. A new address is never answered.
+ // An unanswered write is settled by the next read, where the read can tell: a number, or the built-in address. A new address is never answered, so its doubt stays.
  function settle(values){
-  const write=state.pending;state.pending=null;
-  if(write&&(write.id==='url'?write.value===null&&!values.editable.items['epg.xml_url'].custom:savedOf(values)[write.id]===write.value))record(write.id,write.value,write.before);
+  const write=state.batch.unsure;
+  if(!write||write.id==='url'&&write.value!==null)return;
+  state.batch.unsure=null;
+  if(write.id==='url'?!values.editable.items['epg.xml_url'].custom:savedOf(values)[write.id]===write.value)record(write.id,write.value,write.before);
  }
  // One write at a time, in an order the server accepts. The first failure stops; what was stored is read before anything can be sent again.
  async function save(changes,undoing=false){
   if(state.busy||!state.stale&&!Object.keys(changes).length)return;
-  if(undoing){state.origin=null;state.pending=null;}
+  if(undoing)forget();
   state.busy=true;state.phase='saving';state.draft={...changes};state.typed={};render();
   let values=state.values;
   if(state.stale){
@@ -177,19 +189,19 @@ function startSettings(){
    if(!values?.editable?.available||!values.rules)return fail('Значения не прочитаны, поэтому ничего не отправлено.');
    state.stale=false;show(values);
   }
-  const before=savedOf(values);
-  // Kept over «Повторить», so that «Вернуть как было» takes back all that this save has stored.
-  state.origin||={before:{},sent:{},custom:null};
+  const batch=state.batch||={before:{},sent:{},custom:false,unsure:null};
   settle(values);
-  if('url' in state.draft)state.origin.custom??=values.editable.items['epg.xml_url'].custom;
-  // What the re-read already shows as stored is not sent again.
+  // Whose address this save replaces: as last read, unless an earlier write of it may already be in.
+  if('url' in state.draft&&!('url' in batch.sent)&&batch.unsure?.id!=='url')batch.custom=values.editable.items['epg.xml_url'].custom;
+  const before=savedOf(values);
+  // What the read already shows as stored is not sent again.
   for(const id in state.draft)if(id!=='url'&&state.draft[id]===before[id])delete state.draft[id];
   const order=settingsOrder(state.draft,before),total=order.length;
   let done=0;
   for(const id of order){
    const value=state.draft[id],stored=savedOf(values)[id],answer=await post(id,value,values);
-   if(answer.applied)record(id,value,stored);
-   else if(answer.unknown)state.pending={id,value,before:stored};
+   if(answer.applied){record(id,value,stored);done++;if(batch.unsure?.id===id)batch.unsure=null;}
+   else if(answer.unknown)batch.unsure={id,value,before:stored};
    let next=answer.values;
    if(!next?.editable?.available||!next.rules){
     next=valuesOf(await call('/api/admin/settings/values'));
@@ -202,16 +214,14 @@ function startSettings(){
     if(Object.keys(state.draft).length)return fail(answer.failure+(done?` Сохранено: ${done} из ${total}.`:''));
     break;
    }
-   done++;delete state.draft[id];
   }
-  const origin=state.origin;
   // The old address is never answered, so only the built-in one can be taken back.
-  const back={},now=savedOf(values),address='url' in origin.sent;
-  for(const id in origin.sent)if(id!=='url'&&origin.before[id]!==now[id])back[id]=origin.before[id];
-  if(address&&!origin.custom&&origin.sent.url!==null)back.url=null;
-  state.draft={};state.busy=false;state.origin=null;
-  state.undo={changes:back,done:origin.sent,lostAddress:address&&origin.custom};
-  state.phase=undoing||!Object.keys(origin.sent).length?'idle':'saved';
+  const back={},now=savedOf(values),{sent}=batch,address='url' in sent;
+  for(const id in sent)if(id!=='url'&&batch.before[id]!==now[id])back[id]=batch.before[id];
+  if(address&&!batch.custom&&sent.url!==null)back.url=null;
+  state.draft={};state.busy=false;forget();
+  state.undo={changes:back,done:sent,lostAddress:address&&batch.custom};
+  if(!undoing&&Object.keys(sent).length)state.phase='saved';
   render();
  }
  function fail(text){state.busy=false;state.phase='error';state.failure=text;render();}
@@ -232,7 +242,7 @@ function startSettings(){
    if(!values?.editable?.available||!values.rules)return fail('Значения не прочитаны: что записано сейчас, неизвестно.');
    state.stale=false;show(values);state.busy=false;
   }
-  state.draft={};state.typed={};state.origin=null;state.pending=null;state.phase='idle';render();
+  state.draft={};state.typed={};forget();render();
  }
  el('#settings-values').addEventListener('click',event=>{
   if(state.busy||!editable())return;
