@@ -15,7 +15,7 @@ Stop and report on any error; do not repeat an apply with an unknown outcome bef
 ## Delivery record
 
 - **File, number, predecessor:** `migrations/0114_owner_setting.sql`, 114 after 113 ([0113, PR 2373](https://github.com/vladimino/iptv-watchlist/pull/2373), [apply card](https://trello.com/c/4QvKeuxD)). SHA-256 `dac2339b866e8e7fb7c329ce586248130c70e431c2d60fc70024941c787047a1`, git blob `bafcaaf956527c79ad7c1806509b4de1857306ed`; verify against the merged bytes before use.
-- **Target:** D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`). Current schema readback: unavailable to the executor (no production access).
+- **Target:** D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`). Current schema readback: unavailable to the executor (no production access). 0113 is recorded as applied and independently read back on 26 December 2026 ([evidence](../evidence/d1-migration/air-1195-0113-apply-2026-12-26.md)); step 1 re-reads the version.
 - **Class:** compatible additive (two empty tables, their triggers, one version step). Old code ignores the tables; new code runs without them.
 - **Controller:** the coordinator session. **Execution actor:** to be named by the Controller.
 - **Owner GO:** the coordinator reported on 26 December 2026 that the owner's picker answer which approved the page mockup also approves applying 0114 after the merge and after 0113. The executor has not seen the wording of the apply part; the Controller confirms it before applying. It covers this file and these pins only.
