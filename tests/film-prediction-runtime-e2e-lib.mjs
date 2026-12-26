@@ -13,8 +13,10 @@ const memoryBucket=()=>{const records=new Map(),etags=new Map();let revision=0;r
  async put(key,value,options={}){const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;records.set(key,String(value));etags.set(key,String(++revision));return {etag:etags.get(key)};},
  async head(key){return records.has(key)?{etag:etags.get(key)}:null;},async list(){return {objects:[],truncated:false};},async delete(key){records.delete(key);}};};
 
-export async function runtimeEndToEnd({file,db,profileHash,after=null}){
- const pair=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+// one key for every call: the Worker module caches the Access certificates by key id
+let signingKey=null;
+export async function runtimeEndToEnd({file,db,profileHash,after=null,scenario:run=scenario}){
+ const pair=await (signingKey??=webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']));
  const jwk={...await webcrypto.subtle.exportKey('jwk',pair.publicKey),kid:'kid-1'};
  const realFetch=globalThis.fetch;
  globalThis.fetch=async input=>{if(String(input?.url??input)===TEAM+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});throw new Error('Unexpected network access: '+String(input?.url??input));};
@@ -36,12 +38,13 @@ export async function runtimeEndToEnd({file,db,profileHash,after=null}){
   env.BUCKET.records.set('enrichment/profile/versions/3.json',JSON.stringify(profile));
   await PredictionD1.saveMutable(env,'enrichment/profile/current.json',profile);
   env.BUCKET.records.set('programme.json',JSON.stringify({runId:'p1',films:[]}));env.BUCKET.records.set('sync.json',JSON.stringify({runId:'p1',stage:'complete'}));
-  await scenario({file,tool,env});
+  await run({file,tool,env});
   if(after)await after({file,tool,env,worker,jwt,site:SITE});
  }finally{globalThis.fetch=realFetch;}
 }
 
-async function scenario({file,tool}){
+// the Person authority, film.id metadata and published EPG the runner needs to select Films of the flipped world
+export function readyFilms(file){
  sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
  for(const id of ['film:1','film:2'])sql(file,`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('${id}',1,2020,100,'A heist goes wrong.','["Drama"]','{}','2026-12-15T10:00:00.000Z')`);
  sql(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=generation+1,finalized_run_id='p1',finalized_at='2026-12-15T10:00:00.000Z' WHERE id=1");
@@ -49,6 +52,10 @@ async function scenario({file,tool}){
  sql(file,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:9',1,'Film 9','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:9','tmdb','9',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:9',1,2021,95,'A new case.','[\"Drama\"]','{}','2026-12-15T10:00:00.000Z')");
  // a Film with a genre outside the vocabulary: its content policy is unknown: left out and named
  sql(file,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:8',1,'Film 8','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:8','tmdb','8',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:8',1,2020,100,'A film.','[\"Nonsense\"]','{}','2026-12-15T10:00:00.000Z')");
+}
+
+async function scenario({file,tool}){
+ readyFilms(file);
  const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
  assert.deepEqual(dry.data.unknownEligibility,['film--8'],dry.text);
  assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
