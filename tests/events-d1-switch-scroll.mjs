@@ -14,7 +14,7 @@ import {switchEventsToD1} from './event-authority-lib.mjs';
 import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 
-const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
+const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 function harness() {
   const requests = [];
   let script = [], responder = null;
@@ -61,7 +61,8 @@ assert.equal((await Import.applyPass(w.env,w.source)).exceptions,0);
 const context=loadWorker();
 Object.assign(context,{EventAuthority:Authority,EventRecordReader:Reader,EventLegacyShape:LegacyShape});
 context.CanonicalReadModel={displayTitles:async()=>new Map()};
-context.CanonicalCatalogReader={eventFilmKey:(scheme,value)=>scheme+':'+value,catalogEventFilmTitles:async()=>new Map()};
+// The read proves each referenced Film: the response carries its `film.id`, which is what the Event links (ADR 0243 decision 5).
+context.CanonicalCatalogReader={eventFilmKey:(scheme,value)=>scheme+':'+value,catalogEventFilmTitles:async(env,queries)=>Object.assign(new Map(),{films:new Map(queries.map(q=>[q.scheme+':'+q.value,'film:tmdb:'+(q.tmdb??q.value)]))})};
 context.__env={DB:w.env.DB,BUCKET:{async list(){return {objects:[],truncated:false};},async get(){return null;}}};
 const route=async url=>{
  const parsed=new URL('https://site.example'+url);
@@ -90,7 +91,7 @@ const preSwitchPage={...structuredClone(d1First),cursor:oldCursor};
  assert.deepEqual(ids(list),legacyIds);
  assert.match(list.innerHTML,/Фильм 44/,'the compact Watchlist summary of the legacy page is rendered');
  const expanded=html=>html.match(/<li class="activity-event" data-event-id="h44">.*?<\/li><\/ul><\/details>/s)?.[0]??'';
- assert.match(list.innerHTML,/<p class="event-group-title">Добавлено · 1<\/p><ul class="event-films"><li><span><a href="\/film\/tmdb_1044">Фильм 44 \(2004\)<\/a>/,'the expanded content of the Watchlist Event: its added-films group with the film link');
+ assert.match(list.innerHTML,/<p class="event-group-title">Добавлено · 1<\/p><ul class="event-films"><li><span><a href="\/film\/tmdb:1044">Фильм 44 \(2004\)<\/a>/,'the expanded content of the Watchlist Event: its added-films group with the film link');
 
  // --- failure first: the recovery's first-page reload fails; the loaded history and the old cursor are kept ---
  setResponder(url=>url.includes('cursor='+encodeURIComponent(oldCursor))?{status:400}:null);
@@ -119,6 +120,6 @@ const preSwitchPage={...structuredClone(d1First),cursor:oldCursor};
  assert.deepEqual([...shown].sort(),[...expected].sort(),'every Event of the D1 feed appears exactly once: no missing and no duplicate ID');
  assert.equal(shown[0],'live-1','newest first: the live Event leads, then the imported history in legacy order');
  // actual event HTML: a Watchlist change renders its film link to the film page
- assert.match(list.innerHTML,/href="\/film\/tmdb_1004"/,'the film link of an imported Watchlist Event is rendered');
+ assert.match(list.innerHTML,/href="\/film\/tmdb:1004"/,'the film link of an imported Watchlist Event is rendered');
 }
 console.log('events d1 switch scroll ok');

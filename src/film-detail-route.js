@@ -1,7 +1,6 @@
-// AIR-879 (ADR 0243 decisions 5, 7, 8 and 10, slice S6): the DARK canonical Film detail route contract. It is INERT: no Worker
-// route, browser script, Admin page or build asset imports it, no consumer emits the canonical permalink it builds, and the live
-// `/film/<id>` document keeps its exact current behaviour. Activation is a separately
-// approved wiring change that registers this contract and only then may consumers emit `/film/<film.id>` links (decision 8).
+// AIR-879 (ADR 0243 decisions 5, 7, 8 and 10, slice S6): the canonical Film detail route contract. The Worker uses it for the
+// `/api/catalog/film-id/<segment>` read, for the HTTP status of the `/film/<segment>` document and, since ADR 0243 decision 5, for the 302
+// of every non-canonical spelling of a found or redirected Film to its canonical permalink (query preserved).
 //
 // Reuse, not a second authority: the typed grammar and the identity verdict are the existing typed identity read
 // (`parseTypedFilmId` / `resolveFilmIdentity`), and the display title is the existing canonical title responsibility
@@ -19,9 +18,9 @@
 //    canonical permalink built from that survivor id, and the typed display state. Every other verdict carries only the resolver's
 //    `reason` code: no film id, no permalink, no competing owners, and no display. A `title_conflict` display keeps the conflict
 //    candidates and chooses no lower tier; a `title_missing` display invents no title (whether the original title is shown as the
-//    explicitly labelled fallback is the display layer's choice, decision 2, not this verdict's). The verdict never instructs a
-//    redirect: legacy spellings keep working as addressed, and the canonical permalink is data for future producers, not a
-//    correction applied to the request. The query string (the `return` target included) never enters this layer: the caller
+//    explicitly labelled fallback is the display layer's choice, decision 2, not this verdict's). The verdict itself never
+//    redirects: the API twin answers every spelling as addressed, and the Worker's HTML document route redirects to the
+//    canonical permalink (ADR 0243 decision 5). The query string (the `return` target included) never enters this layer: the caller
 //    extracts the segment from the pathname only, so the return flow is preserved byte for byte by construction.
 //  - STATUS (decision 5; the API column is the identity read's own table). HTML document: `found`/`redirected` 200, `absent` 404,
 //    `retired` 410, `conflict`/`unverified`/`cycle` 409, `invalid` 404 (a malformed id is outside every accepted grammar, as
@@ -32,11 +31,7 @@
 //  - READ ONLY. The identity read and the title read are SELECTs; this module writes nothing, repairs nothing and calls nothing
 //    external. A failing identity read is the typed `unavailable` verdict; a failing title read leaves the identity verdict intact
 //    with a typed `unavailable` display, never a fabricated title.
-//
-// Exit: registration is the separately approved activation slice. It wires `filmDetailVerdict` behind the existing document/twin
-// dispatch, keeps every current consumer link unchanged until that deployed route passes the parity fixture of
-// `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
-import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement} from './film-aggregate-resolver.js';
+import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath} from './film-aggregate-resolver.js';
 import {database,readBatch} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
 import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
@@ -72,15 +67,37 @@ export function parseFilmDetailSegment(segment){
  catch{return null;}
 }
 
-// The canonical permalink of a survivor id: `/film/` plus the percent-encoded `film:<id>`, so the emitted form is one URL segment
-// and parses back (via `parseFilmDetailSegment`) to exactly the same typed id. Anything that is not a `film:` typed id has no
-// canonical permalink here; the legacy spellings are producers' business until activation, and this slice emits nothing.
+// The canonical permalink of a survivor id (`filmPagePath`). Anything that is not a `film:` typed id has no canonical permalink here.
 export function canonicalFilmPermalink(filmId){
  if(typeof filmId!=='string')return null;
  let parsed;
  try{parsed=parseTypedFilmId(filmId);}catch{return null;}
- if(parsed.scheme!=='film')return null;
- return '/film/'+encodeURIComponent(filmId);
+ return parsed.scheme==='film'?filmPagePath(filmId):null;
+}
+
+// The typed ids one `/film/<segment>` PAGE address may name, in the order they are asked. The address of a Film is its `film.id` without `film:`,
+// so a bare segment is that id first (`10oS` -> `film:10oS`, `tmdb:603` -> `film:tmdb:603`) and only then its older meaning (a Letterboxd id,
+// `tmdb_tv:<n>`). `tmdb_<n>` (underscore) stays the external TMDB alias and `film:<id>` stays itself. An empty list is a malformed address.
+// The API segment (`parseFilmDetailSegment`) keeps the typed forms unchanged.
+export function filmPageInputs(segment){
+ if(typeof segment!=='string'||!segment||segment.length>MAX_SEGMENT_LENGTH||segment.includes('/'))return [];
+ let decoded;
+ try{decoded=decodeURIComponent(segment);}catch{return [];}
+ const typed=input=>{try{parseTypedFilmId(input);return true;}catch{return false;}};
+ if(decoded.startsWith('film:')||/^tmdb_(?!tv:)/.test(decoded))return typed(decoded)?[decoded]:[];
+ const own=decoded.includes('%')?[]:['film:'+decoded];
+ return [...own,decoded].filter(typed);
+}
+
+// The status verdict of one page address: the first of its inputs that is not `absent` (a canonical id wins over a Letterboxd id of the same
+// spelling). Reads stop at the identity, as `statusOnly` does.
+export async function filmPageVerdict(env,segment,deps={}){
+ let verdict=null;
+ for(const input of filmPageInputs(segment)){
+  verdict=await filmDetailVerdict(env,encodeURIComponent(input),{...deps,statusOnly:true});
+  if(verdict.verdict!=='absent')return verdict;
+ }
+ return verdict;
 }
 
 // The display half of a found verdict, shaped exactly like the search item's title state (decision 2): the current canonical
@@ -170,7 +187,7 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  if(verdict!=='found'&&verdict!=='redirected')
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
- if(deps.statusOnly)return {...base,verdict,htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
+ if(deps.statusOnly)return {...base,verdict,filmId:result.filmId,permalink:canonicalFilmPermalink(result.filmId),htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
  // AIR-649: the one-batch read, only where no read is injected (an injected reader must be the one that answers).
  const fence=typeof deps.domainSections!=='function'&&result.fence?identityFenceStatement(result):null;
  const batched=result.seedAnswers&&!deps.displayTitles&&!deps.readFilms&&!deps.sections?await detailBase(env,result,fence):null;

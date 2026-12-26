@@ -353,7 +353,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  const event=plain(R.ratingsEventOf(run,{slotOwned:true}));assert.equal(Object.hasOwn(event,'details'),false);assert.equal(event.diary.rows,50);
 }
 
-// 7. The Events UI: groups, links only with a TMDB id, a readable unknown, escaping, the honest remainder, legacy events unchanged.
+// 7. The Events UI: groups, links only with a proven film.id, a readable unknown, escaping, the honest remainder, legacy events unchanged.
 {
  const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,document:{querySelector(){return null;},querySelectorAll(){return [];},documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''},addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},localStorage:{getItem(){return null;},setItem(){}},fetch:async()=>({ok:false,json:async()=>({})}),setTimeout,clearTimeout});
  try{
@@ -363,11 +363,11 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  ctx.ev=base;const html=details=>{ctx.ev={...base,...(details?{details}:{})};return vm.runInContext('eventHTML(ev)',ctx);};
  let text=html();
  assert.doesNotMatch(text,/event-films/,'an event without details keeps the short summary');assert.match(text,/Diary: записей проверено/);
- text=html({added:[{id:'a',title:'Фильм А',year:2001,tmdb:'111',rating:4},{id:'b',title:'Фильм Б',year:2010,tmdb:null,rating:null}],updated:[{id:'u',title:'Фильм У',year:1990,tmdb:'222',from:3,rating:4.5},{id:'n',title:'Новая оценка',year:2000,tmdb:null,from:null,rating:3.5}],rated:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],resolved:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],more:{added:3}});
+ text=html({added:[{id:'a',title:'Фильм А',year:2001,tmdb:'111',filmId:'film:tmdb:111',rating:4},{id:'b',title:'Фильм Б',year:2010,tmdb:null,rating:null}],updated:[{id:'u',title:'Фильм У',year:1990,tmdb:'222',filmId:'film:tmdb:222',from:3,rating:4.5},{id:'n',title:'Новая оценка',year:2000,tmdb:null,from:null,rating:3.5}],rated:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],resolved:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],more:{added:3}});
  assert.match(text,/<p class="event-title">Оценки обновлены<\/p>/,'with a remainder the headline claims no count');
- assert.match(text,/<a href="\/film\/tmdb_111">Фильм А \(2001\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.match(text,/Просмотры без оценки<\/p><ul class="event-films"><li><span>Фильм Б \(2010\)<\/span><\/li>/,'a watched film without a rating is a view, not a rating');
- assert.match(text,/<a href="\/film\/tmdb_222">Фильм У \(1990\)<\/a><\/span><span class="event-stars"[^>]*>3 → 4,5 ★/);assert.match(text,/Новая оценка \(2000\)<\/span><span class="event-stars"[^>]*>3,5 ★/,'no invented earlier rating');
- assert.doesNotMatch(text,/<a href="[^"]*">Фильм Б/,'no link without a TMDB id');assert.match(text,/ещё 3 без детализации/);
+ assert.match(text,/<a href="\/film\/tmdb:111">Фильм А \(2001\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.match(text,/Просмотры без оценки<\/p><ul class="event-films"><li><span>Фильм Б \(2010\)<\/span><\/li>/,'a watched film without a rating is a view, not a rating');
+ assert.match(text,/<a href="\/film\/tmdb:222">Фильм У \(1990\)<\/a><\/span><span class="event-stars"[^>]*>3 → 4,5 ★/);assert.match(text,/Новая оценка \(2000\)<\/span><span class="event-stars"[^>]*>3,5 ★/,'no invented earlier rating');
+ assert.doesNotMatch(text,/<a href="[^"]*">Фильм Б/,'no link without a proven film.id');assert.match(text,/ещё 3 без детализации/);
  assert.match(text,/Оценка записана в событие об удалении/);assert.match(text,/Удалённый \(1999\)<\/span><span class="event-stars"[^>]*>3,5 ★/);
  text=html({added:[{id:'lid123',title:null,year:null,tmdb:null,rating:4},{id:'x',title:'<img src=x onerror=1>',year:2000,tmdb:'1"><b>',rating:4.2}]});
  assert.match(text,/Название недоступно<\/span><span class="event-stars"[^>]*>4 ★/);assert.doesNotMatch(text,/lid123/,'a technical id is never shown as a title');

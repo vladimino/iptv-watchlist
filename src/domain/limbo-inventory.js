@@ -77,14 +77,12 @@ function limboDiagnostics(source, attempts) {
 }
 
 // A link is given only for a record that came from the published programme; anything else names why there is no link.
-// The link carries the stored key, not the record id (ADR 0273 S0): the card resolves a `film:` segment as a canonical
-// `film.id`, and `film:<lid>` of a record is not the id of a Film admitted as `film:tmdb:<n>`, while the stored key
-// (a lid or `tmdb_<n>`) is resolved through the Film's claims.
+// ADR 0243 decision 5: the link carries the record's canonical `film.id` (`filmId`). A record the live read could not map to a Film has none, so it has no link.
 function limboLinks(kind, record) {
   if (kind !== 'film') return {film: null, filmUnavailable: 'observation', identityReview: null};
   if (!record?.id) return {film: null, filmUnavailable: 'record_not_observed', identityReview: null};
-  if (record.inProgramme === false || !record.storedId) return {film: null, filmUnavailable: 'not_in_programme', identityReview: null};
-  return {film: '/admin?kind=film&id=' + encodeURIComponent(record.storedId), filmUnavailable: null, identityReview: null};
+  if (!record.filmId) return {film: null, filmUnavailable: record.inProgramme === false ? 'not_in_programme' : 'not_in_catalog', identityReview: null};
+  return {film: '/admin?kind=film&id=' + encodeURIComponent(record.filmId), filmUnavailable: null, identityReview: null};
 }
 
 function limboObservation(key, record) {
@@ -110,7 +108,7 @@ function limboProgress(progress) {
 }
 
 function limboFilm(issue, record) {
-  return {id: record?.id ?? issue.subject.id, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)};
+  return {id: record?.id ?? issue.subject.id, filmId: record?.filmId ?? null, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)};
 }
 
 // One item per film or observation issue of the inventory subsystems, in the order of the health result. `context.films`

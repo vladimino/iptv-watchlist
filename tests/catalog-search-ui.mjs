@@ -35,7 +35,7 @@ for(const rule of ['.workspace.is-catalog .results>:not(#catalog-search)','.cata
 
 function load(){
  const ctx=vm.createContext({URL,URLSearchParams,AbortController,Promise,Set,Map,JSON,Object,Array,String,Number,Date,Error,setTimeout,clearTimeout});
- vm.runInContext(moduleSource,ctx);
+ vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+moduleSource,ctx);
  return vm.runInContext('CatalogSearch',ctx);
 }
 const CS=load();
@@ -82,7 +82,7 @@ assert.equal(CS.matchNote({matched:{kind:'alias',term:'x'}}),'Совпало с 
 assert.equal(CS.matchNote({matched:{kind:'title',term:'старое имя'},matchedStale:true}),'Прежнее название: «старое имя»','a stale term is shown as a former name, never as a normal match');
 assert.equal(CS.matchNote({}),'');
 
-assert.equal(CS.filmLink('film:abc123'),'/film/film%3Aabc123','the canonical link is film.id as one URL segment, the same shape as the route');
+assert.equal(CS.filmLink('film:abc123'),'/film/abc123','the canonical link is film.id as one URL segment, the same shape as the route');
 assert.equal(CS.filmLink('tmdb_11'),null,'no legacy spelling is emitted as a catalog link');
 assert.equal(CS.filmLink('film:a b'),null);
 assert.equal(CS.filmLink(null),null);
@@ -134,8 +134,8 @@ const card=CS.cardHTML({type:'film',key:'film:x',how:hostile,item:filmItem('film
 assert.doesNotMatch(card,/<img src=x/,'no raw markup from a title');
 assert.doesNotMatch(card,/onerror=alert\(1\)>/);
 assert.match(card,/&lt;img src=x onerror=alert\(1\)&gt;&quot;&#39;&amp;/);
-assert.match(card,/<a class="film-open" href="\/film\/film%3Ax" data-film-id="film:x">/,'the card is a real link to the canonical permalink');
-assert.equal(CS.filmLink('film:20o6'),'/film/film%3A20o6','catalog search emits the encoded film: permalink');
+assert.match(card,/<a class="film-open" href="\/film\/x" data-film-id="film:x">/,'the card is a real link to the canonical permalink');
+assert.equal(CS.filmLink('film:20o6'),'/film/20o6','catalog search emits the encoded film: permalink');
 assert.notEqual(CS.filmLink('film:20o6'),'/film/tmdb_8292','search never rewrites a film: id to a tmdb_ alias');
 assert.match(card,/<article class="movie-card catalog-card" data-film-id="film:x">/);
 assert.match(card,/<img class="poster" src="https:\/\/p\/x\.jpg"/);
@@ -582,7 +582,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
   run(`onMovieClick({target:{closest(selector){return selector==='article.movie-card'?{dataset:{filmId:'film:ccc'}}:null;}},preventDefault(){},stopPropagation(){}})`);
   await tick();await tick();
   const opened=new URL(window.location.href);
-  assert.equal(opened.pathname,'/film/film%3Accc','the card opens /film/<film.id>');
+  assert.equal(opened.pathname,'/film/ccc','the card opens /film/<film.id>');
   const target=new URL(opened.searchParams.get('return')||'/','https://iptv.example');
   assert.equal(target.pathname,'/','the return target is the programme');
   assert.equal(target.searchParams.has('catalog'),false);
@@ -599,11 +599,11 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
   assert.equal(model().on,true);assert.equal(model().query,'жара 1995');
   clickCard('film:r1');await tick();await tick();
   const film=()=>new URL(window.location.href);
-  assert.equal(film().pathname,'/film/film%3Ar1');
+  assert.equal(film().pathname,'/film/r1');
   const askedBefore=searches();
   run('reset()');await tick();await tick();
   fireTimers();await tick();await tick();
-  assert.equal(film().pathname,'/film/film%3Ar1','the Film route is untouched by the Reset');
+  assert.equal(film().pathname,'/film/r1','the Film route is untouched by the Reset');
   assert.equal(film().searchParams.has('catalog'),false,'no catalog parameter is ever added to a Film route');
   assert.equal(film().searchParams.has('csort'),false);
   assert.equal(film().searchParams.has('q'),false);
@@ -686,7 +686,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // ---- card facts (AIR-1035): the list is shown first, the facts fill the cards, an unread answer says so ----------------------------
 {
- const CARD=new Function('PersonCard','ReturnHome',fs.readFileSync('public/person-page.js','utf8')+'\n'+moduleSource+'\nreturn {page:PersonPage,search:CatalogSearch};')({escape:value=>String(value)},{});
+ const CARD=new Function('PersonCard','ReturnHome',fs.readFileSync('public/person-page.js','utf8')+'\n'+moduleSource+'\nreturn {page:PersonPage,search:CatalogSearch};')({escape:value=>String(value)},{filmPath:id=>'/film/'+id.slice(5)});
  const facts={filmId:'film:a',directors:['Режиссёр'],genres:['Drama'],letterboxdLid:null,tmdbId:null,watched:{mark:'watched',coverage:'complete'},rating:{state:'rated',value:4.5},
   prediction:{state:'current',predictedRating:3.9,probability4Plus:0.46,confidence:'high'},watchlist:true,programme:'archive'};
  const html=CARD.search.cardHTML({type:'film',key:'film:a',how:'',item:filmItem('film:a'),facts});
