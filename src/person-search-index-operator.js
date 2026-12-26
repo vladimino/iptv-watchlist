@@ -231,6 +231,7 @@ const strayCount = async db => Number((await one(db, STRAYS_SQL)).n);
 const BROKEN = {
   record_without_unit: 'EXISTS (SELECT 1 FROM person_record r WHERE NOT EXISTS (SELECT 1 FROM person_search_sort s WHERE s.person_id=r.person_id))',
   named_unit_without_terms: 'EXISTS (SELECT 1 FROM person_search_sort s WHERE s.unnamed=0 AND NOT EXISTS (SELECT 1 FROM person_search_term t INDEXED BY person_search_term_by_person WHERE t.person_id=s.person_id))',
+  required_index_missing: "(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('person_search_term_by_person','person_search_sort_order'))<>2",
   unit_without_record: 'EXISTS (SELECT 1 FROM person_search_sort s WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=s.person_id))',
 };
 

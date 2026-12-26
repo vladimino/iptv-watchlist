@@ -8,7 +8,7 @@ import {bulkPersons, exec, rows, q} from './support/person-search-fixture.mjs';
 import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
 import {personSearchIndexOperator, advancePersonSearchAutorun, PERSON_SEARCH_AUTORUN, PERSON_SEARCH_PASS_PREFIX} from '../src/person-search-index-operator.js';
 import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets, readPersonSearchMigrations} from '../src/person-search-migrations.js';
-import {PERSON_SEARCH_PINNED_TABLES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
+import {PERSON_SEARCH_PINNED_TABLES, PERSON_SEARCH_REQUIRED_INDEXES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
 import {NAMES, bucket, envOf, run, count, MOVE_GENERATION, marker, units, addAlias, staged, copy, write, applyAll, fullPass, open, P6, H, base} from './support/person-search-operator-fixture.mjs';
 
 // ---- 13. hard pins end a pass for good; too many moved ranges; concurrent calls of one pass; read faults ----
@@ -349,6 +349,13 @@ const FOOTER_TABLES = ['person_footer_flags', 'person_footer_totals'];
   assert.deepEqual([...read].filter(table => !PERSON_SEARCH_PINNED_TABLES.includes(table)), []);
 }
 
+// every index of the search index named with INDEXED BY is a required one
+{
+  const source = ['src/person-search-index-operator.js', 'src/person-search-index-reconciler.js', 'src/person-search-index-access.js'].map(name => fs.readFileSync(name, 'utf8')).join();
+  const named = [...source.matchAll(/INDEXED BY (person_search_\w+)|(?:byPerson|sortOrder): '(\w+)'/g)].map(match => match[1] ?? match[2]);
+  assert.deepEqual([...new Set(named)].sort(), [...PERSON_SEARCH_REQUIRED_INDEXES].sort());
+}
+
 // ---- 17. reading SQL: every spelling of a written table; what cannot be read ends a pass; cascades; duplicate numbers ----
 {
   for (const [sql, table] of [
@@ -361,9 +368,9 @@ const FOOTER_TABLES = ['person_footer_flags', 'person_footer_totals'];
     assert.ok(personSearchSqlTargets(sql).targets.includes(table), sql);
     assert.ok(personSearchMigrationTargets(sql).targets.includes(personSearchTableKey(table)), sql);
   }
-  for (const [sql, attached, created] of [['CREATE TEMP TRIGGER IF NOT EXISTS"t" AFTER UPDATE OF a ON main.person BEGIN SELECT 1; END', ['person'], ['t']], ['CREATE INDEX IF NOT EXISTS i ON person(a)', ['person'], ['i']], ['CREATE UNIQUE INDEX i ON person(a)', [], []]]) {
+  for (const [sql, attached, created] of [['CREATE TEMP TRIGGER IF NOT EXISTS"t" AFTER UPDATE OF a ON main.person BEGIN SELECT 1; END', ['person'], ['t']], ['CREATE INDEX IF NOT EXISTS i ON person(a)', ['person'], ['i']], ['CREATE UNIQUE INDEX i ON person(a)', [], []], ['CREATE INDEX i ON person_search_sort(a)', [], ['i']]]) {
     const read = personSearchSqlTargets(sql);
-    assert.deepEqual([read.attached, read.creates, read.targets.includes('person')], [attached, created, !attached.length], sql);
+    assert.deepEqual([read.attached, read.creates, read.targets.some(name => name.startsWith('person'))], [attached, created, !attached.length], sql);
   }
   assert.deepEqual(personSearchSqlTargets("SELECT 'DELETE FROM person', replace(a,'x','y') -- UPDATE person\n/* DELETE FROM person */").writes, []);
   assert.deepEqual(personSearchSqlTargets('CREATE TRIGGER t BEFORE UPDATE OF id ON x BEGIN INSERT INTO y VALUES (1) ON CONFLICT(a) DO UPDATE SET a=1; END').writes, ['y']);
@@ -374,7 +381,7 @@ const FOOTER_TABLES = ['person_footer_flags', 'person_footer_totals'];
   const write2 = (name, sql) => fs.writeFileSync(directory + '/' + name, sql);
   write2('0001_a.sql', 'DELETE FROM person'); write2('0001_b.sql', 'DROP INDEX i; DELETE FROM other'); write2('0002_a.sql', "DELETE FROM 'x"); write2('0002_b.sql', 'SELECT 1');
   const merged = readPersonSearchMigrations(new URL('file://' + directory + '/'));
-  assert.deepEqual([merged[1].targets, merged[1].drops, merged[2].targets], [['person', 'other'].map(personSearchTableKey).sort(), true, null]);
+  assert.deepEqual([merged[1].targets, merged[1].drops, merged[2].targets], [['person', 'other', 'i'].map(personSearchTableKey).sort(), true, null]);
   fs.rmSync(directory, {recursive: true, force: true});
 
   const namesOf = async sql => { const file = copy(v104); exec(file, sql); return (await readPersonSearchSchemaPin(d1Standin(file))).names; };
@@ -403,6 +410,36 @@ for (const [sql, refused] of [['CREATE TRIGGER probe_late AFTER UPDATE ON person
   const out = await run(env, args);
   // what can change no row only moves the fenced definitions: the next attempt opens
   assert.deepEqual(refused ? [out.body.reason, marker(file)] : [out.body.marker, marker(file)], refused ? ['pins_moved_since_pass', 'closed'] : ['open', 'open'], sql);
+}
+
+// ---- 18b. the indexes named by INDEXED BY: dropping either ends a pass, refuses an opening and is seen in a migration ----
+for (const index of PERSON_SEARCH_REQUIRED_INDEXES) {
+  const drop = 'DROP INDEX ' + index;
+  const file = copy(v104), {env, passId} = await startPass(file);
+  exec(file, drop);
+  assert.equal((await resume(env, passId)).body.reason, 'pins_moved', drop);
+  // between the pins of open_marker and its batch
+  const late = copy(v104);
+  let armed = false;
+  const lateEnv = envOf(late, {onBatch: statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(late, drop); } }});
+  const clean = await fullPass(lateEnv);
+  const args = await write(lateEnv, {mode: 'open_marker', passId: clean.body.passId});
+  armed = true;
+  assert.deepEqual([(await run(lateEnv, args)).body.reason, marker(late)], ['pins_moved_since_pass', 'closed'], drop);
+  // a migration that drops it, even one that creates it again, and one that creates an index of the search index
+  for (const sql of [drop, 'DROP INDEX IF EXISTS main."' + index + '"; CREATE INDEX ' + index + ' ON person_search_term (person_id)', 'CREATE INDEX probe_index ON person_search_sort (sort_key)']) {
+    const other = copy(v104), pass = await startPass(other);
+    exec(other, 'UPDATE schema_contract SET version=105 WHERE id=1');
+    assert.equal((await resume(pass.env, pass.passId, {migrations: {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(sql)}})).body.reason, 'pins_moved', sql);
+  }
+}
+// an index that was already missing when the pass started: the opening batch refuses
+{
+  const file = copy(v104);
+  exec(file, 'DROP INDEX person_search_sort_order');
+  const env = envOf(file), clean = await fullPass(env);
+  const out = await open(env, clean.body.passId);
+  assert.deepEqual([out.body.reason, out.body.broken, marker(file)], ['index_structure_broken', ['required_index_missing'], 'closed'], JSON.stringify(out.body));
 }
 
 // ---- 19. the self-running parity pass (AIR-980) ----

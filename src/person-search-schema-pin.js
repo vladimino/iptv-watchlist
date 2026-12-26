@@ -1,11 +1,14 @@
 // AIR-982: the part of the D1 schema that can change a verdict of the Person search parity pass, and the rule by which a later schema keeps an earlier pass.
 // Two independent proofs, both fail closed: the live definitions (a digest of sqlite_master) catch a redefinition that can change a verdict, and the migration files of the deployed commit catch a data
-// write that moves no revision (the range fingerprints cannot see one). A trigger that can write no pinned table and aborts nothing, and an index that is not UNIQUE, change no row: they are not pinned.
+// write that moves no revision (the range fingerprints cannot see one). Not pinned, because they change no row and nothing needs them: a trigger that writes no table that can reach a pinned one and has
+// no RAISE on such a table, and an index that is not UNIQUE and is not on a table of the search index (the reader and the operator name those with INDEXED BY).
 import {many} from './film-person-authority.js';
 
 // Every table the planner, the range fingerprints, the stray count, the structure check and the hard pins read. The operator test fails when one of those reads another table.
 export const PERSON_SEARCH_PINNED_TABLES = Object.freeze(['person', 'person_redirect', 'person_record', 'person_dimension', 'person_localization_source', 'person_record_alias', 'canonical_revision',
   'canonical_person_authority', 'film_person_authority', 'person_search_term', 'person_search_sort', 'person_search_state']);
+// The indexes a query names with INDEXED BY: without one the reader of an open marker answers unbuilt.
+export const PERSON_SEARCH_REQUIRED_INDEXES = Object.freeze(['person_search_term_by_person', 'person_search_sort_order']);
 
 // PURE. SQL as tokens: comments and spacing dropped, `word` for a bare word, `name` for a quoted identifier or string, `mark` for anything else. Null when a quote or comment does not close.
 const TOKEN = /\s+|--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z0-9_$\u0080-\uffff]+|./gy;
@@ -33,7 +36,7 @@ function qualified(tokens, at) {
 const NOT_A_TABLE = new Set(['set', 'of', 'on', 'cascade', 'restrict', 'no']);
 
 // PURE. {writes, targets, attached, creates, drops} of a text, or null when it cannot be read. `writes` are the tables of data writes; `targets` adds the tables defined, altered, renamed to or named by
-// ON. The table a trigger or a non-unique index is created on goes to `attached` instead (what such a trigger writes is in `writes`), and the name of the trigger or index to `creates`.
+// ON or DROP INDEX. The table a trigger or a non-unique index (not one of the search index) is created on goes to `attached` instead (what such a trigger writes is in `writes`), and the name of the trigger or index to `creates`.
 export function personSearchSqlTargets(sql) {
   const tokens = personSearchSqlTokens(sql);
   if (!tokens) return null;
@@ -59,7 +62,7 @@ export function personSearchSqlTargets(sql) {
       const created = qualified(tokens, at);
       if (!created) return null;
       creates.add(created.name);
-      attaching = true;
+      attaching = word(i + (['temp', 'temporary'].includes(word(i + 1)) ? 2 : 1));
       continue;
     } else if (keyword === 'table') {
       if (word(at) === 'if') at += word(at + 1) === 'not' ? 3 : 2;
@@ -71,13 +74,21 @@ export function personSearchSqlTargets(sql) {
       if (['delete', 'update', 'conflict'].includes(word(at))) continue;
       required = false;
     } else {
-      if (keyword === 'drop' && ['trigger', 'index', 'view'].includes(word(at))) drops = true;
+      if (keyword !== 'drop' || !['trigger', 'index', 'view'].includes(word(at))) continue;
+      drops = true;
+      if (word(at) !== 'index') continue;
+      const dropped = qualified(tokens, at + (word(at + 1) === 'if' ? 3 : 1));
+      if (!dropped) return null;
+      targets.add(dropped.name);
       continue;
     }
     const found = qualified(tokens, at);
     if (!found) { if (required) return null; continue; }
     // The first ON after CREATE TRIGGER or CREATE INDEX is its header's.
-    if (keyword === 'on' && attaching) { attached.add(found.name); attaching = false; } else targets.add(found.name);
+    if (keyword === 'on' && attaching) {
+      (attaching === 'index' && found.name.startsWith('person_search_') ? targets : attached).add(found.name);
+      attaching = false;
+    } else targets.add(found.name);
     if (write) writes.add(found.name);
   }
   return {writes: [...writes], targets: [...targets], attached: [...attached], creates: [...creates], drops};
@@ -118,7 +129,7 @@ function plainIndex(sql) {
 }
 
 // {digest, names, fence, former}. The digest covers the definition of every pinned table, every trigger that writes one, directly or through other triggers, every trigger with RAISE on a table of
-// `names`, and every other object on a pinned table that is not a non-unique index or a readable trigger. `names` adds to the pinned tables those a write to which can reach one (through such a trigger
+// `names`, and every index on a search index table, and every other object on a pinned table that is not a non-unique index or a readable trigger. `names` adds to the pinned tables those a write to which can reach one (through such a trigger
 // or a chain of cascading foreign keys). `fence` is every trigger and every object on a pinned table, for the in-batch assertion of the marker opening. `former` is what the digest of the earlier form
 // covered (every object on a pinned table and every writing trigger), with `harmless` on what this form leaves out. A trigger that cannot be read counts as writing a pinned table; a table definition
 // that cannot be read throws.
@@ -146,7 +157,7 @@ export async function readPersonSearchSchemaPin(db) {
   const covers = item => {
     if (writing.has(item)) return true;
     if (item.type === 'trigger') return names.has(tableOf(item)) && personSearchSqlTokens(item.sql).some(token => token.word === 'raise');
-    return pinned.has(tableOf(item)) && !(item.type === 'index' && plainIndex(item.sql));
+    return pinned.has(tableOf(item)) && !(item.type === 'index' && !tableOf(item).startsWith('person_search_') && plainIndex(item.sql));
   };
   const former = objects.filter(item => pinned.has(tableOf(item)) || writing.has(item)).map(item => ({key: personSearchTableKey(item.name), row: row(item), harmless: !covers(item)}));
   return {digest: await sha256(objects.filter(covers).map(row)), names, former,
@@ -180,7 +191,7 @@ export function personSearchTableKey(name) {
 // definitions cannot judge: a trigger or index created on one of them, or a dropped one, which names no table, then refuses too.
 export function personSearchSchemaMoveIsUnrelated({from, to, names, migrations, strict}) {
   if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) return false;
-  const reachable = new Set([...names].map(personSearchTableKey));
+  const reachable = new Set([...names, ...PERSON_SEARCH_REQUIRED_INDEXES].map(personSearchTableKey));
   for (let version = from + 1; version <= to; version += 1) {
     const migration = migrations[version];
     if (!migration || !migration.targets || (strict && migration.drops) || [...migration.targets, ...(strict ? migration.attached ?? [] : [])].some(key => reachable.has(key))) return false;

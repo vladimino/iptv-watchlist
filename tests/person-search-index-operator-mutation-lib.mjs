@@ -67,6 +67,7 @@ const MUTANTS = [
   ['the opening batch does not assert the person count', "(SELECT COUNT(*) FROM person)=? AND", "?>=0 AND"],
   ['the opening batch does not assert the record count', "(SELECT COUNT(*) FROM person_record)=? AND", "?>=0 AND"],
   ['the opening batch does not assert the structure', "...Object.values(BROKEN).map(condition => db.prepare(fenced.assertSql('NOT ' + condition)).bind()),", ""],
+  ['a missing required index opens', "required_index_missing: \"(SELECT", "required_index_missing: \"0 AND (SELECT", 'pass'],
   ['a record without a unit opens', "record_without_unit: 'EXISTS", "record_without_unit: '0 AND EXISTS"],
   ['a named unit without terms opens', "named_unit_without_terms: 'EXISTS", "named_unit_without_terms: '0 AND EXISTS"],
   ['the opening batch does not assert the authority', "        ...pinStatements(db, args, context),\n        db.prepare", "        db.prepare"],
