@@ -1235,3 +1235,12 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 .sv-acts button{flex:1}
 }
 .set details{margin-top:24px}.set summary{color:var(--muted);line-height:44px;cursor:pointer}
+/* AIR-1195: «Убрать из каталога» and «Убранные». */
+.pc-confirm h5{margin:14px 0 6px;font-size:14px}.pc-confirm ul{margin:0;padding-left:18px;font-size:14px;color:var(--muted);line-height:1.55}
+.pc-error ul+p,.pc-error p+p{margin-top:8px}
+.admin-removed-link{margin:6px 0 0}.admin-removed-link[hidden],.admin-removed[hidden]{display:none}
+.admin-removed{max-width:760px;margin-top:14px}.admin-removed h2{font-size:20px;margin:14px 0}
+.pc-removed{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.pc-removed li{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
+.pc-removed-name{display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere}.pc-removed-name small{color:var(--muted);font-size:13px}
+#admin-catalog-layout[hidden]{display:none}

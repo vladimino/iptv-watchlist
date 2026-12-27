@@ -32,6 +32,9 @@ export const FILES={
  "film-tmdb-replace.mjs": {
   "suite": "core"
  },
+ "film-removal-owner.mjs": {
+  "suite": "core"
+ },
  "film-removal-readers.mjs": {
   "suite": "core"
  },

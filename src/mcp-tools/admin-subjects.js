@@ -5,6 +5,7 @@ const count={type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const ids=max=>({type:'array',minItems:1,maxItems:max,items:text(300)});
 const properties={
  canonicalFilmId:text(200),titleValue:text(200),titleMode:{type:'string',enum:['alias','manual']},titleEffect:{type:'string',enum:['promote','add_alias']},titleBasis:text(500),titleVersion:text(200),
+ catalogOperation:{type:'string',enum:['remove','restore']},
  metaOperation:{type:'string',enum:['set','lock','release','revert','refresh']},metaField:text(40),metaValue:text(8000),historyRef:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},expectedRevision:count,expectedRows:{type:'array',minItems:1,maxItems:10,items:{type:'object'}},
  personId:text(300),revision:count,ownerOperation:{type:'string',enum:['prefer','add_alias','reject','reverse','detach']},ownerValue:text(200),recordId:text(300),keyScheme:text(40),recordIds:ids(200),
  personIds:ids(50),revisions:{type:'object'},mergeId:text(200),
@@ -104,6 +105,42 @@ register({
   return response.ok?response:asRefusal(response);
  },
  readback:(confirmation,env,stored)=>metaRead(stored.args,env),
+});
+
+// ---- «Убрать из каталога» / restore (ADR 0311): the writer of the Admin card; the idempotency key is the decision's request id, so its row is the receipt ----
+const catalogRead=async({canonicalFilmId},env)=>{
+ try{
+  const state=await FilmRemovalOwner.readFilmRemovalState(env,canonicalFilmId);
+  if(state.state==='absent')return refuse('not_found',404);
+  if(state.state==='unavailable')return refuse('schema_absent');
+  return Response.json({filmId:canonicalFilmId,...state,...(state.state==='live'?{removal:await FilmRemovalOwner.previewFilmRemoval(env,canonicalFilmId)}:{})});
+ }catch(error){return error?.code==='film_person_invalid'?refuse('not_found',404):refuse('unavailable',503);}
+};
+register({
+ name:'film_catalog',summary:'remove one Film from the catalogue (it is hidden, not deleted) or restore it; refused while it holds a rating, a viewing, a Watchlist membership or «Особо жду»',
+ preview:{required:['canonicalFilmId'],read:catalogRead},
+ confirm:{required:['canonicalFilmId','catalogOperation']},
+ capability:capability('film_catalog','film',4),
+ async observe(args,env){
+  const response=await catalogRead(args,env),view=await response.json();
+  if(!response.ok)return Response.json(view,{status:response.status});
+  if(view.state==='merged')return refuse('redirected',409,{redirectedTo:view.to});
+  const wanted=args.catalogOperation==='remove'?'live':'removed';
+  if(view.state!==wanted)return refuse('no_change');
+  if(view.removal?.result==='refused')return refuse('has_owner_facts',409,{reasons:view.removal.reasons});
+  return scope('film',args.canonicalFilmId,view.state,view,await pinned('catalog',[args.catalogOperation,view.state,view.removedAt??null]));
+ },
+ async applied(stored,env){
+  return Boolean(await env.DB.prepare('SELECT 1 AS x FROM film_catalog_removal_decision WHERE request_id=?').bind(stored.confirmation.idempotencyKey).first());
+ },
+ async run(confirmation,env,stored){
+  const {canonicalFilmId,catalogOperation}=stored.args,remove=catalogOperation==='remove';
+  // A repeat of this confirmation answers its own receipt and writes nothing, whatever happened since.
+  if(await this.applied(stored,env))return Response.json({result:remove?'removed':'restored',idempotent:true});
+  const answer=await (remove?FilmRemovalOwner.removeFilm:FilmRemovalOwner.restoreFilm)(env,canonicalFilmId,{origin:'mcp',requestId:confirmation.idempotencyKey});
+  return answer.result===(remove?'removed':'restored')?Response.json(answer):refuse(answer.result==='refused'?'has_owner_facts':answer.result,409,answer.reasons?{reasons:answer.reasons}:{});
+ },
+ readback:(confirmation,env,stored)=>catalogRead(stored.args,env),
 });
 
 // ---- Person owner commands, merge and undo (ADR 0270): adminOwnerEditor is the scope gate, the typed statuses and the two-step writer of the Admin card ----
