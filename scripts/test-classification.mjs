@@ -2977,6 +2977,12 @@ export const FILES={
  "film-prediction-turned-away-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-storm-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-delivery-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-held-recovery-lib.mjs": {
   "suite": "core"
  },
