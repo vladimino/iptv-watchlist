@@ -60,6 +60,6 @@ Owner: paused background work must not run automatically, and the owner must sti
 
 ## Amendment 2 (2026-12-27, AIR-816): there is no `posters` process
 
-**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](APPROVAL_URL)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
+**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2437#issuecomment-8121196381)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
 
 The process list no longer has `posters`, and with it go its ten-minute repeat window, time box, `partial` and `schedule_soon` answers and the shared claim with the firing.
