@@ -501,6 +501,19 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  const stats=await Events.drainOutcomes(env,{nowMs:T0+H});
  assert.deepEqual([stats.delivered,stats.suppressed],[2,1]);
  assert.ok(itemOf(bucket,id('passed',2)));assert.equal(itemOf(bucket,id('passed',3)),null);
+ assert.equal(itemOf(bucket,id('passed',2)).resumed,true);assert.equal('resumed' in itemOf(bucket,id('stopped',1)),false);
+}
+{
+ // A pass with changes that ends a stop says so too; a failed stop lookup publishes without the claim.
+ for(const lookup of ['read','down']){
+  const file=database(),env=envOf(file),bucket=env.BUCKET;
+  const add=(outcome,k,at,applied)=>sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,n_applied,n_failed,open_at_completion,state,attempts,next_attempt_at,created_at) VALUES ('"+id(outcome,k)+"','run-p',10,'"+outcome+"',"+k+",'"+at+"',1,"+applied+",0,0,'pending',0,'"+at+"','"+at+"')");
+  add('stopped',1,AT,0);add('passed',2,iso(T0+1000),4);
+  if(lookup==='down'){const real=env.DB.prepare.bind(env.DB);env.DB.prepare=text=>{if(/FROM canonical_producer_outcome s WHERE/.test(text))throw new Error('down');return real(text);};}
+  assert.equal((await Events.drainOutcomes(env,{nowMs:T0+H})).delivered,2);
+  const item=itemOf(bucket,id('passed',2));
+  assert.equal(item.resumed,lookup==='read'?true:undefined);
+ }
 }
 
 // ---- 8. The Monitor fact: visibility only ------------------------------------------------------------------------------------
