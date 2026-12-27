@@ -430,7 +430,7 @@ let quota=await footerNow();
 assert.equal(quota.lastRun.status,'blocked');
 assert.equal(quota.lastRun.reason,'quota');
 assert.equal(quota.lastRun.finishedAt,'2026-10-25T01:08:00Z');
-assert.equal(sourceOf(quota,'predictions').code,'prediction_blocked','a stored quota stop still pauses the prediction capability');
+assert.equal(sourceOf(quota,'predictions').code,'no_data','a stored quota stop is not a problem by itself (AIR-1223); with no success recorded the row says nothing is known');
 assert.equal(sourceOf(quota,'resolver').state,'healthy','a stored prediction quota does not become a recognition failure');
 assert.notEqual(sourceOf(quota,'epg').state,'failed');
 assert.notEqual(sourceOf(quota,'letterboxd_ratings').code,'resolver_no_recent_progress');

@@ -3662,7 +3662,7 @@ export const FILES={
  "prediction-orphan-start-signal.mjs": {
   "suite": "core"
  },
- "prediction-no-progress-series.mjs": {
+ "monitor-predictions-footer-verdict.mjs": {
   "suite": "core"
  },
  "prediction-batch-start-deferred-retired.mjs": {

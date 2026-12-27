@@ -491,7 +491,7 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  assert.doesNotMatch(source,/film-prediction-repository/);
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE)\s+(INTO|\w+\s+SET|FROM)\b/i.test(source.replace(/\/\/.*$/gm,'')),false);
  await assertBundleReachability('src/film-prediction-computed-diagnostics.js');
- for(const file of ['src/enrichment.js','src/prediction-diagnostics.js','src/monitor.js','src/admin/health.js','src/admin/limbo.js']){
+ for(const file of ['src/enrichment.js','src/prediction-diagnostics.js','src/admin/health.js','src/admin/limbo.js']){
   assert.match(fs.readFileSync(file,'utf8'),/PredictionComputedDiagnostics/);
  }
 }
