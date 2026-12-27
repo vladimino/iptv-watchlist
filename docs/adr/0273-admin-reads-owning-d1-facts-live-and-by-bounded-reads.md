@@ -350,7 +350,7 @@ This replaces the tiles of amendment 10. Its bounded-read rules stay.
 
 ## Amendment 2026-12-27 (12): «Обзор» withdraws a stored verdict its own live read disproves
 
-**Status:** Accepted, 2026-12-27 (AIR-1215). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2430#issuecomment-8118724624). The owner was told that the panel showed the stored hourly Monitor verdict while the footer classifies Discovery live, and answered: «источник должен быть тот же, что в футере и у мониторинга». The owner asked for one source and was not asked about the mechanism below or about this amendment's wording: the implementer chose the mechanism.
+**Status:** Accepted, 2026-12-27 (AIR-1215; owner; selected option «Да, так»: keep the panel withholding a stored alert that its own live read disproves, not only fix the rule). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2430#issuecomment-8119173725). The owner had first required one source for the panel, the footer and monitoring ([record](https://github.com/vladimino/iptv-watchlist/pull/2430#issuecomment-8118724624)), and then chose this mechanism knowing that Telegram and the MCP reads may show the alert until the next hourly tick.
 
 This narrows "Process verdicts are the Monitor's stored ones" of amendment 10. Its bounded-read rules stay.
 
