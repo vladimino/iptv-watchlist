@@ -43,7 +43,7 @@ Do not clear retry states or replay production discovery when restructuring evid
 
 **Status:** Accepted  
 **Decision date:** 2026-12-27 (owner; option «Время не в счёт + 30 дней»)  
-**Approval source:** APPROVAL_PENDING  
+**Approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2443#issuecomment-8125409218)  
 **Card:** [AIR-1219](https://trello.com/c/zb66bKHy)
 
 **Context.** The evidence key carries every airing, so any schedule shift reopened an observation, including one that had given up. [Measured](../evidence/discovery/air-1219-airtime-retries-2026-12-27.md): 1019 of about 1203 actionable observations differed only in airing times.
