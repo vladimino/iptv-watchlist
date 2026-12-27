@@ -14,7 +14,7 @@ const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, 
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
 const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
-async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar} = {}) {
+async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar, confirm, remove} = {}) {
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
   const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
@@ -29,6 +29,9 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/limb/not-film') return reply(marked || {rows: [{key: 'd|', title: 'Шоу', year: null, decisionHash: 'hash-d'}], next: null});
     if (call.path === '/discovery-recovery/group-preview') return similar === 'hang' ? new Promise(() => {}) : similar ? reply({rows: similar}) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
+    if (call.path === '/discovery-recovery/identity-confirm' && confirm) return reply(confirm, 409);
+    if (call.path === '/discovery-recovery/added-film-remove') { if (remove === 'lost') throw new Error('lost'); return reply(remove || {result: 'removed'}); }
+    if (call.path.startsWith('/films/')) return reply({result: 'restored'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
     if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
     if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
@@ -79,10 +82,9 @@ const cards = {
   assert.deepEqual([page.writes()[0].body.tmdbId, page.writes()[0].body.manualChoice, page.writes()[0].body.pin], ['2', true, 'pin-1']);
   assert.equal(page.count('/limb/candidates'), 2);
   assert.match(page.html(), /<b>1<\/b> из 10/);
-  // Several of one title and no year: side by side, the absent one has no button, the shared title is warned about.
+  // Several of one title and no year: side by side, the absent one says it will be added (ADR 0313), the shared title is warned about.
   assert.match(page.html(), /Какой из них показывают\?/);
-  assert.match(page.html(), /data-pick="3"[\s\S]*Нет в каталоге/);
-  assert.doesNotMatch(page.html(), /data-pick="4"/);
+  assert.match(page.html(), /data-pick="3"[\s\S]*Нет в каталоге: добавлю[\s\S]*data-pick="4"/);
   assert.match(page.html(), /Года в программе нет/);
 
   // Undo revokes the saved assignment and brings the card back.
@@ -124,11 +126,57 @@ const cards = {
   assert.match(page.html(), /Какой это фильм\?/, 'the postponed row is not shown again');
 }
 
-// A film that is not in the catalogue: no «Это он».
+// A film that is not in the catalogue (ADR 0313): «Это он» adds it; «Отменить» revokes and then removes the added film.
 {
-  const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, 'film_absent')])}});
-  assert.match(page.html(), /ещё нет в каталоге/);
-  assert.doesNotMatch(page.html(), /data-pick/);
+  const cardsAbsent = {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, 'film_absent')])};
+  const page = await boot({rows: [rows[0]], cards: cardsAbsent, execute: {state: 'applied', receipt: {filmAdded: true}}});
+  assert.match(page.html(), /ещё нет в каталоге[\s\S]*добавлю его[\s\S]*data-pick="9"/);
+  await page.click('data-pick', '9');
+  assert.match(page.html(), /добавлен в каталог/);
+  await page.click('data-undo', 'a|2013');
+  assert.deepEqual(page.writes().slice(2).map(call => call.path), ['/discovery-recovery/revoke-confirm', '/discovery-recovery/revoke-execute', '/discovery-recovery/added-film-remove']);
+  assert.equal(page.writes().at(-1).body.requestId, page.writes()[1].body.confirmation.idempotencyKey);
+  assert.doesNotMatch(page.html(), /остался в каталоге|Неизвестно/);
+  // A refused removal and a lost answer are said; the link stays revoked and nothing is repeated.
+  for (const [remove, message] of [[{result: 'refused', reasons: ['other_answer']}, /остался в каталоге: на него ссылается ещё один твой ответ/], ['lost', /Неизвестно, убран ли фильм/]]) {
+    const kept = await boot({rows: [rows[0]], cards: cardsAbsent, execute: {state: 'applied', receipt: {filmAdded: true}}, remove});
+    await kept.click('data-pick', '9');
+    await kept.click('data-undo', 'a|2013');
+    assert.match(kept.html(), message);
+    assert.equal(kept.count('/discovery-recovery/added-film-remove'), 1);
+    assert.match(kept.html(), /<b>0<\/b> из 10/);
+  }
+  // An answer that added nothing is only revoked.
+  const plain = await boot({rows: [rows[0]], cards: cardsAbsent});
+  await plain.click('data-pick', '9');
+  await plain.click('data-undo', 'a|2013');
+  assert.equal(plain.count('/discovery-recovery/added-film-remove'), 0);
+}
+
+// A refusal at confirm is explained; a removed film is offered back and nothing else is written.
+for (const [reason, message, restore] of [['policy_excluded', /Документальные фильмы и концерты/, false], ['film_removed', /сначала верни/, true]]) {
+  const page = await boot({rows: [rows[0]], cards, confirm: {error: 'not_eligible', reason, filmId: 'film:tmdb:2'}});
+  await page.click('data-pick', '2');
+  assert.match(page.html(), message);
+  assert.equal(page.count('/discovery-recovery/identity-correct'), 0);
+  assert.equal(page.html().includes('data-act="unremove"'), restore);
+  if (restore) {
+    await page.click('data-act', 'unremove');
+    assert.deepEqual([page.writes().at(-1).path, page.writes().at(-1).body.action], ['/films/film%3Atmdb%3A2/removal', 'restore']);
+    assert.doesNotMatch(page.html(), /сначала верни/);
+  }
+}
+
+// The film whose overview repeats the programme's description is the one offered, whatever title, year and length say.
+{
+  const text = 'Молодая женщина возвращается в родной город и находит старые письма своего отца о войне';
+  const described = {...film('7', 'Другое название', 1990, 120), overview: text + '.'};
+  const card = answer('Дом', 2013, [film('1', 'Дом', 2013, 89), described]);
+  card.programme.description = 'Драма. ' + text + ', а потом уезжает.';
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': card}});
+  assert.match(page.html(), /✓ описание[\s\S]*data-pick="7"[^>]*>Это он/);
+  assert.doesNotMatch(page.html(), /data-pick="1"/);
+  assert.equal(page.count('/limb/candidates'), 1, 'no extra read');
 }
 
 // The marked list reads one window and takes a mark back.
@@ -271,9 +319,9 @@ for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['l
   await page.click('data-pick', '2');
   assert.match(page.html(), /Не получилось прочитать запись/);
   assert.match(page.html(), /data-act="retry"[\s\S]*data-act="later"/);
-  unread.candidates.push(film('2', 'Дом', 2003, 89, 'film_absent'));
+  unread.candidates.push(film('2', 'Дом', 2003, 89, 'film_not_movie'));
   await page.click('data-act', 'retry');
-  assert.match(page.html(), /А это тоже он\?[\s\S]*Этого фильма ещё нет в каталоге/);
+  assert.match(page.html(), /А это тоже он\?[\s\S]*Привязать нельзя/);
 }
 
 // Only a format suffix is silent: «Дом 2» is warned about, «Дом (VOSE)» is not.

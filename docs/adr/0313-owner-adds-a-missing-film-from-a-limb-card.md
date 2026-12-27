@@ -56,7 +56,7 @@ No migration of its own. It depends on migration 0113 of ADR 0311 being applied,
 ## Evidence
 
 - **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2385#issuecomment-8101710236
-- **Implementation:** not in the pull request that adds this record
+- **Implementation:** AIR-1200; `tests/limb-add-film.mjs` and `tests/admin-limb-garden.mjs` cover the lease fence and the entry builder named below
 - **Dated verification:** not recorded
 - **Uncertainty:** the design is from reading code, nothing was run. To be proven by test: the owner-held Discovery lease passes the fence of `upsertAdmissions`, and the entry builder accepts an observation in place of a resolver candidate.
 

@@ -5,6 +5,7 @@
 //   GET  /api/admin/discovery-recovery/receipt?idempotencyKey=<key>     the stored reconsider record and its receipt
 //   POST /api/admin/discovery-recovery/identity-confirm                 confirmation of one assign or reject
 //   POST /api/admin/discovery-recovery/identity-correct                 the guarded write discovery_identity_correct@1
+//   An assign of a movie that is not in the catalogue adds it on the browser routes, and `added-film-remove` undoes that (ADR 0313, src/admin/limb-add-film.js).
 //   GET  /api/admin/discovery-recovery/identity-receipt?idempotencyKey= the stored identity record and its receipt
 //   GET  /api/admin/discovery-recovery/revoke-preview?key=&requestId=   ADR 0178: read-only preview of revoking one saved correction
 //   POST /api/admin/discovery-recovery/revoke-confirm, revoke-execute    ADR 0178: the guarded write discovery_identity_revoke@1
@@ -618,7 +619,23 @@ async function diConfirmApply(env,body,{manual=false}={}){
  if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});
  const film=body.effect==='assign'?await diCatalogFilm(env,typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'')):{status:'recorded',film:null};
  if(film.status==='unavailable')return drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'});
- const command=DiscoveryIdentity.identityCommand(observed.record,{...body,manualChoice},film.film);
+ // ADR 0313: the movie id that the answer names, only when the Worker can add films (D1 authority and the module are present).
+ const assignId=body.effect==='assign'?DiscoveryIdentity.identityMovieId(body.tmdbId):null;
+ let addFilm=false,entry=null;
+ if(assignId&&typeof addFilmRemovedId==='function'){
+  const removed=await addFilmRemovedId(env,assignId);
+  if(removed)return drRefused('not_eligible',409,{pin:observed.pin,reason:'film_removed',filmId:removed});
+  // Only the owner's browser route adds; the other callers keep their answers.
+  if(manual&&typeof DiscoveryAuthority!=='undefined'&&typeof FilmAdmissionUnified!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready){
+   if(!film.film){
+    const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+    const built=await addFilmEntry(env,{tmdbId:assignId,key,observation:stored?.observation??observed.record});
+    if(built.refused)return drRefused('not_eligible',409,{pin:observed.pin,reason:built.refused});
+    addFilm=true;entry=built.entry;
+   }else if(film.film.observationKey===key&&await addFilmEarlier(env,key,assignId))addFilm=true;
+  }
+ }
+ const command=DiscoveryIdentity.identityCommand(observed.record,{...body,manualChoice},entry??film.film);
  if(!command.ok)return drRefused('not_eligible',409,{pin:observed.pin,reason:command.reason});
  const version=DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId);
  const issue=DiscoveryIdentity.identityIssue(key,offer,command);
@@ -638,7 +655,7 @@ async function diConfirmApply(env,body,{manual=false}={}){
  }
  const application=DiscoveryIdentity.identityApplication(command.effect,offer,command);
  const plan=diPlan(observed.record,command);
- const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.manualChoice?{manualChoice:true}:{})};
+ const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.manualChoice?{manualChoice:true}:{}),...(addFilm?{addFilm:true}:{})};
  const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:stored,application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
   provenance:{actor:'owner',authority:'cloudflare_access',programmeRunId:observed.index.programmeRunId,manifestEtag:observed.index.manifestEtag,observationKey:key},
   beforeImage:null,afterImage:null,receipt:null,index:null};
@@ -732,7 +749,18 @@ async function diExecuteD1(env,body){
  const {bucket,versions}=drReadOnly(env.BUCKET);
  const observed=await drObserve(bucket,versions,submitted.subject.id,Date.now(),null,env);
  if(!observed.record)return drRefused('not_eligible',409);
- const film=parsed.effect==='assign'?await diCatalogFilm(env,parsed.tmdbId):{status:'recorded',film:null};
+ const adding=parsed.effect==='assign'&&intent.intent.command.addFilm===true&&typeof addFilmApply==='function';
+ if(parsed.effect==='assign'&&typeof addFilmRemovedId==='function'&&await addFilmRemovedId(env,parsed.tmdbId))return drRefused('not_eligible',409,{reason:'film_removed'});
+ let film=parsed.effect==='assign'?await diCatalogFilm(env,parsed.tmdbId):{status:'recorded',film:null};
+ let entry=null;
+ if(adding&&film.status!=='unavailable'&&!film.film){
+  // Execute reads TMDB again; the D1 refusals are repeated under the lease.
+  const observation=(await DiscoveryAuthority.readActiveDecision(env,submitted.subject.id))?.observation??observed.record;
+  const built=await addFilmEntry(env,{tmdbId:parsed.tmdbId,key:submitted.subject.id,observation});
+  if(built.refused)return drRefused('not_eligible',409,{reason:built.refused});
+  entry=built.entry;
+  film={status:'recorded',film:entry};
+ }
  const command=DiscoveryIdentity.identityCommand(observed.record,intent.intent.command,film.film);
  if(!command.ok)return drRefused('not_eligible',409,{reason:command.reason});
  // A supersede is proven again against the live decision before any lease is taken (ADR 0178, section 3).
@@ -745,6 +773,14 @@ async function diExecuteD1(env,body){
  const lease=await acquireDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  try{
+  let added={};
+  if(adding){
+   // Nothing is added for an answer that could no longer be written.
+   if(observed.record.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
+   const done=await addFilmApply(env,{intent:intent.intent,tmdbId:parsed.tmdbId,key:intent.intent.observationKey,built:entry,lease});
+   if(done.refused)return done.refused==='lease_held'?drRefused('lease_held',409):drRefused('not_eligible',409,{reason:done.refused});
+   added={filmAdded:done.filmAdded};
+  }
   // ADR 0178 section 1a: the identity basis (title, year, confirmed id) of this observation is recorded as provenance.
   const identityBasis=await adminDigest(DiscoveryIdentity.identityBasisText(observed.record));
   const next=DiscoveryIdentity.appliedIdentityDecision(observed.record.decision,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,programmeRunId:observed.index.programmeRunId,identityBasis});
@@ -759,7 +795,7 @@ async function diExecuteD1(env,body){
     else availabilityOldReason='no_previous_film';
    }catch{availabilityPin=null;availabilityOldReason='correction_unavailable';}
   }
-  const result=await DiscoveryAuthority.ownerDecision(env,{idempotencyKey:submitted.idempotencyKey,key:intent.intent.observationKey,expectedHash:intent.intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.intent.command.effect,tmdbId:intent.intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next)}});
+  const result=await DiscoveryAuthority.ownerDecision(env,{idempotencyKey:submitted.idempotencyKey,key:intent.intent.observationKey,expectedHash:intent.intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.intent.command.effect,tmdbId:intent.intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next),...added}});
   if(result.outcome==='written'||result.outcome==='replay'){
    // AIR-849 / ADR 0248 decision 6 (E1c): after this fenced batch, the named availability correction moves the pinned run's rows attached to the previously resolved
    // Film onto the corrected survivor, only while the pinned run/generation still holds, every typed reference of a row is an authorized claim of the corrected
@@ -1180,6 +1216,7 @@ async function adminDiscoveryReconsiderRoute(request,env,url){
   try{return action==='identity-confirm'?await diConfirm(request,env,url):await diExecute(request,env,url);}
   catch{return drRefused('storage_unavailable',503);}
  }
+ if(action==='added-film-remove'&&typeof addFilmRemoveRoute==='function')return await addFilmRemoveRoute(request,env,url);
  if(action==='group-preview'||action==='group-receipt'||action==='group-confirm'||action==='group-execute')return await adminIdentityGroupRoute(request,env,url,action);
  if(action==='revoke-preview'){
   if(request.method!=='GET')return adminError('method_not_allowed',405);

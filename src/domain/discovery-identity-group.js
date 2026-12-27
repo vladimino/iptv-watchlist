@@ -19,7 +19,7 @@ export const GROUP_RUNTIME_RATIO = 0.15;
 export const GROUP_BASIS_MAX = 200;
 export const GROUP_REASONS = [
   'no_decision', 'runtime_conflict', 'revoked_fence', 'other_owner_assignment', 'scorer_other_id', 'proof_torn', 'proof_stale', 'proof_incomplete', 'proof_missing',
-  'film_absent', 'film_not_movie', 'group_too_large', 'invalid_selection', 'group_selection_changed', 'stale_pin', 'basis_required',
+  'film_absent', 'film_removed', 'film_not_movie', 'group_too_large', 'invalid_selection', 'group_selection_changed', 'stale_pin', 'basis_required',
   'writer_active', 'programme_moved', 'generation_moved', 'lease_lost', 'group_incomplete', 'group_mismatch', 'group_running',
   'budget_exhausted', 'expired', 'not_authoritative',
 ];

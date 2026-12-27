@@ -844,6 +844,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scoped('src/domain/discovery-recovery.js','DiscoveryRecovery'),
  scopedImports('src/domain/discovery-identity-group.js','DiscoveryIdentityGroup','const {identityCommand,identityMovieId,identityVersion}=DiscoveryIdentity;'),
  fs.readFileSync('src/admin/discovery-recovery.js','utf8'),
+ fs.readFileSync('src/admin/limb-add-film.js','utf8'),
  fs.readFileSync('src/admin/identity-group.js','utf8'),
  fs.readFileSync('src/admin/owner-reviews.js','utf8'),
  fs.readFileSync('src/admin/film-title-route.js','utf8'),

@@ -67,6 +67,8 @@ const SHORT=/^[A-Za-z0-9_-]{1,40}$/;
 // Both bind the movie id twice. An owner retirement, or an id its Film left because TMDB removed it (`tmdb_dead`, ADR 0305).
 const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)";
 const RETIRED_SQL='SELECT 1 AS hit WHERE NOT ('+RETIRED_GUARD+')';
+// AIR-1200: the same question for a movie id that is about to be added by the owner.
+export async function retiredTmdbMovie(env,tmdb){return !!await one(database(env),RETIRED_SQL,[String(tmdb),String(tmdb)]);}
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;

@@ -102,6 +102,9 @@ export const FILES={
  "admin-limb-garden.mjs": {
   "suite": "core"
  },
+ "limb-add-film.mjs": {
+  "suite": "core"
+ },
  "admin-limb-startup.mjs": {
   "suite": "core"
  },
