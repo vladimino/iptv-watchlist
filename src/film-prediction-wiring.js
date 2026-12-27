@@ -27,12 +27,18 @@ export const DORMANT_SEAM=Object.freeze({route:async()=>({route:ROUTES.legacy,to
 
 // The route seam of the persisted serving marker (migration 0109, src/film-prediction-serving.js): one indexed read of the caller's DB. An environment without a D1 binding, or a database without the
 // marker table, is the legacy authority; an unreadable or invalid marker throws and `route()` below refuses. It supplies no planner, context or recovery provider: those are the runtime assembly of P11.
+const routeFailureClass=error=>{const text=String(error?.message??'')+' '+String(error?.cause?.message??'');return /overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE/.test(text)?'d1_error':'other';};
 export const MARKER_SEAM=Object.freeze({
  route:async env=>{
   const db=env?.DB;
   if(!db||typeof db.prepare!=='function')return {route:ROUTES.legacy,token:'serving:0'};
   // the lazy binding of `databaseOf` below answers `d1_binding_required` on its first statement: no binding is the legacy authority too
-  const serving=await readServing(db).catch(error=>{if(error?.code==='d1_binding_required')return {keyScheme:'legacy',generation:0};throw error;});
+  const serving=await readServing(db).catch(error=>{
+   if(error?.code==='d1_binding_required')return {keyScheme:'legacy',generation:0};
+   // The callers answer only "route unreadable"; this line keeps the class of the cause. Never the message text.
+   console.log(JSON.stringify({event:'prediction_route_read_failed',class:routeFailureClass(error)}));
+   throw error;
+  });
   return {route:serving.keyScheme==='film_id'?ROUTES.filmId:ROUTES.legacy,token:'serving:'+serving.generation};
  },
  planner:null,context:null,recovery:null,
