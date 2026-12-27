@@ -3,6 +3,7 @@
 **Status:** Accepted  
 **Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017))  
 **Amended 2026-12-26:** Decision 8 for a TMDB crew without a director only: the cast is written and the director is a gap ([amendment](#amendment-of-2026-12-26-a-tmdb-crew-without-a-director); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2391#issuecomment-8102637202))  
+**Amended 2026-12-27:** Decision 6, temporarily: the drains also hold in UTC minutes 08:00–11:59 of every hour, for the hourly queue census ([amendment](#amendment-of-2026-12-27-a-temporary-census-window); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2438#issuecomment-8123060837))  
 **Amended by ADR 0252:** Amended in part by [ADR 0252](0252-operation-key-history-has-no-lifetime-cap.md) (Accepted 2026-12-09; decisions 7 and 11: the generation rollover becomes unreachable for new exhaustion and is retired separately; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081); accepted design only, the runtime described here is unchanged until the AIR-826 change set is delivered)  
 **Original decision date:** 2026-11-26  
 **Recorded at:** 2026-11-25, from `main` `40c8a3a`. Rewritten as one coherent contract for the Product Owner's directions: the [selections 1B / 2A / 3A / 4A / T1-a](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7174458421), the [resource-bounded draining correction](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7175276886) and the [strategic decisions P1 to P6 with the event-driven contract](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7176847638). The earlier observation-and-intake design (1C) and the polling-first revision (reviewed at `46fadce`) are kept only as unselected alternatives  
@@ -344,6 +345,23 @@ Some real films have a TMDB crew and no `Director` job in it (TMDB movies 534866
 4. The source choice of [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) is unchanged. A list with neither a cast nor a director is a verified empty TMDB list and hands the credits to Letterboxd where the Film has one. A list with a cast keeps TMDB as the source, so a Letterboxd director is not added beside it.
 5. The director is rechecked by the ordinary source-change observation (decision 2): a director that appears in a later TMDB response changes the credits version and reopens the part.
 6. A row already in `unreadable_credits` settles on its own next retry (at most 24 hours on the repair ladder, sooner through source recovery). No migration and no data write.
+
+## Amendment of 2026-12-27: a temporary census window
+
+**Status:** Accepted 2026-12-27  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2438#issuecomment-8123060837 (Product Owner, choice picker: temporary pause)
+
+The hourly tick's prediction queue census, about 1,000,000 rows read, failed on an overloaded D1 beside the Film and Person drains (production, 2026-12-27: 5 failures in 11 ticks). Decision 6 says the drains have no blanket hold. It changes for one window, temporarily:
+
+1. In UTC minutes 08:00–11:59 of every hour the publication hold of decision 6 also applies, from the clock alone: no read, stored state, flag or new cron. The Film drain holds its canonical writes (signal consumption, planning and one fetch of the run that reaches a write continue), the Person drain starts no unit and the TMDB detail backfill skips its firing. Enqueue stays durable and immediate.
+2. The window follows the hourly tick: the census can start at about `HH:11` and its retry at about `HH:11:45`.
+3. **Exit condition:** the hold is removed once the hourly queue census becomes cheap. No threshold for "cheap" is set here.
+4. **Trade-off:** enrichment takes about 7% longer, and the effect on census failures is unproven. Overloads outside the window are not addressed.
+5. **What it delays in other records**, for as long as the window exists:
+   - [ADR 0232](0232-watchlist-admission-wakes-discovery.md): "immediate" meant that the path adds no deliberate wait. A Watchlist first core that falls in the window now waits up to four minutes. The ten-minute ceiling, its clock and the breach measurement are unchanged.
+   - [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 6 and [ADR 0281](0281-diary-films-without-core-are-addressed-like-watchlist.md): the next-tick retry of a Watchlist or Diary first core after a failed attempt is written only after the window ends. Priority, attempt counts and backoff are unchanged.
+
+Everything else in decision 6 stands, including the EPG yield.
 
 ## Alternatives considered (not selected; not normative)
 
