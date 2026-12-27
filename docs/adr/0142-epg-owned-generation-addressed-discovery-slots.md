@@ -8,7 +8,7 @@
 **Supersedes:** None. It qualifies one sentence of [ADR 0079](0079-d1-authoritative-published-epg.md) decision 4 and the reading of the generation in [ADR 0128](0128-epg-canonical-producer-durable-execution.md) decision 11 and [ADR 0140](0140-producer-workflow-adaptive-successor-chain.md) decision 7 (section "Revised invariants"). Those records are not edited. The qualifications take effect only when this record is accepted AND its implementation is delivered and accepted
 **Superseded by:** None  
 **Qualified by:** [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Accepted 2026-12-20): decisions 2, 10, 11, 12 and 13 say that a reader takes the assigned rows of the pinned run only; while the pinned run has not been marked replayed, the readers also take the carry-over rows of the newest earlier marked run, under the occupancy and membership rules of that ADR. Ownership and per-run slots of this ADR are unchanged.  
-**Amended by:** the [amendment of 2026-12-22](#amendment-accepted-air-993-2026-12-22-catalog-entries-of-the-programme-route-carry-the-catalog-record-not-the-canonical-cast-title-and-poster) (AIR-993), decision 11, "Presentation": the Film data of catalog entries on `GET /api/programme`.
+**Amended by:** the [amendment of 2026-12-22](#amendment-accepted-air-993-2026-12-22-catalog-entries-of-the-programme-route-carry-the-catalog-record-not-the-canonical-cast-title-and-poster) (AIR-993), decision 11, "Presentation": the Film data of catalog entries on `GET /api/programme`.; and the [amendment of 2026-12-27](#amendment-accepted-air-1187-2026-12-27-an-owner-assign-attaches-the-showings-at-once) (AIR-1187), decision 5, "Replay": an owner assign attaches its showings at once.
 
 ## Context
 
@@ -373,3 +373,14 @@ This record changes no code and no data. The implementation needs no migration a
 **Not decided here.** Decision 11 also says that the programme screen builds one list from both parts. The current screen does not do that: it reads `films` only. This amendment records the difference and does not change it.
 
 **Alternative (option B, not chosen).** Keep the full canonical data on every catalog entry and make its read cheaper (a set-based credit read). It keeps the contract, costs more work, and serves data no screen reads.
+
+## Amendment (Accepted, AIR-1187, 2026-12-27): an owner assign attaches the showings at once
+
+**Status of this amendment:** Accepted 2026-12-27, option «Показы сразу» (the decision below). **Approval source:** [Controller's record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2445#issuecomment-8125645252). It authorizes no migration, flag, Task or production data operation.
+
+**Problem.** Decision 5 gives an owner assignment to the replay of the next Discovery chunk. A chunk runs only while Discovery has a series, so after the evening pass the showings of a film the owner has just named stay broadcasts until the next programme.
+
+**Decision.** The owner write of an assign runs the conditional insert of decision 4 for that observation right after its decision batch commits, under the same lease. This covers every owner assign path (single, add-a-film of [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md), group). Every condition of decision 4 and the per-slot eligibility of decision 5 are unchanged. A refusal or a failure of the insert neither fails nor undoes the decision: the replay of decision 5 remains the repair path. No daytime Discovery pass, button or schedule is added; retries and «проверить заново» keep waiting for the evening pass.
+
+**Alternatives not chosen.** The same plus a «Запустить проход сейчас» button, or a second scheduled pass a day.
+
