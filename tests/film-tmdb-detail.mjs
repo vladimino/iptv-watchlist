@@ -6,6 +6,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {parseCharacters, tmdbDetailOf, writeFilmTmdbDetail, backfillTmdbDetail, readProductionCountries} from '../src/film-tmdb-detail.js';
 import {fetchTmdbDetail} from '../src/catalog-enrichment-sources.js';
+import {epgPublicationWindow} from '../src/catalog-enrichment-drain.js';
 
 // parsing: one value per row
 assert.deepEqual(parseCharacters('Shrek / Blind Mouse (voice)'), [{name: 'Shrek', voice: true}, {name: 'Blind Mouse', voice: true}]);
@@ -57,6 +58,8 @@ exec(file, `INSERT INTO projection_run (projection,lease_id,lease_until) VALUES 
 assert.equal((await backfillTmdbDetail(env, {fetchDetail, clock: () => NOW})).state, 'yielded', 'Person work goes first');
 exec(file, "DELETE FROM projection_run WHERE projection='person_enrichment';");
 assert.equal((await backfillTmdbDetail(env, {fetchDetail, clock: () => NOW, hold: async () => ({})})).state, 'yielded');
+// the census window, through the hold the Worker passes: the firing is skipped with no request
+assert.equal((await backfillTmdbDetail(env, {fetchDetail, clock: () => NOW, hold: () => epgPublicationWindow(env, Date.parse('2026-12-27T10:09:00.000Z'))})).state, 'yielded');
 assert.equal(asked, 0);
 assert.deepEqual(await backfillTmdbDetail(env, {fetchDetail, clock: () => NOW}), {state: 'ran', written: 1, failed: 1});
 assert.deepEqual(sql(file, "SELECT country_code FROM film_production_country WHERE film_id='film:a' ORDER BY position").map(r => r.country_code), ['DE', 'US']);

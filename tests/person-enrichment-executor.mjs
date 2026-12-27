@@ -67,7 +67,7 @@ const provider=()=>{const calls=[];const impl=async url=>{url=String(url);calls.
   if((m=/movie\/(\d+)/.exec(url)))return res(movie(Number(m[1])));
   return res({results:{bindings:[]}});};
  impl.calls=calls;impl.persons=()=>calls.map(url=>/\/3\/person\/(\d+)/.exec(url)?.[1]).filter(Boolean);return impl;};
-// the ticking clock runs through the census window of the publication hold (minutes 08-11), which this file does not test: no hold unless a case injects one
+// the ticking clock runs through the census window of the publication hold (minutes 08-12), which this file does not test: no hold unless a case injects one
 const noHold=async()=>null;
 const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,shouldYield:noHold,budget:STEP,...over});
 const exec=(w,text)=>{const r=sqlite(w.file,text);assert.equal(r.status,0,r.stderr);};
@@ -146,6 +146,15 @@ async function starved({history=0,backlog=0,films=[]}={}){
  const result=await run(w,fetchImpl,{shouldYield:async()=>({evidence:'epg_stage'})});
  assert.equal(result.stop,'held');assert.equal(result.counts.personUnits,0);assert.equal(fetchImpl.persons().length,0);
  assert.ok((await run(w,fetchImpl)).counts.personUnits>0);
+}
+// 12a. The census window holds the Person executor through the real hold (no injected one): no request and no unit until it ends
+{
+ const w=await starved({history:10});
+ const fetchImpl=provider();
+ const inWindow='2027-01-06T10:11:59.000Z';
+ const result=await run(w,fetchImpl,{shouldYield:null,clock:()=>inWindow});
+ assert.equal(result.stop,'held');assert.equal(result.until,Date.parse('2027-01-06T10:12:00.000Z'));assert.equal(result.counts.personUnits,0);assert.equal(fetchImpl.persons().length,0);
+ assert.ok((await run(w,fetchImpl,{shouldYield:null,clock:()=>'2027-01-06T10:12:00.000Z'})).counts.personUnits>0);
 }
 // 13. A failing priority read is logged once, is not repeated in the run, and the ordinary Person picks go on
 {

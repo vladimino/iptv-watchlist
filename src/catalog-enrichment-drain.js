@@ -481,16 +481,16 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
 export async function repairPending(env){
  return !!await one(database(env),"SELECT 1 FROM catalog_enrichment_state WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>? LIMIT 1",[CODE_VERSION]);
 }
-// The narrow EPG yield (ADR 0219 decision 6, P4 = B). The evidence that an EPG publication or seal phase is ACTIVE AND PROGRESSING comes from the publication's OWN durable claim, read at the write boundary:
+// The publication hold, which every caller of `epgPublicationWindow` obeys, has two sources: an EPG publication and the census window. First the narrow EPG yield (ADR 0219 decision 6, P4 = B). The evidence that an EPG publication or seal phase is ACTIVE AND PROGRESSING comes from the publication's OWN durable claim, read at the write boundary:
 //   - a stage of the published EPG (`published_epg_stage`) that is `loading` or `validated` and whose publisher claim is still live (`claim_expires_at` ahead; the publisher renews it with every chunk, so a publisher that stopped
 //     renewing stops holding enrichment within the contract's own claim TTL);
 //   - the EPG-held resolver lease (`discovery_lease` with `holder_kind = 'epg'` and an expiry ahead).
 // The `held` cutover marker of the published EPG authority is NOT a hold: it is an owner-gated authority state with no publisher and no heartbeat, so it could hold enrichment forever; the authority fences of the canonical writers still
 // apply to every write. A stage whose claim expired (a stalled publisher), a published stage, a Discovery-held lease, no row and an unreadable row are NOT a hold: a failed or stalled EPG never holds enrichment and no timeout is
-// invented. The hold ends the moment that state changes, so the caller re-checks on a SHORT interval (EPG_RECHECK_MS) instead of waiting for a lease expiry. -> {until: ms, evidence} or null.
-// The same hold covers the CENSUS WINDOW: UTC minutes 08:00-10:59 of every hour, when the hourly tick (cron `8 * * * *`) runs its prediction queue census, about a million rows read, which D1 could not serve beside the drains
+// invented. The EPG hold ends the moment that state changes: its `until` is only the claim or lease expiry, the latest it can last. -> {until: ms, evidence} or null.
+// The second source is the CENSUS WINDOW (ADR 0219 amendment of 2026-12-27, temporary: remove it once the hourly census is cheap): UTC minutes 08:00-11:59 of every hour, when the hourly tick (cron `8 * * * *`) runs its prediction queue census, about a million rows read, which D1 could not serve beside the drains
 // (production, 2026-12-27: 5 census failures in 11 ticks). Clock only: no read and no state. Its end is known, so `until` is that end and not a recheck interval. `CENSUS_WINDOW` moves with that cron.
-export const CENSUS_WINDOW=Object.freeze({fromMs:8*60000,toMs:11*60000});
+export const CENSUS_WINDOW=Object.freeze({fromMs:8*60000,toMs:12*60000});
 function censusWindow(nowMs){
  const into=nowMs%3600000;
  return into>=CENSUS_WINDOW.fromMs&&into<CENSUS_WINDOW.toMs?{until:nowMs-into+CENSUS_WINDOW.toMs,evidence:'census_window'}:null;
