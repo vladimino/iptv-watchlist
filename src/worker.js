@@ -195,6 +195,7 @@ const titleReadGate=env=>typeof CanonicalCatalogReader==='undefined'?null:Canoni
 // Producer Workflow is the writer; these sync steps must not refresh the frozen mirrors. The lock is re-read at the write, after any
 // localization await, so a flip to open mid-step (historically prepared→open) cannot land a canonical R2 put.
 async function frozenCanonicalMirrorsLocked(env){
+ if(METADATA_SYNC_RETIRED)return true;
  if(typeof CanonicalCatalogReader==='undefined')return false;
  try{
   if(typeof CanonicalCatalogReader.canonicalMirrorsWritable==='function')return !(await CanonicalCatalogReader.canonicalMirrorsWritable(env));
@@ -2312,14 +2313,24 @@ async function beginSync(env){
  if(films.size!==total)throw new Error(`Incomplete watchlist: ${films.size}/${total}`);
  const verify=parseWatchlist(await getHTML(sources.watchlist,letterboxdScope));if(verify.total!==total||verify.films.some((f,i)=>f.id!==[...films.values()][i]?.id))throw new Error('Watchlist changed during synchronization; retry');
  }
- const working=await MetadataCache.loadMetadataWorkingSet(env);const cache=working.records;const now=Date.now();const members=[...films.values()],merged=members.map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));const all=snapshotPin?await epgMemberRecords(env,members,merged):merged;// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
- const pending=snapshotPin?[]:all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);
+ // AIR-820: the retired path reads the cache by member key; `loadMetadataWorkingSet` may rewrite the mirror object.
+ const cache=METADATA_SYNC_RETIRED?await MetadataCache.loadMetadataRecords(env,[...films.keys()]):(await MetadataCache.loadMetadataWorkingSet(env)).records;const now=Date.now();const members=[...films.values()],merged=members.map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));const all=snapshotPin?await epgMemberRecords(env,members,merged):merged;// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ const pending=snapshotPin||METADATA_SYNC_RETIRED?[]:all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
  const carried=!gate.active&&current?{...(current.removalRefs?{removalRefs:current.removalRefs}:{}),...(current.removalLookups?{removalLookups:current.removalLookups}:{})}:{};
  const lastEpgPublishedAt=typeof epgCarriedPublishedAt==='function'?epgCarriedPublishedAt(current):null;
  const startedNow=new Date();const run={runId:crypto.randomUUID(),startedAt:startedNow.toISOString(),...(typeof OrchestrationPolicy!=='undefined'&&pausePresent?{runKey:OrchestrationPolicy.madridDayKey(startedNow.getTime())}:{}),updatedAt:new Date().toISOString(),stage:pending.length?'metadata':'epg',watchlist:all,pending,...carried,cursor:0,remaining:pending.length,pages,watchlistObservedAt,...(snapshotPin?{watchlistSnapshot:snapshotPin.run}:{}),failures:[],...(current?.ratingObservedAt?{ratingObservedAt:current.ratingObservedAt}:{}),...(lastEpgPublishedAt?{lastEpgPublishedAt}:{})};if(checkpointD1){const created=await EpgCheckpointD1.createRun(env,run,{...checkpointStep(env),attempt});if(!created.ok)throw checkpointError(created.reason);}else{await saveJSON(env,'sync.json',run);if(!snapshotPin)await saveJSON(env,'watchlist-ingest.json',{schemaVersion:1,failedAt:null,lastSuccessAt:run.startedAt});}return {runId:run.runId,stage:run.stage,watchlistCount:total,pages,remaining:run.remaining};
  }catch(e){const previous=await loadJSON(env,'sync.json'),ingest=await loadJSON(env,'watchlist-ingest.json'),lastSuccessAt=previous?.stage==='complete'&&!previous.error?previous.updatedAt:ingest?.lastSuccessAt||null;if(snapshotPin){/* not a Letterboxd failure */}else if(checkpointD1)await recordCheckpointIngestFailure(env,attempt,lastSuccessAt);else await saveJSON(env,'watchlist-ingest.json',{schemaVersion:1,code:'watchlist_failed',failedAt:new Date().toISOString(),lastSuccessAt});throw e;}
+}
+// AIR-820 / ADR 0244 D8d2. While false (the shipped value) nothing changes. `true` retires the `metadata_sync` stage and every R2 mirror
+// write; flipping it is the owner-gated retirement (docs/runbooks/metadata-sync-retirement.md), merging this is not.
+const METADATA_SYNC_RETIRED=false;
+// A run created before the retirement may still stand at `metadata`: it moves to `epg` with no fetch, cache, mirror or canonical write.
+async function skipRetiredMetadataStage(env,run){
+ run.cursor=run.pending?.length??0;run.remaining=0;run.stage='epg';delete run.metadataSyncIntent;run.updatedAt=new Date().toISOString();
+ await saveJSON(env,'sync.json',run);
+ return {runId:run.runId,stage:run.stage,remaining:0,failedMetadata:run.failures?.length??0};
 }
 // AIR-533: one sanitized `metadata_sync_breakdown` per step on EVERY outcome (`ok`, `incomplete` for an unsettled canonical step, `handled_error`, `thrown`):
 // milliseconds and counts only, no Film id. It observes the step and changes none of its results, retries or exceptions.
@@ -3748,7 +3759,7 @@ async function postSyncRun(env,execution,pathname,body,caller){
 async function syncStep(env,pathname,body,step,entryAt=Date.now()){
  const run=await loadJSON(env,'sync.json');step.runStage=diagnosticCode(DIAGNOSTIC_VOCABULARY.runStage,run?.stage??null);
  if(!run||body.runId!==run.runId){step.branch='run_mismatch';return json({error:'Run id mismatch'},409);}
- if(pathname==='/api/sync/metadata'){if(run.stage!=='metadata'){step.branch='stage_mismatch';return json({runId:run.runId,stage:run.stage,remaining:run.remaining});}step.branch='metadata';return json(await metadataSync(env,run));}
+ if(pathname==='/api/sync/metadata'){if(run.stage!=='metadata'){step.branch='stage_mismatch';return json({runId:run.runId,stage:run.stage,remaining:run.remaining});}step.branch='metadata';return json(METADATA_SYNC_RETIRED?await skipRetiredMetadataStage(env,run):await metadataSync(env,run));}
  if(pathname!=='/api/sync/epg'){step.branch='not_found';return json({error:'Not found'},404);}
  if(run.stage==='complete'){step.branch='continuation';await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);if((run.removalRefs||run.removalLookups)&&(await ratingsGate(env)).active&&await flushRemovalHandover(env,run))await saveJSON(env,'sync.json',run);if(run.ratingPending?.length)await closeInterruptedRatings(env,run);step.branch='delegated';const presented=await presentContinuationDiscovery(env);step.discovery=discoverySummary(presented.discovery);return json({runId:run.runId,stage:run.stage,ratingsPending:!!run.ratingPending?.length,...presented,diagnostic:step.diagnostic});}
  if(run.stage==='seal'){step.branch='seal';try{const result=await sealStep(env,run,entryAt);if(result.stage!=='complete'){step.discovery=discoverySummary(result.discovery);return json(result);}const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){run.error=String(e.message).slice(0,200);run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}}
