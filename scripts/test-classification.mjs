@@ -2978,6 +2978,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-task-ownership-lib.mjs": {
+   "suite": "core"
+  },
+ "film-prediction-recovery-lib.mjs": {
   "suite": "core"
  },
  "film-prediction-runtime-e2e-lib.mjs": {

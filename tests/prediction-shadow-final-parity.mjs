@@ -319,4 +319,7 @@ await heldRecovery({file:world.file,profileHash:PROFILE});
 // AIR-892: Task ownership and lease expiry on the film.id route (on copies).
 const {taskOwnership}=await import('./film-prediction-task-ownership-lib.mjs');
 await taskOwnership({file:world.file,profileHash:PROFILE});
+// ADR 0245 decision 10: the owner's recovery intent on the wired Worker (a copy of the same world).
+const {recoveryAtFilmId}=await import('./film-prediction-recovery-lib.mjs');
+await recoveryAtFilmId({file:world.file,profileHash:PROFILE});
 await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:async context=>{await tasteProfilePreviewCounts(context);await consumersAfterFlip(context);}});

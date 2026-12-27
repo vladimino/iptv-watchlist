@@ -77,11 +77,12 @@ async function adminLimbCandidates(env,url){
  const key=drKey(url.searchParams.get('key'));
  const q=(url.searchParams.get('q')||'').trim();
  if(!key||q.length>200)return adminError('invalid_request',400);
- const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+ const stored=await DiscoveryAuthority.readActiveDecision(env,key,{channels:true});
  if(!stored||!stored.decision)return adminError('not_found',404);
  const {observation,decision,decisionHash}=stored;
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
-  description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
+  description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[],
+  channels:stored.channels};
  const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
  try{results=linked?[]:await limbSearch(env,q||observation.title||'');}

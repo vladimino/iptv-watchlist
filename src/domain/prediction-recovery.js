@@ -12,7 +12,7 @@
 export const PREDICTION_RECOVERY_VERSION = 1;
 export const PREDICTION_RECOVERY_STATUSES = ['no_action', 'wait', 'investigate', 'blocked', 'unknown'];
 export const PREDICTION_RECOVERY_CAUSES = [
-  'prediction_current', 'queued_ready', 'ready_no_runs', 'waiting_behind_hot', 'retry_backoff', 'repeated_failures',
+  'prediction_current', 'queued_ready', 'ready_no_runs', 'waiting_behind_hot', 'retry_backoff', 'repeated_failures', 'retry_exhausted',
   'in_flight', 'run_active', 'queue_refresh_pending', 'index_ahead_of_queue', 'index_inconsistent', 'not_in_catalog',
   'profile_missing', 'snapshot_partial', 'film_unreadable', 'queue_unavailable', 'queue_state_unknown',
 ];
@@ -27,7 +27,7 @@ export const PREDICTION_RECOVERY_WRITER = Object.freeze({exists: false, decision
 const RECOVERY_STATUS_OF = {
   prediction_current: 'no_action',
   queued_ready: 'wait', waiting_behind_hot: 'wait', retry_backoff: 'wait', in_flight: 'wait', run_active: 'wait', queue_refresh_pending: 'wait', index_ahead_of_queue: 'wait',
-  ready_no_runs: 'investigate', repeated_failures: 'investigate', index_inconsistent: 'investigate', not_in_catalog: 'investigate',
+  ready_no_runs: 'investigate', repeated_failures: 'investigate', retry_exhausted: 'investigate', index_inconsistent: 'investigate', not_in_catalog: 'investigate',
   profile_missing: 'blocked', snapshot_partial: 'blocked',
   film_unreadable: 'unknown', queue_unavailable: 'unknown', queue_state_unknown: 'unknown',
 };
@@ -35,6 +35,7 @@ const RECOVERY_ACTION_REASON_OF = {
   prediction_current: 'not_needed',
   queued_ready: 'ordinary_schedule', waiting_behind_hot: 'ordinary_schedule', in_flight: 'ordinary_schedule', run_active: 'ordinary_schedule', index_ahead_of_queue: 'ordinary_schedule', ready_no_runs: 'ordinary_schedule',
   retry_backoff: 'backoff_respected',
+  retry_exhausted: 'failure_unclassified',
   queue_refresh_pending: 'queue_derived',
   index_inconsistent: 'other_subsystem', not_in_catalog: 'other_subsystem',
   profile_missing: 'evidence_incomplete', snapshot_partial: 'evidence_incomplete', film_unreadable: 'evidence_incomplete', queue_unavailable: 'evidence_incomplete', queue_state_unknown: 'evidence_incomplete',
@@ -127,6 +128,8 @@ function recoveryCause(input, facts, runner, now) {
     return queued ? 'index_ahead_of_queue' : 'prediction_current';
   }
   if (facts.index === 'inconsistent') return 'index_inconsistent';
+  // ADR 0152: ten saved failures stop automatic retry; nothing reschedules the Film.
+  if (facts.queue.cause === 'prediction_retry_exhausted') return 'retry_exhausted';
   if (input.catalogMember === false) return 'not_in_catalog';
   if (!queued) return 'queue_refresh_pending';
   const repeated = facts.retry.attempts !== null && facts.retry.attempts >= PREDICTION_RECOVERY_REPEATED_ATTEMPTS;
@@ -138,6 +141,7 @@ function recoveryCause(input, facts, runner, now) {
     if (activity !== null && now - activity > PREDICTION_RECOVERY_QUEUE_IDLE_MS) return 'ready_no_runs';
     return 'queued_ready';
   }
+  if (facts.queue.cause === 'staged') return 'in_flight';
   if (facts.queue.cause === 'waiting_behind_hot') return 'waiting_behind_hot';
   return 'queue_state_unknown';
 }
@@ -154,6 +158,7 @@ function recoveryNext(cause, facts, input) {
   if (cause === 'ready_no_runs') return {kind: 'check_scheduled_tasks', at: null};
   if (cause === 'retry_backoff') return {kind: 'retry_at', at: facts.retry.retryAt};
   if (cause === 'repeated_failures') return {kind: 'owner_investigation', at: facts.retry.retryAt};
+  if (cause === 'retry_exhausted') return {kind: 'owner_investigation', at: null};
   if (cause === 'waiting_behind_hot') return {kind: 'hot_drain', at: null};
   if (cause === 'in_flight' || cause === 'run_active') return {kind: 'run_progress', at: null};
   if (cause === 'queue_refresh_pending' || cause === 'index_ahead_of_queue') return {kind: 'queue_refresh', at: null};
@@ -207,7 +212,7 @@ export function assessPredictionRecovery(input) {
     cause,
     work: facts.prediction.current === true ? null : facts.prediction.requiredWork,
     nextExpected: recoveryNext(cause, facts, safe),
-    targetedAction: {available: false, capability: null, reason: cause === 'repeated_failures' ? recoveryFailureReason(facts.retry.classification) : RECOVERY_ACTION_REASON_OF[cause]},
+    targetedAction: {available: false, capability: null, reason: cause === 'repeated_failures' || cause === 'retry_exhausted' ? recoveryFailureReason(facts.retry.classification) : RECOVERY_ACTION_REASON_OF[cause]},
     writer: {...PREDICTION_RECOVERY_WRITER},
     missingPrerequisites: recoveryPrerequisites(cause, safe),
     evidence: recoveryEvidence(cause, runner, safe),

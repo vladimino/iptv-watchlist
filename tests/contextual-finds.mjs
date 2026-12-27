@@ -45,11 +45,13 @@ const many=Array.from({length:8},(_,i)=>film('tmdb_'+(20+i),{title:'Серия '
 assert.deepEqual(finds(many),baseline(many));assert.equal(finds(many).length,5,'more than five qualify: five shown');
 assert.deepEqual(finds([]),[],'an empty catalog shows nothing');
 
-// Genres: OR within, hard constraint.
+// Genres: AND within, hard constraint.
 reset();set(`state.genres=new Set(['Криминал'])`);
 assert.deepEqual(finds(catalog),['tmdb_1','tmdb_5']);
 set(`state.genres=new Set(['Криминал','Комедия'])`);
-assert.deepEqual(finds(catalog),['tmdb_1','tmdb_4','tmdb_5'],'OR within genres');
+assert.deepEqual(finds(catalog),[],'AND within genres');
+set(`state.genres=new Set(['Детектив','Драма'])`);
+assert.deepEqual(finds(catalog),['tmdb_3'],'a film with every selected genre');
 // Years and runtime.
 reset();set(`state.from=2010;state.to=2020;`);
 assert.deepEqual(finds(catalog),['tmdb_2','tmdb_3','tmdb_5']);
@@ -58,9 +60,11 @@ assert.deepEqual(finds(catalog),[],'an invalid year range leaves no find, as the
 reset();set(`state.maxRuntime=100`);
 assert.deepEqual(finds(catalog),['tmdb_1','tmdb_4','tmdb_5']);
 assert.deepEqual(finds([film('tmdb_9',{runtime:0})]),[],'an unknown runtime does not pass a runtime limit');
-// Mechanics and moods: only confirmed values of the current fingerprint and prediction; OR within each.
+// Mechanics and moods: only confirmed values of the current fingerprint and prediction; AND within each.
 reset();set(`state.mechanics=new Set(['investigation','heist'])`);
-assert.deepEqual(finds(catalog),['tmdb_1','tmdb_3']);
+assert.deepEqual(finds(catalog),[]);
+reset();set(`state.mechanics=new Set(['investigation'])`);
+assert.deepEqual(finds(catalog),['tmdb_3']);
 reset();set(`state.moods=new Set(['dark'])`);
 assert.deepEqual(finds(catalog),['tmdb_2','tmdb_3'],'a mood of the current prediction counts as confirmed');
 reset();set(`state.mechanics=new Set(['heist'])`);
@@ -102,17 +106,17 @@ reset();set(`state.startedOnly=true`);assert.deepEqual(finds(catalog),[]);
 reset();set(`state.viewing='rewatch'`);assert.deepEqual(finds(catalog),[]);
 reset();set(`state.viewing='new'`);assert.deepEqual(finds(catalog),baseline(catalog),'«Новые» keeps every unrated find');
 
-// Ranking: mechanics and moods above genres, then predictedRating → probability4Plus → urgency.
+// Ranking: every find carries all selected values, so the facets give no order: predictedRating → probability4Plus → urgency.
 reset();set(`state.genres=new Set(['Драма','Криминал']);state.moods=new Set(['dark','tense']);`);
 const ranked=[
- film('tmdb_31',{rating:4.9,genres:['Драма','Криминал'],moods:['dark']}),
- film('tmdb_32',{rating:4.2,genres:['Драма'],moods:['dark','tense']}),
- film('tmdb_33',{rating:4.8,genres:['Драма'],moods:['tense']}),
- film('tmdb_34',{rating:4.1,genres:['Комедия'],moods:['dark']}),
+ film('tmdb_31',{rating:4.2,genres:['Драма','Криминал'],moods:['dark','tense']}),
+ film('tmdb_32',{rating:4.8,genres:['Драма','Криминал','Комедия'],moods:['dark','tense']}),
+ film('tmdb_33',{rating:4.9,genres:['Драма'],moods:['dark','tense']}),
+ film('tmdb_34',{rating:4.9,genres:['Драма','Криминал'],moods:['dark']}),
 ];
-assert.deepEqual(finds(ranked),['tmdb_32','tmdb_31','tmdb_33'],'two mood matches beat a higher rating; with equal mood matches two genres beat one; a film outside the genres is not a find');
-reset();set(`state.moods=new Set(['dark','tense'])`);
-const tie=[film('tmdb_40',{rating:4.5,probability:.8,moods:['dark'],shows:[show(-5)]}),film('tmdb_41',{rating:4.5,probability:.8,moods:['tense'],shows:[show(-50)]}),film('tmdb_42',{rating:4.5,probability:.9,moods:['dark']})];
+assert.deepEqual(finds(ranked),['tmdb_32','tmdb_31'],'only the films with every genre and every mood, by rating');
+reset();set(`state.moods=new Set(['dark'])`);
+const tie=[film('tmdb_40',{rating:4.5,probability:.8,moods:['dark'],shows:[show(-5)]}),film('tmdb_41',{rating:4.5,probability:.8,moods:['dark'],shows:[show(-50)]}),film('tmdb_42',{rating:4.5,probability:.9,moods:['dark']})];
 assert.deepEqual(finds(tie),['tmdb_42','tmdb_41','tmdb_40'],'equal context: probability, then the nearest end of availability');
 
 // The card explains only a real match.
@@ -178,15 +182,15 @@ set(`state.genres=new Set(['Исторический'])`);assert.deepEqual(finds
 set(`state.genres=new Set(['Нуар'])`);assert.deepEqual(finds(tmdb),['tmdb_73'],'an unknown name matches the same unknown name, case-folded');
 set(`state.genres=new Set(['Боевик'])`);assert.deepEqual(finds(tmdb),[],'an unknown catalog name (uk-UA «бойовик») does not match a known selection');
 set(`state.genres=new Set(['Драма'])`);assert.deepEqual(finds(tmdb),[],'no false match: a film without that genre is not a find');
-set(`state.genres=new Set(['Криминал','Science Fiction'])`);assert.deepEqual(finds(tmdb),['tmdb_70','tmdb_71'],'OR within genres across languages');
+set(`state.genres=new Set(['Криминал','Science Fiction'])`);assert.deepEqual(finds(tmdb),[],'AND within genres across languages');
+set(`state.genres=new Set(['Криминал','Триллер'])`);assert.deepEqual(finds(tmdb),['tmdb_70'],'both genres on one film');
 set(`state.genres=new Set(['Триллер']);state.moods=new Set(['dark']);`);assert.deepEqual(finds(tmdb),[],'AND with another filter still holds');
 set(`state.genres=new Set(['Триллер']);state.moods=new Set();state.from=2020;state.to=2026;`);assert.deepEqual(finds(tmdb),['tmdb_70'],'genre and years together');
 set(`state.genres=new Set(['Триллер']);state.from=1900;state.to=MAX_YEAR;state.maxRuntime=90;`);assert.deepEqual(finds(tmdb),[],'genre and a runtime limit together');
-// Matched-genre ranking and the card text count canonical genres once and show the selected label.
-reset();set(`state.genres=new Set(['Криминал','Триллер','Фантастика','фантастика'])`);
-const twoGenres=film('tmdb_80',{title:'Два жанра',genres:['криминал','триллер'],rating:4.2}),oneGenre=film('tmdb_81',{title:'Один жанр',genres:['Science Fiction'],rating:4.9});
-assert.deepEqual(finds([oneGenre,twoGenres]),['tmdb_80','tmdb_81'],'two matched canonical genres outrank one with a higher rating');
-ui.input=twoGenres;assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('findsMatched(input,findsContext()).genres',ui))),['Криминал','Триллер']);
+// The card text names each selected canonical genre once, under the selected label.
+reset();set(`state.genres=new Set(['Фантастика','фантастика'])`);
+const oneGenre=film('tmdb_81',{title:'Один жанр',genres:['Science Fiction'],rating:4.9});
+assert.deepEqual(finds([oneGenre]),['tmdb_81'],'two spellings of one genre are one requirement');
 ui.input=oneGenre;assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('findsMatched(input,findsContext()).genres',ui))),['Фантастика'],'a genre selected under two spellings is counted once, under the first selected label');
 assert.match(vm.runInContext('findsCard(input,now,findsScope(),findsContext())',ui),/Совпадает с фильтрами: Фантастика</,'the card names the selected label, not the catalog spelling');
 assert.match(vm.runInContext('findsCard(input,now,findsScope(),findsContext())',ui),/Science Fiction/,'the card still shows the catalog genre as stored');
@@ -269,12 +273,12 @@ assert.doesNotMatch(nodes['#finds-cards'].innerHTML,/нет подходящих
 reply('/api/d1/persons/actor/hardy/identity',http(200,personBody('actor/hardy','actor',['film:tmdb:1','film:tmdb:4'])));
 await flush();
 assert.deepEqual(showFinds(),['tmdb_1'],'actor AND director');
-set(`state.genres=new Set(['Криминал','Комедия'])`);
-assert.deepEqual(showFinds(),['tmdb_1'],'a genre the film does not carry still excludes it');
+set(`state.genres=new Set(['Криминал'])`);
+assert.deepEqual(showFinds(),['tmdb_1'],'the genre the film carries keeps it');
 set(`state.genres=new Set(['Криминал','Драма'])`);
-assert.deepEqual(showFinds(),['tmdb_1'],'OR within genres, AND with both people');
+assert.deepEqual(showFinds(),[],'genres are AND, with both people');
 
-// Person relevance is compared before mechanics and moods. Both films still have to pass every hard facet.
+// Person relevance still orders the finds; every one of them carries all selected moods.
 reset();arm();set(`state.actors='actor/hardy';state.moods=new Set(['dark','tense'])`);
 showFinds();
 reply('/api/d1/persons/actor/hardy/identity',http(200,personBody('actor/hardy','actor',['film:tmdb:1','film:tmdb:2'])));
@@ -284,9 +288,9 @@ const moodRanked=[
  film('tmdb_2',{title:'Два настроения',rating:4.1,genres:['Драма'],moods:['dark','tense']}),
  film('tmdb_3',{title:'Чужой',rating:4.8,genres:['Драма'],moods:['dark','tense']}),
 ];
-assert.deepEqual(finds(moodRanked),['tmdb_2','tmdb_1'],'among verified people, more moods still rank first; a mood match that is not this person is not a find');
+assert.deepEqual(finds(moodRanked),['tmdb_2'],'a film without every mood is out, and a mood match that is not this person is not a find');
 ui.a=film('tmdb_1',{rating:4.1,moods:[]});ui.b=film('tmdb_9',{rating:4.9,moods:['dark','tense']});
-assert.ok(vm.runInContext('findsCompare(a,b,now,findsScope(),findsContext())<0',ui),'a verified person outranks more moods on another film');
+assert.ok(vm.runInContext('findsCompare(a,b,now,findsScope(),findsContext())<0',ui),'a verified person outranks another film');
 ui.input=moodRanked[1];
 assert.match(vm.runInContext('findsCard(input,now,findsScope(),findsContext())',ui),/Совпадает с фильтрами: Том Харди · Мрачный · Напряжённый/);
 

@@ -46,7 +46,7 @@ const LARGE = /\b(FROM|JOIN)\s+(film|person|credit|film_metadata|film_external_i
 assert.deepEqual(access.seen.statements.filter(text => LARGE.test(text)), []);
 const source = fs.readFileSync('src/admin/dashboard.js', 'utf8');
 const statements = [...source.matchAll(/^const (DASHBOARD_\w+_SQL)=(["'])(.*)\2;$/gm)].map(match => [match[1], match[3]]);
-assert.equal(statements.length, 5);
+assert.equal(statements.length, 6);
 // The attention rows of Catalog Enrichment: the dashboard route never reads them; the page asks only for the bounded `view=attention` (AIR-1185), never the whole settings state.
 assert.doesNotMatch(source, /catalog_enrichment_state|\/api\/admin\/settings/);
 assert.doesNotMatch(fs.readFileSync('public/admin-overview.js', 'utf8'), /catalog_enrichment_state|loadCatalogSettings\(|\/api\/admin\/settings(?!\?view=attention)/);
@@ -58,7 +58,7 @@ for (const [name, text] of statements) {
 
 // Judgement, over supplied facts.
 const now = Date.parse('2026-12-25T12:00:00.000Z'), ok = value => ({ok: true, value}), no = {ok: false, value: null};
-const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'archive', 'predictionRuns'];
+const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'notifications', 'archive', 'predictionRuns'];
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
@@ -87,6 +87,20 @@ for (const source of ['ratings', 'watchlist']) for (const end of ['failed', 'rat
 assert.ok(keys.size > 30, String(keys.size));
 for (const key of keys) assert.doesNotMatch(context.__text(key), /пока нет описания/, key);
 assert.doesNotMatch(context.__text('brand_new_key'), /brand|_/);
+// A stored hourly issue that this request's own read disproves is not shown: the panel says what the footer says.
+const found=(stream,key)=>monitor({streams:[{stream,state:'degraded',issues:[{key}]}],openIssues:[{key,critical:false,firstSeenAt:'2026-12-25T09:00:00.000Z'}]});
+const panel=(watch,extra)=>context.__build(facts({monitor:watch,pause:ok({rows:{}}),...extra}),{MONITOR:'on'},now);
+for (const queue of [{state:'empty'},{state:'running',owed:null,recordsProof:'drained'}]) {
+  const body=panel(found('discovery','discovery_stalled'),{discovery:ok(queue)});
+  assert.equal(byId(body).discovery.state,'g');assert.equal(body.todo.length,0,JSON.stringify(body.todo));
+}
+for (const extra of [{discovery:ok({state:'backlog',owed:true})},{discovery:ok({state:'unknown'})},{}]) {
+  const body=panel(found('discovery','discovery_stalled'),extra);
+  assert.equal(byId(body).discovery.state,'r');assert.equal(body.todo.length,1);
+}
+assert.equal(panel(found('epg','epg_stale'),{epg:ok({at:'2026-12-24T16:30:00.000Z'})}).todo.length,0);
+assert.equal(panel(found('epg','epg_stale'),{epg:ok({at:'2026-12-23T16:30:00.000Z'})}).todo.length,1);
+
 // A silent Monitor voids its own verdicts.
 const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, streams: [{stream: 'predictions', state: 'healthy', issues: []}]})}), {MONITOR: 'on'}, now);
 assert.equal(byId(silent).predictions.state, 'n');
@@ -171,12 +185,17 @@ const predictionsCard = minutes => {
 }
 const fresh = predictionsCard(20);
 assert.equal(fresh.state, 'y');
-assert.match(fresh.html, /расчёт прошёл, тревога ещё не снята/);
-assert.doesNotMatch(fresh.html, /не считаются|включены ли задачи/);
+assert.match(fresh.html, /Прогнозы: тревога ещё не снята[\s\S]*Расчёт снова прошёл в \d\d:\d\d/);
+assert.doesNotMatch(fresh.html, /не считаются|проверь задачи/);
 const hourly = predictionsCard(150);
 assert.equal(hourly.state, 'r');
 assert.match(hourly.html, /Прогнозы не считаются 2 часа/);
-assert.match(hourly.html, /После запуска [^<]* новых расчётов нет/);
+assert.match(hourly.html, /<small>Новых прогнозов нет с [^<]*\d\d:\d\d<\/small>/);
+// A later run explains itself by name: it passed with nothing new, or it broke off with the stored reason.
+const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:[one]}})'.replace('one', JSON.stringify(one)));
+const later = {kind: 'predictions', state: 'r', title: 'Прогнозы не считаются', days: 1, lastSuccessAt: '2026-11-26T08:00:00Z', runAt: '2026-11-26T09:00:00Z', problems: []};
+assert.match(stall({...later, runEnd: 'прошёл'}), /<small>Запуск [^<]*10:00 прошёл, новых прогнозов нет<\/small>[\s\S]*Последний расчёт:<\/em> /);
+assert.match(stall({...later, runEnd: 'оборвался', reason: 'кончилась квота ChatGPT'}), /<small>Запуск [^<]*10:00 оборвался: кончилась квота ChatGPT<\/small>/);
 assert.doesNotMatch(hourly.html, /0 дней/);
 assert.match(todo, /ошибка API на стороне ChatGPT/);
 assert.match(todo, /data-switch="predictions"/);
@@ -184,10 +203,17 @@ assert.match(todo, /data-switch="enrichment" aria-label="Возобновить:
 assert.match(todo, /data-channel-save="0"/);
 assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
-assert.match(todo, /href="\/events\?type=catalog_enrichment"[^>]*>.*Обновление метаданных:<\/b> 1\+ ошибка/);
+assert.match(todo, /href="\/events\?type=catalog_enrichment"[^>]*>.*?Обновление метаданных:<\/b> 1\+ ошибка/);
 assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
+// A run that broke off within minutes of the last success keeps its reason; an older one moves into the opened row.
+{
+  const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:['+JSON.stringify(one)+']}})');
+  const base = {kind: 'predictions', state: 'r', title: 'Прогнозы не считаются', days: 1, lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота ChatGPT', problems: []};
+  assert.match(stall({...base, runAt: '2026-11-26T08:02:00Z'}), /<small>Запуск [^<]*оборвался: кончилась квота ChatGPT<\/small>/);
+  assert.match(stall({...base, runAt: '2026-11-26T07:00:00Z'}), /<small>Новых прогнозов нет с [^<]*<\/small>[\s\S]*оборвался: кончилась квота ChatGPT, успешный расчёт был позже/);
+}
 // «Повторить» per Film (AIR-1185). Unread is said and is never «nothing to sort».
-assert.match(todo, /Фильмы, которые перестали обновляться, не прочитаны/);
+assert.match(todo, /Не прочитано: [^.]*фильмы, которые перестали обновляться/);
 assert.doesNotMatch(run('overviewTodoHtml({...overviewState,data:{...overviewState.data,todo:[],unread:[],processes:[]},fresh:null})'), /Разбирать нечего/);
 const T1 = '2026-11-26T10:00:00.000Z', T2 = '2026-11-26T11:00:00.000Z';
 page.films = {available: true, truncated: false, films: [
@@ -196,7 +222,7 @@ page.films = {available: true, truncated: false, films: [
 ]};
 run('overviewState.attention=films');
 const listed = run('overviewTodoHtml(overviewState)');
-for (const expected of [/2 фильма перестали обновляться/, /Повторить оба/, /href="\/admin\/films\?id=film%3Aa"[^>]*>&lt;i&gt;The Trip/, /оценки · TMDB · 3 неудачи, последняя отметка/, /какой это фильм: источники расходятся, последняя отметка/, /Название не прочитано/, /data-retry-film="1"/, /Открыть фильм/]) assert.match(listed, expected);
+for (const expected of [/2 фильма не обновляются/, /Повторить оба/, /<b>&lt;i&gt;The Trip&lt;\/i&gt;<\/b>/, /href="\/admin\/films\?id=film%3Aa"/, /Оценки · TMDB: не удалось обновить · 3 неудачи/, /Последняя отметка:/, /Какой это фильм: источники расходятся/, /Название не прочитано/, /data-retry-film="1"/, /Открыть фильм/]) assert.match(listed, expected);
 assert.doesNotMatch(listed, /http_404|x_code|deferred_repair|identity_disagreement|не прочитаны/);
 assert.ok(listed.indexOf('перестали обновляться') < listed.indexOf('без категории') || !listed.includes('без категории'));
 // The time of a row survives its pause, a failure says since when and what to do, and nothing claims «Всё работает» over it.
@@ -207,7 +233,7 @@ assert.match(failing, /Не работает: Программа передач/
 assert.match(failing, /<b>Не обновляется с 09:00\.<\/b> Нажми «Запустить сейчас»/);
 assert.doesNotMatch(failing, /Всё работает/);
 assert.match(run('overviewTabsHtml(overviewState)'), new RegExp('Разобрать · ' + (page.input.data.todo.length + 1)));
-assert.match(run('overviewTodoHtml({...overviewState,attention:{...films,truncated:true}})'), /Не меньше 2 фильма[\s\S]*Повторить показанные/);
+assert.match(run('overviewTodoHtml({...overviewState,attention:{...films,truncated:true}})'), /Не меньше 2 фильма не обновляются[\s\S]*Повторить показанные/);
 assert.doesNotMatch(run('overviewTodoHtml({...overviewState,attention:{...films,films:[films.films[0]]}})'), /data-retry-all/);
 assert.match(run('overviewTodoHtml({...overviewState,data:{...overviewState.data,todo:[],unread:[],processes:[]},attention:{available:true,films:[]}})'), /Разбирать нечего/);
 assert.equal(run('JSON.stringify(overviewRetryBody(films.films[0],"req-00000001"))'), JSON.stringify({action: 'retry', filmId: 'film:a', expectedRows: [{part: 'ratings', source: 'tmdb', slot: 0, status: 'deferred_repair', updatedAt: T1}], requestId: 'req-00000001'}));
@@ -270,6 +296,28 @@ for (const [control, stopped] of [[null, false], [{state: 'active'}, null]]) ass
   assert.match(node('#overview').innerHTML, /Film LAST/);
   assert.doesNotMatch(node('#overview').innerHTML, /Film OLD/);
 }
+// «Разобрать»: one row per thing, each action in its column; the opened row repeats what a phone's row does not show.
+const compact = run('overviewTodoHtml({...overviewState,attention:{...films,films:[{...films.films[0],missingTmdbId:5,rows:[{part:"core",source:"tmdb",slot:0,status:"needs_attention",reason:"not_found_stopped",failures:5,updatedAt:films.films[0].rows[0].updatedAt}]}]}})');
+for (const expected of [/TMDB не находит запись 5 · 5 неудач<\/small>/, /class="pr-b hist c1" href="\/admin\/films\?id=film%3Aa"/, /class="pr-b c2" href="[^"]*#remove"/, /class="pr-b next c3" href="[^"]*#tmdb"/, /class="pr-b c4" data-retry-film="0"/, /<a class="narrow" href="[^"]*#remove"[^>]*>Убрать из каталога/, /data-more="channels" aria-expanded="false"/, /1 фильм не обновляется/]) assert.match(compact, expected);
+assert.match(run('overviewState.open.add("channels");overviewTodoHtml(overviewState)'), /data-more="channels" aria-expanded="true"/);
+run('overviewState.open.clear()');
+assert.match(compact, /pr-row is-warn td-id">[\s\S]*<button type="button" class="narrow" data-retry-film="0"[^>]*>Повторить/);
+assert.doesNotMatch(compact, /class="narrow" href="[^"]*#tmdb"/);
+// The notification centre is judged by its last completed pass: fresh, late (never red), and unknown when never run or unread.
+{
+  const centre = extra => byId(context.__build(facts({monitor: healthy, ...extra}), {MONITOR: 'on'}, now)).notifications;
+  const at = hours => new Date(now - hours * 3600000).toISOString();
+  assert.deepEqual([centre({notifications: ok({at: at(1)})}).state, centre({notifications: ok({at: at(1)})}).lastAt], ['g', at(1)]);
+  assert.deepEqual([4, 100].map(hours => centre({notifications: ok({at: at(hours)})}).state), ['y', 'y']);
+  assert.deepEqual([centre({notifications: ok(null)}).state, centre({}).state, centre({}).lastAt], ['n', 'n', null]);
+  // Just resumed: the hours under the pause are not lateness. Hours after the resume with no pass they are.
+  const resumed = (key, hours) => centre({notifications: ok({at: at(30)}), pause: ok({available: true, rows: {[key]: {paused: false, changedAt: at(hours)}}})}).state;
+  assert.deepEqual([resumed('notifications', 1), resumed('all', 1), resumed('notifications', 5)], ['g', 'g', 'y']);
+  assert.equal(centre({notifications: ok(null), pause: ok({available: true, rows: {all: {paused: false, changedAt: at(1)}}})}).state, 'n');
+  assert.equal(centre({notifications: ok({at: at(9)}), pause: pauseRows('notifications')}).value, 'на паузе');
+  const rows = context.__build(facts({monitor: healthy, notifications: ok({at: at(9)})}), {MONITOR: 'on'}, now).todo.filter(row => row.id === 'notifications');
+  assert.deepEqual([rows.length, rows[0].state, rows[0].title], [1, 'y', 'Центр уведомлений: нужно внимание']);
+}
 const processes = run('overviewProcessesHtml(overviewState)');
 assert.equal(processes.match(/<li class="pr-row/g).length, 10);
 // «Запустить сейчас»: every startable process, a paused one included; never predictions or the Monitor, nor enrichment and people under enrichment's own pause.
@@ -286,6 +334,8 @@ assert.ok(!runnable().includes('enrichment') && !runnable().includes('people'));
 run('overviewState.data.control.state=input.was');
 assert.match(processes, /pr-row is-hold" data-process="discovery"><span class="pr-dot hold"/);
 assert.match(processes, /data-monitor-test/);
+assert.match(processes, /<span>Последнее<\/span>/);
+assert.doesNotMatch(processes, /[Бб]ыл[ <]/, 'the column is named as in the footer');
 // Every row keeps its five cells, so a button never changes column.
 for (const cell of ['pr-when', 'pr-plan', 'pr-run', 'pr-sw']) assert.equal(processes.match(new RegExp(`<span class="${cell}">`, 'g')).length, 10, cell);
 assert.match(processes, /data-process="notifications">[\s\S]*?<span class="pr-when">—<\/span>/, 'the notification centre has no last run');
@@ -339,9 +389,9 @@ page.many = [...Array.from({length: 15}, () => ({type: 'catalog_enrichment', rep
   {type: 'started'}, {type: 'unstarted'}, {type: 'taste_profile'}];
 const since = run('overviewState.fresh={events:many,more:false,at:null};overviewSinceHtml(overviewState)');
 assert.match(since, /type=catalog_enrichment"[\s\S]*Обновление метаданных:<\/b> 1 ошибка, 15 предупреждений[\s\S]*type=started"[\s\S]*Просмотр:<\/b> 2 изменения[\s\S]*type=taste_profile"/);
-assert.equal(since.match(/class="ov-row ov-group"/g).length, 3);
+assert.equal(since.match(/class="td-ev"/g).length, 3);
 assert.equal(since.match(/<button/g).length, 1);
-assert.match(since, /data-mark-read><svg[\s\S]*<span>Отметить прочитанным<\/span>/);
+assert.match(since, /data-mark-read>Отметить прочитанным<\/button>/);
 // An unread Events page says so and counts nothing.
 const lost = run('overviewState.fresh={failed:true};overviewSinceHtml(overviewState)');
 assert.match(lost, /События не прочитаны/);

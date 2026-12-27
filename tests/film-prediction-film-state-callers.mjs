@@ -287,45 +287,32 @@ void pendingLegacy;
  assert.equal(failed.identity.status,'present');assert.equal(failed.fingerprint.presence,'unknown');
 }
 
-// E. the actual admin recovery-intent PREVIEW and CONFIRMATION under film_id: ONE route pin for the whole request, the addressed canonical facts per Film, and a refusal that does not depend on any token comparison
+// E. the actual admin recovery-intent PREVIEW under film_id: ONE route pin for the whole request, the addressed canonical Film per spelling and its relational tokens (the wired Worker, confirm included, is
+// tests/film-prediction-recovery-lib.mjs). The planner facts are stubbed here; an unwired facts reader is a typed refusal.
 {
  route={route:'film_id',token:'m1'};
- // make the OLD recovery tokens equal the relational ones: if the old token binding were still consulted, the preview of tmdb_1 could now match and become eligible
- const rel=await reader.state('film:tmdb:1'),pl=rel.prediction.payload;
- sql(w.file,`UPDATE prediction_pointer SET display_json=json_set(display_json,'$.generatedAt','${pl.generatedAt}','$.fingerprintHash','${pl.fingerprintHash}','$.tasteProfileHash','${pl.tasteProfileHash}') WHERE film_id='tmdb_1'`);
- sql(w.file,`UPDATE prediction_fingerprint SET fingerprint_hash='${rel.fingerprint.fingerprintHash}',generated_at='${rel.fingerprint.generatedAt}' WHERE film_id='tmdb_1'`);
- const tokens=sql(w.file,"SELECT json_extract(display_json,'$.generatedAt')||'|'||json_extract(display_json,'$.fingerprintHash')||'|'||ifnull(json_extract(display_json,'$.tasteProfileHash'),'') AS t FROM prediction_pointer WHERE film_id='tmdb_1'")[0].t;
- assert.equal(tokens,Intent.predictionToken(pl),'the old and the relational prediction tokens are EQUAL');
- const seen=await observe(()=>preview('tmdb_1,tmdb_2,tmdb_5,tmdb_6,tmdb_99'));
+ assert.equal((await preview('tmdb_1')).refusal,'reader_unavailable');
+ w.ctx.PredictionRecoveryFacts={readerFor:()=>async ids=>ids.map(filmId=>({filmId,eligible:true,category:'watched',work:null,workUnknown:false,recoveryDenied:false,exhausted:false}))};
+ const rel=await reader.state('film:tmdb:1');
+ const seen=await observe(()=>preview('tmdb_1,tmdb_5,tmdb_6,tmdb_99'));
  const data=seen.out,by=Object.fromEntries(data.films.map(f=>[f.filmId,f]));
- assert.equal(data.confirmable,false);assert.equal(data.refusal,'recovery_film_id_route_not_ready');assert.equal(data.counts.eligible,0);assert.equal(data.budget.films,0);assert.equal(data.expectedEffect,'none');
- assert.deepEqual([by.tmdb_1.outcome,by.tmdb_1.reason],['blocked','recovery_film_id_route_not_ready'],'refused although the old and the relational tokens are equal');
- assert.deepEqual([by.tmdb_1.canonicalFilmId,by.tmdb_1.addressed.state,by.tmdb_1.addressed.versionId],['film:tmdb:1','present',rel.prediction.versionId],'the addressed canonical facts come through the seam');
- assert.deepEqual([by.tmdb_2.outcome,by.tmdb_2.addressed.state],['blocked','present']);
+ assert.deepEqual([by.tmdb_1.outcome,by.tmdb_1.canonicalFilmId,by.tmdb_1.predictionToken],['eligible','film:tmdb:1',[rel.prediction.payload.generatedAt,rel.prediction.payload.fingerprintHash,rel.prediction.payload.tasteProfileHash].join('|')]);
  assert.deepEqual([by.tmdb_5.outcome,by.tmdb_5.reason],['conflict','identity_conflict']);
  assert.deepEqual([by.tmdb_6.outcome,by.tmdb_6.reason],['blocked','identity_retired']);
  assert.deepEqual([by.tmdb_99.outcome,by.tmdb_99.reason],['blocked','identity_absent'],'no canonical Film: absent identity, not "no prediction"');
- assert.deepEqual([seen.d1,seen.r2,seen.recovery],[[],[],[]],'no legacy pointer, fingerprint, token, queue, marker or recovery row is read on the unimplemented branch');
- assert.ok(seen.relational>0,'the Film state was read from the relational tables');
- // the CONFIRMATION runs the same preview and refuses, writes nothing and calls no writer, with the same equal tokens
- const writes0=w.stats.writeBatches,before=sql(w.file,'SELECT COUNT(*) AS n FROM prediction_recovery_intent')[0].n;
- const confirmBody={films:['tmdb_1'],mode:'prediction_only',ttlHours:72,idempotencyKey:'owner-key-00000042'};
- const scope=(await preview('tmdb_1')).scopeHash;
- const refusedConfirm=await w.admin('confirm',{method:'POST',body:{...confirmBody,scopeHash:scope}});
- assert.equal(refusedConfirm.status,409,JSON.stringify(refusedConfirm.data));assert.equal(refusedConfirm.data.refusal,'recovery_film_id_route_not_ready');
- assert.equal(w.stats.writeBatches,writes0,'no write');assert.equal(sql(w.file,'SELECT COUNT(*) AS n FROM prediction_recovery_intent')[0].n,before);
+ assert.deepEqual([seen.d1,seen.r2],[[],[]],'no legacy pointer, fingerprint, queue or view index is read');
  // one pin for the request: the route moves while the FIRST Film's identity is resolved, and EVERY Film is refused with the same typed reason, not some of them from the old route and some from the new
  let calls=0;bridgeHook=async()=>{if(calls++===0)route={route:'film_id',token:'m2'};};
  const moved=await preview('tmdb_1,tmdb_2,tmdb_4');bridgeHook=null;route={route:'film_id',token:'m1'};
  assert.equal(moved.refusal,'route_moved');assert.equal(moved.confirmable,false);assert.deepEqual(moved.films.map(f=>[f.outcome,f.reason]),[['blocked','route_moved'],['blocked','route_moved'],['blocked','route_moved']]);
- // an identity that cannot be read is typed for that Film; the request stays refused
+ // an identity that cannot be read is typed for that Film
  calls=0;bridgeHook=async()=>{if(calls++===0)throw Object.assign(new Error('down'),{code:'identity_down'});};
  const unreadable=await preview('tmdb_1,tmdb_2');bridgeHook=null;
- assert.equal(unreadable.confirmable,false);assert.equal(unreadable.films.filter(f=>f.reason==='identity_unavailable').length,1);
- // a failed relational read: the Film state is unknown, never "no prediction", never read from the old documents
+ assert.equal(unreadable.films.filter(f=>f.reason==='identity_unavailable').length,1);
+ // a failed relational read: the Film is unreadable, never "no prediction", never read from the old documents
  failRead=new Error('d1 down');
  const down=await observe(()=>preview('tmdb_1'));failRead=null;
- assert.deepEqual([down.out.films[0].outcome,down.out.films[0].addressed.state],['blocked','unknown']);assert.deepEqual([down.d1,down.r2,down.recovery],[[],[],[]]);
+ assert.deepEqual([down.out.films[0].outcome,down.out.films[0].reason],['blocked','film_unreadable']);assert.deepEqual([down.d1,down.r2],[[],[]]);
  // a moved or unreadable route and a missing reader refuse the request
  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>{throw new Error('down');}})});
  w.ctx.PredictionFilmState={readerFor:()=>broken};

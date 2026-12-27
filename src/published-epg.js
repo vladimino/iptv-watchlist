@@ -495,7 +495,7 @@ export function findsPageQuery(input={}){
  const minRating=Number(input.minRating),minProbability=Number(input.minProbability);
  const limit=Math.max(1,Math.min(FINDS_PAGE_CAP,Number.isInteger(input.limit)?input.limit:FINDS_PAGE_LIMIT));
  const channels=Array.isArray(input.channels)&&input.channels.length?input.channels.map(String):null;
- const genreNeedles=Array.isArray(input.genreNeedles)&&input.genreNeedles.length?input.genreNeedles.map(String):null;
+ const genreNeedles=Array.isArray(input.genreNeedles)?input.genreNeedles.map(group=>group.map(String)):[];
  const actorNeedles=Array.isArray(input.actorNeedles)&&input.actorNeedles.length?input.actorNeedles.map(String):null;
  const directorNeedles=Array.isArray(input.directorNeedles)&&input.directorNeedles.length?input.directorNeedles.map(String):null;
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
@@ -519,7 +519,7 @@ export function findsPageQuery(input={}){
  // AIR-1051: an explicit set of show Films («Особо жду»); an empty set is an empty page.
  if(Array.isArray(input.showFilmIds)){sql+=' AND s.film_id IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
- if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
+ for(const needles of genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(needles));}
  if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);
  if(directorNeedles)sql+=findsAdmissionJsonEach('directors',params,directorNeedles);
  const endExpr='CASE WHEN s.end_ms IS NOT NULL AND s.end_ms>s.start_ms THEN s.end_ms ELSE NULL END';
