@@ -562,4 +562,28 @@ if(section('13')){
  }
 }
 
+// 14. AIR-818 / ADR 0244 D8c: the retirement form of filmFactsOf offers no `metadata` and no `sync`; title and identity facts stay. The shipped default is still the old form.
+if(section('14')){
+ const {EPG_FILM_METADATA_RETIRED}=await import('../src/canonical-producer-required-children.js');
+ assert.equal(EPG_FILM_METADATA_RETIRED,false,'flipping this constant is the owner-gated retirement, not a merge');
+ const published={id:'tmdb:603',canonicalIdentity:'tmdb:603',original:'The Matrix',year:2001,runtime:90,synopsis:'EPG text',poster:'/epg.jpg',url:'https://e.test/m',genres:['epg'],metadataAt:T2,synopsisFetchedAt:T2,peopleNamesVersion:3,peopleLocalizedAt:T2};
+ assert.deepEqual(Object.keys(filmFactsOf(published,undefined)).sort(),['film','metadata','sync'],'shipped behaviour is unchanged');
+ const retired=filmFactsOf(published,undefined,{metadataRetired:true});
+ assert.deepEqual(retired,{film:{contractVersion:1,canonicalIdentity:'tmdb:603',originalTitle:'The Matrix'}});
+ const {file,env}=fresh();
+ await seed(env);
+ await writeFilmFacts(env,facts());
+ const stored=()=>dump(file,['film_metadata','film_sync_state']);
+ const before=stored();
+ const out=await writeFilmFacts(env,{id:ID,expectedRevision:2,at:T2,requestId:'retired',...retired});
+ assert.equal(stored(),before,'a published document with other metadata and newer clocks changes neither table');
+ assert.equal(out.changes?.includes('metadata')??false,false);
+ // A Film that only the EPG saw keeps no metadata row: Catalog Enrichment fills it.
+ const bare=fresh();
+ await seed(bare.env);
+ await writeFilmFacts(bare.env,{id:ID,expectedRevision:1,at:T,requestId:'retired-bare',...retired});
+ assert.equal(rows(bare.file,'SELECT COUNT(*) c FROM film_metadata')[0].c,0);
+ assert.equal(rows(bare.file,'SELECT COUNT(*) c FROM film_sync_state')[0].c,0);
+}
+
 console.log('canonical-film-writers: writes refuse below open and fence by generation and revision; one batch writes identity, metadata, clocks, membership, lifecycle and the effective localization; replays and settled unknown outcomes are no-ops; reviewed and owner values survive; blanks never overwrite; rows equal the projector\'s; the module is dormant');

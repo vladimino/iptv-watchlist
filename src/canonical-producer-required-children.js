@@ -6,6 +6,12 @@
 // Film-credits writer. Stored credits stay (add-only). Person units stay.
 
 export const EPG_FILM_CREDITS_RETIRED=true;
+// AIR-818 / ADR 0244 D8c. While false (the shipped value) filmFactsOf copies the published
+// document's `metadata` and `sync` clocks into the EPG film_facts input. Flipping it is the
+// owner-gated retirement (docs/runbooks/epg-film-metadata-retirement.md); merging this is not.
+// The film_facts child stays either way (title and identity facts), so no required-children,
+// settlement or coverage predicate depends on it.
+export const EPG_FILM_METADATA_RETIRED=false;
 export const EPG_IDENTITY_REQUIRED_LIVE=Object.freeze(['film_facts','person_mutation','person_state','film_credits']);
 export const EPG_IDENTITY_REQUIRED_AFTER_CREDITS_RETIREMENT=Object.freeze(['film_facts','person_mutation','person_state']);
 

@@ -302,7 +302,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\n'+
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
- scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {ownerRunEnv,parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+ scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {ownerRunEnv,parkWhileHeld}=BackgroundPause;\n'+'const {EPG_FILM_METADATA_RETIRED,childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
   'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
