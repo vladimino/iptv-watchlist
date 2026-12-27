@@ -77,6 +77,22 @@ for(const mirrors of ['missing','stale']){
  assert.equal(r.body.watchlist.films,1,'the programme and the watchlist are read from the D1 generation');
 }
 
+// ---- 1b. `part=state` reads the sealed programme: the shows Discovery assigned to the run are neither read nor attached, and every field it shows is the same ----
+db.sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis) VALUES ('${G}','tmdb_77','c1',${now+hour},${now+2*hour},'One','discovery'),('${G}','lid-w','c1',${now+3*hour},${now+4*hour},'One','discovery')`);
+{
+ const ASSIGNED=/FROM published_epg_show\b[\s\S]*basis='discovery'/;
+ const ask=async part=>{const {bucket,writes}=bucketFor();seen.length=0;const response=await world.worker.fetch(new Request('https://iptv.example/api/enrichment/footer/status'+(part?'?part='+part:'')),{DB:db,BUCKET:bucket},{waitUntil(){}});assert.equal(response.status,200);assert.deepEqual(writes,[]);return {body:await response.json(),assigned:seen.some(text=>ASSIGNED.test(text))};};
+ const whole=await ask(),state=await ask('state'),index=await ask('index');
+ assert.deepEqual([whole.assigned,state.assigned,index.assigned],[true,false,true],'only the parts that count showings read the assigned shows');
+ assert.equal(Object.hasOwn(state.body,'degraded'),false);
+ for(const key of ['profile','watchlist','lastRun'])assert.deepEqual(state.body[key],whole.body[key],'state.'+key);
+ const rows=body=>body.integrations.sources.map(({id,state,code,lastSuccessAt,lastFailureAt})=>({id,state,code,lastSuccessAt,lastFailureAt}));
+ assert.deepEqual(rows(state.body),rows(whole.body),'state.integrations');
+ assert.equal(state.body.watchlist.films,1);
+ for(const [key,value] of Object.entries(state.body.epgTmdb))assert.deepEqual(value,whole.body.epgTmdb[key],'state.epgTmdb.'+key);
+}
+db.sql('DELETE FROM published_epg_show');
+
 // ---- 2. The incident: the Discovery transfer is loading (a ledger seal, then with a pending admission) ----
 const admission=(state)=>db.sql(`INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, generation, state, payload_json) VALUES ('tmdb_9','9','movie','tmdb:9',1,'${state}','{"id":"tmdb_9","tmdbId":"9","canonicalIdentity":"tmdb:9"}')`);
 for(const variant of ['ledger seal','pending admission','held cutover']){ // the first two are the incident
