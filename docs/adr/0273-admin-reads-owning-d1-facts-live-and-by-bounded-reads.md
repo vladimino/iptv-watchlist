@@ -348,3 +348,13 @@ This replaces the tiles of amendment 10. Its bounded-read rules stay.
 - **Films that exhausted their attempts are not listed here.** Their read (`GET /api/admin/settings`) walks `catalog_enrichment_state`, about 45,000 to 90,000 rows: over the 20,000 limit. A list with a retry per Film needs a partial index, which is a migration and is not part of this change.
 - **No new writes.** Every action is an existing owner route, including «Запустить сейчас» ([ADR 0307](0307-owner-run-now-of-background-processes.md)), which asks first and is never resent by the page. Nothing is copied to the clipboard.
 
+## Amendment 2026-12-27 (12): «Обзор» withdraws a stored verdict its own live read disproves
+
+**Status:** Accepted, 2026-12-27 (AIR-1215; owner; selected option «Да, так»: keep the panel withholding a stored alert that its own live read disproves, not only fix the rule). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2430#issuecomment-8119173725). The owner had first required one source for the panel, the footer and monitoring ([record](https://github.com/vladimino/iptv-watchlist/pull/2430#issuecomment-8118724624)), and then chose this mechanism knowing that Telegram and the MCP reads may show the alert until the next hourly tick.
+
+This narrows "Process verdicts are the Monitor's stored ones" of amendment 10. Its bounded-read rules stay.
+
+- **What is withdrawn.** A stored Discovery or EPG issue is not shown, and does not colour its process, when the same request's own read proves that `MonitorPolicy` would not raise it (`MonitorPolicy.disprovedLive`): for Discovery, the shared queue classification says the queue is proven empty (also under a live writer that owes no work) or paused; for the programme, the published generation is newer than the last due time.
+- **What proves nothing.** An unread, unconfirmed or owed state withdraws nothing. Quarantine, resource limit and authority issues are never withdrawn, and neither are the other streams.
+- **Unchanged.** The Monitor stays the only writer of incidents and alerts. The stored incident, `GET /api/monitor/status`, the MCP status reads and the Telegram messages change only at the next hourly tick, so they can differ from the panel until then. No new D1 read and no write.
+
