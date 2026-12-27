@@ -58,3 +58,13 @@ Code only; no data migration. Rollback is a reviewed revert and the standard dep
 ## Follow-ups
 
 Publishing Task-side `api_error` as an Event needs its own owner decision and card.
+
+## Amendment 2026-12-27: the Monitor has no prediction rule of its own
+
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
+
+- **One judgement.** The footer's «Прогнозы» row is the verdict of the site footer, the control panel and the Monitor. The Monitor reads that row and computes nothing about predictions itself. This supersedes decisions 6 and 8 here and, for the Monitor, decisions 4 and 5 and amendment 1 of [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) and decision 5 of [ADR 0315](0315-display-counts-come-from-one-stored-summary.md).
+- **What alerts.** `failed`, `degraded` or `stale` in the row raise `predictions_stopped`, confirmed by one snapshot. `running`, `unknown` or unreadable facts keep an open incident and open none. `healthy`, `waiting` and `off` close it, with the ordinary recovery message.
+- **A quota stop is not a hard stop.** A run that stopped on a used-up model quota leaves the row as it was; `api_error`, `storage_error`, `model_error`, `model_unavailable` and `format_error_storm` still degrade it. The exemption never covers another hard stop that no success has followed. The 48-hour staleness of the row still applies, also while a run is live.
+- **The former incident.** `predictions_no_progress` is retired: an open one is removed with its queued messages, without a recovery message.
+- **Given up.** Where the row does not read the queue (the computed `film_id` queue), «eligible work and nothing computed for an hour» is no longer noticed. Tasks that stop calling the Worker, abandoned runs, repeated ownerless starts and a lasting quota block are reported only after 48 hours without a success.

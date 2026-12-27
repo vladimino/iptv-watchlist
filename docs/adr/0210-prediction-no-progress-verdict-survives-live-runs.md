@@ -86,3 +86,9 @@ None required by this ADR.
 3. A proven zero (an empty `pending` list, or `pendingCount` 0) never alerts. An unreadable or absent queue raises nothing new and still holds an open incident, as does older or already-known progress. The Footer and the thresholds do not change.
 
 **Consequences.** A recovery cannot be followed by a new incident until another full 60 minutes pass without progress. With an unknown count, "nothing to do" cannot be told from a stop unless zero is proven: if every Film that could be predicted is deferred, exhausted or unclassified and runs record neither a commit nor a drained queue for 60 minutes, the alert is raised although there may be no work. The Footer keeps showing `unknown` while the Monitor reports `degraded`.
+
+## Amendment 2026-12-27: the Monitor follows the footer's row
+
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
+
+Decisions 4 and 5 and amendment 1 no longer apply to the Monitor: see the amendment of the same date in [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md). The footer's own progress rule is unchanged, except that a used-up quota is no longer a hard stop.

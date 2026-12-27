@@ -1,5 +1,5 @@
 // ADR 0315, `queue` group, over the real Worker bundle with the route seam at `film_id` and the real migration chain (no Cloudflare, no network).
-// One census per hourly tick, stored and handed to the Monitor; status reads answer from the row; unknown is never zero; without the table nothing changes.
+// One census per hourly tick, stored; status reads answer from the row; unknown is never zero; without the table nothing changes.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import * as P from './prediction-p17e-bundle-lib.mjs';
@@ -46,7 +46,7 @@ const overviewOf=async env=>{
  assert.deepEqual(censusRuns(),['status']);
 }
 
-// Table, no row yet: the same census on read. After the step: one census, the Monitor gets it, the reads run none.
+// Table, no row yet: the same census on read. After the step: one census, stored, the reads run none.
 logs.length=0;
 assert.equal(plain(await inWorld('queueStatus')(envFor(file))).pendingCount,1);
 logs.length=0;
@@ -84,7 +84,7 @@ for(const [label,change] of [['profile','profile_version=2'],['stale',"computed_
  assert.equal(answer.pendingCount,null);assert.equal(answer.computedAt,null);assert.deepEqual(censusRuns(),[]);
 }
 
-// The hourly tick: one census, by the summary step; the Monitor reads it only if that step produced nothing.
+// The hourly tick: one census, by the summary step; the Monitor reads none, whether that step produced a result or not (AIR-1223).
 for(const fail of [false,true]){
  const tick=P.copyWorld(file);P.sqlite(tick,`DELETE FROM display_count_summary;UPDATE monitor_control SET imported_at=${P.q(P.AT)},import_source='test';`);
  logs.length=0;
@@ -93,11 +93,29 @@ for(const fail of [false,true]){
   let failed=false;const db=monitorEnv.DB;
   monitorEnv.DB={...db,prepare:text=>{if(!failed&&text.includes('AS proven_refresh')){failed=true;throw new Error('overloaded');}return db.prepare(text);},batch:list=>db.batch(list)};
  }
- const census=inWorld('refreshQueueCounts')(monitorEnv,{}).catch(()=>null);
- const facts=await inWorld('Monitor').run(monitorEnv,{census:()=>census});
- await census;
- assert.deepEqual(censusRuns(),fail?['monitorInputs']:['summary'],JSON.stringify(facts));
+ await inWorld('refreshQueueCounts')(monitorEnv,{}).catch(()=>null);
+ const facts=await inWorld('Monitor').run(monitorEnv);
+ assert.deepEqual(censusRuns(),fail?[]:['summary'],JSON.stringify(facts));
 }
+// AIR-1223, the production route (`film_id`, the footer reads no queue): eligible work and hours without progress raise nothing while the footer says working;
+// past the footer's 48-hour staleness the same row alerts.
+{
+ const path=P.copyWorld(file);P.sqlite(path,`UPDATE monitor_control SET imported_at=${P.q(P.AT)},import_source='test';`);
+ const env={...writerEnv(path),MONITOR:'on'},now=Date.now(),H=3600000,iso=ms=>new Date(ms).toISOString();
+ const run={runId:'good',status:'complete',stopReason:'manifest_spent',createdAt:iso(now-H),completedAt:iso(now-H),results:{'film:new':{kind:'created'}},failures:{}};
+ P.sqlite(path,`DELETE FROM prediction_run;INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('good',1,${P.q(run.completedAt)},${P.q(JSON.stringify(run))});`);
+ const stored=async()=>(await env.DB.prepare("SELECT issue_key FROM monitor_incident WHERE issue_key LIKE 'predictions%'").all()).results.map(row=>row.issue_key);
+ logs.length=0;
+ for(const hours of [2,10,30]){
+  assert.equal((await inWorld('Monitor').run(env,{now:now+hours*H})).saved,true);
+  assert.equal((await inWorld('footerPredictionSource')(env,now+hours*H,()=>inWorld('Monitor').footerClocks(env))).state,'healthy',String(hours));
+  assert.deepEqual(await stored(),[],String(hours));
+ }
+ await inWorld('Monitor').run(env,{now:now+50*H});
+ assert.deepEqual(await stored(),['predictions_stopped']);
+ assert.deepEqual(censusRuns(),[],'the Monitor reads no queue census');
+}
+
 // An overloaded D1: one more attempt per tick, a census only while it can still start in time, never for another error. The Monitor does not wait for a repeated write.
 {
  const RETRY_BY=()=>Date.now()+60000;

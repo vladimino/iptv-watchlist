@@ -254,6 +254,26 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.equal(out.films[0].shows.length,0,'no row is accepted from the mixed read');
 }
 
+// ---- 5b. One captured read-set is guarded once and its verdict is every sharing Film's (AIR-946) ----
+{
+ const ids=['film:a','film:b','film:c'];
+ const seed=()=>{const file=world();ids.forEach((id,n)=>{film(file,id,{tmdb:String(101+n),lid:'AAA'+n});show(file,{filmId:'AAA'+n,channelId:'c'+n,start:NOW-2*H,end:NOW-H,canon:id,lid:'AAA'+n,tmdb:String(101+n)});});return file;};
+ // every bound guard entry of the by-film statement, seen at the binding
+ const run=async(file,race)=>{
+  let guards=null,done=false;
+  const standin=d1Standin(file,{onQuery:async text=>{if(race&&!done&&text.includes('guardFailed')){done=true;race();}}});
+  const prepare=standin.prepare.bind(standin);
+  standin.prepare=sql=>{const statement=prepare(sql);if(!sql.includes('AS guardFailed'))return statement;const bind=statement.bind.bind(statement);statement.bind=(...params)=>{guards=JSON.parse(params.at(-2));return bind(...params);};return statement;};
+  return {out:await Reader.readAvailabilityByFilm({DB:standin},ids,{nowMs:NOW}),guards};
+ };
+ const still=await run(seed());
+ assert.deepEqual(still.guards.map(entry=>entry[0]),['film:a'],'three Films of one capture bind one guard payload');
+ assert.deepEqual(still.out.films.map(f=>[f.coverage,f.shows.length]),ids.map(()=>['known_only',1]));
+ const raced=seed();
+ const moved=await run(raced,()=>sqlite(raced,"UPDATE film_external_id SET conflicting=1 WHERE film_id='film:c' AND scheme='letterboxd'"));
+ assert.deepEqual(moved.out.films.map(f=>[f.coverage,f.reasons.includes('identity_moved'),f.shows.length]),ids.map(()=>['incomplete',true,0]),'a move inside a shared read-set fails every Film that shares it, as a guard per Film did');
+}
+
 // ---- 6. The named correction statement (decision 6, review P1.4 pin/authorized sets) ----
 {
  const PIN={programmeRunId:'run-1',generation:5};

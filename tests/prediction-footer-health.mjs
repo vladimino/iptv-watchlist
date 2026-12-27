@@ -79,9 +79,9 @@ putRun({runId:'run-quota',status:'partial',reason:'quota',startedAt:'2026-11-16T
 const quota=await footer();
 assert.equal(quota.lastRun.status,'blocked');
 assert.equal(quota.lastRun.reason,'quota');
-assert.equal(sourceOf(quota,'predictions').code,'prediction_blocked');
-assert.equal(sourceOf(quota,'predictions').state,'degraded');
-assert.equal(quota.integrations.aggregate,'attention');
+// AIR-1223 (owner decision of 2026-12-27): a used-up quota passes by itself and is not a problem to report.
+assert.deepEqual([sourceOf(quota,'predictions').state,sourceOf(quota,'predictions').code],['healthy','ok']);
+assert.equal(quota.integrations.aggregate,'healthy');
 
 records.delete(diagKey('run-quota','2026-11-16T13:08:00Z'));
 putRun({runId:'run-1404b',status:'partial',reason:'external_termination',startedAt:'2026-11-16T13:02:00Z',endedAt:'2026-11-16T13:02:00Z',added:0});
@@ -112,10 +112,9 @@ putRun({runId:'run-ok',status:'complete',reason:'eligible_queue_empty',startedAt
 putRun({runId:'run-quota-unresolved',status:'partial',reason:'quota',startedAt:'2026-11-16T12:00:00Z',endedAt:'2026-11-16T12:01:00Z',added:0});
 putRun({runId:'run-after-quota',status:'partial',reason:'external_termination',startedAt:'2026-11-16T13:04:00Z',endedAt:'2026-11-16T13:04:00Z',added:0,latest:true});
 const quotaThenKill=await footer();
-assert.equal(sourceOf(quotaThenKill,'predictions').code,'prediction_blocked','an unresolved quota survives a later unsuccessful interrupt');
-assert.equal(sourceOf(quotaThenKill,'predictions').state,'degraded');
+assert.deepEqual([sourceOf(quotaThenKill,'predictions').state,sourceOf(quotaThenKill,'predictions').code],['healthy','ok'],'a quota stop stays no problem after a later unsuccessful interrupt');
 assert.equal(quotaThenKill.lastRun.reason,'external_termination');
-assert.equal(quotaThenKill.integrations.aggregate,'attention');
+assert.equal(quotaThenKill.integrations.aggregate,'healthy');
 
 clearRuns();
 eligibleQueue();
@@ -144,7 +143,7 @@ putRun({runId:'run-quota-mid',status:'partial',reason:'quota',startedAt:'2026-11
 putRun({runId:'run-failed-complete',status:'complete',reason:'eligible_queue_empty',startedAt:'2026-11-16T12:20:00Z',endedAt:'2026-11-16T12:30:00Z',added:0,failed:4});
 putRun({runId:'run-after-failed-complete',status:'partial',reason:'external_termination',startedAt:'2026-11-16T13:04:00Z',endedAt:'2026-11-16T13:04:00Z',added:0,latest:true});
 const quotaFailedComplete=await footer();
-assert.equal(sourceOf(quotaFailedComplete,'predictions').code,'prediction_blocked','a failed-only eligible_queue_empty complete does not clear quota');
+assert.deepEqual([sourceOf(quotaFailedComplete,'predictions').code,sourceOf(quotaFailedComplete,'predictions').lastSuccessAt],['ok','2026-11-16T11:18:00.000Z'],'a quota stop is no problem, and a failed-only complete is still not progress');
 assert.equal(quotaFailedComplete.lastRun.reason,'external_termination');
 
 clearRuns();
@@ -317,7 +316,7 @@ const setNow=value=>{now=Date.parse(value);};
  const young=await entryOf();assert.equal(young.state,'unknown');assert.equal(young.code,'no_data');
  setNow('2026-11-16T10:35:00Z');assert.equal((await entryOf()).code,'prediction_no_recent_progress');
  // Systemic stops keep degrading, whatever else the batch did, and repeated interruptions soon after progress do not.
- for(const reason of ['api_error','quota','model_unavailable','storage_error','format_error_storm']){
+ for(const reason of ['api_error','model_unavailable','storage_error','format_error_storm']){
   clearRuns();bigQueue(500);
   putRun({runId:'run-before-'+reason,status:'complete',reason:'eligible_queue_empty',startedAt:'2026-11-16T09:10:00Z',endedAt:'2026-11-16T09:20:00Z',added:3});
   putRun({runId:'run-stop-'+reason,status:'partial',reason,startedAt:'2026-11-16T09:30:00Z',endedAt:'2026-11-16T09:40:00Z',added:0,latest:true});

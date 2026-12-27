@@ -90,9 +90,7 @@ function overviewChannelList(state){
 const overviewItemName=item=>item.title.replace(/: (не работает|нужно внимание)$/,'');
 // Every line is true in every state: a fresh success is never «not computing», and a passed run is never the explanation of a stall by itself.
 function overviewPredictionsRow(item,state,rows){
- const now=state.data.checkedAt,count=item.days??item.hours,words=item.days?['день','дня','дней']:['час','часа','часов'];
- const bad=item.state==='r'&&!item.recovered,success=item.lastSuccessAt?overviewWhen(item.lastSuccessAt,now):'';
- const title=item.recovered?'Прогнозы: тревога ещё не снята':item.state==='y'?'Прогнозы задерживаются':count?`${item.title} ${count} ${overviewPlural(count,...words)}`:item.title;
+ const now=state.data.checkedAt,success=item.lastSuccessAt?overviewWhen(item.lastSuccessAt,now):'';
  let run='',earlier='';
  if(item.runAt){
   const at=overviewWhen(item.runAt,now),when=/^\d\d:\d\d$/.test(at)?'в '+at:at,gap=item.lastSuccessAt?Date.parse(item.runAt)-Date.parse(item.lastSuccessAt):Infinity;
@@ -104,14 +102,13 @@ function overviewPredictionsRow(item,state,rows){
   }
  }
  const since=success?'Новых прогнозов нет с '+success:(item.problems||[]).join('. ');
- const recovered=success?'Расчёт снова прошёл '+(/^\d/.test(success)&&success.length===5?'в ':'')+success:'Недавно был успешный расчёт';
  const toggle=overviewToggle(rows,'predictions',state,'c2'),runs='/events?type=enrichment';
- return overviewRow(state,{id:'predictions',dot:bad?'bad':'warn',name:title,sub:item.recovered?recovered:run||since,
+ return overviewRow(state,{id:'predictions',dot:'warn',name:item.title,sub:run||since,
   c1:overviewAnchor('hist c1',runs,'','Запуски',{aria:'Запуски прогнозов'}),c2:toggle.cell,
-  c4:overviewAnchor((bad?'next ':'')+'c4',OVERVIEW_CHATGPT,'out','Открыть ChatGPT',{short:'ChatGPT'}),
-  more:(run&&success&&!item.recovered?`<p><em>Последний расчёт:</em> ${success}</p>`:'')
+  c4:overviewAnchor('c4',OVERVIEW_CHATGPT,'out','Открыть ChatGPT',{short:'ChatGPT'}),
+  more:(run&&success?`<p><em>Последний расчёт:</em> ${success}</p>`:'')
    +(earlier?`<p>${overviewEscape(earlier)}</p>`:'')
-   +overviewTodo(item.recovered?'ничего: монитор проверит в течение часа.':'проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
+   +overviewTodo('проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
   links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
 }
 const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён'};
@@ -360,8 +357,7 @@ function overviewProcess(row,state){
 function overviewProcessNote(row,item,state,runnable){
  const notes=[],capital=text=>text[0].toUpperCase()+text.slice(1);
  if(item.bad){
-  if(row.key==='predictions')notes.push(`<b>Не считает${item.since}.</b> Проверь, включены ли задачи: <a href="${OVERVIEW_CHATGPT}" target="_blank" rel="noopener">открыть ChatGPT ↗</a>`);
-  else if(item.monitor)notes.push(`<b>${overviewEscape(capital(item.word||'не работает'))}.</b> ${overviewLogs()}`);
+  if(item.monitor)notes.push(`<b>${overviewEscape(capital(item.word||'не работает'))}.</b> ${overviewLogs()}`);
   else notes.push(`<b>${item.since?'Не обновляется'+item.since:'Не работает'}.</b> ${runnable?'Нажми «Запустить сейчас». Не поможет — ':'Проверь: '}${overviewLogs()}`);
  }else if(item.warn)notes.push(`<b>${overviewEscape(capital(item.word||'нужно внимание'))}.</b>`);
  else if(item.switching)notes.push('Watchlist переключается.');

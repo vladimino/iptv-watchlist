@@ -358,3 +358,8 @@ This narrows "Process verdicts are the Monitor's stored ones" of amendment 10. I
 - **What proves nothing.** An unread, unconfirmed or owed state withdraws nothing. Quarantine, resource limit and authority issues are never withdrawn, and neither are the other streams.
 - **Unchanged.** The Monitor stays the only writer of incidents and alerts. The stored incident, `GET /api/monitor/status`, the MCP status reads and the Telegram messages change only at the next hourly tick, so they can differ from the panel until then. No new D1 read and no write.
 
+## Amendment 2026-12-27 (13): the predictions row follows the footer
+
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
+
+This narrows amendment 12. The «Прогнозы» row of «Обзор» shows the footer's verdict only: no stored incident makes it red. `MonitorPolicy.disprovedLive` also withdraws a stored prediction incident when the same request's footer row is working, and always withdraws the retired `predictions_no_progress`.

@@ -2153,10 +2153,10 @@ async function summaryOrCensusStatus(env,reader){
  if(!summary)return {...await reader.status(),...scheduledRunFields()};
  return {...reader.summaryStatus(summary.view,summary),fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,...scheduledRunFields()};
 }
-// ADR 0315 decision 5: the census of the hourly tick, succeeding at most once, stored as the `queue` row and handed to the Monitor. `after` waits for the tick's other D1 work first.
-// Null (no table, the legacy route, a failed census) leaves the Monitor to read the census itself. A failed write keeps the previous row; the fresh result still returns.
-// An overloaded D1 gets ONE more attempt per tick after a short pause. A failed census is run again only if that attempt starts by `retryBy`, so the Monitor, which waits for it,
-// reads no later than the tick's own census bound allows. A failed write repeats the write alone; `keep` takes it over, so the Monitor does not wait for it.
+// ADR 0315 decision 5: the census of the hourly tick, succeeding at most once, stored as the `queue` row. `after` waits for the tick's other D1 work first.
+// Null: no table, the legacy route or a failed census. A failed write keeps the previous row; the fresh result still returns.
+// An overloaded D1 gets ONE more attempt per tick after a short pause. A failed census is run again only if that attempt starts by `retryBy`, the tick's own census bound.
+// A failed write repeats the write alone; `keep` takes it over, so the step does not wait for it.
 const DISPLAY_CENSUS_RETRY_PAUSE_MS=30000;
 const d1Overloaded=error=>/overloaded|too many requests|queued for too long/i.test(String(error?.message??'')+' '+String(error?.cause?.message??''));
 async function refreshQueueCounts(env,{after=null,retryBy=0,keep=null,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
@@ -2407,7 +2407,7 @@ function integrationEntry(id,role,state,code,lastSuccessAt,lastFailureAt){return
 function ratingsMessageCode(message){if(/403|anti-bot/i.test(message))return 'ratings_blocked';if(/429/.test(message))return 'ratings_rate_limit';if(/incomplete|pagination changed|duplicate letterboxd/i.test(message))return 'ratings_incomplete';return 'ratings_failed';}
 function resolverMatches(programmeRunId,reportRunId){if(!programmeRunId||!reportRunId)return true;return programmeRunId===reportRunId;}
 const PREDICTION_HARD_STOP=new Set(['quota','storage_error','model_error','model_unavailable','api_error','format_error_storm']);
-// AIR-556. One progress policy for the Footer (predictionCapabilityHealth) and the Cloudflare Monitor (monitor.js), so they cannot disagree.
+// AIR-556 / AIR-1223. The progress policy of the Footer's «Прогнозы» row (predictionCapabilityHealth). The owner panel and the Cloudflare Monitor read that row (footerPredictionSource), so they cannot disagree.
 // Four external Tasks are expected per hour (nominally :00/:15/:30/:45, about +-7 min of scheduler drift), so two consecutive Task starts are at
 // most about 29 min apart and a productive batch is expected well inside an hour. With eligible work and no productive batch (or confirmed
 // empty-queue check) for this long, the Worker has no confirmed prediction progress. It says nothing about why: a Task that never reached the
@@ -2422,7 +2422,7 @@ const predictionProgressStalled=ageMs=>ageMs==null||ageMs>=PREDICTION_NO_PROGRES
 const PREDICTION_ORPHAN_START_LIMIT=3;
 const PREDICTION_ORPHAN_MIN_IDLE_MS=20*60000;
 const PREDICTION_ORPHAN_WINDOW_MS=2*60*60000;
-// The pure verdict both surfaces rely on. `sinceMs` is the last confirmed progress (a productive batch, or a drained run that proved an empty
+// The pure verdict the row relies on. `sinceMs` is the last confirmed progress (a productive batch, or a drained run that proved an empty
 // queue); heartbeat, `already_running`, a queue recount and a noop wake-up are never passed as progress. Unknown input is `unknown`, never healthy.
 // AIR-596 (ADR 0210): a proven verdict (the 60-minute limit or repeated orphan starts, both measured from the last confirmed progress) is decided BEFORE the live
 // run. A current lease, a start, a manifest read, a heartbeat, `already_running` or a new runId is not progress, so a young live run never hides a silence that is
@@ -2536,30 +2536,13 @@ function predictionStoredClockAt(clock,now=Date.now()){
  const at=integrationTime(clock.progressAt),ms=Date.parse(at||'');
  return Number.isFinite(ms)&&ms<=now+300000?at:null;
 }
-// The Monitor's persisted start of an unknown-age silence (`unknownSince`, ADR 0182 decision 3): the one observation basis both surfaces use when no
-// progress time is known. The Footer falls back to its own oldest recorded attempt only when the Monitor has none.
-function predictionStoredUnknownSince(clock,now=Date.now()){const at=integrationTime(clock&&typeof clock==='object'?clock.unknownSince:null);return predictionValidProgressMs(at,now)===null?null:at;}
-// Eligible work as both surfaces judge it: the runner's lane rule (`predictionQueueSlices`), and zero only when it is proven. A queue whose lanes cannot be
+// Eligible work: the runner's lane rule (`predictionQueueSlices`), and zero only when it is proven. A queue whose lanes cannot be
 // read is unknown (null), never healthy, unless its `pending` list itself is an empty array (nothing outstanding at all).
 function predictionEligibleNow(queue,slices){
  if(Number.isInteger(slices?.eligibleNow))return slices.eligibleNow;
  return Array.isArray(queue?.pending)&&queue.pending.length===0?0:null;
 }
 function predictionLatestAt(...values){return values.filter(value=>Number.isFinite(Date.parse(value||''))).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;}
-// What the Monitor needs from the queue, the lease and the run history, read through the same helpers the Footer uses (queue slices, retry budget).
-function predictionProgressFacts({queue,runs,latestRun,lease,now,slices=null}){
- const slices_=slices||predictionQueueSlices(queue,now);
- const evidence=predictionRunEvidence({run:latestRun,recentRuns:runs,now});
- const activeRun=!!(lease&&lease.runId&&Number.isFinite(lease.expiresAt)&&lease.expiresAt>now);
- // The start of the run that holds the lease: its own record, else its diagnostic checkpoint; a lease for another or an unreadable run has no provable start.
- const owned=activeRun?(latestRun?.runId===lease.runId?latestRun.createdAt:(runs||[]).find(row=>row?.runId===lease.runId)?.startedAt):null;
- const startedMs=Date.parse(owned||'');
- // AIR-596: the queue's own last batch is durable evidence beside the bounded history; the orphan count still comes from the history after that progress.
- const lastBatchAt=predictionLastBatchProgressAt(queue,now),lastProgressAt=predictionLatestAt(evidence.lastProgressAt,lastBatchAt);
- const orphanStarts=predictionOrphansAfter(evidence,lastProgressAt?Date.parse(lastProgressAt):-Infinity,now);
- const eligibleNow=slices?Number.isInteger(slices.eligibleNow)?slices.eligibleNow:null:predictionEligibleNow(queue,slices_);
- return {slices:slices_,eligibleNow,lastProgressAt,historyProgressAt:evidence.lastProgressAt,lastBatchProgressAt:lastBatchAt,orphanStarts,activeRun,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,runHistoryEmpty:!evidence.facts.length};
-}
 // The ownerless starts of the history newer than a progress time that came from outside it (the durable clock), under the same rule as predictionRunEvidence.
 function predictionOrphansAfter(evidence,progressMs,now){
  return evidence.facts.filter(fact=>{const at=predictionFactMs(fact);return Number.isFinite(at)&&at>progressMs&&now-at<=PREDICTION_ORPHAN_WINDOW_MS&&!evidence.isProgress(fact)&&(fact.startResult==='already_running'||(evidence.isInterrupt(fact)&&fact.status!=='running'&&(fact.added||0)===0&&(fact.updated||0)===0));}).length;
@@ -2577,28 +2560,30 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  const lastSuccessAt=predictionLatestAt(evidence.lastProgressAt,predictionLastBatchProgressAt(queue,now),predictionStoredClockAt(clock,now));
  const startedMs=live?Date.parse(run?.createdAt||''):NaN,liveYoung=Number.isFinite(startedMs)&&now-startedMs<PREDICTION_ACTIVE_RUN_MAX_MS;
  const latest=facts[0]||null;
- const lastHard=facts.find(isHard);
  const lastFailureAt=latest?integrationTime(latest.endedAt||latest.startedAt):null;
  const successMs=lastSuccessAt?Date.parse(lastSuccessAt):null;
- const hardUnresolved=!!lastHard&&(successMs===null||predictionFactMs(lastHard)>=successMs);
+ const unresolved=fact=>!!fact&&(successMs===null||predictionFactMs(fact)>=successMs);
+ // AIR-1223 (owner decision of 2026-12-27): a used-up model quota passes by itself. It is neither a hard stop nor a stall to report. It never covers another hard stop that no success has followed, and a success older than the staleness limit is still reported.
+ const lastHard=facts.find(fact=>isHard(fact)&&fact.reason!=='quota'),hardUnresolved=unresolved(lastHard);
+ const quotaStop=!hardUnresolved&&unresolved(facts.find(fact=>isHard(fact)&&fact.reason==='quota'));
  const hardFailureAt=hardUnresolved?integrationTime(lastHard.endedAt||lastHard.startedAt)||lastFailureAt:null;
- // No progress time at all: the same observation basis as the Monitor (its persisted `unknownSince`), else the oldest recorded attempt here.
+ // No progress time at all: the silence is measured from the oldest recorded attempt.
  const oldest=facts[facts.length-1],oldestMs=Date.parse(oldest?.startedAt||oldest?.at||'');
- const storedSince=predictionStoredUnknownSince(clock,now);
- const observedSinceMs=successMs!==null?null:storedSince?Date.parse(storedSince):Number.isFinite(oldestMs)?oldestMs:null;
+ const observedSinceMs=successMs!==null?null:Number.isFinite(oldestMs)?oldestMs:null;
  const orphanStarts=predictionOrphansAfter(evidence,successMs??-Infinity,now);
  const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices_.nextRetryAt?Date.parse(slices_.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
  // An unreadable split is unknown health (ADR 0182 decision 4), whatever the run line says: never running, never healthy from an earlier success. A proven hard stop stays proven.
  // A queue this caller deliberately did not read (the public footer) is not a failed read: health then comes from the run history alone, and stalled work stays the Monitor's finding.
- if(queueNotRead&&liveYoung&&!hardUnresolved)return integrationEntry('predictions','capability','running','running',null,null);
+ // A live run does not hide a success older than the staleness limit: without the queue nothing else would report it.
+ if(queueNotRead&&liveYoung&&!hardUnresolved&&!(successMs!==null&&now-successMs>INTEGRATION_STALE_MS))return integrationEntry('predictions','capability','running','running',null,null);
  if(!queueNotRead&&stall.state==='unknown'&&stall.reason==='queue_unreadable')return hardUnresolved?integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt):integrationEntry('predictions','capability','unknown','no_data',lastSuccessAt,lastFailureAt);
- if(stall.state==='no_progress')return integrationEntry('predictions','capability','degraded',hardUnresolved?'prediction_blocked':'prediction_no_recent_progress',lastSuccessAt,hardUnresolved?hardFailureAt:lastFailureAt);
+ if(stall.state==='no_progress'&&!quotaStop)return integrationEntry('predictions','capability','degraded',hardUnresolved?'prediction_blocked':'prediction_no_recent_progress',lastSuccessAt,hardUnresolved?hardFailureAt:lastFailureAt);
  // Nothing is proven: a live run younger than the limit is working (one overlap or a start is not an outage).
  if(liveYoung&&stall.state!=='unknown')return integrationEntry('predictions','capability','running','running',null,null);
  if(!latest&&!lastSuccessAt)return integrationEntry('predictions','capability','unknown','no_data',null,null);
  if(!latest)return integrationEntry('predictions','capability',eligibleNow===0?'healthy':fresh(lastSuccessAt),eligibleNow===0?'ok':freshCode(lastSuccessAt),lastSuccessAt,null);
  if(hardUnresolved)return integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt);
- if(workLeft&&!lastSuccessAt){
+ if(workLeft&&!lastSuccessAt&&!quotaStop){
   if(facts.filter(fact=>isInterrupt(fact)).length>=2)return integrationEntry('predictions','capability','degraded','prediction_no_recent_progress',null,lastFailureAt);
   return integrationEntry('predictions','capability','unknown','no_data',null,lastFailureAt);
  }
