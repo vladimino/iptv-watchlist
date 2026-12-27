@@ -69,6 +69,8 @@ function dashboardSource(sync,name,now){
  return {at,state:dashboardWorst(age,outcome&&!['finished','noop','committed','no_change'].includes(outcome)?'y':'n')};
 }
 const dashboardStream=state=>state==='healthy'||state==='waiting'?'g':state==='delayed'?'y':state==='degraded'||state==='stale'||state==='failed'?'r':'n';
+// The footer's source state as the footer colours it: «Сбой» red, «Внимание» yellow; nothing read or «нет данных» is never green.
+const dashboardFooterState=state=>['healthy','running','waiting','off'].includes(state)?'g':state==='degraded'||state==='stale'?'y':state==='failed'?'r':'n';
 // Age of the last proven success: fresh is green, late is yellow, very late is red, no time is unknown.
 function dashboardAge(at,now,lateMs,deadMs){
  const ms=Date.parse(at||'');
@@ -87,9 +89,12 @@ const DASHBOARD_IMPORT_SQL='SELECT state,created_at,finished_at FROM letterboxd_
 
 async function dashboardFacts(env,now){
  const since=new Date(now-48*DASHBOARD_HOUR).toISOString();
+ let clocksRead=null;
+ const clocks=()=>clocksRead||(clocksRead=Monitor.footerClocks(env));
  const reads={
   monitor:async()=>{const value=await Monitor.status(env,now);if(value.unavailable)throw new Error('monitor_unavailable');return value;},
-  clocks:()=>Monitor.footerClocks(env),
+  clocks,
+  predictionSource:()=>footerPredictionSource(env,now,clocks),
   epg:()=>dashboardFirst(env,DASHBOARD_EPG_SQL),
   sync:()=>LetterboxdSync.readModel(env,{now}),
   discovery:async()=>(await readDiscoveryQueue(env)).queue,
@@ -145,7 +150,11 @@ function dashboardBuild(facts,env,now){
  const notifiedAt=value('notifications')?.at??null;
  const resumedAt=['notifications','all'].map(key=>facts.pause?.value?.rows?.[key]).map(row=>row?.paused===false?Date.parse(row.changedAt):NaN).filter(Number.isFinite);
  const notificationState=dashboardAge(notifiedAt&&new Date(Math.max(Date.parse(notifiedAt),...resumedAt)).toISOString(),now,DASHBOARD_NOTIFICATIONS_LATE_MS,Infinity);
- const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionVerdict=dashboardReadable(value('clocks'),stream('predictions'));
+ // AIR-1221: «Прогнозы» is the footer's row (same state and last success). The Monitor's stored stream verdict is hourly and calls a run history it
+ // cannot judge «delayed»; only its open incident, the one it alerts about, is added on top.
+ const predictionRow=value('predictionSource'),predictionAt=predictionRow?.lastSuccessAt??null;
+ const predictionAlarm=openIssues.some(issue=>String(issue.key).startsWith('predictions_'));
+ const predictionVerdict=predictionAlarm?'r':dashboardFooterState(predictionRow?.state);
  const idleMs=predictionAt?now-Date.parse(predictionAt):null;
  // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».
  const predictionRecent=idleMs!==null&&idleMs<DASHBOARD_HOUR,predictionState=predictionRecent&&predictionVerdict==='r'?'y':predictionVerdict;

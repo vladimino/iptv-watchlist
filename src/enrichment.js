@@ -2227,6 +2227,15 @@ async function footerQueueLoad(env){
   throw error;
  }
 }
+// AIR-1221: the footer's «Прогнозы» row on its own, for the owner's control panel: the same records and the same judgement as `footerStatus`, so the two
+// cannot disagree. The pause is the caller's own. A read that fails rejects.
+async function footerPredictionSource(env,now,readClocks){
+ const [queueLoad,run,lease,recentRuns,clock]=await Promise.all([footerQueueLoad(env),loadJSON(env,ENRICHMENT_KEY+'latest-run.json'),loadJSON(env,RUNNER_LEASE_KEY),
+  predictionRunHistory(env,8),Promise.resolve().then(readClocks).then(doc=>doc?.predictions??null,()=>null)]);
+ const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;
+ const slices=filmIdQueue?(queueLoad?.slices??{hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null}):null;
+ return predictionCapabilityHealth({run,live:run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>now,now,recentRuns,queue:filmIdQueue?{lastBatch:null}:queueLoad?.raw??null,clock,slices,queueNotRead:filmIdQueue&&queueLoad?.refused==='queue_census_not_computed'});
+}
 function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.hotCount,coldCount:q.coldCount,coldWithoutPrediction:q.coldWithoutPrediction,hotPredicted:q.hotPredicted,profileVersion:q.profileVersion,programmeRunId:q.programmeRunId,refreshedAt:q.refreshedAt,pendingCount:q.pending.length,priorityCount:q.priorityCount,hotRemaining:q.priorityCount,coldRemaining:q.coldRemaining??q.coldWithoutPrediction??0,urgentCount:q.urgentCount||0,adaptiveBatch:adaptivePredictionBatch(q),compatibility:q.compatibility||null,fingerprintCompatibility:q.fingerprintCompatibility||null,fingerprintSchemaVersion:q.fingerprintSchemaVersion??null,fingerprintPromptVersion:q.fingerprintPromptVersion??null,predictionPromptVersion:q.predictionPromptVersion??null,discovery:q.discovery||null,metrics:q.metrics||null,lastBatch:q.lastBatch,lastCheckAt:q.lastCheckAt,...scheduledRunFields()}:null;}
 // AIR-389. The collection and recommendation blocks of the compact footer. Pure and read-only: they use only objects `footerStatus` already holds
 // (programme, catalog, watchlist, metadata cache, view index, profile) and never write, fetch or scan anything else.

@@ -58,12 +58,12 @@ for (const [name, text] of statements) {
 
 // Judgement, over supplied facts.
 const now = Date.parse('2026-12-25T12:00:00.000Z'), ok = value => ({ok: true, value}), no = {ok: false, value: null};
-const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'channels', 'notifications', 'archive', 'predictionRuns'];
+const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'channels', 'notifications', 'archive', 'predictionRuns', 'predictionSource'];
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
   monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}, {stream: 'epg', state: 'healthy', issues: []}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-05T00:00:00.000Z'}]}),
-  clocks: ok({predictions: {progressAt: '2026-12-02T12:00:00.000Z'}}),
+  predictionSource: ok({state: 'stale', lastSuccessAt: '2026-12-02T12:00:00.000Z'}),
   channels: ok({total: 10, unclassified: 3}),
   control: ok({state: 'paused', revision: 4, updatedAt: '2026-12-20T00:00:00.000Z'}),
   predictionRuns: ok([{stage: 'started', at: '2026-12-04T10:00:00.000Z'}, {presentation: 'batch_v2_skipped'}, {stage: 'partial', stopReason: 'api_error', at: '2026-12-03T10:00:00.000Z'}]),
@@ -106,14 +106,18 @@ const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 360
 assert.equal(byId(silent).predictions.state, 'n');
 assert.equal(byId(silent).monitoring.state, 'r');
 
+// An open predictions incident stays red over a healthy footer row when the Monitor has gone silent.
+const silentAlarm = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-24T00:00:00.000Z'}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: '2026-12-25T09:00:00.000Z'})}), {MONITOR: 'on'}, now);
+assert.equal(byId(silentAlarm).predictions.state, 'r');
+
 // What this request could not read, or what failed, is never green under a healthy verdict; a worse verdict still shows.
 const healthy = monitor({streams: ['epg', 'discovery', 'letterboxd', 'ratings', 'catalog_enrichment', 'predictions'].map(stream => ({stream, state: 'healthy', issues: []}))});
 const recent = '2026-12-25T11:00:00.000Z';
 const sources = extra => ({mode: 'cloudflare', health: 'healthy', recent: [{key: 'slot'}], sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
-const judged = extra => byId(context.__build(facts({monitor: healthy, epg: ok({at: recent}), sync: ok(sources()), discovery: ok({state: 'empty'}), control: ok({state: 'active'}), clocks: ok({}), ...extra}), {MONITOR: 'on'}, now));
+const judged = extra => byId(context.__build(facts({monitor: healthy, epg: ok({at: recent}), sync: ok(sources()), discovery: ok({state: 'empty'}), control: ok({state: 'active'}), clocks: ok({}), predictionSource: ok({state: 'healthy', lastSuccessAt: recent}), ...extra}), {MONITOR: 'on'}, now));
 const green = judged({});
 for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'predictions', 'monitoring']) assert.equal(green[id].state, 'g', id);
-for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['clocks', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
+for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['predictionSource', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
 // Readers that answer a failed read instead of throwing: the Discovery queue, and the sync read model with its slot history lost.
 for (const reason of ['authority_unavailable', 'records_unreadable', 'admission_unreadable']) assert.equal(judged({discovery: ok({state: 'unknown', reason})}).discovery.state, 'n', reason);
 for (const id of ['ratings', 'watchlist']) assert.equal(judged({sync: ok(sources({recent: []}))})[id].state, 'n', 'no slot history: ' + id);
@@ -172,7 +176,7 @@ assert.match(todo, /Прогнозы не считаются 23 дня/);
 // The predictions card is true in every state: a success minutes old is never «stopped for 0 days», a stall of hours counts hours, and a passed run is not the cause.
 const predictionsCard = minutes => {
   const at = new Date(now - minutes * 60000).toISOString();
-  const body = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: at}]}), clocks: ok({predictions: {progressAt: at}}),
+  const body = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: at}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: at}),
     predictionRuns: ok([{stage: 'complete', at}])}), {MONITOR: 'on'}, now);
   page.one = JSON.parse(JSON.stringify(body));
   return {state: byId(body).predictions.state, html: run('overviewTodoHtml({...overviewState,attention:null,data:{...one,todo:one.todo.filter(row=>row.kind==="predictions")}})')};
@@ -180,7 +184,7 @@ const predictionsCard = minutes => {
 // A delayed stream with no open issue is not an «alert not yet cleared».
 {
   const at = new Date(now - 20 * 60000).toISOString();
-  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'delayed', issues: []}]}), clocks: ok({predictions: {progressAt: at}})}), {MONITOR: 'on'}, now);
+  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'delayed', issues: []}]}), predictionSource: ok({state: 'degraded', lastSuccessAt: at})}), {MONITOR: 'on'}, now);
   assert.equal(quiet.todo.find(row => row.kind === 'predictions')?.recovered, false);
 }
 const fresh = predictionsCard(20);
