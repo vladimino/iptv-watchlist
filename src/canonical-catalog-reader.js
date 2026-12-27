@@ -1410,7 +1410,10 @@ export async function catalogWatchlistFactsFromD1(env,lids,gate){
   for(const [lid,filmId] of proven){
    const row=facts.get(filmId)?.[0],own=claims.get(filmId)||[];
    if(!row)continue;
-   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own,'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
+   // A movie id the owner retired, left as an untrusted row beside the Film's trusted TV claim, is history, not a conflicting identity: the Film is read as the TV Film it is, with no movie id.
+   const series=own.some(item=>item.scheme==='tmdb_tv'&&Number(item.trusted)===1&&Number(item.conflicting)===0);
+   const dead=item=>series&&item.scheme==='tmdb'&&Number(item.trusted)!==1&&Number(item.conflicting)===0&&retired.has(String(item.value));
+   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own.filter(item=>!dead(item)),'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
    if(lidLocal.conflict||local.conflict||movie.conflict){out.set(lid,{blocked:true});continue;}
    let genres=[];
    try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{genres=[];}
