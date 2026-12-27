@@ -11,6 +11,7 @@
 import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,readUniversal} from './catalog-enrichment-store.js';
+import {raisedPace,timerSleep} from './d1-pacing.js';
 import {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked} from './catalog-enrichment-episode-d1.js';
 
 // Delivery is separate from sealing (ADR 0247 D4 / ADR 0268): owed episode Events (warning and error transitions, hourly progress of completed hours, finals once sealed) reach the Events Log best effort; none of it blocks a run.
@@ -312,7 +313,7 @@ export async function run(rawEnv,payload,step,deps={}){
  let occAfter=null,occLoaded=false;
  // INSTANCE-level accounting: the statements every executed step issued (failed calls included) accumulate across the steps of this instance, so the instance hands over at its own budget instead of every step starting
  // from zero; a replayed (cached) step issues nothing and adds nothing.
- let stepSpent=0,errorRounds=0;
+ let stepSpent=0,errorRounds=0,paceMs=0; // `paceMs`: the D1 pacing delay the last step ended with (`d1-pacing.js`), carried inside the instance only
  const spentNow=()=>stepSpent+orchestration.statements;
  const stepBase=deps.stepBudget||STEP_BUDGET;
  const base=deps.budget||BUDGET;
@@ -348,11 +349,12 @@ export async function run(rawEnv,payload,step,deps={}){
    // version is re-read for every step actually executed (a resumed instance can run on another Worker version). A witness that could not be confirmed while a previous one stands would be a stale affirmative: the step does not write.
    try{if(await recordVersionWitness(rawEnv,env,id,round,clock)==='unconfirmed')return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
    try{
-    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter,ownerInstance:id});
-    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null};
-   }catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
+    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter,ownerInstance:id,paceMs,paceSleep:deps.paceSleep||timerSleep});
+    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null,...(out.paceMs?{paceMs:out.paceMs}:{})};
+   }catch(error){const next=failureClass(error)==='d1_overloaded'?raisedPace(paceMs):paceMs;return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true,...(next?{paceMs:next}:{})};}
   });
   stepSpent+=Number(result.counts?.statements)||0;
+  if(!result.instance)paceMs=result.paceMs||0; // part of the cached step result, so a replay carries the same delay
   if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
   // the terminal outbox entry and the owed episode transitions of this step reach the Events Log at EVERY terminal tick boundary, including a step continuation and an error or backoff stop
   await deliverOwed(env,Date.parse(nowIso(clock)));

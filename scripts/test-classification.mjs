@@ -1553,6 +1553,9 @@ export const FILES={
  "admin-film-metadata-page.mjs": {
   "suite": "core"
  },
+ "d1-pacing.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-workflow.mjs": {
   "suite": "core"
  },
