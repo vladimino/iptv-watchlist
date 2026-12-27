@@ -61,7 +61,7 @@ Publishing Task-side `api_error` as an Event needs its own owner decision and ca
 
 ## Amendment 2026-12-27: the Monitor has no prediction rule of its own
 
-**Status:** Proposed, 2026-12-27 (AIR-1223). The owner decided it in the delivery chat: all three indicators have one source, the footer's, and a quota stop is not a problem to report. **Approval source:** pending; the Delivery Controller records the decision on the pull request that adds this amendment, and it is linked here before merge.
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
 
 - **One judgement.** The footer's «Прогнозы» row is the verdict of the site footer, the control panel and the Monitor. The Monitor reads that row and computes nothing about predictions itself. This supersedes decisions 6 and 8 here and, for the Monitor, decisions 4 and 5 and amendment 1 of [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) and decision 5 of [ADR 0315](0315-display-counts-come-from-one-stored-summary.md).
 - **What alerts.** `failed`, `degraded` or `stale` in the row raise `predictions_stopped`, confirmed by one snapshot. `running`, `unknown` or unreadable facts keep an open incident and open none. `healthy`, `waiting` and `off` close it, with the ordinary recovery message.

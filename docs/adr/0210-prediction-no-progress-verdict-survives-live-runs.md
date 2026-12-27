@@ -89,6 +89,6 @@ None required by this ADR.
 
 ## Amendment 2026-12-27: the Monitor follows the footer's row
 
-**Status:** Proposed, 2026-12-27 (AIR-1223). The owner decided it in the delivery chat: all three indicators have one source, the footer's, and a quota stop is not a problem to report. **Approval source:** pending; the Delivery Controller records the decision on the pull request that adds this amendment, and it is linked here before merge.
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
 
 Decisions 4 and 5 and amendment 1 no longer apply to the Monitor: see the amendment of the same date in [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md). The footer's own progress rule is unchanged, except that a used-up quota is no longer a hard stop.

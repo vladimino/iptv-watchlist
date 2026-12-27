@@ -128,6 +128,6 @@ The cost of the hourly census itself (about 21.6 million rows a day) is not redu
 
 ## Amendment 2026-12-27: the Monitor reads no census
 
-**Status:** Proposed, 2026-12-27 (AIR-1223). The owner decided it in the delivery chat: all three indicators have one source, the footer's, and a quota stop is not a problem to report. **Approval source:** pending; the Delivery Controller records the decision on the pull request that adds this amendment, and it is linked here before merge.
+**Status:** Accepted, 2026-12-27 (AIR-1223; owner; all three indicators have one source, the footer's, and a quota stop is not a problem to report). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2457#issuecomment-8129497924).
 
 Decision 5 (the Monitor judges predictions from the census) is superseded by the amendment of the same date in [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md). The hourly census for the stored counts is unchanged.
