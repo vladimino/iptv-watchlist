@@ -11,7 +11,6 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {limboItems} from '../src/domain/limbo-inventory.js';
-import {filmRows} from '../src/domain/identity-work-inventory.js';
 import {resolveFilmIdentity} from '../src/film-aggregate-resolver.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-stored-key-links-'));
@@ -38,17 +37,10 @@ const expected = new Map([['film:Ab1x', 'film:tmdb:5'], ['film:tmdb:7', 'film:Cd
 const issue = id => ({id: 'metadata/incomplete/film:' + id, subject: {kind: 'film', id}, subsystem: 'metadata', category: 'incomplete', reason: 'metadata_missing', severity: 'warning', action: {}, progress: {}});
 const items = limboItems({issues: records.map(record => issue(record.id))}, {films: records});
 assert.equal(items.length, 2);
-const loadView = (files, names) => { const context = vm.createContext({URLSearchParams, Intl, Date, encodeURIComponent}); vm.runInContext(bundleAdmin(files.map(name => fs.readFileSync(name, 'utf8'))) + `\nthis.api={${names}};`, context); return context.api; };
-const identityView = loadView(['src/admin/client.js', 'src/admin/identity-work-client.js', 'src/admin/identity-work-view.js'], 'iwRowHtml');
 const hrefOf = html => /href="(\/admin\/films\?id=[^"]*)"/.exec(html)[1].replace(/&amp;/g, '&');
 
 for (const item of items) {
   assert.deepEqual(await resolve(opened(item.links.film)), ['found', expected.get(item.film.id)], 'Limb ' + item.links.film);
-}
-for (const row of filmRows(items)) {
-  assert.equal(row.key, 'film:' + row.film.filmId, 'the row keeps the record id');
-  const href = hrefOf(identityView.iwRowHtml(row));
-  assert.deepEqual(await resolve(opened(href)), ['found', expected.get(row.film.filmId)], 'identity work ' + href);
 }
 
 // Health: the group keeps the record ids as its subjects and carries the stored keys beside them.

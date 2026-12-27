@@ -11,13 +11,12 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(html, /<script src="\/admin-identity-revoke\.js"><\/script>/);
 assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js/, 'it shares no bundle with the Limb page or the read-only queue');
 assert.doesNotMatch(html, /\son[a-z]+=|<script>[^<]/i, 'no inline handler or script');
-assert.match(html, /<a href="\/admin\/identity" data-return-carry>Идентификация<\/a>/, 'the queue is one link away');
 assert.match(html, /id="revoke-confirm-form"[^>]*hidden/, 'confirmation stays hidden until a preview says it may be used');
 assert.match(html, /id="supersede-form"[^>]*hidden/, 'the replace form stays hidden until a preview says the action can be replaced');
 assert.doesNotMatch(html, /<form[^>]*supersede[^>]*method=/i, 'no native form post');
 assert.match(build, /assets\['\/admin\/identity\/revoke'\]=\{body:fs\.readFileSync\('public\/admin-identity-revoke\.html'/);
 assert.match(build, /assets\['\/admin-identity-revoke\.js'\]=\{body:bundleAdmin\(\[fs\.readFileSync\('src\/admin\/identity-revoke-client\.js'/);
-for (const own of ['/admin-limbo.js', '/admin-identity.js']) {
+for (const own of ['/admin-limbo.js']) {
   const start = build.indexOf("assets['" + own + "']");
   assert.ok(!build.slice(start, build.indexOf('\n', start)).includes('identity-revoke'), own + ' holds no revoke file');
 }

@@ -11,11 +11,10 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(html, /<script src="\/admin-identity-group\.js"><\/script>/);
 assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js|admin-identity-revoke\.js/, 'it shares no bundle with the Limb page, the queue or the revoke page');
 assert.doesNotMatch(html, /\son[a-z]+=|<script>[^<]/i, 'no inline handler or script');
-assert.match(html, /<a href="\/admin\/identity" data-return-carry>Идентификация<\/a>/, 'the queue is one link away');
 for (const id of ['group-confirm-form', 'group-list-box', 'group-staged', 'group-result']) assert.match(html, new RegExp('id="' + id + '"[^>]*hidden'), id + ' stays hidden until a preview allows it');
 assert.match(build, /assets\['\/admin\/identity\/group'\]=\{body:fs\.readFileSync\('public\/admin-identity-group\.html'/);
 assert.match(build, /assets\['\/admin-identity-group\.js'\]=\{body:bundleAdmin\(\[fs\.readFileSync\('src\/admin\/identity-group-client\.js'/);
-for (const own of ['/admin-limbo.js', '/admin-identity.js', '/admin-identity-revoke.js']) {
+for (const own of ['/admin-limbo.js', '/admin-identity-revoke.js']) {
   const start = build.indexOf("assets['" + own + "']");
   assert.ok(!build.slice(start, build.indexOf('\n', start)).includes('identity-group'), own + ' holds no group file');
 }
@@ -328,11 +327,7 @@ assert.match(run("groupRowsHtml(hostile, new Set(['<script>k</script>|2001']), t
 // Owner acceptance (UX): a first-time owner without a TMDB id can start, with Russian inline validation and no hidden write.
 assert.doesNotMatch(html, /\srequired[\s>=]|\spattern=/, 'no native constraint validation: the browser would show its own English tooltip');
 assert.equal((html.match(/<form[^>]*\snovalidate/g) || []).length, 3, 'all three forms validate through the page, not the browser');
-assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-back-queue"/, 'a visible way back to the identity queue');
 {
-  const queuePage = fs.readFileSync('public/admin-identity.html', 'utf8');
-  assert.match(queuePage, /<a class="admin-refresh iw-apply" id="iw-group-entry-link" href="\/admin\/identity\/group">Открыть групповую идентификацию<\/a>/, 'a permanent, visible entry on the queue page, not only on rows with a confirmed Film');
-  assert.ok(queuePage.indexOf('id="iw-group-entry-link"') < queuePage.indexOf('class="admin-workspace"'), 'the entry sits in the page heading, above the workspace');
 }
 {
   const tmdbOf = item => run('groupFilmTmdb(' + JSON.stringify(item) + ')');
@@ -509,18 +504,8 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   assert.equal(failing.el('group-search-empty').textContent, 'Не удалось выполнить поиск. Ничего не записано, повторите.');
 }
 
-// The two read-only entries: the queue row and the Limb detail.
+// The read-only entry of the Limb detail.
 {
-  const qctx = vm.createContext({});
-  vm.runInContext(fs.readFileSync('src/admin/identity-work-view.js', 'utf8'), qctx);
-  // AIR-1033: the real id shape. The TMDB id is the row's own `film.tmdbId`, never read out of the Film id.
-  const filmRow = film => qctx.iwRowHtml({key: 'film:' + film.filmId, type: 'film', status: 'x', reason: null, disposition: 'blocked', title: 'Тихий берег', year: 2001, film: {proof: 'canonical_film', ...film}, provenance: []});
-  const rowHtml = filmRow({filmId: 'film:Ab1x', storedId: 'Ab1x', tmdbId: '500'});
-  assert.match(rowHtml, /href="\/admin\/identity\/group\?tmdbId=500"/, 'a Film row links to the group page');
-  assert.doesNotMatch(rowHtml, /<form|method=/, 'the queue gets an anchor, not a form');
-  assert.doesNotMatch(qctx.iwRowHtml({key: 'epg:k', type: 'epg_observation', status: 'x', disposition: 'blocked', title: 't', provenance: []}), /identity\/group/, 'a row without a trusted movie has no link');
-  for (const film of [{filmId: 'film:Ab1x', storedId: 'Ab1x'}, {filmId: 'film:tmdb:500', storedId: 'tmdb_500'}, {filmId: 'film:Ab1x', tmdbId: '0'}, {filmId: 'film:Ab1x', tmdbId: '5"><x'}])
-    assert.doesNotMatch(filmRow(film), /identity\/group/, 'no confirmed TMDB movie id, no link: ' + JSON.stringify(film));
   const vctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/discovery-recovery-view.js', 'utf8').replace(/^export /gm, ''), vctx);
   const answer = trusted => ({identity: {available: false, reason: 'index_not_current', coverage: {}, trusted}, observation: {key: 'k|2001'}, target: {key: 'k|2001'}});

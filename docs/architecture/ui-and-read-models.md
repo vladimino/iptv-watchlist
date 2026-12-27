@@ -72,7 +72,7 @@ The currently published programme generation determines which shows are availabl
 
 Contracts: [admin read model](../reference/domain/admin-read-contract.md), [route](../reference/api/admin.md), [data health model](../reference/domain/data-health.md).
 
-The programme page, the film screen and the expanded events screen share one status footer in the document flow. The same footer is mounted on the admin sections (`/admin`, `/admin/films`, `/admin/people`, `/admin/letterboxd`, `/admin/limb`, `/admin/identity` and `/admin/settings`) and is filled only by `GET /api/enrichment/footer/status`. The block of `public/app.js` and `public/status-footer.js` that reads and paints it is kept byte-identical (a test compares the two copies, and the two copies of the markup), so the pages cannot drift apart. «Показать детали» stays the disclosure; «Админка» stays the link after it.
+The programme page, the film screen and the expanded events screen share one status footer in the document flow. The same footer is mounted on the admin sections (`/admin`, `/admin/films`, `/admin/people`, `/admin/letterboxd`, `/admin/limb` and `/admin/settings`) and is filled only by `GET /api/enrichment/footer/status`. The block of `public/app.js` and `public/status-footer.js` that reads and paints it is kept byte-identical (a test compares the two copies, and the two copies of the markup), so the pages cannot drift apart. «Показать детали» stays the disclosure; «Админка» stays the link after it.
 
 **Compact footer (AIR-1152).** Always visible: «Моя коллекция» (всего фильмов, просмотрено, оценено, в watchlist), «Покрытие прогнозами» (the number of films without a current prediction, the share over the whole base and over the viewing window (each with a thin fill bar and its «N из M» line, both left out when the share is unknown), and the taste model version) and one status line — «Всё работает» with the next planned start, or what is broken and «остальное работает · N из 8». «Показать детали» and «Админка» follow. When the numbers come from the stored summary ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md)), one line under the two blocks gives their Madrid time, «устарели» when stale and «прогнозы по прошлой версии модели вкуса» for a previous profile version.
 
@@ -322,7 +322,7 @@ The population and fact reader (`src/admin-live-reader.js`, AIR-1023) serves `GE
 
 ```mermaid
 flowchart LR
-    page["/admin, /admin/films, /admin/people, /admin/limb, /admin/identity"] --> api["Worker: GET /api/admin/*"]
+    page["/admin, /admin/films, /admin/people, /admin/limb"] --> api["Worker: GET /api/admin/*"]
     api --> pop{"population"}
     pop -->|programme| member["published_epg_member of the current run"]
     pop -->|all catalogue| film["film and person tables"]
