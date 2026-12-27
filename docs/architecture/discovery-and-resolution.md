@@ -31,7 +31,6 @@ flowchart TD
     ownerread["Owner page /admin/limbo:<br/>read-only explanation of one observation"]
     reconsider["discovery_reconsider:<br/>confirmed terminal no_more_evidence only;<br/>resolver lease, CAS, receipt"]
     identity["discovery_identity_correct:<br/>one movie id, assign or reject;<br/>resolver lease, CAS, receipt"]
-    workqueue["Owner page /admin/identity:<br/>read-only queue with a permanent entry link;<br/>bounded EPG worklist"]
     filmsearch["GET /api/admin/film-search?q=:<br/>read-only catalogue search by title;<br/>only a trusted TMDB id can start a group"]
     grouppage["Owner page /admin/identity/group:<br/>bounded prefix-range candidates of one movie;<br/>coverage always partial"]
     groupassign["discovery_identity_group_assign:<br/>1 to 10 explicitly selected keys;<br/>one confirmation, N child intents in one batch"]
@@ -68,7 +67,6 @@ flowchart TD
     verified -->|one key, one shard; no ledger scan| ownerread
     ownerread -->|explicit owner confirmation of one key| reconsider
     ownerread -->|explicit owner confirmation of one key and one movie id| identity
-    workqueue -.->|permanent entry link; worklist of EPG records| grouppage
     filmsearch -.->|owner picks a catalogue Film by title| grouppage
     ledger -.->|read-only prefix-range by film title anchors; per-key D1 proof| grouppage
     grouppage -->|explicit selection and one confirmation of the exact set| groupassign

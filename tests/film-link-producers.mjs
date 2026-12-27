@@ -14,7 +14,6 @@ assert.deepEqual(occurrences(/(['"`])\/film\/\1\s*\+|`\/film\/\$\{|(\/admin\/fil
  'public/admin-overview.js':1,// the canonical `filmId` of the overview read
  'public/return-home.js':1,// ReturnHome.filmPath: the one browser builder of the page address
  'src/admin/film-tmdb-replace-client.js':1,// the owning Film of the refusal answer
- 'src/admin/identity-work-view.js':1,// a `film:` id only
  'src/domain/limbo-inventory.js':1,// the reader's `filmId`
  'src/film-aggregate-resolver.js':1,// filmPagePath: the one server builder
  // Not site links: Letterboxd's own `/film/<slug>/` page path, compared while proving an identity.
