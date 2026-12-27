@@ -3537,6 +3537,9 @@ export const FILES={
  "metadata-cache.mjs": {
   "suite": "core"
  },
+ "metadata-sync-retirement.mjs": {
+  "suite": "core"
+ },
  "migration-export-route-absent.mjs": {
   "suite": "core"
  },
