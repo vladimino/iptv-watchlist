@@ -497,6 +497,10 @@ async function existingHourEventIds(handle,ids){
  }
  return found;
 }
+// AIR-946: the open episode was re-aggregated on every invocation although the owed hours change once an hour. A pass that left nothing owed is remembered in the ISOLATE (no stored cursor, ADR 0268), keyed by the binding,
+// the UTC hour and the episode rows, so a new hour, a seal or a new episode reads again. A failed or capped pass is not remembered. The first minutes of an hour are not either: a tick stamped just before the boundary may still be committing.
+const hourlyDone=new WeakMap();
+export const HOURLY_SETTLE_MS=120000;
 export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
  const stats={taken:0,delivered:0,failed:0};
  const handle=database(env);
@@ -513,6 +517,9 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
   for(const row of raw){if(!seen.has(row.lower_gen)){seen.add(row.lower_gen);rows.push(row);}}
  }catch{return {...stats,skipped:'unavailable'};}
  const cap=Math.max(1,Math.min(EPISODE_DELIVERY_MAX,Number(limit)||EPISODE_DELIVERY_MAX));
+ const seenKey=currentHour+'|'+rows.map(row=>row.lower_gen+':'+row.closed_through).join(',');
+ if(hourlyDone.get(env.DB)===seenKey)return stats;
+ let truncated=false;
  for(const row of rows){
   if(stats.taken>=cap)return stats;
   const residual=row.closed_at?hourKeyOf(row.closed_at):currentHour;
@@ -532,7 +539,7 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
   for(const hour of candidates){
    if(existing.has(episodeHourEventId(row.lower_gen,hour)))continue;
    unpublished.push(hour);
-   if(unpublished.length>=remaining)break;
+   if(unpublished.length>=remaining){truncated=true;break;}
   }
   if(!unpublished.length)continue;
   let ticks;
@@ -571,5 +578,6 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    if(ok)stats.delivered++;else stats.failed++;
   }
  }
+ if(!truncated&&!stats.failed&&nowMs-Date.parse(hourStartOf(currentHour))>=HOURLY_SETTLE_MS)hourlyDone.set(env.DB,seenKey);
  return stats;
 }

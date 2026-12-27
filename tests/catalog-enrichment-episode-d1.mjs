@@ -499,6 +499,26 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const stats=await E.deliverEpisodes(env,{nowMs:T0+6*HOUR});
  assert.deepEqual(stats,{taken:0,delivered:0,failed:0},'a proven zero-work interval owes no final even with no Event');
 }
+// ---- AIR-946: a pass that left nothing owed is not repeated within the UTC hour ----
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ let aggregates=0;const prepare=env.DB.prepare.bind(env.DB);
+ env.DB.prepare=text=>{if(text.includes('AS hour_key'))aggregates++;return prepare(text);};
+ setRun(file,1);
+ await E.openAdmission(env,{now:iso(T0)});
+ tick(file,2,{counts:{units:1,steps:1,errors:0,failedStatements:0},end:T0+2*60000});
+ setRun(file,2);
+ const at=async ms=>{aggregates=0;const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:ms});return [aggregates,stats.delivered];};
+ assert.deepEqual(await at(T0+HOUR+60000),[1,1],'inside the settle window nothing is remembered');
+ assert.deepEqual(await at(T0+HOUR+E.HOURLY_SETTLE_MS),[1,0]);
+ assert.deepEqual(await at(T0+HOUR+30*60000),[0,0],'the same hour is not aggregated again');
+ tick(file,3,{counts:{units:2,steps:1,errors:0,failedStatements:0},end:T0+HOUR+40*60000});
+ setRun(file,3);
+ assert.deepEqual(await at(T0+2*HOUR+5*60000),[1,1],'the next hour reads and publishes the completed one');
+ await E.sealEpisode(env,{now:iso(T0+2*HOUR+10*60000)});
+ assert.ok((await at(T0+2*HOUR+15*60000))[0]>=1,'a seal changes the episode rows: read again');
+ assert.deepEqual(events(file).map(e=>e.id).filter(id=>id.includes('hour')),['ceep-2-hour-20261206t10','ceep-2-hour-20261206t11']);
+}
 // ---- AIR-805 bounded reads: long episode, already-delivered hours, last-hour gap still publishes; IN chunks; payload bound ----
 {
  const src=fs.readFileSync('src/catalog-enrichment-episode-d1.js','utf8');
