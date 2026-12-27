@@ -36,41 +36,33 @@ function pricLane(queue,id){
 }
 
 // The preview of one request. Every read; no write. `request` = parsed {films, mode, ttlHours}.
-// AIR-918 (ADR 0245 node P17b). The whole preview is ONE operation under ONE route pin (`PredictionFilmState`, the dormant global of the Worker bundle; undefined = today's bundle = the old composition, unchanged).
-//   `legacy`  the old composition below, whose Film state reads are the pin's own UNROUTED legacy reads (no nested route or token);
-//   `film_id` the addressed canonical facts of every requested Film through the P17b seam, and NOTHING else: no legacy pointer or fingerprint row, token, queue, marker or snapshot is read, no token is compared and no Film is
-//             eligible. The token binding (`d1` tokens) and the recovery writer are still bound to the legacy prediction rows, so the preview and a confirmation REFUSE (`recovery_film_id_route_not_ready`) whatever any
-//             token comparison would say. DEFERRED INTERFACE (P17d AIR-920 / the recovery writer / P17e AIR-921, all before the P11 marker flip): the intent token must be bound to the relational version and generation of the
-//             canonical Film (`prediction.versionId`, `fingerprint.generationId`), the cohort writer must act on `film.id`, and the queue facts must come from the P17d computation.
-//   a moved or unreadable route, or a missing reader, refuses with the typed `route_*` / `reader_unavailable` code and no claim from either authority.
+// ADR 0245 decision 10. The whole preview is ONE operation under ONE route pin (`PredictionFilmState`; undefined = the old composition only).
+//   `legacy`  the old composition below, whose Film state reads are the pin's own UNROUTED legacy reads;
+//   `film_id` every requested spelling is one canonical Film (the trusted bridge; the runner's `film--…` wire id is the canonical id); eligibility, lane and current-ness are the planner's inspection that selection
+//             itself uses (`PredictionRecoveryFacts`), the denied tokens are the relational version and generation. No legacy pointer, token, queue or snapshot is read.
+//   a moved or unreadable route, or a missing reader, refuses with a typed code and no claim from either authority.
 async function predictionRecoveryIntentPreview(env,request){
  if(typeof PredictionFilmState==='undefined')return predictionRecoveryIntentPreviewLegacy(env,request,false);
  const {env:readEnv}=recoveryReadOnlyEnv(env);
  const reader=PredictionFilmState.readerFor(readEnv);
- if(!reader)return predictionRecoveryIntentPreviewRefused(request,'reader_unavailable',null);
+ if(!reader)return predictionRecoveryIntentPreviewRefused(request,'reader_unavailable');
  try{
   return await reader.operation({
    legacy:()=>predictionRecoveryIntentPreviewLegacy(env,request,true),
-   filmId:async(pin,addressed)=>predictionRecoveryIntentPreviewRefused(request,'recovery_film_id_route_not_ready',await Promise.all(request.films.map(id=>addressed(id)))),
+   filmId:async(pin,addressed)=>predictionRecoveryIntentPreviewFilmId(readEnv,request,await Promise.all(request.films.map(id=>addressed(id.startsWith('film--')?id.replaceAll('--',':'):id)))),
   });
  }catch(error){
-  if(error?.name==='FilmStateError')return predictionRecoveryIntentPreviewRefused(request,error.code,null);
+  if(['FilmStateError','FilmRuntimeError','ComputedDiagnosticsError','SelectionError'].includes(error?.name))return predictionRecoveryIntentPreviewRefused(request,error.code);
   throw error;
  }
 }
-// The refused preview: same envelope, nothing eligible, nothing confirmable, no legacy read. `addressed` (the typed canonical facts per requested Film, in request order) is present only on the `film_id` route.
-async function predictionRecoveryIntentPreviewRefused(request,refusal,addressed){
- const nowMs=Date.now();
- const films=request.films.map((filmId,i)=>{
-  const found=addressed?.[i],identity=found?.identity;
-  const [outcome,reason]=!found?['blocked',refusal]:identity.status==='conflict'?['conflict','identity_conflict']:identity.status==='none'?['blocked',identity.reason==='identity_retired'?'identity_retired':'identity_absent']:identity.status==='unavailable'?['blocked','identity_unavailable']:['blocked',refusal];
-  return {filmId,outcome,reason,plan:null,lane:'unknown',retry:null,activeIntent:null,
-   ...(found?{canonicalFilmId:identity.filmId??null,addressed:{identity:{status:identity.status,reason:identity.reason??null,filmId:identity.filmId??null},state:found.state.state,reason:found.state.reason??null,versionId:found.state.prediction?.versionId??null,currentGenerationId:found.state.fingerprint?.generationId??null}}:{})};
- });
+// The refused preview: same envelope, nothing eligible, nothing confirmable.
+async function predictionRecoveryIntentPreviewRefused(request,refusal){
+ const films=request.films.map(filmId=>({filmId,outcome:'blocked',reason:refusal,plan:null,lane:'unknown',retry:null,activeIntent:null}));
  const counts=Object.fromEntries(PredictionRecoveryIntent.RECOVERY_OUTCOMES.map(name=>[name,films.filter(f=>f.outcome===name).length]));
  const scopeHash=await PredictionRecoveryIntent.recoveryScopeHash({mode:request.mode,ttlHours:request.ttlHours,revision:null,authority:{mode:null},filmPerson:null,films});
  return {
-  version:PredictionRecoveryIntent.RECOVERY_VERSION,evaluatedAt:new Date(nowMs).toISOString(),atomic:false,
+  version:PredictionRecoveryIntent.RECOVERY_VERSION,evaluatedAt:new Date().toISOString(),atomic:false,
   mode:request.mode,ttlHours:request.ttlHours,
   schema:{ready:null,revision:null},
   authority:{prediction:{mode:null,writes:null,generation:null,queueGeneration:null},filmPerson:null},
@@ -79,6 +71,62 @@ async function predictionRecoveryIntentPreviewRefused(request,refusal,addressed)
   films,counts,
   budget:{films:0,limit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxFilms,activeLimit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxActive,predictionOnly:0,fingerprintAndPrediction:0,modelCallsEstimate:0,manifestsEstimate:0,externalCalls:0},
   expectedEffect:'none',scopeHash,confirmable:false,refusal,
+ };
+}
+async function predictionRecoveryIntentPreviewFilmId(env,request,addressed){
+ const facts=typeof PredictionRecoveryFacts==='undefined'?null:PredictionRecoveryFacts.readerFor(env);
+ if(!facts)return predictionRecoveryIntentPreviewRefused(request,'reader_unavailable');
+ const nowMs=Date.now();
+ const canonicalIds=[...new Set(addressed.map(found=>found.identity.filmId).filter(Boolean))];
+ const [authority,rows,lease,inspected]=await Promise.all([
+  PredictionD1.readPredictionAuthority(env.DB,env),
+  PredictionRecoveryIntent.readCanonicalFilmRows(env,canonicalIds),
+  recoveryRead(env,RUNNER_LEASE_KEY),
+  canonicalIds.length?facts(canonicalIds):[],
+ ]);
+ let filmPerson;try{const gate=await FilmPersonAuthority.readAuthority(env);filmPerson={state:gate.state,generation:gate.generation};}catch(error){filmPerson={state:'unavailable',code:error?.code??null};}
+ const planner=new Map(inspected.map(row=>[row.filmId,row])),seen=new Set();
+ const films=request.films.map((filmId,i)=>{
+  const {identity,state}=addressed[i],owner=identity.filmId,row=owner?rows.films.get(owner):null,fact=owner?planner.get(owner):null;
+  const retry=row?.retry??null,exhausted=fact?.exhausted===true||retryBudgetExhausted(retry);
+  const duplicate=!!owner&&seen.has(owner);if(owner)seen.add(owner);
+  const resolved=identity.status==='conflict'||row?.claimConflict?{state:'conflict'}
+   :identity.status==='none'?{state:identity.reason==='identity_retired'?'retired':'absent'}
+   :state.state==='redirected'?{state:'retired'}
+   :identity.status!=='present'?{error:identity.reason??'identity_unavailable'}
+   :{state:'ok',filmId:owner,tmdb:row.tmdb,lid:row.lid};
+  const version=row?.version??null,fingerprint=row?.fingerprint??null;
+  const outcome=duplicate?{filmId,outcome:'conflict',reason:'duplicate_film',plan:null}:PredictionRecoveryIntent.classifyRecoveryFilm({
+   filmId,profile:true,admitted:resolved.state!=='ok'||fact?.eligible===true,identity:resolved,
+   state:{status:state.state==='unknown'&&identity.status==='present'?'unavailable':'recorded',prediction:version&&{generatedAt:version.generatedAt,fingerprintHash:version.fingerprintHash,tasteProfileHash:version.tasteProfileHash},fingerprint:fingerprint&&{fingerprintHash:fingerprint.fingerprintHash,generatedAt:fingerprint.generatedAt}},
+   // Current without any intent: a denied version is current by construction (the denial names the current one), so it answers `active_intent` below.
+   current:fact?.recoveryDenied===true||(fact?.work===null&&fact?.workUnknown===false),
+   d1:{prediction:version?.token??null,fingerprint:fingerprint?.token??null},retryExhausted:exhausted,activeIntent:row?.activeIntent??null,
+  },request.mode,nowMs);
+  return {...outcome,lane:!fact?'unknown':fact.category==='hot'?'hot':fact.work?'cold':'none',
+   retry:retry?{attempts:retry.attempts??null,retryAt:retry.retryAt,exhausted}:null,
+   activeIntent:row?.activeIntent?{cohortId:row.activeIntent.cohortId,expiresAt:row.activeIntent.expiresAt}:null};
+ });
+ return {...await predictionRecoveryIntentPreviewEnvelope({request,nowMs,rows,authority,filmPerson,lease,films,
+  queue:{status:'computed',refreshedAt:null,recoveryRevision:rows.revision===null?null:'recovery:'+rows.revision,hotRemaining:null,coldRemaining:null},
+  effect:'eligible films take the recovery slots of an ordinary batch start and are scored by the ordinary batch v2 runner'}),keyScheme:'film_id'};
+}
+async function predictionRecoveryIntentPreviewEnvelope({request,nowMs,rows,authority,filmPerson,lease,films,queue,effect}){
+ const counts=Object.fromEntries(PredictionRecoveryIntent.RECOVERY_OUTCOMES.map(name=>[name,films.filter(f=>f.outcome===name).length]));
+ const eligible=films.filter(f=>f.outcome==='eligible');
+ const leaseLive=lease.status==='recorded'&&Number(lease.value?.expiresAt)>nowMs;
+ const scopeHash=await PredictionRecoveryIntent.recoveryScopeHash({mode:request.mode,ttlHours:request.ttlHours,revision:rows.revision,authority,filmPerson,films});
+ const refusal=!rows.installed?'recovery_schema_not_ready':authority.mode!=='d1'?'prediction_domain_not_d1':!eligible.length?'recovery_scope_empty':null;
+ return {
+  version:PredictionRecoveryIntent.RECOVERY_VERSION,evaluatedAt:new Date(nowMs).toISOString(),atomic:false,
+  mode:request.mode,ttlHours:request.ttlHours,
+  schema:{ready:rows.installed,revision:rows.revision},
+  authority:{prediction:{mode:authority.mode,writes:authority.writes??null,generation:authority.generation??null,queueGeneration:authority.queueGeneration??null},filmPerson},
+  runner:{lease:lease.status,live:leaseLive,runId:leaseLive?lease.value?.runId??null:null,expiresAt:leaseLive?new Date(Number(lease.value.expiresAt)).toISOString():null},
+  queue,films,counts,
+  budget:{films:eligible.length,limit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxFilms,activeLimit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxActive,predictionOnly:eligible.filter(f=>f.plan==='prediction_only').length,fingerprintAndPrediction:eligible.filter(f=>f.plan==='fingerprint_and_prediction').length,modelCallsEstimate:eligible.length,manifestsEstimate:Math.ceil(eligible.length/BATCH_RUNNER.maxManifestFilms),externalCalls:0},
+  expectedEffect:eligible.length?effect:'none',
+  scopeHash,confirmable:refusal===null,refusal,
  };
 }
 async function predictionRecoveryIntentPreviewLegacy(env,request,direct){
@@ -104,23 +152,9 @@ async function predictionRecoveryIntentPreviewLegacy(env,request,direct){
   const retry=queue?.retries?.[filmId];
   return {...outcome,lane:pricLane(queue,filmId),retry:retry?{attempts:retry.attempts??null,retryAt:Number.isFinite(retry.retryAt)?new Date(retry.retryAt).toISOString():null,exhausted:retryBudgetExhausted(retry)}:null,activeIntent:row?.activeIntent?{cohortId:row.activeIntent.cohortId,expiresAt:row.activeIntent.expiresAt}:null};
  });
- const counts=Object.fromEntries(PredictionRecoveryIntent.RECOVERY_OUTCOMES.map(name=>[name,films.filter(f=>f.outcome===name).length]));
- const eligible=films.filter(f=>f.outcome==='eligible');
- const leaseLive=lease.status==='recorded'&&Number(lease.value?.expiresAt)>nowMs;
- const scopeHash=await PredictionRecoveryIntent.recoveryScopeHash({mode:request.mode,ttlHours:request.ttlHours,revision:rows.revision,authority,filmPerson,films});
- const refusal=!rows.installed?'recovery_schema_not_ready':authority.mode!=='d1'?'prediction_domain_not_d1':!eligible.length?'recovery_scope_empty':null;
- return {
-  version:PredictionRecoveryIntent.RECOVERY_VERSION,evaluatedAt:new Date(nowMs).toISOString(),atomic:false,
-  mode:request.mode,ttlHours:request.ttlHours,
-  schema:{ready:rows.installed,revision:rows.revision},
-  authority:{prediction:{mode:authority.mode,writes:authority.writes??null,generation:authority.generation??null,queueGeneration:authority.queueGeneration??null},filmPerson},
-  runner:{lease:lease.status,live:leaseLive,runId:leaseLive?lease.value?.runId??null:null,expiresAt:leaseLive?new Date(Number(lease.value.expiresAt)).toISOString():null},
+ return predictionRecoveryIntentPreviewEnvelope({request,nowMs,rows,authority,filmPerson,lease,films,
   queue:{status:snapshot.queueStatus,refreshedAt:queue?.refreshedAt??null,recoveryRevision:queue?.recoveryRevision??null,hotRemaining:queue?.priorityCount??null,coldRemaining:queue?.coldRemaining??null},
-  films,counts,
-  budget:{films:eligible.length,limit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxFilms,activeLimit:PredictionRecoveryIntent.RECOVERY_LIMITS.maxActive,predictionOnly:eligible.filter(f=>f.plan==='prediction_only').length,fingerprintAndPrediction:eligible.filter(f=>f.plan==='fingerprint_and_prediction').length,modelCallsEstimate:eligible.length,manifestsEstimate:Math.ceil(eligible.length/BATCH_RUNNER.maxManifestFilms),externalCalls:0},
-  expectedEffect:eligible.length?'eligible films enter the queue at its next ordinary rebuild and are scored by the ordinary batch v2 runner':'none',
-  scopeHash,confirmable:refusal===null,refusal,
- };
+  effect:'eligible films enter the queue at its next ordinary rebuild and are scored by the ordinary batch v2 runner'});
 }
 
 async function predictionRecoveryIntentConfirm(env,body){
@@ -146,7 +180,7 @@ async function predictionRecoveryIntentConfirm(env,body){
  const eligible=preview.films.filter(f=>f.outcome==='eligible');
  const cohortId=await PredictionRecoveryIntent.cohortIdFor(body.idempotencyKey);
  let written;
- try{written=await PredictionRecoveryIntent.confirmCohort(env,{cohortId,idempotencyKey:body.idempotencyKey,scopeHash:body.scopeHash,requestDigest,mode:request.mode,ttlHours:request.ttlHours,revision:preview.schema.revision,filmPersonGeneration:preview.authority.filmPerson.generation,films:eligible});}
+ try{written=await PredictionRecoveryIntent.confirmCohort(env,{cohortId,idempotencyKey:body.idempotencyKey,scopeHash:body.scopeHash,requestDigest,mode:request.mode,ttlHours:request.ttlHours,scheme:preview.keyScheme,revision:preview.schema.revision,filmPersonGeneration:preview.authority.filmPerson.generation,films:eligible});}
  catch(error){
   // A concurrent confirmation of the same key landed first: answer as its replay. Any other refusal wrote nothing.
   if(error?.code==='recovery_cas'){const again=await replay().catch(()=>null);if(again)return again;}
@@ -155,7 +189,7 @@ async function predictionRecoveryIntentConfirm(env,body){
  }
  return json({status:'confirmed',receipt:{cohortId:written.cohortId,idempotencyKey:body.idempotencyKey,scopeHash:body.scopeHash,mode:request.mode,createdAt:written.createdAt,expiresAt:written.expiresAt,revision:written.revision,
   films:eligible.map(f=>({filmId:f.filmId,canonicalFilmId:f.canonicalFilmId,plan:f.plan})),skipped:preview.films.filter(f=>f.outcome!=='eligible').map(f=>({filmId:f.filmId,outcome:f.outcome,reason:f.reason}))},
-  effect:'queued_on_next_rebuild'},201);
+  effect:preview.keyScheme==='film_id'?'selected_by_batch_start':'queued_on_next_rebuild'},201);
 }
 
 async function adminPredictionRecoveryIntentRoute(request,env,url){

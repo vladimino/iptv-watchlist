@@ -106,7 +106,8 @@ export function classifyRecoveryFilm(film,mode,nowMs){
  const facts={canonicalFilmId:identity.filmId,tmdb:identity.tmdb??null,lid:identity.lid??null};
  // A typed TMDB id spelled in the stored id must be the Film's one trusted TMDB claim; a Letterboxd id must be its trusted lid.
  const typed=/^tmdb_(\d+)$/.exec(film.filmId);
- if(typed?typed[1]!==facts.tmdb:facts.lid!==film.filmId)return out('conflict','identity_mismatch',facts);
+ // ADR 0245: the runner's `film--…` wire id names the canonical Film itself.
+ if(film.filmId.startsWith('film--')?film.filmId.replaceAll('--',':')!==facts.canonicalFilmId:typed?typed[1]!==facts.tmdb:facts.lid!==film.filmId)return out('conflict','identity_mismatch',facts);
  if(film.retryExhausted)return out('blocked','retry_exhausted',facts);
  const prediction=film.state.prediction;
  if(!prediction)return out('unchanged','prediction_absent',facts);
@@ -243,12 +244,58 @@ export async function readFilmRows(env,filmIds){
  }catch(error){if(error?.code)throw error;throw failed('recovery_unavailable',error);}
 }
 
-function cohortView(row,intents,nowMs,tokens){
+// ADR 0245: the facts of the `film_id` authority, by canonical `film.id`. The tokens are the ones the runner's recovery reader compares (src/film-prediction-runtime.js).
+const FILM_TOKEN_SQL="v.generated_at||'|'||v.bound_fingerprint_hash||'|'||ifnull(json_extract(v.payload_json,'$.tasteProfileHash'),'')";
+const FILM_VERSION_FROM="film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id";
+const FILM_FINGERPRINT_FROM="film_prediction_pointer p JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id";
+const FILM_FINGERPRINT_TOKEN_SQL="g.fingerprint_hash||'|'||ifnull(g.generated_at,'')";
+const filmTokensSql=`SELECT p.film_id AS filmId, ${FILM_TOKEN_SQL} AS token, v.generated_at AS generatedAt, v.bound_fingerprint_hash AS fingerprintHash, ifnull(json_extract(v.payload_json,'$.tasteProfileHash'),'') AS tasteProfileHash FROM ${FILM_VERSION_FROM} WHERE p.state='present' AND p.film_id IN (SELECT value FROM json_each(?))`;
+
+// Read only. For canonical Film ids: the current version and fingerprint tokens, the retry record, the trusted external claims, the active intent and the recovery revision.
+export async function readCanonicalFilmRows(env,filmIds){
+ const db=database(env);
+ if(!db)throw failed('recovery_unavailable');
+ let installed;
+ try{installed=await readInstalled(db);}catch(error){if(error?.code)throw error;throw failed('recovery_unavailable',error);}
+ const ids=JSON.stringify(filmIds);
+ try{
+  const [pointers,fingerprints,retries,claims]=await Promise.all([
+   many(db,filmTokensSql,[ids]),
+   many(db,`SELECT p.film_id AS filmId, g.fingerprint_hash AS fingerprintHash, g.generated_at AS generatedAt, ${FILM_FINGERPRINT_TOKEN_SQL} AS token FROM ${FILM_FINGERPRINT_FROM} WHERE p.film_id IN (SELECT value FROM json_each(?))`,[ids]),
+   many(db,'SELECT film_id AS filmId, attempts, retry_at AS retryAt FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?))',[ids]),
+   many(db,"SELECT film_id AS filmId, scheme, value, trusted, conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))",[ids]),
+  ]);
+  const out={installed,revision:null,films:new Map(filmIds.map(id=>[id,{version:null,fingerprint:null,retry:null,tmdb:null,lid:null,claimConflict:false,activeIntent:null}]))};
+  for(const row of pointers)out.films.get(row.filmId).version=row;
+  for(const row of fingerprints)out.films.get(row.filmId).fingerprint=row;
+  for(const row of retries)out.films.get(row.filmId).retry={attempts:row.attempts,retryAt:row.retryAt??null};
+  for(const row of claims){
+   const film=out.films.get(row.filmId),key=row.scheme==='tmdb'?'tmdb':'lid';
+   if(row.trusted!==1||row.conflicting!==0||film[key]!==null)film.claimConflict=true;else film[key]=row.value;
+  }
+  if(!installed)return out;
+  const [revision,active]=await Promise.all([
+   one(db,'SELECT revision FROM prediction_recovery_revision WHERE id=1'),
+   many(db,"SELECT cohort_id AS cohortId, canonical_film_id AS filmId, prediction_token AS predictionToken, expires_at AS expiresAt FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id IN (SELECT value FROM json_each(?))",[ids]),
+  ]);
+  out.revision=Number(revision?.revision);
+  if(!Number.isInteger(out.revision))throw failed('recovery_unavailable');
+  for(const row of active)out.films.get(row.filmId).activeIntent={cohortId:row.cohortId,predictionToken:row.predictionToken,expiresAt:row.expiresAt};
+  return out;
+ }catch(error){if(error?.code)throw error;throw failed('recovery_unavailable',error);}
+}
+// The serving marker (migration 0109). No table is the old key scheme; an unreadable marker throws.
+async function filmScheme(db){
+ try{return (await one(db,'SELECT key_scheme AS scheme FROM prediction_serving WHERE id=1'))?.scheme==='film_id';}
+ catch(error){if(missingTable(error))return false;throw error;}
+}
+
+function cohortView(row,intents,nowMs,tokens,keyOf=intent=>intent.film_id){
  return {
   cohortId:row.cohort_id,idempotencyKey:row.idempotency_key,scopeHash:row.scope_hash,requestDigest:row.request_digest,mode:row.mode,filmCount:row.film_count,state:row.state,
   createdAt:row.created_at,expiresAt:row.expires_at,cancelledAt:row.cancelled_at??null,
   films:intents.map(intent=>{
-   const now=tokens?.get(intent.film_id)??null;
+   const now=tokens?.get(keyOf(intent))??null;
    const status=intent.state!=='active'?intent.state:Date.parse(intent.expires_at)<=nowMs?'expired':now&&now!==intent.prediction_token?'satisfied':'pending';
    return {filmId:intent.film_id,canonicalFilmId:intent.canonical_film_id,tmdb:intent.tmdb,lid:intent.lid,status,closedAt:intent.closed_at??null};
   }),
@@ -264,8 +311,9 @@ export async function readCohort(env,{cohortId=null,idempotencyKey=null},nowMs=D
   const row=cohortId?await one(db,'SELECT * FROM prediction_recovery_cohort WHERE cohort_id=?',[cohortId]):await one(db,'SELECT * FROM prediction_recovery_cohort WHERE idempotency_key=?',[idempotencyKey]);
   if(!row)return {installed:true,cohort:null};
   const intents=await many(db,'SELECT * FROM prediction_recovery_intent WHERE cohort_id=? ORDER BY film_id',[row.cohort_id]);
-  const pointers=await many(db,`SELECT film_id AS filmId, ${PREDICTION_TOKEN_SQL} AS token FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))`,[JSON.stringify(intents.map(i=>i.film_id))]);
-  return {installed:true,cohort:cohortView(row,intents,nowMs,new Map(pointers.map(p=>[p.filmId,p.token])))};
+  const canonicalKeys=await filmScheme(db),keyOf=canonicalKeys?intent=>intent.canonical_film_id:intent=>intent.film_id;
+  const pointers=await many(db,canonicalKeys?filmTokensSql:`SELECT film_id AS filmId, ${PREDICTION_TOKEN_SQL} AS token FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))`,[JSON.stringify(intents.map(keyOf))]);
+  return {installed:true,cohort:cohortView(row,intents,nowMs,new Map(pointers.map(p=>[p.filmId,p.token])),keyOf)};
  }catch(error){if(error?.code)throw error;throw failed('recovery_unavailable',error);}
 }
 
@@ -300,6 +348,23 @@ const IDENTITY_GUARD_SQL="UPDATE prediction_domain_cas SET ok=CASE WHEN "+[
  "(? IS NULL OR (SELECT value FROM film_external_id WHERE film_id=? AND scheme='letterboxd') = ?)",
  "NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)",
 ].join(' AND ')+" THEN 1 ELSE 0 END WHERE id=1";
+// ADR 0245: under `film_id` the Film itself is the addressed identity (there is no stored claim to match): the same guard, on the canonical id.
+const FILM_GUARD_SQL="UPDATE prediction_domain_cas SET ok=CASE WHEN "+[
+ "EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",
+ "EXISTS (SELECT 1 FROM film WHERE id=?)",
+ "NOT EXISTS (SELECT 1 FROM film_external_id WHERE ((scheme='tmdb' AND value=?) OR (scheme='letterboxd' AND value=?)) AND NOT (film_id=? AND trusted=1 AND conflicting=0))",
+ "NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd') AND NOT (trusted=1 AND conflicting=0))",
+ "(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='tmdb')<=1",
+ "(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme='letterboxd')<=1",
+ "(SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb') IS ?",
+ "(SELECT value FROM film_external_id WHERE film_id=? AND scheme='letterboxd') IS ?",
+ "NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)",
+ "EXISTS (SELECT 1 FROM prediction_serving WHERE id=1 AND key_scheme='film_id')",
+].join(' AND ')+" THEN 1 ELSE 0 END WHERE id=1";
+function filmGuard(film,generation){
+ const owner=film.canonicalFilmId;
+ return [FILM_GUARD_SQL,[generation,owner,film.tmdb??'',film.lid??'',owner,owner,owner,owner,owner,film.tmdb,owner,film.lid,owner]];
+}
 function identityGuard(film,generation){
  const typed=/^tmdb_(\d+)$/.exec(film.filmId),scheme=typed?'tmdb':'letterboxd',value=typed?typed[1]:film.filmId,owner=film.canonicalFilmId;
  return [IDENTITY_GUARD_SQL,[generation,scheme,value,owner,film.tmdb??'',film.lid??'',owner,owner,owner,owner,owner,film.tmdb,film.lid,owner,film.lid,owner]];
@@ -322,6 +387,7 @@ const recoveryHead=(journaled,revision,writer,events,nowIso)=>journaled?journalH
 // Atomic: the revision moves forward from the previewed value, the cohort row is born active, and each film's intent is inserted only
 // while D1 still holds the previewed pointer (and fingerprint) token; a film's older active intent that is expired or already
 // satisfied is settled in the same batch, and the frozen canonical identity and Film/Person marker are asserted again (IDENTITY_GUARD_SQL).
+// `plan.scheme==='film_id'` (ADR 0245): the intent is owned, settled and token-bound by `canonical_film_id` over the relational tables; `film_id` keeps the requested spelling as the source reference.
 // Any moved token, a changed identity or marker, a concurrent confirmation, a closed marker or the global active cap fails
 // the whole batch (`recovery_cas` / `recovery_not_open`); nothing is partially written.
 export async function confirmCohort(env,plan,nowMs=Date.now()){
@@ -335,7 +401,8 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
  // names the settled set exactly. One bounded read: a confirmation addresses at most RECOVERY_LIMITS.maxFilms films.
  let prior=[];
  const journaled=await journalActiveOf(db);
- if(journaled)try{prior=await many(db,"SELECT cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,created_at,expires_at FROM prediction_recovery_intent WHERE state='active' AND film_id IN (SELECT value FROM json_each(?))",[JSON.stringify(plan.films.map(entry=>String(entry.filmId)))]);}catch(error){rethrow(error);}
+ const canonicalKeys=plan.scheme==='film_id',ownerColumn=canonicalKeys?'canonical_film_id':'film_id',ownerOf=entry=>String(canonicalKeys?entry.canonicalFilmId:entry.filmId);
+ if(journaled)try{prior=await many(db,"SELECT cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,created_at,expires_at FROM prediction_recovery_intent WHERE state='active' AND "+ownerColumn+" IN (SELECT value FROM json_each(?))",[JSON.stringify(plan.films.map(ownerOf))]);}catch(error){rethrow(error);}
  // AIR-925 producer repair: the event carries the EXACT committed intent row (canonical owner, mode, tokens, state, creation and
 // closure times, expiry) and a cohort event carries the exact cohort row, so a consumer rebuilds recovery history without reading the
 // mutable tables. The typed identity fields stay the descriptor; the row is the content the digest binds.
@@ -345,7 +412,7 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
  const events=[];
  if(journaled){
   for(const old of prior){
-   const film=plan.films.find(entry=>String(entry.filmId)===old.film_id);
+   const film=plan.films.find(entry=>ownerOf(entry)===old[ownerColumn]);
    if(film&&(old.expires_at<=now||old.prediction_token!==film.predictionToken))events.push(intentEvent(old,'settled',now,'changed'));
   }
   events.push({family:'recovery_intent',kind:'added',evidence:{cohortId:plan.cohortId,filmId:null,state:'cohort:active',tokens:null,row:{scope:'cohort',...cohortRow({cohort_id:plan.cohortId,idempotency_key:plan.idempotencyKey,scope_hash:plan.scopeHash,request_digest:plan.requestDigest,mode:plan.mode,film_count:plan.films.length,created_at:now,expires_at:expires},'active',null)}}});
@@ -362,12 +429,15 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
   // Every bound value is a string or null: an absent field is never bound as undefined.
   const film={filmId:entry.filmId,canonicalFilmId:entry.canonicalFilmId,tmdb:entry.tmdb??null,lid:entry.lid??null,predictionToken:entry.predictionToken,fingerprintToken:entry.fingerprintToken??null};
   if(typeof film.filmId!=='string'||typeof film.canonicalFilmId!=='string'||typeof film.predictionToken!=='string')throw failed('recovery_scope_invalid');
+  const owner=canonicalKeys?film.canonicalFilmId:film.filmId;
+  const versionHeld=canonicalKeys?`SELECT 1 FROM ${FILM_VERSION_FROM} WHERE p.state='present' AND p.film_id=? AND ${FILM_TOKEN_SQL}=?`:'SELECT 1 FROM prediction_pointer WHERE film_id=? AND '+PREDICTION_TOKEN_SQL+'=?';
+  const fingerprintHeld=canonicalKeys?`SELECT 1 FROM ${FILM_FINGERPRINT_FROM} WHERE p.film_id=? AND ${FILM_FINGERPRINT_TOKEN_SQL}=?`:'SELECT 1 FROM prediction_fingerprint WHERE film_id=? AND '+FINGERPRINT_TOKEN_SQL+'=?';
   statements.push(
-   ["UPDATE prediction_recovery_intent SET state='settled', closed_at=? WHERE film_id=? AND state='active' AND (expires_at<=? OR prediction_token<>?)",[now,film.filmId,now,film.predictionToken]],
-   ['INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at) SELECT ?,?,?,?,?,?,?,?,\'active\',?,? WHERE EXISTS (SELECT 1 FROM prediction_pointer WHERE film_id=? AND '+PREDICTION_TOKEN_SQL+'=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM prediction_fingerprint WHERE film_id=? AND '+FINGERPRINT_TOKEN_SQL+'=?))',
-    [plan.cohortId,film.filmId,film.canonicalFilmId,film.tmdb,film.lid,plan.mode,film.predictionToken,film.fingerprintToken,now,expires,film.filmId,film.predictionToken,film.fingerprintToken,film.filmId,film.fingerprintToken]],
+   ["UPDATE prediction_recovery_intent SET state='settled', closed_at=? WHERE "+ownerColumn+"=? AND state='active' AND (expires_at<=? OR prediction_token<>?)",[now,owner,now,film.predictionToken]],
+   ['INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at) SELECT ?,?,?,?,?,?,?,?,\'active\',?,? WHERE EXISTS ('+versionHeld+') AND (? IS NULL OR EXISTS ('+fingerprintHeld+'))',
+    [plan.cohortId,film.filmId,film.canonicalFilmId,film.tmdb,film.lid,plan.mode,film.predictionToken,film.fingerprintToken,now,expires,owner,film.predictionToken,film.fingerprintToken,owner,film.fingerprintToken]],
    [FENCE_SQL,[]],
-   identityGuard(film,plan.filmPersonGeneration),
+   (canonicalKeys?filmGuard:identityGuard)(film,plan.filmPersonGeneration),
   );
  }
  statements.push(["UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM prediction_recovery_intent WHERE state='active' AND expires_at>?)<=? THEN 1 ELSE 0 END WHERE id=1",[now,RECOVERY_LIMITS.maxActive]]);

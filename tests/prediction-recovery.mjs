@@ -195,6 +195,9 @@ const noLease = assess({runner: {lease: 'not_recorded', run: 'not_recorded'}});
 assert.equal(noLease.runner.live, false);
 assert.equal(noLease.evidence.completeness, 'complete');
 
+// 15. ADR 0152: an exhausted budget is its own answer, never a scheduled retry.
+check(assess({diagnostic: {lane: 'cold', eligibleNow: false, cause: 'prediction_retry_exhausted', retry: {classification: 'parse_error', attempts: 10}}}), 'investigate', 'retry_exhausted', 'owner_investigation', 'caller_contract');
+
 // Every cause of the vocabulary is reached by the matrix.
 assert.deepEqual([...seen].sort(), [...R.PREDICTION_RECOVERY_CAUSES].sort(), 'the matrix covers every cause');
 

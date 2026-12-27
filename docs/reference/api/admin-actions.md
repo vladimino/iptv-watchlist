@@ -414,6 +414,16 @@ The queue object has several writers: the prediction runner's routes, and rebuil
 
 ### Scoped prediction recovery intent
 
+**Serving `film_id`** ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 10; the marker of migration 0109). The routes, fences, idempotency and cancel are the ones below; the differences are:
+
+- A requested id is one canonical Film: a stored spelling (`tmdb_<n>`, a Letterboxd id) through the trusted identity bridge, or the runner's `film--…` wire id. Two spellings of one Film answer `conflict/duplicate_film`. Claims of the Film that are untrusted, conflicting or second answer `identity_conflict`.
+- Admission, lane and current-ness come from the planner's inspection that selection uses. `not_admitted` is a Film outside that admitted set.
+- The denied tokens are the current relational version (`generatedAt|boundFingerprintHash|tasteProfileHash`) and current fingerprint generation; the intent is owned and settled by `canonical_film_id`, and `film_id` keeps the requested spelling.
+- There is no queue: `queue.status` is `computed`, the next batch start takes the Film into its recovery slots, and confirm answers `effect: "selected_by_batch_start"`.
+- `retry_exhausted` is still refused: the intent never resets the budget, and no other writer does.
+- The [prediction recovery read](admin.md#prediction-recovery-get-apiadminprediction-recovery) takes its queue facts from the computed diagnostics (`snapshot.queue.status: "computed"`) and reports an exhausted budget as cause `retry_exhausted`.
+
+
 Owner-only, behind the existing Cloudflare Access application ([ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md), Accepted; [AIR-477](https://trello.com/c/WhwaXRRl)). Code: [`src/prediction-recovery-intent.js`](../../../src/prediction-recovery-intent.js) (store and pure rules), [`src/admin/prediction-recovery-intent.js`](../../../src/admin/prediction-recovery-intent.js) (routes). Migration [`0024`](../../../migrations/0024_prediction_recovery_intent.sql) was applied to production on 18 Nov 2026 ([evidence](../../evidence/d1-migration/air-478-0024-apply-2026-11-18.md)). The store is installed but contains no confirmed recovery intents; owner confirmation, canary and bulk recovery require separate GOs under [AIR-478](https://trello.com/c/IbsSCRce).
 
 An intent denies **one exact stored version** of one film: the prediction token `generatedAt|fingerprintHash|tasteProfileHash` and, in mode `fingerprint_and_prediction`, the fingerprint token `fingerprintHash|generatedAt`. The freshness rule treats that version as not current only when the caller names the film, so the ordinary queue rebuild admits the film with its ordinary lane, priority, retry record and retry budget, and the ordinary batch v2 runner scores it. The first committed new version no longer matches the token: the intent is satisfied without a write and cannot re-score the film twice.

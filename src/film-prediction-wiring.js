@@ -113,6 +113,11 @@ export function createPredictionWiring(seam=DORMANT_SEAM){
    return createComputedDiagnostics({db,facade:facadeOf(env,db),planner,context,resolveFilmId:storageIdentityBridge(env)});
   },
   viewRead,
+  // ADR 0245 decision 10: the planner's inspection of the named canonical Films for the owner's recovery preview (the same predicates selection uses, recovery denial included).
+  recoveryFacts(env){
+   if(typeof seam.planner!=='function'||typeof seam.context!=='function')return null;
+   return async filmIds=>{const ctx=await seam.context(env);return seam.planner(env,databaseOf(env)).inspect(filmIds,ctx);};
+  },
   // The P5 verdict of ONE canonical Film for the readiness composition at the `film_id` route: the planner's own inspection under the seam's active selection context, on the caller's database (the readiness composition passes its budget reservation). `compatible` only when the planner
   // proves no work and the canonical recovery provider denies neither the prediction nor the fingerprint, `incompatible` for a proven refresh; anything else (missing work, an unclassified verdict, no providers, no context) is `unknown`, never a guess. `coverage` is `complete` only for a canonical, ready recovery provider that denies nothing for the Film. Null without the P11 inputs.
   readinessVerdictFor(env){
