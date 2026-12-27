@@ -11,8 +11,8 @@ const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не р
 // Process of the switch -> the dashboard rows that judge it, and the Events type of its runs (none: no link).
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
  enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
- predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
-const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,running:null,pending:null,notice:'',fades:false};
+ predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:['notifications']},monitor:{tiles:['monitoring']}};
+const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,open:new Set(),running:null,pending:null,notice:'',fades:false};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function overviewDate(at,now,time){
  const date=new Date(at);
@@ -27,25 +27,15 @@ function overviewPlural(count,one,few,many){
  return tens>=11&&tens<=14?many:ones===1?one:ones>=2&&ones<=4?few:many;
 }
 const overviewDot=state=>`<span class="ov-dot ov-${state}" role="img" aria-label="${OVERVIEW_WORD[state]}"></span>`;
-const overviewLink=(href,label,cls='')=>`<a class="ov-btn ${cls}" href="${overviewEscape(href)}" data-return-carry>${overviewEscape(label)}</a>`;
 const overviewExternal=(href,label,cls='')=>`<a class="ov-btn ${cls}" href="${overviewEscape(href)}" target="_blank" rel="noopener">${overviewEscape(label)} ↗</a>`;
 // The switches of one read, as «Настройки» builds them: the same words, the same confirmation.
 function overviewSwitches(data,background){
  return backgroundRows(background,data?.control?{configured:true,control:data.control}:null);
 }
-function overviewSwitch(rows,key,busy){
- const row=rows.find(item=>item.key===key);
- if(!row?.action)return '';
- return `<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-switch="${key}" aria-label="${overviewEscape(row.button+': '+row.name)}"${busy?' disabled':''}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${row.button}</span></button>`;
-}
+const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
 // «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), a paused one included.
 // Not while enrichment's own control is paused: that control is read by the run itself, for enrichment and for people.
-const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
-function overviewRunControl(key,state){
- const background=state.background;
- if(!background?.runNow?.[key]?.available||(['enrichment','people'].includes(key)&&state.data?.control?.state==='paused'))return '';
- return `<button type="button" class="ov-btn" data-run="${key}" aria-label="${overviewEscape('Запустить сейчас: '+overviewRunName(key,state))}"${state.busy?' disabled':''}>Запустить сейчас</button>`;
-}
+const overviewRunnable=(key,state)=>!!state.background?.runNow?.[key]?.available&&!(['enrichment','people'].includes(key)&&state.data?.control?.state==='paused');
 // The server's own sentence; a lost answer proves nothing and is never resent.
 function overviewRunText(answer,now){
  if(!answer?.text)return 'Ответ не получен. Проверь статус перед повтором.';
@@ -53,44 +43,103 @@ function overviewRunText(answer,now){
 }
 
 // ---- «Разобрать» ----------------------------------------------------------------------------------------------------------------------------------
-function overviewCard(state,title,sub,control,body=''){
- return `<li class="ov-card ov-${state}"><div class="ov-head">${overviewDot(state)}<div class="ov-title"><b>${overviewEscape(title)}</b>${sub?`<small>${overviewEscape(sub)}</small>`:''}</div>${control}</div>${body}</li>`;
-}
+// One row per problem or Film, each action in its own column; «что сделать» and the details open by the name. A phone keeps only the main
+// action in the row and offers the others inside the opened row.
 const overviewFacts=pairs=>{const known=pairs.filter(([,text])=>text);return known.length?`<dl>${known.map(([name,text])=>`<dt>${name}</dt><dd>${overviewEscape(text)}</dd>`).join('')}</dl>`:'';};
-function overviewChannels(item,state){
- const list=state.channels;
- if(!list)return '<p class="ov-inline muted">Список каналов не прочитан.</p>';
- const options='<option value="">Категория…</option>'+list.categories.map(category=>`<option value="${overviewEscape(category.key)}">${overviewEscape(category.name)}</option>`).join('');
- return `<ul class="ov-rows">${list.channels.map((channel,index)=>`<li class="ov-row ov-wrap"><span class="ov-title">${overviewEscape(channel.name||channel.channelId)}</span><select data-channel-category="${index}" aria-label="${overviewEscape('Категория: '+(channel.name||channel.channelId))}">${options}</select><button type="button" class="ov-btn" data-channel-save="${index}"${state.busy?' disabled':''}>Сохранить</button></li>`).join('')}</ul>`;
+const overviewCapital=text=>text?text[0].toUpperCase()+text.slice(1):'';
+const overviewLabel=(icon,long,short)=>`${icon?OVERVIEW_ICONS[icon]:''}<span class="pr-long">${long}</span><span class="pr-short">${short||long}</span>`;
+const overviewAria=label=>label?` aria-label="${overviewEscape(label)}"`:'';
+function overviewButton(cls,attrs,icon,long,{short='',aria='',busy=false}={}){
+ return `<button type="button" class="pr-b ${cls}" ${attrs}${overviewAria(aria)}${busy?' disabled':''}>${overviewLabel(icon,long,short)}</button>`;
 }
-function overviewTodoItem(item,state,rows){
- const now=state.data.checkedAt,since=item.since?'с '+overviewDate(item.since,now,true):'';
- const acts=(...list)=>{const shown=list.filter(Boolean);return shown.length?`<div class="ov-acts">${shown.join('')}</div>`:'';};
- const body=content=>content?`<div class="ov-body">${content}</div>`:'';
- const problems=(item.problems||[]).join('. ');
+function overviewAnchor(cls,href,icon,long,{short='',aria=''}={}){
+ const outside=/^https:/.test(href)?' target="_blank" rel="noopener"':' data-return-carry';
+ return `<a class="pr-b ${cls}" href="${overviewEscape(href)}"${outside}${overviewAria(aria)}>${overviewLabel(icon,long,short)}</a>`;
+}
+// The same actions as links inside an opened row; `narrow` ones repeat a column that a phone does not show.
+const overviewMoreLink=(href,label,narrow)=>`<a${narrow?' class="narrow"':''} href="${overviewEscape(href)}"${/^https:/.test(href)?' target="_blank" rel="noopener"':' data-return-carry'}>${label}</a>`;
+const overviewTodo=text=>`<p><em>Что сделать:</em> ${text}</p>`;
+// The switch of one process in its column and, for a phone, inside the row. A switch that was not read keeps its place, disabled.
+function overviewToggle(rows,key,state,cls){
+ const row=rows.find(item=>item.key===key);
+ if(!row?.button)return {cell:'',link:''};
+ const aria=row.button+': '+row.name,off=state.busy||!row.action,attrs=row.action?`data-switch="${key}"`:'';
+ return {cell:overviewButton(cls+(row.resume?' resume':''),attrs,row.resume?'resume':'pause',row.button,{aria,busy:off}),
+  link:`<button type="button" class="narrow" ${attrs}${overviewAria(aria)}${off?' disabled':''}>${row.button}</button>`};
+}
+function overviewRunButton(key,state,cls){
+ if(state.running===key)return overviewButton('working c4','','run','Запускаем…',{short:'Идёт…',busy:true});
+ if(!overviewRunnable(key,state))return '';
+ return overviewButton(cls+' c4',`data-run="${key}"`,'run','Запустить сейчас',{short:'Запустить',aria:'Запустить сейчас: '+overviewRunName(key,state),busy:state.busy});
+}
+const OVERVIEW_DOT={bad:['is-bad','не работает'],warn:['is-warn','нужно внимание'],hold:['is-hold','на паузе']};
+function overviewRow(state,{id,dot='warn',name,sub='',c1='',c2='',c3='',c4='',more='',links=[]}){
+ const [cls,label]=OVERVIEW_DOT[dot],open=state.open.has(id),domId='td-'+id.replace(/[^\w-]/g,'_'),inside=links.filter(Boolean).join('');
+ const title=`<b>${overviewEscape(name)}</b>${sub?`<small>${overviewEscape(sub)}</small>`:''}`;
+ const head=more||inside?`<button type="button" class="td-t" data-more="${overviewEscape(id)}" aria-expanded="${open}" aria-controls="${domId}">${title}</button>`:`<div class="td-t still">${title}</div>`;
+ const body=more||inside?`<div class="td-more" id="${domId}"${open?'':' hidden'}>${more}${inside?`<div class="td-links">${inside}</div>`:''}</div>`:'';
+ return `<li class="pr-row ${cls}"><span class="pr-dot ${dot}" role="img" aria-label="${label}"></span>${head}${c1}${c2}${c3}${c4}${body}</li>`;
+}
+function overviewChannelList(state){
+ const list=state.channels;
+ if(!list)return '<p>Список каналов не прочитан.</p>';
+ const options='<option value="">Категория…</option>'+list.categories.map(category=>`<option value="${overviewEscape(category.key)}">${overviewEscape(category.name)}</option>`).join('');
+ return `<ul class="td-ch">${list.channels.map((channel,index)=>`<li><span>${overviewEscape(channel.name||channel.channelId)}</span><select data-channel-category="${index}" aria-label="${overviewEscape('Категория: '+(channel.name||channel.channelId))}">${options}</select><button type="button" class="pr-b" data-channel-save="${index}"${state.busy?' disabled':''}>Сохранить</button></li>`).join('')}</ul>`;
+}
+// The name a row and the line above the table use.
+const overviewItemName=item=>item.title.replace(/: (не работает|нужно внимание)$/,'');
+// Every line is true in every state: a fresh success is never «not computing», and a passed run is never the explanation of a stall by itself.
+function overviewPredictionsRow(item,state,rows){
+ const now=state.data.checkedAt,count=item.days??item.hours,words=item.days?['день','дня','дней']:['час','часа','часов'];
+ const bad=item.state==='r'&&!item.recovered,success=item.lastSuccessAt?overviewWhen(item.lastSuccessAt,now):'';
+ const title=item.recovered?'Прогнозы: тревога ещё не снята':item.state==='y'?'Прогнозы задерживаются':count?`${item.title} ${count} ${overviewPlural(count,...words)}`:item.title;
+ let run='';
+ if(item.runAt){
+  const at=overviewWhen(item.runAt,now),when=/^\d\d:\d\d$/.test(at)?'в '+at:at,later=!item.lastSuccessAt||Date.parse(item.runAt)-Date.parse(item.lastSuccessAt)>300000;
+  if(later)run=item.runEnd==='прошёл'?`Запуск ${when} прошёл, новых прогнозов нет`:`Запуск ${when} ${item.runEnd}${item.reason?': '+item.reason:''}`;
+ }
+ const since=success?'Новых прогнозов нет с '+success:(item.problems||[]).join('. ');
+ const recovered=success?'Расчёт снова прошёл '+(/^\d/.test(success)&&success.length===5?'в ':'')+success:'Недавно был успешный расчёт';
+ const toggle=overviewToggle(rows,'predictions',state,'c2'),runs='/events?type=enrichment';
+ return overviewRow(state,{id:'predictions',dot:bad?'bad':'warn',name:title,sub:item.recovered?recovered:run||since,
+  c1:overviewAnchor('hist c1',runs,'','Запуски',{aria:'Запуски прогнозов'}),c2:toggle.cell,
+  c4:overviewAnchor((bad?'next ':'')+'c4',OVERVIEW_CHATGPT,'out','Открыть ChatGPT',{short:'ChatGPT'}),
+  more:(run&&success&&!item.recovered?`<p><em>Последний расчёт:</em> ${success}</p>`:'')
+   +overviewTodo(item.recovered?'ничего: монитор проверит в течение часа.':'проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
+  links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
+}
+const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён',posters:'обновлены'};
+const OVERVIEW_MANY=['ratings','people','posters'];
+function overviewProcessItemRow(item,state,rows){
+ const info=OVERVIEW_ROWS[item.key]||{},bad=item.state==='r',now=state.data.checkedAt,problems=(item.problems||[]).join('. ');
+ const word=bad?'Не работает':OVERVIEW_MANY.includes(item.id)?'Задерживаются':'Задерживается';
+ const last=item.lastAt?(OVERVIEW_UPDATED[item.id]||'последний успех')+' '+overviewWhen(item.lastAt,now):'';
+ const runs=info.runs?'/events?type='+info.runs:'',toggle=overviewToggle(rows,item.key,state,'c2'),run=overviewRunButton(item.key,state,bad?'next':'');
+ return overviewRow(state,{id:'process-'+(item.id||item.key),dot:bad?'bad':'warn',name:overviewItemName(item),sub:[problems||word,last].filter(Boolean).join(' · '),
+  c1:runs?overviewAnchor('hist c1',runs,'','Запуски',{aria:'Запуски: '+overviewItemName(item)}):'',c2:toggle.cell,
+  c4:run||overviewAnchor('c4',OVERVIEW_LOGS,'out','Логи'),
+  more:overviewTodo(!run?'смотри логи.':bad?'нажми «Запустить сейчас». Не поможет — смотри логи.':'нажми «Запустить сейчас».'),
+  links:[runs?overviewMoreLink(runs,'Запуски',true):'',toggle.link,overviewMoreLink(OVERVIEW_LOGS,'Логи в Cloudflare ↗')]});
+}
+function overviewTodoItem(item,state,rows,index){
+ const now=state.data.checkedAt,since=item.since?'с '+overviewWhen(item.since,now):'',dot=item.state==='r'?'bad':'warn';
  switch(item.kind){
-  case 'stopped':return overviewCard(item.state,item.title,since,state.background?.stopAll?.paused?`<button type="button" class="background-button is-resume" data-switch="all"${state.busy?' disabled':''}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button>`:'');
-  case 'paused':return overviewCard('y',item.title,since,overviewSwitch(rows,item.key,state.busy));
-  case 'predictions':{
-   // Every line is true in every state: a fresh success is never «not computing», and a passed run is never the explanation of a stall by itself.
-   const count=item.days??item.hours,words=item.days?['день','дня','дней']:['час','часа','часов'];
-   const title=item.recovered?'Прогнозы: расчёт прошёл, тревога ещё не снята':item.state==='y'?'Прогнозы задерживаются':count?`${item.title} ${count} ${overviewPlural(count,...words)}`:item.title;
-   const at=item.runAt?overviewDate(item.runAt,now):'',gap=item.lastSuccessAt?Date.parse(item.runAt)-Date.parse(item.lastSuccessAt):Infinity,later=gap>300000,older=gap<-300000;
-   const happened=item.recovered?'Недавно был успешный расчёт, но монитор ещё не закрыл прежнюю проблему':!at?problems:item.runEnd!=='прошёл'?`${at} запуск ${item.runEnd}`:older?`Последний запуск в журнале ${at}, успешный расчёт был позже`:later?`Запуск ${at} прошёл, но расчёт не подтверждён`:`После запуска ${at} новых расчётов нет`;
-   const todo=item.recovered?'подожди следующей проверки монитора (раз в час)':'проверь, включены ли задачи в ChatGPT; если ты выключил их намеренно, остановка ожидаема';
-   return overviewCard(item.state,title,item.lastSuccessAt?'последний успех '+overviewDate(item.lastSuccessAt,now):'',overviewRunControl('predictions',state),
-    body(overviewFacts([['Что случилось',happened],['Причина',item.recovered?null:item.reason],['Что сделать',todo]])+acts(overviewExternal(OVERVIEW_CHATGPT,'Открыть задачи ChatGPT','main'),overviewLink('/events?type=enrichment','Запуски прогнозов'),overviewSwitch(rows,'predictions',state.busy))));
+  case 'paused':{
+   const toggle=overviewToggle(rows,item.key,state,'c4');
+   return overviewRow(state,{id:'paused-'+item.key,dot:'hold',name:item.title,sub:since,c4:toggle.cell});
   }
-  case 'monitoring':return overviewCard(item.state,item.title,item.at?'сбой '+overviewDate(item.at,now,true):'','',
-   body(overviewFacts([['Причина',item.reason],['Что случилось',problems]])+acts('<button type="button" class="ov-btn main" data-monitor-test>Проверить связь</button>',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'))));
-  case 'process':{
-   const info=OVERVIEW_ROWS[item.key]||{};
-   return overviewCard(item.state,item.title,item.lastAt?'последний успех '+overviewDate(item.lastAt,now,true):'',overviewRunControl(item.key,state),
-    body(overviewFacts([['Что случилось',problems]])+acts(info.runs?overviewLink('/events?type='+info.runs,'Запуски'):'',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'),overviewSwitch(rows,item.key,state.busy))));
+  case 'predictions':return overviewPredictionsRow(item,state,rows);
+  case 'monitoring':{
+   const failing=!!item.at,problems=(item.problems||[]).join('. '),sub=[item.reason&&overviewCapital(item.reason),item.at&&'с '+overviewWhen(item.at,now)].filter(Boolean).join(' · ');
+   return overviewRow(state,{id:'monitoring',dot,name:item.title,sub:sub||problems,c4:overviewButton((dot==='bad'?'next ':'')+'c4','data-monitor-test','run','Проверить связь',{short:'Проверить',busy:state.busy}),
+    more:(sub&&problems?`<p>${overviewEscape(problems)}</p>`:'')+overviewTodo(failing?'проверь токен бота, потом «Проверить связь».':'смотри логи.'),links:[overviewMoreLink(OVERVIEW_LOGS,'Логи в Cloudflare ↗')]});
   }
-  case 'issue':return overviewCard(item.state,item.title,since,overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'));
-  case 'link':return overviewCard(item.state,item.title,'',overviewLink(item.href,item.label));
-  case 'channels':return overviewCard(item.state,`${item.count} ${overviewPlural(item.count,'канал','канала','каналов')} без категории`,'из '+item.total,overviewLink('/admin/channels?queue=unclassified',`Разобрать все ${item.count} →`,'main'),overviewChannels(item,state));
+  case 'process':return overviewProcessItemRow(item,state,rows);
+  case 'issue':return overviewRow(state,{id:'issue-'+index,dot,name:item.title,sub:since,c4:overviewAnchor('c4',OVERVIEW_LOGS,'out','Логи',{aria:'Логи в Cloudflare'})});
+  case 'link':return overviewRow(state,{id:'link-'+index,dot,name:item.title,sub:item.href==='/admin/letterboxd'?'Открой архив, чтобы увидеть, где остановился':'',
+   c4:overviewAnchor((dot==='bad'?'next ':'')+'c4',item.href,'go',overviewEscape(item.label),{short:'Открыть'})});
+  case 'channels':return overviewRow(state,{id:'channels',name:`${item.count} ${overviewPlural(item.count,'канал','канала','каналов')} без категории`,sub:'из '+item.total,
+   c4:overviewAnchor('c4','/admin/channels?queue=unclassified','go','Разобрать все',{short:'Разобрать'}),more:overviewChannelList(state)});
   default:return '';
  }
 }
@@ -98,33 +147,38 @@ function overviewTodoItem(item,state,rows){
 const overviewFilmName=film=>film.title||'Название не прочитано';
 // AIR-1190: stopped because TMDB does not find the record: the card offers another id.
 const overviewMissingTmdb=film=>film.rows.find(row=>row.part==='core'&&row.source==='tmdb'&&row.reason==='not_found_stopped');
-// The stored rows of one Film in plain words: what, from where, how many times it failed and when the row was last written.
-function overviewFilmReason(film,now){
+// The stored rows of one Film in plain words: what, from where and how many times it failed. When the row was last written is in the opened row.
+const overviewFilmLast=film=>film.rows.map(row=>row.updatedAt).filter(Boolean).sort().pop();
+function overviewFilmReason(film){
+ const failed=count=>count>0?`${count} ${overviewPlural(count,'неудача','неудачи','неудач')}`:'';
  const missing=film.missingTmdbId&&overviewMissingTmdb(film);
- if(missing){
-  const last=film.rows.map(row=>row.updatedAt).filter(Boolean).sort().pop();
-  return `TMDB не находит запись ${film.missingTmdbId} · ${missing.failures} ${overviewPlural(missing.failures,'неудача','неудачи','неудач')}`+(last?', последняя отметка '+overviewDate(last,now,true):'');
- }
+ if(missing)return [`TMDB не находит запись ${film.missingTmdbId}`,failed(missing.failures)].filter(Boolean).join(' · ');
  const lines=film.rows.map(row=>{
   const what=CATALOG_SETTINGS_PART_TEXT[row.part]||'сведения',source=row.source&&row.source!=='*'?({tmdb:'TMDB',letterboxd:'Letterboxd',wikidata:'Wikidata'}[row.source]||row.source):'';
-  const problem=row.status==='identity_disagreement'?'источники расходятся':row.status==='needs_attention'?'нужна проверка':row.failures>0?'':'не удалось обновить';
-  const name=[what,source].filter(Boolean).join(' · ')+(problem?': '+problem:'');
-  return [name,row.failures>0?`${row.failures} ${overviewPlural(row.failures,'неудача','неудачи','неудач')}`:''].filter(Boolean).join(' · ');
+  const problem=row.status==='identity_disagreement'?'источники расходятся':row.status==='needs_attention'?'нужна проверка':'не удалось обновить';
+  return [overviewCapital([what,source].filter(Boolean).join(' · '))+': '+problem,failed(row.failures)].filter(Boolean).join(' · ');
  });
- const last=film.rows.map(row=>row.updatedAt).filter(Boolean).sort().pop();
- return [...new Set(lines)].join('; ')+(last?', последняя отметка '+overviewDate(last,now,true):'');
+ return [...new Set(lines)].join('; ');
 }
-function overviewFilmsCard(state){
+function overviewFilmRow(film,index,state){
+ const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film),missing=!!overviewMissingTmdb(film),last=overviewFilmLast(film);
+ const now=state.data?.checkedAt??new Date().toISOString();
+ return overviewRow(state,{id:'film-'+film.filmId,name,sub:overviewFilmReason(film),
+  c1:overviewAnchor('hist c1',href,'','Открыть',{aria:'Открыть фильм: '+name}),
+  c2:missing?overviewAnchor('c2',href+'#remove','','Убрать',{aria:'Убрать из каталога: '+name}):'',
+  c3:missing?overviewAnchor('next c3',href+'#tmdb','','Другой TMDB ID'):'',
+  c4:overviewButton('c4',`data-retry-film="${index}"`,'run','Повторить',{aria:'Повторить: '+name,busy:state.busy}),
+  more:(last?`<p><em>Последняя отметка:</em> ${overviewWhen(last,now)}</p>`:'')+(missing?overviewTodo('укажи другой TMDB ID или убери фильм из каталога.'):''),
+  links:[...(missing?[overviewMoreLink(href+'#tmdb','Другой TMDB ID',true),overviewMoreLink(href+'#remove','Убрать из каталога',true)]:[]),overviewMoreLink(href,'Открыть фильм',true)]});
+}
+const overviewGroup=(title,action='')=>`<div class="pr-group"><span>${title}</span>${action}</div>`;
+function overviewFilmsGroup(state){
  const list=state.attention;
  if(!list?.films.length)return '';
- const count=list.films.length,now=state.data?.checkedAt??new Date().toISOString(),busy=state.busy?' disabled':'';
- const title=`${list.truncated?'Не меньше ':''}${count} ${overviewPlural(count,'фильм перестал','фильма перестали','фильмов перестали')} обновляться`;
- const all=count>1?`<button type="button" class="ov-btn" data-retry-all${busy}>${list.truncated?'Повторить показанные':count===2?'Повторить оба':'Повторить все'}</button>`:'';
- const rows=list.films.map((film,index)=>{
-  const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film);
-  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewMissingTmdb(film)?overviewLink(href+'#tmdb','Другой TMDB ID','main')+overviewLink(href+'#remove','Убрать из каталога'):''}${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
- }).join('');
- return overviewCard('y',title,'обогащение исчерпало попытки',all,`<ul class="ov-rows">${rows}</ul>`);
+ const count=list.films.length;
+ const title=`${list.truncated?'Не меньше ':''}${count} ${overviewPlural(count,'фильм не обновляется','фильма не обновляются','фильмов не обновляются')}`;
+ const all=count>1?overviewButton('','data-retry-all','run',list.truncated?'Повторить показанные':count===2?'Повторить оба':'Повторить все',{busy:state.busy}):'';
+ return overviewGroup(title,all)+`<ul class="pr-list">${list.films.map((film,index)=>overviewFilmRow(film,index,state)).join('')}</ul>`;
 }
 // One Film is one request with exactly the rows that were shown.
 function overviewRetryBody(film,requestId){
@@ -157,14 +211,13 @@ async function overviewRetry(films,send){
 const OVERVIEW_SINCE=[['error','r',['ошибка','ошибки','ошибок']],['warning','y',['предупреждение','предупреждения','предупреждений']],['interrupted','y',['прерывание','прерывания','прерываний']],
  ['success','g',['изменение','изменения','изменений']]];
 const OVERVIEW_SINCE_NAMES={catalog_enrichment:'Обновление метаданных'};
-const OVERVIEW_ENVELOPE='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l9-7 9 7v10H3zM3 10l9 7 9-7"/></svg>';
 function overviewSinceHtml(state){
  const fresh=state.fresh;
  if(!fresh)return '';
- const title='<h2 class="ov-h">Пока тебя не было</h2>';
- if(fresh.failed)return title+'<p class="muted">События не прочитаны.</p>';
+ const head=(at,button='')=>`<div class="td-h"><h2>Пока тебя не было${at}</h2>${button}</div>`;
+ if(fresh.failed)return head('')+'<div class="pr-box"><p class="td-empty">События не прочитаны.</p></div>';
  if(!fresh.events.length&&!fresh.more)return '';
- const plus=fresh.more?'+':'',rank={r:0,y:1,g:2,n:3};
+ const plus=fresh.more?'+':'',rank={r:0,y:1,g:2,n:3},dots={r:'bad',y:'warn',g:'',n:'none'};
  const groups=EVENT_TYPE_FILTERS.filter(filter=>filter.types).map(filter=>{
   const events=fresh.events.filter(event=>eventMatchesType(event,filter.id));
   const counts=OVERVIEW_SINCE.map(([result,dot,words])=>({result,dot,words,n:events.filter(event=>eventPresentationStatus(event)===result).length})).filter(item=>item.n);
@@ -172,25 +225,41 @@ function overviewSinceHtml(state){
   const text=[...counts.map(item=>`${item.n}${plus} ${overviewPlural(item.n,...item.words)}`),...(other?[`${other}${plus} ${overviewPlural(other,'событие','события','событий')}`]:[])].join(', ');
   return {id:filter.id,name:OVERVIEW_SINCE_NAMES[filter.id]||filter.label,dot:counts[0]?.dot||'n',text,total:events.length};
  }).filter(group=>group.total).sort((a,b)=>rank[a.dot]-rank[b.dot]);
- const rows=groups.length?groups.map(group=>`<li><a class="ov-row ov-group" href="/events?type=${group.id}" data-return-carry>${overviewDot(group.dot)}<span class="ov-title"><b>${overviewEscape(group.name)}:</b> ${group.text}</span></a></li>`).join('')
-  :'<li><a class="ov-row ov-group" href="/events" data-return-carry>Есть новые события</a></li>';
- const more=fresh.more&&groups.length?'<p class="ov-inline muted">Прочитаны не все новые события: числа могут быть больше.</p>':'';
- return `${title}<div class="ov-box"><ul class="ov-rows">${rows}</ul>${more}<div class="ov-read"><button type="button" class="ov-btn" data-mark-read>${OVERVIEW_ENVELOPE}<span>Отметить прочитанным</span></button>${fresh.at?`<span class="muted">с ${overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)}</span>`:''}</div></div>`;
+ const line=(href,dot,text)=>`<li><a class="td-ev" href="${href}" data-return-carry><span class="pr-dot ${dots[dot]}" role="img" aria-label="${OVERVIEW_WORD[dot]}"></span><span>${text}</span><i aria-hidden="true">›</i></a></li>`;
+ const rows=groups.length?groups.map(group=>line('/events?type='+group.id,group.dot,`<b>${overviewEscape(group.name)}:</b> ${group.text}`)).join(''):line('/events','n','Есть новые события');
+ const more=fresh.more&&groups.length?'<p class="td-part">Прочитаны не все новые события: числа могут быть больше.</p>':'';
+ const at=fresh.at?' · с '+overviewWhen(fresh.at,state.data?.checkedAt??fresh.at):'';
+ return `${head(at,'<button type="button" class="pr-b plain" data-mark-read>Отметить прочитанным</button>')}<div class="pr-box"><ul class="pr-list">${rows}</ul>${more}</div>`;
 }
+// The line above the table: what is broken by name. It never says that there is nothing to sort while something was not read.
+function overviewTodoSummary(state,unknown){
+ const data=state.data,names={predictions:()=>'Прогнозы',process:overviewItemName,monitoring:()=>'мониторинг',link:()=>'архив Letterboxd',issue:item=>item.title};
+ const list=want=>data.todo.filter(item=>item.state===want&&names[item.kind]).map(item=>names[item.kind](item)).join(', ');
+ const bad=list('r');
+ if(bad)return ['bad','Не работает: '+bad];
+ if(data.unread.length||unknown.length||!state.attention)return ['hold','Прочитано не всё'];
+ if(data.todo.some(item=>item.kind==='stopped'))return ['',''];
+ const warn=list('y');
+ if(warn)return ['hold','Нужно внимание: '+warn];
+ return data.todo.length||state.attention.films.length?['','Есть что разобрать']:['','Разбирать нечего'];
+}
+const overviewBar=([cls,text],busy)=>`<div class="pr-bar"><p class="pr-sum ${cls}">${overviewEscape(text)}</p><button type="button" class="pr-b plain" data-reread${busy?' disabled':''}>Проверить снова</button></div>`;
 function overviewTodoHtml(state){
  const data=state.data;
- if(!data)return '<p class="admin-state admin-state-error">Не прочитано.</p><button type="button" class="ov-btn" data-reread>Проверить снова</button>';
+ if(!data)return `<div class="pr td">${overviewBar(['hold','Не прочитано'],state.busy)}<div class="pr-box"><p class="td-empty">Что разобрать, сейчас неизвестно. Нажми «Проверить снова».</p></div></div>`;
  const rows=overviewSwitches(data,state.background);
- const unread=data.unread.length?`<p class="admin-state admin-state-stale">Не прочитано: ${overviewEscape(data.unread.join(', '))}.</p>`:'';
  // A process with no verdict is named: it is neither a row to sort nor proof that there is nothing to sort.
  const unknown=data.processes.filter(tile=>tile.state==='n').map(tile=>tile.name);
- const silent=unknown.length?`<p class="admin-state admin-state-stale">Нет данных: ${overviewEscape(unknown.join(', '))}. <a href="/admin?tab=processes" data-show="processes">Процессы</a></p>`:'';
- const unlisted=state.attention?'':'<p class="admin-state admin-state-stale">Фильмы, которые перестали обновляться, не прочитаны: есть ли такие, сейчас неизвестно.</p>';
- const cards=data.todo.map(item=>overviewTodoItem(item,state,rows)),films=overviewFilmsCard(state);
- // Before the channels, after everything more urgent.
- if(films){const channels=data.todo.findIndex(item=>item.kind==='channels');cards.splice(channels<0?cards.length:channels,0,films);}
- const list=cards.length?`<ul class="ov-cards">${cards.join('')}</ul>`:data.unread.length||unknown.length||!state.attention?'':'<p class="muted">Разбирать нечего.</p>';
- return unread+unlisted+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><button type="button" class="ov-btn" data-reread>Проверить снова</button></p>`;
+ const missed=[...data.unread,...(state.attention?[]:['фильмы, которые перестали обновляться'])];
+ const warnings=[missed.length?`Не прочитано: ${overviewEscape(missed.join(', '))}.`:'',unknown.length?`Нет данных: ${overviewEscape(unknown.join(', '))}. <a href="/admin?tab=processes" data-show="processes">Процессы</a>`:''].filter(Boolean);
+ const warn=warnings.length?`<p class="td-warn">${warnings.join('<br>')}</p>`:'';
+ const stop=data.todo.find(item=>item.kind==='stopped');
+ const banner=stop?`<div class="background-banner" role="alert"><div><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО</strong><span class="sub">${stop.since?'с '+overviewWhen(stop.since,data.checkedAt):''}</span></div>${state.background?.stopAll?.paused?`<button type="button" class="background-button is-resume" data-switch="all"${state.busy?' disabled':''}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button>`:''}</div>`:'';
+ const list=items=>items.length?`<ul class="pr-list">${items.map(item=>overviewTodoItem(item,state,rows,data.todo.indexOf(item))).join('')}</ul>`:'';
+ const channels=data.todo.filter(item=>item.kind==='channels');
+ // The Films stand before the channels, after everything more urgent.
+ const box=list(data.todo.filter(item=>item.kind!=='channels'&&item.kind!=='stopped'))+overviewFilmsGroup(state)+(channels.length?overviewGroup('Каналы')+list(channels):'');
+ return `<div class="pr td">${banner}${overviewBar(overviewTodoSummary(state,unknown),state.busy)}${warn}${box?`<div class="pr-box">${box}</div>`:''}${overviewSinceHtml(state)}</div>`;
 }
 
 // ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
@@ -243,7 +312,8 @@ function overviewJournalHtml(state){
 
 // ---- «Процессы» -----------------------------------------------------------------------------------------------------------------------------------
 // One row per process, its buttons always in the same columns: a cell with no button stays empty (AIR-1205).
-const OVERVIEW_ICONS={...BACKGROUND_ICON,run:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 2.4v4.4H9.2l1.7-1.7A3.5 3.5 0 1 0 11.4 9h1.9a5.4 5.4 0 1 1-1.1-5.2z"/></svg>'};
+const OVERVIEW_ICONS={...BACKGROUND_ICON,run:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 2.4v4.4H9.2l1.7-1.7A3.5 3.5 0 1 0 11.4 9h1.9a5.4 5.4 0 1 1-1.1-5.2z"/></svg>',
+ out:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3h7v7h-2V6.4L4.4 13 3 11.6 9.6 5H6z"/></svg>',go:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 13.5 8 8 13.5 6.6 12.1 9.7 9H2V7h7.7L6.6 3.9z"/></svg>'};
 // Words of a dashboard row that say nothing beyond its green dot, and facts that belong next to the schedule.
 const OVERVIEW_PLAIN=['—','работает','на паузе','остановлено'];
 const OVERVIEW_FACTS=['очередь пуста','Telegram','вебхук'];
@@ -299,7 +369,7 @@ function overviewProcessButton(cls,attrs,icon,long,short,busy){
 function overviewProcessRow(row,state){
  const item=overviewProcess(row,state),{info,monitor,own,waits,stopped}=item,name=overviewEscape(row.name),now=state.data?.checkedAt??new Date().toISOString();
  const running=state.running===row.key;
- const runnable=!!state.background?.runNow?.[row.key]?.available&&!(['enrichment','people'].includes(row.key)&&state.data?.control?.state==='paused');
+ const runnable=overviewRunnable(row.key,state);
  let run='',toggle='';
  if(monitor)run=overviewProcessButton('','data-monitor-test aria-label="Проверить связь"','run','Проверить связь','Проверить',state.busy);
  else if(running)run=overviewProcessButton('working','','run','Запускаем…','Идёт…',true);
@@ -313,7 +383,7 @@ function overviewProcessRow(row,state){
  const note=overviewProcessNote(row,item,state,runnable);
  const when=item.times.length?item.times.join('<br>'):'—';
  const plan=[overviewEscape(row.schedule),...item.facts].join(' · ');
- const meta=hold?`<span class="pr-holdline">${hold}</span>`:`<span class="was">${item.times.length?'был '+item.times.join(' и '):'нет отметок'}</span><span class="plan"><i> · </i>${plan}</span>`;
+ const meta=hold?`<span class="pr-holdline">${hold}</span>`:`<span class="was">${item.times.length?'последнее '+item.times.join(' и '):'нет отметок'}</span><span class="plan"><i> · </i>${plan}</span>`;
  const inner=`<span class="t">${name}</span><span class="pr-meta">${meta}</span>`;
  const href=info.runs?'/events?type='+info.runs:'';
  const title=href?`<span class="pr-static">${inner}</span><a class="pr-open" href="${href}" data-return-carry>${inner}</a>`:inner;
@@ -333,7 +403,7 @@ function overviewProcessSummary(rows,state){
  if(paused)return ['hold','На паузе: '+paused];
  const warn=names(({item})=>item.warn);
  if(warn)return ['hold','Нужно внимание: '+warn];
- // A process with no row on the dashboard (the notification centre) has no verdict to miss.
+ // A process with no row on the dashboard has no verdict to miss.
  const unknown=names(({item,row})=>item.info.tiles.length&&item.health==='n'||row.state==='состояние не прочитано'||row.state==='не активировано');
  return unknown?['hold','Нет данных: '+unknown]:['','Всё работает'];
 }
@@ -349,7 +419,7 @@ function overviewStopAll(rows,state){
 }
 function overviewProcessesHtml(state){
  const rows=overviewSwitches(state.data,state.background);
- return `<div class="pr">${overviewStopAll(rows,state)}<div class="pr-box"><div class="pr-head" aria-hidden="true"><span>Процесс</span><span>Был</span><span>Расписание</span></div><ul class="pr-list">${rows.map(row=>overviewProcessRow(row,state)).join('')}</ul><div class="pr-foot">${overviewLogs()}</div></div></div>`;
+ return `<div class="pr">${overviewStopAll(rows,state)}<div class="pr-box"><div class="pr-head" aria-hidden="true"><span>Процесс</span><span>Последнее</span><span>Расписание</span></div><ul class="pr-list">${rows.map(row=>overviewProcessRow(row,state)).join('')}</ul><div class="pr-foot">${overviewLogs()}</div></div></div>`;
 }
 const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['journal','Журнал',overviewJournalHtml],['processes','Процессы',overviewProcessesHtml]];
 function overviewTabsHtml(state){
@@ -372,8 +442,8 @@ if(typeof document!=='undefined'){
   root.setAttribute('aria-labelledby','overview-tab-'+state.tab);
   root.innerHTML=overviewPanelHtml(state);
   status.textContent=state.notice;
-  // On «Процессы» the answer of a click is a toast at the bottom, so no row moves under the pointer.
-  notice.className=state.tab==='processes'?'pr-toast':'admin-state admin-state-stale';
+  // On the tabs with actions the answer of a click is a toast at the bottom, so no row moves under the pointer.
+  notice.className=state.tab==='journal'?'admin-state admin-state-stale':'pr-toast';
   notice.hidden=!state.notice;close.hidden=state.busy;
   // Only a good answer leaves by itself, on any tab. Anything else stays until it is closed or the next action.
   if(state.notice!==toasted){
@@ -475,7 +545,11 @@ if(typeof document!=='undefined'){
   const action=state.pending;
   state.pending=null;el('#background-confirm').close();
   if(!action)return;
-  if(action.kind==='retry')return write(()=>overviewRetry(action.films,catalogSettingsAction),'Отправляем…');
+  if(action.kind==='retry')return write(async()=>{
+   let good=true;
+   const text=await overviewRetry(action.films,async body=>{const result=await catalogSettingsAction(body);good&&=result.evidence==='applied';return result;});
+   return good?{text,fades:true}:text;
+  },'Отправляем…');
   if(action.kind==='run'){state.running=action.process;return write(async()=>{
    const answer=await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),text=overviewRunText(answer,new Date().toISOString());
    return ['started','done'].includes(answer?.outcome)?{text,fades:true}:text;
@@ -512,6 +586,14 @@ if(typeof document!=='undefined'){
   const hit=name=>event.target.closest(`[${name}]`);
   // While a write and the read that follows it are running, a re-read would overtake that read and show the switches as they were before the write.
   if(hit('data-reread'))return state.busy?undefined:load();
+  // Opening a row renders nothing: only that row changes, and it stays open through the next read.
+  if(hit('data-more')){
+   const button=hit('data-more'),key=button.getAttribute('data-more'),open=!state.open.has(key);
+   if(open)state.open.add(key);else state.open.delete(key);
+   button.setAttribute('aria-expanded',String(open));
+   el('#'+button.getAttribute('aria-controls')).hidden=!open;
+   return;
+  }
   if(hit('data-show')){event.preventDefault();return show(hit('data-show').getAttribute('data-show'));}
   if(hit('data-retry-all'))return askRetry(state.attention?.films||[]);
   if(hit('data-retry-film')){const film=state.attention?.films[Number(hit('data-retry-film').getAttribute('data-retry-film'))];return askRetry(film?[film]:[]);}
