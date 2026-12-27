@@ -906,6 +906,17 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
   assert.deepEqual(stateAtRollover,{chunks:1,recovery:null,phase:'running'},'the count is persisted after the window and nothing is charged');
   assert.equal(h.names.filter(name=>name.startsWith('chunk')).length,1,'no second chunk is run while the window is held');
 
+  // ADR 0317: after a chunk that gave way to an owner answer the next one starts only after a short sleep; an ordinary chunk sleeps nothing.
+  for(const yielded of [true,false]){
+   fresh();
+   context.advanceDiscovery=async(e,b)=>({...await realAdvance(e,b),...(yielded?{ownerYielded:true}:{})});
+   h=harness();
+   await run(h,{chunkLimit:1});
+   const pause=h.slept.filter(item=>item.name.startsWith('owner-sleep'));
+   assert.equal(pause.length,yielded?1:0,h.slept.map(item=>item.name).join(','));
+  }
+  context.advanceDiscovery=realAdvance;
+
   // (a2) AIR-687: an UNCONFIRMED publication is not a different published run. The pointer is missing (then not `published` yet but still this run) at the next two plans: the executor keeps a safe recheck with no candidate write
   // (the plan waits as `generation_unpublished`, never the terminal `stale_generation`), and once the pointer names the SAME run again the work resumes, with no cron and no successor.
   {

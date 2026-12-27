@@ -18,7 +18,7 @@ const GARDEN_BASIS = 'Выбрано владельцем в Лимбе';
 const GARDEN_ORDER = ['held', 'year', 'runtime', 'other', 'same', 'title'];
 const GARDEN_ERRORS = {
   writer_active: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
-  lease_held: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
+  lease_held: 'Занято: запись не освободилась. Ничего не изменено, нажми ещё раз.',
   series_unknown: 'Сейчас нельзя проверить состояние. Ничего не изменено.',
   record_changed: 'Запись успела измениться. Попробуй ещё раз.',
   stale_pin: 'Запись успела измениться. Попробуй ещё раз.',
@@ -36,11 +36,8 @@ const GARDEN_ERRORS = {
   film_unresolved: 'Фильм добавлен не до конца, связь не записана. Нажми «Это он» ещё раз.',
   add_unstored: 'Не получилось начать добавление. Ничего не изменено, попробуй ещё раз.',
 };
-// Answers are refused while the programme is being published (ADR 0135) or while Discovery works through it, so the page says which before anything is pressed.
-function gardenHoldText(hold) {
-  if (hold.kind === 'epg') return 'Обновляется программа передач, ответы принимаются после её выхода';
-  return `Находки разбирают программу передач${hold.remaining > 0 ? ` (осталось записей: ${hold.remaining})` : ''}, ответы принимаются после этого`;
-}
+// Answers are refused while the programme is being published (ADR 0135), so the page says so before anything is pressed. Discovery at work is no hold (ADR 0317).
+const GARDEN_HOLD = 'Обновляется программа передач, ответы принимаются после её выхода';
 // Why a film added by an answer stays after «Отменить».
 const GARDEN_KEPT = {
   other_answer: 'на него ссылается ещё один твой ответ', rating: 'у него есть твоя оценка', viewing: 'у него есть просмотр', watched: 'он отмечен просмотренным',
@@ -107,7 +104,7 @@ async function gardenReadHold() {
   return gd.hold;
 }
 function gardenHoldRefusal() {
-  const text = gardenHoldText(gd.hold) + '. Ничего не изменено.';
+  const text = GARDEN_HOLD + '. Ничего не изменено.';
   gd.refusals.add(text);
   return text;
 }
@@ -333,7 +330,7 @@ const gardenScope = () => `<strong>Ответ запомнится для все
 function gardenHoldLine() {
   if (!gd.hold) return '';
   const failed = gd.checkFailed ? '. Проверить не получилось, нажми ещё раз' : '';
-  return `<div class="gd-pause" role="status"><span>${gardenEscape(gardenHoldText(gd.hold) + failed)}</span><button type="button" class="pc-link" data-act="recheck"${gardenState('act', 'recheck')}>${gardenLabel('act', 'recheck', 'Проверить')}</button></div>`;
+  return `<div class="gd-pause" role="status"><span>${gardenEscape(GARDEN_HOLD + failed)}</span><button type="button" class="pc-link" data-act="recheck"${gardenState('act', 'recheck')}>${gardenLabel('act', 'recheck', 'Проверить')}</button></div>`;
 }
 function gardenOtherHtml() {
   const card = gd.card;
@@ -439,7 +436,7 @@ function gardenRender() {
   if (!gd.marked && gd.notice) html = `<p class="admin-note is-failed" role="alert">${gardenEscape(gd.notice)}</p>` + html;
   const open = !gd.marked && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p><button type="button" class="pc-link" data-act="marked"${gd.busy ? ' disabled' : ''}>Отмеченные «не фильм»</button></p>` : '';
   // Fixed to the top of the screen: seen wherever the pressed button is, and nothing on the page moves.
-  const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? '<small>Дольше обычного. Запрос ещё идёт: не закрывай страницу.</small>' : ''}</span></div>` : '';
+  const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? `<small>Дольше обычного. ${gardenWrites(gd.pending.kind, gd.pending.id) ? 'Жду, пока освободится запись' : 'Запрос ещё идёт'}: не закрывай страницу.</small>` : ''}</span></div>` : '';
   gardenEl().innerHTML = (wizard ? '' : gardenHoldLine()) + html + open + progress;
 }
 
@@ -543,7 +540,7 @@ async function gardenRemoveAdded(item) {
   if (done.ok && (done.body.result === 'removed' || done.body.result === 'absent')) return null;
   if (done.lost) return `${item.title}: связь снята. Неизвестно, убран ли фильм из каталога.`;
   if (done.body.error === 'lease_held' && await gardenReadHold()) return `${item.title}: связь снята, но фильм остался в каталоге. ${gardenHoldRefusal()}`;
-  const why = done.body.reasons?.map(reason => GARDEN_KEPT[reason]).filter(Boolean).join(', ') || (done.body.error === 'lease_held' ? 'идёт проверка программы' : 'убрать не получилось');
+  const why = done.body.reasons?.map(reason => GARDEN_KEPT[reason]).filter(Boolean).join(', ') || (done.body.error === 'lease_held' ? 'запись занята' : 'убрать не получилось');
   return `${item.title}: связь снята, но фильм остался в каталоге: ${why}. Убрать его можно кнопкой «Убрать из каталога» на странице фильма.`;
 }
 async function gardenUnremove() {

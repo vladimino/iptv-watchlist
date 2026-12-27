@@ -1686,18 +1686,14 @@ export function keepFirstFailure(secondary,first){
  return secondary;
 }
 export const DECISION_DELTA_CAP=64;
-// The Limb says up front why an answer would be refused now (ADR 0135 pause, or a Discovery writer on the queue). One JSON value of single rows, carried by the
-// caller's own statement: the pause is judged by the same `discoveryAdmission` the writers use, and the rest is the evidence of `discoveryQueueState` (src/discovery.js,
-// the footer's classification), which the caller applies. It decides nothing and writes nothing.
-const jsonRow=table=>"(SELECT CASE WHEN json_valid(payload_json) THEN json(payload_json) END FROM "+table+" WHERE id=1)";
+// The Limb says up front when the ADR 0135 pause refuses an answer: one JSON value of single rows, carried by the caller's own statement and judged by the same
+// `discoveryAdmission` the writers use. It decides nothing and writes nothing.
 const pauseReadable=gate=>gate.priorityTable===true&&(gate.certColumn===true||gate.certColumn===false);
-const liveSql=gate=>"json_object('status',"+jsonRow('discovery_status')+",'continuation',"+jsonRow('discovery_continuation')+",'workflow',"+jsonRow('discovery_workflow')
- +",'lease',(SELECT json_object('id',lease_id,'expiresAt',expires_at"+(gate.priorityTable?",'holderKind',holder_kind":'')+") FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL)"
- +(pauseReadable(gate)?",'row',(SELECT json_object('state',state,'owedDayKey',owed_day_key,'overrideDayKey',override_day_key) FROM discovery_epg_priority WHERE id=1),'published',(SELECT json_object('publishedDayKey',e.madrid_run_key,'publishedProgrammeRunId',e.programme_run_id,'handoffProgrammeRunId',a.published_programme_run_id"+(gate.certColumn===true?",'finalizedRunId',e.finalized_run_id":'')+") FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1)":'')+")";
+const liveSql=gate=>"json_object("+(pauseReadable(gate)?"'row',(SELECT json_object('state',state,'owedDayKey',owed_day_key,'overrideDayKey',override_day_key) FROM discovery_epg_priority WHERE id=1),'published',(SELECT json_object('publishedDayKey',e.madrid_run_key,'publishedProgrammeRunId',e.programme_run_id,'handoffProgrammeRunId',a.published_programme_run_id"+(gate.certColumn===true?",'finalizedRunId',e.finalized_run_id":'')+") FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1)":'')+")";
 function liveFacts(json,gate,now=nowMs()){
- const {status,continuation,workflow,lease,row,published}=JSON.parse(json);
+ const {row,published}=JSON.parse(json);
  const paused=pauseReadable(gate)&&discoveryAdmission({tablePresent:true,certRequired:gate.certColumn===true,action:'acquire',role:null,nowMs:now,row,...(published||{}),requestedProgrammeRunId:published?.handoffProgrammeRunId??null}).reason==='epg_priority';
- return {paused,evidence:{authority:{state:gate.transfer==='loading'?'loading':'ready'},published:gate.publishedProgrammeRunId,records:{status,continuation,workflow,lease},unavailable:[],pause:null}};
+ return {paused};
 }
 // For a read that has no statement of its own to carry the facts: one point read behind the gate the caller's request already takes.
 export async function readLiveFacts(env,taken=null){
@@ -2596,6 +2592,19 @@ export async function acquireLease(env,context={}){
   return {handled:true,lease:null,busy:{kind:live?'lease_held':'lost_race',expiresAt:live?expiresAt:null,holderKind:live?(row?.holder_kind??null):null}};
  }
  return {handled:true,lease:{id,expiresAt:Number(row.expires_at)}};
+}
+// ADR 0317: an owner answer that found the lease held asks the running Discovery chunk to release it. The request is one well-known `discovery_intent` row, so both sides
+// read it by primary key; its `:` keeps it out of the client idempotency keys. It lapses by itself, so an abandoned request holds nothing.
+const OWNER_LEASE_REQUEST_KEY='owner-lease-request:v1';
+export const OWNER_LEASE_REQUEST_MS=60000;
+export async function requestOwnerLease(env,ttlMs=OWNER_LEASE_REQUEST_MS){
+ await commit(database(env),[["INSERT INTO discovery_intent (idempotency_key, kind, state, observation_key, expires_at) VALUES (?,'reconsider','approved','',?) ON CONFLICT(idempotency_key) DO UPDATE SET expires_at=excluded.expires_at",[OWNER_LEASE_REQUEST_KEY,ttlMs>0?nowMs()+ttlMs:0]]]);
+}
+// The deadline of a fresh request, else 0.
+export async function readOwnerLeaseRequest(env){
+ const row=await one(database(env),'SELECT expires_at FROM discovery_intent WHERE idempotency_key=?',[OWNER_LEASE_REQUEST_KEY]);
+ const until=Number(row?.expires_at),now=nowMs();
+ return until>now&&until<=now+OWNER_LEASE_REQUEST_MS?until:0;
 }
 export async function renewLease(env,lease,context={}){
  const gate=await readAuthority(env);

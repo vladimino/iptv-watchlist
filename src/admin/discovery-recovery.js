@@ -612,10 +612,22 @@ async function diConfirmApply(env,body,{manual=false}={}){
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
  if(body.accepted!==true)return drRefused('confirmation_missing',400);
  const {bucket,versions}=drReadOnly(env.BUCKET);
- const observed=await drObserve(bucket,versions,key,Date.now(),null,env);
+ let observed=await drObserve(bucket,versions,key,Date.now(),null,env);
  if(observed.pin!==body.pin)return drRefused('stale_pin',409,{pin:observed.pin,reason:'stale_pin'});
  const manualChoice=manual&&body.manualChoice===true;
- const offer=diOfferFor(observed.identity,{manualChoice});
+ let offer=diOfferFor(observed.identity,{manualChoice});
+ // ADR 0317: a running chunk is not a reason to refuse the owner. It gives the lease up, and the offer is judged again while this request holds it.
+ if(offer?.reason==='writer_active'){
+  const free=await acquireOwnerDiscoveryLease(env);
+  if(free){
+   const seen=observed.record?.decisionHash??null;
+   // A failed re-read keeps the ordinary `writer_active` refusal.
+   try{observed=await drObserve(bucket,versions,key,Date.now(),free.id,env);offer=diOfferFor(observed.identity,{manualChoice});}catch{}
+   finally{try{await releaseDiscoveryLease(env,free);}catch{/* the lease lapses by itself */}}
+   // The chunk may have answered this very record while the request waited: the owner looks again.
+   if((observed.record?.decisionHash??null)!==seen)return drRefused('record_changed',409,{pin:observed.pin});
+  }
+ }
  if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});
  const film=body.effect==='assign'?await diCatalogFilm(env,typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'')):{status:'recorded',film:null};
  if(film.status==='unavailable')return drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'});
@@ -788,13 +800,14 @@ async function diExecuteD1(env,body){
   if(!proof.provenance.ok)return drRefused(proof.provenance.reason==='old_action_not_effective'||proof.provenance.reason==='already_revoked'?proof.provenance.reason:'not_eligible',409,{reason:proof.provenance.reason});
   if(proof.evidence.decisionHash!==intent.intent.expectedHash||sup.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
  }
- const lease=await acquireDiscoveryLease(env);
+ const lease=await acquireOwnerDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  try{
   let added={};
   if(adding){
    // Nothing is added for an answer that could no longer be written.
-   if(observed.record.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
+   // Read again under the lease: a chunk that gave way (ADR 0317) may have written this observation meanwhile.
+   if(observed.record.decisionHash!==intent.intent.expectedHash||(await DiscoveryAuthority.readActiveDecision(env,intent.intent.observationKey))?.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
    const done=await addFilmApply(env,{intent:intent.intent,tmdbId:parsed.tmdbId,key:intent.intent.observationKey,built:entry,lease});
    if(done.refused)return done.refused==='lease_held'?drRefused('lease_held',409):drRefused('not_eligible',409,{reason:done.refused});
    added={filmAdded:done.filmAdded};
@@ -1097,7 +1110,7 @@ async function dvExecuteApply(env,body){
  const {bucket,versions}=drReadOnly(env.BUCKET);
  const observed=await drObserve(bucket,versions,key,Date.now(),null,env);
  const basis=observed.record?await adminDigest(DiscoveryIdentity.identityBasisText(observed.record)):null;
- const lease=await acquireDiscoveryLease(env);
+ const lease=await acquireOwnerDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  try{
   const next=DiscoveryIdentity.appliedRevokeDecision(evidence.current,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,identityBasis:basis});
@@ -1131,7 +1144,7 @@ async function adminIsFilmRoute(request,env,url){
  if(!key||posting&&(typeof body.isFilm!=='boolean'||!(body.expectedDecisionHash===null||typeof body.expectedDecisionHash==='string')))return drRefused('invalid_request',400);
  if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
  if(!posting){const read=await ifRead(env,key);return read?json(read.body):adminError('not_found',404);}
- const lease=await acquireDiscoveryLease(env);
+ const lease=await acquireOwnerDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  try{
   const read=await ifRead(env,key);
@@ -1163,7 +1176,7 @@ async function adminNotFilmRoute(request,env,url){
  const body=await drBody(request),key=drKey(body?.key);
  if(!key||typeof body.notFilm!=='boolean'||typeof body.expectedDecisionHash!=='string')return drRefused('invalid_request',400);
  if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
- const lease=await acquireDiscoveryLease(env);
+ const lease=await acquireOwnerDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  try{
   const stored=await DiscoveryAuthority.readActiveDecision(env,key);
