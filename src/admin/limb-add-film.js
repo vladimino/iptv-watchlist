@@ -70,7 +70,7 @@ async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
  let filmAdded=intent.command.filmAdded;
  if(typeof filmAdded!=='boolean'){
   const admission=catalog.film;
-  filmAdded=!(await addFilmHolders(env,tmdbId)).length||(!admission||admission.observationKey===key)&&await addFilmEarlier(env,key,tmdbId);
+  filmAdded=!(await addFilmHolders(env,tmdbId)).length||admission?.observationKey===key&&await addFilmEarlier(env,key,tmdbId);
   if(!await DiscoveryAuthority.amendIntentCommand(env,intent.idempotencyKey,intent.command,{...intent.command,filmAdded}))return {refused:'add_unstored'};
  }
  if(entry){

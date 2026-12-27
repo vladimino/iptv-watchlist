@@ -168,4 +168,18 @@ INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','fil
 INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:900','tmdb','900',1,0);`);
 const known=await pick(river,'900');
 assert.deepEqual([known.done.body.receipt.filmAdded,admitted('900')],[false,1]);
+// The admission write failed and another producer then added the movie: no admission row names this observation, so the new answer added nothing (decision 7).
+const lost=await confirm(island,'950');
+sqlite(file,"CREATE TRIGGER add_film_fault BEFORE INSERT ON discovery_admission BEGIN SELECT RAISE(ABORT,'fault'); END;");
+assert.equal((await execute(lost)).body.reason,'admission_refused');
+sqlite(file,'DROP TRIGGER add_film_fault');
+assert.deepEqual([admitted('950'),Boolean(filmOf('950'))],[0,false]);
+sqlite(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:950',1,'Film 950','${T}');
+INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:950',1,'${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:950','tmdb','950',1,0);`);
+const later=await pick(island,'950');
+assert.equal(later.done.body.receipt.filmAdded,false);
+await undo(island,later.requestId);
+assert.equal((await removeAdded(island,later.requestId)).body.refusal,'not_added');
+assert.equal(removed('950'),0);
 console.log('limb-add-film: ok');
