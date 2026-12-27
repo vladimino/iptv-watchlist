@@ -373,6 +373,9 @@ function bucket(w){return w.bucket;}
  const source=(await response.json()).integrations.sources.find(item=>item.id==='predictions');
  assert.equal(source.lastSuccessAt,success.completedAt,JSON.stringify(source));assert.notEqual(source.state,'degraded',JSON.stringify(source));
  assert.equal(w.stats.writeBatches,writes,'the read writes nothing');
+ // AIR-1221: the control panel's «Прогнозы» reads the same row as the footer.
+ const panel=await w.ctx.footerPredictionSource(w.env,now,()=>g(w.ctx,'Monitor').footerClocks(w.env));
+ assert.deepEqual(JSON.parse(JSON.stringify(panel)),source);
  assert.equal((await g(w.ctx,'Monitor').run(w.env,{now})).saved,true);
  assert.equal(store.control().prediction_progress_at,success.completedAt,'the Monitor clock moves to the older success');
  assert.deepEqual(posts.filter(item=>item.key==='predictions_no_progress').map(item=>item.kind),['recovery']);

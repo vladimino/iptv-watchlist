@@ -159,7 +159,8 @@ export async function readOutcomeSchema(env){
 }
 
 // ---- the event of one row (frozen: built only from the immutable columns) ------------------------------------------------------
-export function outcomeEvent(row){
+// `resumed` (the drain's answer: this pass ends a recorded stop) adds the optional `resumed:true`; absent otherwise, never `false`.
+export function outcomeEvent(row,{resumed=false}={}){
  if(!row||typeof row!=='object'||typeof row.id!=='string'||!isTime(row.at))return null;
  if(!PRODUCER_EVENT_OUTCOMES.includes(row.outcome)&&row.outcome!=='repaired'){
   return {id:row.id,type:PRODUCER_EVENT_TYPE,at:iso(Date.parse(row.at)),outcome:'unknown',hold:'unknown_outcome',rawOutcome:String(row.outcome??'').slice(0,40)};
@@ -189,6 +190,7 @@ export function outcomeEvent(row){
   chain:{epoch:count(row.owner_epoch),handoffs:count(row.handoff_count),takeovers:count(row.takeover_count),relaunches:count(row.relaunch_count),
    reopens:count(row.reopen_count),rebases:count(row.rebase_count),recoveryAttempts:count(row.recovery_attempts)},
   ...(row.outcome==='repaired'?{recoveredSources:count(row.n_recovered_sources),recoveredFilms:count(row.n_recovered_films),remainingSources:count(row.n_remaining_sources),remainingChildBlocked:count(row.n_remaining_child_blocked),coverageOpen:count(row.n_coverage_open)}:{}),
+  ...(row.outcome==='passed'&&resumed===true?{resumed:true}:{}),
   ...(Number(row.pub_mode)===2?{pub:2}:{}),
  };
 }
@@ -259,12 +261,12 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
  const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND "+(fresh?'attempts=0':'next_attempt_at<=?')+" ORDER BY next_attempt_at,at,id LIMIT ?").bind(...(fresh?[]:[now]),cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
-  let news=outcomeHasNews(row);
-  if(!news){
-   // An unreadable answer is news: a promised result is never dropped.
-   try{news=!!(await env.DB.prepare(ENDS_A_STOP).bind(row.programme_run_id,row.at,row.at).first());}catch{news=true;}
+  let news=outcomeHasNews(row),resumed=false;
+  if(row.outcome==='passed'){
+   // An unreadable answer is news (a promised result is never dropped) but not a proven resumption, so the Event claims none.
+   try{resumed=!!(await env.DB.prepare(ENDS_A_STOP).bind(row.programme_run_id,row.at,row.at).first());news=news||resumed;}catch{news=true;}
   }
-  const event=news?outcomeEvent(row):null;
+  const event=news?outcomeEvent(row,{resumed}):null;
   let ok=!news; // no news: the row is acknowledged by the flip below and nothing is published
   if(news&&route==='d1'){
    ok=event?await publishOutcomeD1(env,row,event,now):false;

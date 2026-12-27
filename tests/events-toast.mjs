@@ -153,6 +153,8 @@ assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'handover
 assert.equal(d({type: 'catalog_enrichment', outcome: 'finished', stop: 'weird'}), '', 'no raw codes');
 assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 0, openResults: 0, processed: 12}), 'завершено, обработано: 12');
 assert.equal(d({type: 'canonical_producer', outcome: 'passed', failed: 2, openResults: 0, processed: 12}), 'завершено с ошибками, обработано: 12, ошибок: 2');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', resumed: true, applied: 0, failed: 0, openResults: 0, processed: 12}), 'продолжилось и завершено, изменений нет, обработано: 12');
+assert.equal(d({type: 'canonical_producer', outcome: 'passed', resumed: true, applied: 3, failed: 0, openResults: 0, processed: 12}), 'продолжилось и завершено, обработано: 12');
 assert.equal(d({type: 'canonical_producer', outcome: 'held'}), 'нужно решение владельца');
 assert.equal(d({type: 'watchlist'}), '', 'missing arrays are not an unchanged composition');
 assert.equal(d({type: 'watchlist', added: [], removed: []}), 'состав без изменений');

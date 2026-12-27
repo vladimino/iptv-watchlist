@@ -4288,7 +4288,9 @@ function canonicalProducerCard(event){
  const lines=[];let title;
  if(outcome==='passed'){
   const applied=event.applied;
-  title=!eventInt(applied)?'Обновление каталога завершено, число изменений неизвестно':applied===0?'Изменений в каталоге нет':`${pluralRu(applied,'Обновлена','Обновлено','Обновлено')} ${countRu(applied,'запись','записи','записей')} каталога`;
+  const resumed=event.resumed===true;
+  title=!eventInt(applied)?'Обновление каталога завершено, число изменений неизвестно':applied===0?(resumed?'Обновление каталога продолжилось и завершено, изменений нет':'Изменений в каталоге нет'):`${pluralRu(applied,'Обновлена','Обновлено','Обновлено')} ${countRu(applied,'запись','записи','записей')} каталога`;
+  if(resumed&&applied!==0)lines.push('Запуск останавливался и затем завершился');
   lines.push(`Проверено ${num(event.processed)}${duration?` за ${duration}`:''}`);
   if(failed>0)lines.push(countRu(failed,'ошибка','ошибки','ошибок'));
   else if(open>0)lines.push('Остались незакрытые результаты');
@@ -4540,7 +4542,8 @@ function eventToastDetail(event){
   }
   case 'canonical_producer':{
    const failed=int(event.failed)?event.failed:null,open=int(event.openResults)?event.openResults:null,head={passed:failed>0?'завершено с ошибками':failed===0&&open===0?'завершено':'завершено, итог не подтверждён',stopped:'остановлено',held:'нужно решение владельца',superseded:'вышла новая программа',repaired:event.coverageOpen===0?'идентификация восстановлена':'восстановлена часть, покрытие открыто',unknown:'неизвестный исход'}[event.outcome]||(event.hold==='unknown_outcome'?'неизвестный исход':'');
-   return [head,int(event.processed)&&event.runRecorded!==false?`обработано: ${event.processed}`:'',failed?`ошибок: ${failed}`:''].filter(Boolean).join(', ');
+   const resumed=event.outcome==='passed'&&event.resumed===true;
+   return [resumed?`продолжилось и ${head}${event.applied===0?', изменений нет':''}`:head,int(event.processed)&&event.runRecorded!==false?`обработано: ${event.processed}`:'',failed?`ошибок: ${failed}`:''].filter(Boolean).join(', ');
   }
   default:return '';
  }

@@ -441,6 +441,10 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  const producer=over=>{ctx.ev={id:'c',type:'canonical_producer',at:'2026-12-20T10:00:00Z',chain:{},...over};return run('eventHTML(ev)');};
  assert.match(producer({outcome:'passed',passNo:2,applied:1}),/Счётчики включают более ранние проходы этого поколения/);
  assert.doesNotMatch(producer({outcome:'passed',passNo:1,applied:1}),/более ранние проходы/);
+ assert.match(producer({outcome:'passed',applied:0,resumed:true}),/<p class="event-title">Обновление каталога продолжилось и завершено, изменений нет<\/p>/);
+ assert.match(producer({outcome:'passed',applied:0}),/<p class="event-title">Изменений в каталоге нет<\/p>/,'a stored Event without the field reads as before');
+ assert.match(producer({outcome:'passed',applied:2,resumed:true}),/<p class="event-title">Обновлено 2 записи каталога<\/p><p class="event-line">Запуск останавливался и затем завершился<\/p>/);
+ assert.doesNotMatch(producer({outcome:'passed',applied:2}),/останавливался/);
  assert.match(producer({outcome:'superseded'}),/работу продолжит цепочка новой программы/);
  assert.match(producer({outcome:'repaired',coverageOpen:2}),/не означает, что весь каталог актуален/);
  assert.match(producer({outcome:'stopped',recovery:'eligible'}),/об итоге придёт отдельное сообщение\. Если раньше выйдет новая программа, он не продолжится и сообщения не будет/);
