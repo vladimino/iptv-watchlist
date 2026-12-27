@@ -259,6 +259,7 @@ async function predictionDiagnosticLegacySnapshot(env,filmId,options=null){
   programme:programme.value,programmeStatus:programme.status,catalog:catalog.value,catalogStatus:catalog.status,
   publishedGeneration:publishedGeneration.value,publishedGenerationStatus:publishedGeneration.status,films,
   completedOnly:pinned?.epgPin?.authority==='d1',
+  showsByTmdb:pinned?.epgPin?.authority==='d1'?await coverageShowings(pinned,options?.now??Date.now()).catch(()=>null):null,
  };
 }
 // AIR-579 / AIR-892. A pending page takes only queue facts: the computed reader, or nothing. The stored queue document is not read on any route.
@@ -458,7 +459,8 @@ function predictionDiagnosticReasons(snapshot,outstanding){
 }
 function predictionDiagnosticCoverage(snapshot,now){
  if(snapshot.programmeStatus!=='recorded'||snapshot.profileStatus!=='recorded'||snapshot.indexStatus==='unavailable'||!snapshot.profile)return {status:'unknown',current:null,total:null,percent:null,windowCurrent:null,windowTotal:null,windowPercent:null};
- const summary=canonicalCoverageSummary(snapshot.programme,snapshot.catalogStatus==='recorded'?snapshot.catalog:null,snapshot.index||{},snapshot.profile,now,snapshot.freshness||strictFreshness(snapshot.profile),snapshot.completedOnly===true);
+ const summary=canonicalCoverageSummary(snapshot.programme,snapshot.catalogStatus==='recorded'?snapshot.catalog:null,snapshot.index||{},snapshot.profile,now,snapshot.freshness||strictFreshness(snapshot.profile),snapshot.completedOnly===true,false,null,snapshot.showsByTmdb||null);
+ if(!summary)return {status:'unknown',current:null,total:null,percent:null,windowCurrent:null,windowTotal:null,windowPercent:null};
  const complete=snapshot.catalogStatus==='recorded'&&snapshot.indexStatus==='recorded';
  return {
   status:complete?'recorded':'partial',current:summary.currentPredictionsTotal,total:summary.confirmedFilmsTotal,

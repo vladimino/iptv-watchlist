@@ -4,13 +4,16 @@ import {filmPredictionSql} from './finds-film-id-seed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as PublishedEpg from '../src/published-epg.js';
+import {findsPageRead} from './finds-page-read.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import {d1Standin} from './d1-standin.mjs';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
-import {flowWorld, migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {flowWorld, migrated, sql as rawSql} from './prediction-d1-flow-lib.mjs';
+import {attaching} from './attach-shows.mjs';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {STAGE_A_OPEN_SQL,watchedMovieSql} from './stage-a-consumed.mjs';
 
+const sql=attaching(rawSql);
 const hour = 3600000, now = Date.now(), from = now - 72 * hour, to = now + 24 * hour;
 const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const STAGED = fs.readFileSync('migrations/staged/discovery-replayed-mark.sql', 'utf8');
@@ -67,29 +70,29 @@ assert.equal((await PublishedEpg.readFindsPage(env, input)).tmdbIds.length, 0);
 // 3. A is marked replayed: B reads A's eligible rows. Excluded: the member by key, the claim target, the non-catalog key; tmdb_1005's occupied slot.
 sql(file, `UPDATE published_epg_generation SET discovery_replayed_at='2026-12-20T10:00:00Z' WHERE programme_run_id=${q(A)}`);
 assert.equal(await PublishedEpg.resolveCarryOver(env, B), A);
-const carried = await PublishedEpg.readFindsPage(env, input);
+const carried = await findsPageRead(env, input);
 assert.equal(ids(carried), '1001,1002,1006,1007,1008,1009,1010,1011,1012', 'carried Films, rating order; the member 1003, the claim 1004, the non-catalog key and the occupied 1005 are not carried');
-assert.ok(carried.tmdbIds.every(id => carried.shows.some(row => String(row.film_id) === 'tmdb_' + id)), 'every page Film has its shows from the same statement');
-assert.ok(!carried.shows.some(row => String(row.film_id) === 'tmdb_1005'), 'the occupied address is not carried');
-const sorted = [...carried.shows].sort((a, b) => Number(a.start_ms) - Number(b.start_ms) || String(a.channel_id).localeCompare(String(b.channel_id)));
-assert.deepEqual(carried.shows.map(row => row.start_ms), sorted.map(row => row.start_ms), 'shows are ordered by start');
+assert.ok(carried.tmdbIds.every(id => carried.showsByTmdb.get(id)?.length), 'every page Film has its showings from the same batch');
+assert.equal(carried.showsByTmdb.has('1005'), false, 'the occupied address is not carried');
+assert.equal(carried.carry, A, 'the showings pick the same carry run');
 
 // 3b. The film_id authority route returns the same Films in the same order, from the relational predictions of the same verdicts.
 const relational = (target, n, rating) => sql(target, `INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:${n}','tmdb','${n}',1,0);` + filmPredictionSql('film:' + n, n, {rating}));
 // Version ratings are half stars: the legacy order of this world (by id) is the same at one rating.
 for (let n = 1001; n <= 1012; n++) relational(file, n, 4.5);
-const byFilmId = await PublishedEpg.readFindsPage(env, {...input, predictionAuthority: 'film_id'});
+const byFilmId = await findsPageRead(env, {...input, predictionAuthority: 'film_id'});
 assert.equal(ids(byFilmId), ids(carried));
-assert.deepEqual(byFilmId.shows, carried.shows);
+for (const id of byFilmId.tmdbIds) assert.deepEqual(byFilmId.showsByTmdb.get(id), carried.showsByTmdb.get(id));
 
 // 4. The pinned run wins an address: B assigns tmdb_2001 at A's tmdb_1001 address. The carried 1001 row disappears, the pinned row stays.
 const a1 = at(1);
 sql(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES (${q(B)},'tmdb_2001',${q(a1.channel)},${a1.start},${a1.start + 2 * hour},'Ch1','discovery','slot')`);
 sql(file, `INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json,predicted_rating) VALUES ('tmdb_2001','pv/2001','sha','2026-12-20T00:00:00.000Z',${q(display(4.95))},4.95)`);
-const afterPin = await PublishedEpg.readFindsPage(env, input);
+const afterPin = await findsPageRead(env, input);
 assert.ok(afterPin.tmdbIds.includes('2001'), 'a row of the pinned run is served');
 assert.ok(!afterPin.tmdbIds.includes('1001'), 'the pinned run took the only address of tmdb_1001; its carried row is gone');
-assert.equal(new Set(afterPin.shows.map(row => row.channel_id + '/' + row.start_ms)).size, afterPin.shows.length, 'one Film per address');
+const addresses = [...afterPin.showsByTmdb.values()].flat().map(show => show.channelId + '/' + show.start);
+assert.equal(new Set(addresses).size, addresses.length, 'one Film per address');
 
 // 5. The completed read and the signature follow the same effective set; the report carries the signature of the rows it merged.
 const completed = await PublishedEpg.readCompletedProgramme(env, B);
@@ -122,35 +125,13 @@ await mark(B, 'first');
 await mark(B, 'second');
 assert.deepEqual(stored().map(row => row.at), [null, 'first'], 'write-once: the first mark is kept');
 
-// 8. One snapshot for page and shows, also without a carry run (review of AIR-976, finding 1). A write lands exactly where the old two-statement read had its gap: just before a separate shows
-// statement. The read is ONE statement now, so that statement never exists and the page Film keeps its show; a fresh read after the write shows the new state.
+// 8. One snapshot for page and showings (ADR 0267): they are read in ONE D1 batch (one transaction), and no statement reads the page or the showings outside it.
 {
- const file3 = migrated();
- sql(file3, STAGE_A_OPEN_SQL);
- sql(file3, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(A)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),(${q(B)},'published','2026-12-20T15:00:00Z','x','2026-12-20T15:00:00Z')`);
- sql(file3, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
- sql(file3, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES (${q(B)},'tmdb_2001','c-x',${now - hour},${now + hour},'X','discovery','slot')`);
- sql(file3, `INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json,predicted_rating) VALUES ('tmdb_2001','pv/2001','sha','2026-12-20T00:00:00.000Z',${q(display(4.9))},4.9),('tmdb_1006','pv/1006','sha','2026-12-20T00:00:00.000Z',${q(display(4.8))},4.8)`);
- relational(file3, 2001, 4.5);
- relational(file3, 1006, 4.5);
- let separateShowsStatements = 0, statements = [];
- const hook = text => { statements.push(text); if (/film_id IN \(SELECT value FROM json_each\(\?\)\)/.test(text)) { separateShowsStatements++; sql(file3, `UPDATE published_epg_show SET film_id='tmdb_1006' WHERE programme_run_id=${q(B)}`); } };
- const hooked = {DB: d1Standin(file3, {onQuery: hook})};
- for (const extra of [{}, {predictionAuthority: 'film_id'}]) {
-  sql(file3, `UPDATE published_epg_show SET film_id='tmdb_2001' WHERE programme_run_id=${q(B)}`);
-  separateShowsStatements = 0; statements = [];
-  const one = await PublishedEpg.readFindsPage(hooked, {...input, limit: 1, ...extra});
-  assert.equal(separateShowsStatements, 0, 'no separate shows statement exists, so no write can land between the page and its shows');
-  assert.equal(statements.filter(text => /published_epg_show/.test(text)).length, 1, 'the page and its shows are ONE statement that touches published_epg_show');
-  assert.deepEqual(one.tmdbIds, ['2001']);
-  assert.equal(one.shows.length, 1, 'the page Film keeps its show');
-  assert.equal(String(one.shows[0].film_id), 'tmdb_2001');
- }
- // A write that lands after the read is visible to the NEXT read and to nobody mid-read.
- sql(file3, `UPDATE published_epg_show SET film_id='tmdb_1006' WHERE programme_run_id=${q(B)}`);
- const fresh = await PublishedEpg.readFindsPage({DB: d1Standin(file3)}, {...input, limit: 1});
- assert.deepEqual(fresh.tmdbIds, ['1006']);
- assert.equal(fresh.shows.length, 1);
+ const batches = [];
+ const inner = d1Standin(file);
+ const counting = {DB: d1Standin(file, {onBatch: async statements => { batches.push(statements.map(item => item.text)); }})};
+ await findsPageRead(counting, input);
+ assert.ok(batches.some(texts => texts.some(text => /k1/.test(text) && /GROUP BY/.test(text)) && texts.some(text => /GROUP|published_epg_show_by_generation/.test(text) && /s\.channel_id AS channelId/.test(text))), 'the page statement and the show rows share one batch');
 }
 
 // 9. The writer itself, under a real lease and fences. The priority table stays; the run must be certified (ADR 0175); repeats and off-pin calls write NOTHING, not even the generation counter.
@@ -266,9 +247,9 @@ for (const [name, result, expected] of [
  const input4 = {...input, programmeRunId: C4, generation: 3};
  const env4 = {DB: d1Standin(file4)};
  assert.equal(await PublishedEpg.resolveCarryOver(env4, C4), B, 'the newest marked older run, not A');
- const onC = await PublishedEpg.readFindsPage(env4, input4);
+ const onC = await findsPageRead(env4, input4);
  assert.deepEqual(onC.tmdbIds, ['3001', '3002', '3003'], 'C carries B only');
- assert.ok(onC.tmdbIds.every(id => onC.shows.some(row => String(row.film_id) === 'tmdb_' + id)));
+ assert.ok(onC.tmdbIds.every(id => onC.showsByTmdb.get(id)?.length));
  // Consumed exclusion: a watched Film is not a Find, carried or not.
  sql(file4, watchedMovieSql(3002));
  assert.deepEqual((await PublishedEpg.readFindsPage(env4, input4)).tmdbIds, ['3001', '3003'], 'a consumed Film is excluded from the carried rows');
@@ -278,18 +259,18 @@ for (const [name, result, expected] of [
  await PublishedEpg.readFindsPage(counting, input4);
  assert.equal(seen.filter(text => /pragma_table_info\('published_epg_generation'\)/.test(text)).length, 1, 'one column probe');
  assert.equal(seen.filter(text => /discovery_replayed_at IS NOT NULL/.test(text) && !/pragma_table_info/.test(text)).length, 1, 'one carry-over pick');
- assert.equal(seen.filter(text => /WITH page AS/.test(text)).length, 1, 'one page-and-shows statement');
+ assert.equal(seen.filter(text => / AS k1,/.test(text)).length, 1, 'one page statement');
  // A mark that lands between the resolution and the page statement does not split the read: the bound pair still serves B, the next read serves C alone.
  let marked = false;
- const racing = {DB: d1Standin(file4, {onQuery: text => { if (!marked && /WITH page AS/.test(text)) { marked = true; sql(file4, `UPDATE published_epg_generation SET discovery_replayed_at='2026-12-21T01:00:00Z' WHERE programme_run_id=${q(C4)}`); } }})};
+ const racing = {DB: d1Standin(file4, {onQuery: text => { if (!marked && / AS k1,/.test(text)) { marked = true; sql(file4, `UPDATE published_epg_generation SET discovery_replayed_at='2026-12-21T01:00:00Z' WHERE programme_run_id=${q(C4)}`); } }})};
  const mid = await PublishedEpg.readFindsPage(racing, input4);
- assert.ok(marked && mid.tmdbIds.length === 2 && mid.tmdbIds.every(id => mid.shows.some(row => String(row.film_id) === 'tmdb_' + id)), 'the read bound to the resolved pair stays whole');
+ assert.ok(marked && mid.tmdbIds.length === 2, 'the page bound to the resolved pair stays whole');
  assert.deepEqual((await PublishedEpg.readFindsPage(env4, input4)).tmdbIds, [], 'once C is marked only C is served (it holds no discovery row yet)');
  assert.equal(await PublishedEpg.resolveCarryOver(env4, C4), null);
  // A generation change between the reads is a fence, with or without the carry-over.
  sql(file4, `UPDATE published_epg_generation SET discovery_replayed_at=NULL WHERE programme_run_id=${q(C4)}`);
  let moved = false;
- const fencing = {DB: d1Standin(file4, {onQuery: text => { if (!moved && /WITH page AS/.test(text)) { moved = true; sql(file4, 'UPDATE published_epg_authority SET generation=generation+1'); } }})};
+ const fencing = {DB: d1Standin(file4, {onQuery: text => { if (!moved && / AS k1,/.test(text)) { moved = true; sql(file4, 'UPDATE published_epg_authority SET generation=generation+1'); } }})};
  await assert.rejects(() => PublishedEpg.readFindsPage(fencing, input4), error => error.code === 'published_epg_fence');
  await assert.rejects(() => PublishedEpg.readFindsPage(env4, {...input4, generation: 1}), error => error.code === 'published_epg_fence');
 }

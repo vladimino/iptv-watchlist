@@ -11,12 +11,14 @@ import * as RealPublishedEpg from '../src/published-epg.js';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migrated,sql as rawSql} from './prediction-d1-flow-lib.mjs';
+import * as AvailabilityReader from '../src/availability-reader.js';
+import {attaching} from './attach-shows.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {STAGE_A_OPEN_SQL,watchedMovieSql} from './stage-a-consumed.mjs';
 
+const sql=attaching(rawSql);
 const source=fs.readFileSync('src/worker.js','utf8');
-assert.match(source,/function availableWindowTmdbIds\(/);
 assert.match(source,/function availableOnChannel\(/);
 assert.match(source,/availableOnChannel\(show,query\?\.channels\)/);
 assert.match(source,/titleWitness:false/);
@@ -117,12 +119,6 @@ assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"htt
 assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available?actor=tmdb_actor/2"}))',context),16,'actor is in SQL so LIMIT stays the page');
 assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available?q=heat"}))',context),80,'extra filters raise the cap, not the 96h dump');
 
-const ids=vm.runInContext(`availableWindowTmdbIds({catalogFilms:[
- {tmdbId:7,shows:[{start:${now-hour},channel:'One'}]},
- {tmdbId:8,shows:[{start:${now-80*hour},channel:'One'}]},
- {tmdbId:9,shows:[{start:${now-hour},channel:'Two'}]}
-]},${now},new Set(['Two']))`,context);
-assert.equal(JSON.stringify([...ids]),JSON.stringify(['9']),'channel filter is applied to the window id set');
 
 const archiveA={channelId:'cA',channel:'Alpha',start:now-70*hour,end:now-68*hour};
 const futureB={channelId:'cB',channel:'Beta',start:now+12*hour,end:now+14*hour};
@@ -167,45 +163,16 @@ r=await get('?channel=Alpha&lastChance=1');
 assert.equal(r.status,200,JSON.stringify(r.body));
 assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_21'],'lastChance on A still sees the ready archive');
 
+const DiscoveryAuthority=Authority;
 const d1File=migrated();
-sql(d1File,STAGE_A_OPEN_SQL);
-sql(d1File,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
-const splitFilm=film('tmdb_21',21,[archiveA,futureB],{title:'Split'});
-const noiseFilm=film('tmdb_99',99,[archiveA],{title:'Noise'});
-sql(d1File,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES "
- +[splitFilm,noiseFilm].map(item=>"('"+item.id+"','"+item.tmdbId+"','movie','"+item.canonicalIdentity+"',NULL,'"+G1+"',1,'current','"+JSON.stringify(item).replace(/'/g,"''")+"')").join(','));
-const catalogSql=[];
-const db=d1Standin(d1File,{onQuery:text=>catalogSql.push(text)});
-const programme={runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],catalogFilms:[{tmdbId:'21',title:'Split',shows:[archiveA,futureB]}],stats:{}};
-const watchlist={updatedAt:new Date(now).toISOString(),films:[]};
-const PublishedEpg={
- async currentGeneration(){return {programmeRunId:G1,phase:'published',fence:'fence',generation:1};},
- async readDocumentAt(_env,_run,name){return name==='programme'?programme:watchlist;}
-};
-const DiscoveryAuthority={ownsKey:Authority.ownsKey,readAuthority:Authority.readAuthority,readFilmAdmission:Authority.readFilmAdmission,routeRead:(env,key,options)=>Authority.routeRead(env,key,options)};
-const d1Records=new Map();
-const d1Bucket={
- async get(key){return d1Records.has(key)?{etag:'e',json:async()=>structuredClone(d1Records.get(key))}:null;},
- async put(key,value){d1Records.set(key,JSON.parse(value));return {etag:'e'};},
- async list(){return {objects:[],truncated:false};}
-};
-const d1Context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),d1Context);
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),d1Context);
-for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),d1Context);
-installViewIndexFixture(d1Context);
-const d1Worker=d1Context.worker;
-const d1ProfileKey=vm.runInContext('profileKey',d1Context),d1EnrichmentKey=vm.runInContext('ENRICHMENT_KEY',d1Context);
-d1Records.set(d1ProfileKey,profile);
-d1Records.set('metadata.json',{});
-d1Records.set(d1EnrichmentKey+'view-index.json',{tmdb_21:current()});
-catalogSql.length=0;
-const d1Response=await d1Worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available?channel=Beta&period=soon'),{BUCKET:d1Bucket,DB:db},{waitUntil(){}});
-const d1Body=await d1Response.json();
-assert.equal(d1Response.status,200,JSON.stringify(d1Body));
-assert.deepEqual(d1Body.films.map(f=>f.id),['tmdb_21'],'D1 GET keeps the soon find on B');
-assert.equal(d1Body.films[0].availability.state,'soon');
-const admissionSql=catalogSql.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
+seedPublishedRun(d1File);
+insertPageFilm(d1File,film('tmdb_21',21,[archiveA,futureB],{title:'Split'}),4.5,[archiveA,futureB]);
+insertPageFilm(d1File,film('tmdb_99',99,[archiveA],{title:'Noise'}),4.5,[archiveA]);
+const d1Read=await fetchD1Available(d1File,{tmdb_21:current()},'?channel=Beta&period=soon');
+assert.equal(d1Read.status,200,JSON.stringify(d1Read.body));
+assert.deepEqual(d1Read.body.films.map(f=>f.id),['tmdb_21'],'D1 GET keeps the soon find on B');
+assert.equal(d1Read.body.films[0].availability.state,'soon');
+const admissionSql=d1Read.sql.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
 assert.ok(admissionSql.length,'the GET opened a current-admission snapshot');
 assert.equal(admissionSql.filter(text=>text.includes('UNION ALL')).length,0,'GET-path D1 is identity SEARCH, not title-witness UNION ALL');
 const d1Plan=sqliteSync([d1File],{input:'EXPLAIN QUERY PLAN '+admissionSql[0]+';\n',encoding:'utf8'});
@@ -248,8 +215,8 @@ sql(pageFile,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, can
 sql(pageFile,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES "+pageShows.join(','));
 sql(pageFile,"INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES "+pagePointers.join(','));
 const pageSql=[];
-const pageDb=d1Standin(pageFile,{onQuery:text=>pageSql.push(text)});
-const pageContext=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+const pageDb=d1Standin(pageFile,{onQuery:text=>pageSql.push(text),onBatch:async statements=>{for(const item of statements)pageSql.push(item.text);}});
+const pageContext=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},AvailabilityReader,DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),pageContext);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),pageContext);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),pageContext);
@@ -301,8 +268,8 @@ function insertPageFilm(file,item,rating,shows){
 }
 async function fetchD1Available(file,index,search=''){
  const sqlLog=[];
- const db=d1Standin(file,{onQuery:text=>sqlLog.push(text)});
- const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+ const db=d1Standin(file,{onQuery:text=>sqlLog.push(text),onBatch:async statements=>{for(const item of statements)sqlLog.push(item.text);}});
+ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},AvailabilityReader,DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  for(const name of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(name,'utf8').replace('export default','globalThis.worker='),ctx);

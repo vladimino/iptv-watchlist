@@ -1,6 +1,7 @@
 // ADR 0186 (AIR-569), review of PR 845: the Watchlist read routes through the PRODUCTION BUNDLE against an instrumented sqlite D1 and R2 (the harness of AIR-412/AIR-541). Offline: no Cloudflare,
 // Letterboxd, TMDB or production. Covered: the joined shows of a new trusted member survive GET /api/programme with `availableUntil`; a blocked identity claim attaches nothing; a held authority is a
 // typed 503 and never degrades into the programme or an EPG copy; a transient D1 fault answers only from a validated standalone Watchlist mirror; the marker move after the read is a retryable 409.
+import {ATTACH_SHOWS_SQL} from './attach-shows.mjs';
 import {LISTING_SEALED_SQL,ratedFactSql,STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -972,6 +973,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
    const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong'}}).replaceAll("'","''");
    made.db.sql("INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_91',"+profileBody.version+",'"+profileBody.profileHash+"','"+hash+"',1,1,4.5,'pv/tmdb_91','sha','2026-11-01T00:00:00.000Z','"+display+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('tmdb_91','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/tmdb_91','"+"a".repeat(64)+"','"+features+"')");
    made.db.sql("INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_tmdb) VALUES ('"+RUN2+"','tmdb_91','c1',"+offerShow.start+","+offerShow.end+",'Ch 1',NULL,'discovery','confirmed','91')");
+   made.db.sql(ATTACH_SHOWS_SQL);
    let statements=0,holder=0,rows=0;
    const db=d1Standin(made.file,{onBatch:async statementsIn=>{statements+=statementsIn.length;holder+=statementsIn.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async()=>{statements++;}});
    const real=db.batch.bind(db);db.batch=async statementsIn=>{const answers=await real(statementsIn);for(const answer of answers)rows+=(answer?.results||[]).length;return answers;};
