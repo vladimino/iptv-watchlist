@@ -373,6 +373,18 @@ export function completeProgramme(sealed,rows){
  return {...sealed,films,catalogFilms};
 }
 const ASSIGNED_EFFECTIVE_SQL="SELECT s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id";
+// AIR-946. Which of the two readers of the whole assigned set ran, the rows it returned and the D1 rows_read of the statement (absent on a binding that reports none): one line per statement, numbers only.
+// Workers Logs attach the line to its invocation, so the callers are told apart by `$metadata.trigger`, as for `discovery_catalog_read`. It never changes the read.
+async function assignedRows(env,source,sql,params){
+ const db=database(env);
+ let rows,rowsRead;
+ if(typeof db?.prepare==='function'){
+  const out=await db.prepare(sql).bind(...params).all();
+  rows=out.results||[];rowsRead=out.meta?.rows_read;
+ }else rows=await many(db,sql,params);
+ try{console.log(JSON.stringify({event:'epg_assigned_shows_read',source,rows:rows.length,rowsRead}));}catch{/* a log line is never part of the read */}
+ return rows;
+}
 // ADR 0267 decision 5: the signature of exactly the rows this read merged travels with the programme as a NON-ENUMERABLE property (`assignedShowsSignature`), so the document bytes
 // and JSON are unchanged and the Prediction queue pairs its report and its signature from one read. A copy of the object loses it; the queue then reads the signature itself.
 export async function readCompletedProgramme(env,programmeRunId){
@@ -380,7 +392,7 @@ export async function readCompletedProgramme(env,programmeRunId){
  if(!sealed)return null;
  const carry=await resolveCarryOver(env,programmeRunId);
  let rows;
- try{rows=carry?await many(database(env),ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):await many(database(env),ASSIGNED_SHOWS_SQL,[programmeRunId]);}
+ try{rows=carry?await assignedRows(env,'completed',ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):await assignedRows(env,'completed',ASSIGNED_SHOWS_SQL,[programmeRunId]);}
  catch(error){throw failed('published_epg_unavailable',error);}
  const programme=completeProgramme(sealed,rows);
  if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
@@ -577,8 +589,8 @@ export async function assignedShowsSignature(env,programmeRunId){
  // ADR 0267 decision 5: the signature hashes the EFFECTIVE set (the pinned run's rows plus the carried rows while the carry-over is on), so the Prediction queue follows what the readers show.
  const carry=await resolveCarryOver(env,programmeRunId);
  const rows=carry
-  ?await many(database(env),"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
-  :await many(database(env),"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
+  ?await assignedRows(env,'signature',"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
+  :await assignedRows(env,'signature',"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
  return showsSignatureOf(rows);
 }
 export async function readShows(env,programmeRunId){
