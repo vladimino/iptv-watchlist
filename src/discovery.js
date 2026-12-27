@@ -419,7 +419,7 @@ async function acquireDiscoveryLease(env,role=null){return (await takeDiscoveryL
 // another hop holds the lease, so a hop that stalled past the lease TTL cannot write over its successor;
 // expiry therefore means the hop has been silent for a whole TTL, which is the quiescence a resume needs.
 // The fence is passed into every helper that writes, so each independent write (both catalog copies, the programme
-// showing, the prediction-queue checkpoint, the score preview) renews first; the residual window is one storage write
+// showing, the resolver checkpoint, the score preview) renews first; the residual window is one storage write
 // of the old hop that is already in flight and itself lasts longer than the TTL.
 async function renewDiscoveryLease(env,lease){
  if(typeof DiscoveryAuthority!=='undefined'){

@@ -2629,7 +2629,7 @@ async function finishSync(env,run,report){
  }
  await finishSyncPersist(env,run,report);await prepareEpgCompletion(env,run,report);run.stage='complete';run.updatedAt=run.completedAt||new Date().toISOString();delete run.watchlist;delete run.pending;await saveJSON(env,'sync.json',run);await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);return {runId:run.runId,stage:run.stage,updatedAt:report.updatedAt,watchlistCount:report.watchlistCount,...report.stats};}
 // AIR-212: opens the discovery series for the generation this run has just published, before the commit's
-// memory-heavy tail (finishSync, the prediction queue, ratings). queueDiscovery is idempotent and fenced: it
+// memory-heavy tail (finishSync, ratings). queueDiscovery is idempotent and fenced: it
 // refuses a generation that is no longer the published one, keeps a live writer and keeps the progress of a
 // series already open for this generation. A failure here is not fatal: syncStep queues again once the commit
 // completes, and the AIR-159 handoff covers a run that never gets there.
@@ -3217,7 +3217,7 @@ async function publishGenerationWithLedger(env,runId,discovery,meta,files,watchl
 // AIR-353: the budget is counted from the request's entry, not from the start of the step, and no unit of work starts
 // after it. The shortest MCP client waits about 60 s; the units in flight at the deadline are the margin.
 const SEAL_REQUEST_BUDGET_MS=32000;
-// The publication's units are large (the pointer, the mirrors run for seconds each), so its phases use a
+// The publication's units are large (the pointer and the mirrors run for seconds each), so its phases use a
 // shorter budget: the worst case of a step is this budget plus the longest unit that started before it.
 const SEAL_PUBLICATION_BUDGET_MS=20000;
 // AIR-420: a flush hands sealWrite more than one batch can hold, so every batch is as full as its statement cap allows.
