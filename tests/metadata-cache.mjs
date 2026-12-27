@@ -409,10 +409,11 @@ function pauseAuthoritySelect(db,nth){
  await assert.rejects(loadMetadataRecords(env,['heat']),/metadata_cache_unavailable/,'an unreadable row is not an absent film');
  const local={DB:migrated(['0001_schema_v1']),BUCKET:mirrorOf({heat:record('heat'),other:record('other')}),...STANDIN};
  assert.deepEqual(Object.keys(await loadMetadataRecords(local,['heat'])),['heat'],'the local stand-in answers from its object');
- for(const name of ['async function letterboxdTmdbOf(','const describeFilms=']){
-  const at=worker.indexOf(name),body=worker.slice(at,worker.indexOf('\n };',at)>-1&&name.startsWith('const')?worker.indexOf('\n };',at):worker.indexOf('\n}',at));
-  assert.ok(at>=0&&/MetadataCache\.loadMetadataRecords\(/.test(body)&&!/loadMetadataWorkingSet/.test(body),name+' reads only the named records');
- }
+ // ADR 0244: identity and Watchlist labels do not read the cache at all; the pinned EPG run reads only its members' records, for search titles.
+ const bodyOf=name=>{const at=worker.indexOf(name);assert.ok(at>=0,name);return worker.slice(at,worker.indexOf('\n}',at));};
+ for(const name of ['async function letterboxdTmdbOf(','async function describeWatchlistChanges('])assert.doesNotMatch(bodyOf(name),/MetadataCache/,name);
+ const members=bodyOf('async function epgMemberRecords(');
+ assert.ok(/MetadataCache\.loadMetadataRecords\(/.test(members)&&!/loadMetadataWorkingSet/.test(members),'the pinned run reads only the named records');
 }
 
 console.log('metadata cache: r2 until the marker is d1, full records including orphans, fenced commit, mirror repair, no phantom Film');
