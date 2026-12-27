@@ -2888,11 +2888,12 @@ function footerGuard(env,degraded,stages={},atLeast=0){
 }
 // The published programme and watchlist of a D1 generation, read with SELECTs only and fenced at the pinned generation. `loadJSON` reads the same documents
 // without writing; R2 compatibility mirrors are reconciled by the EPG writer, not by a status GET.
-async function footerPublishedDocument(pinned,key){
+// `sealed` skips the completed read (the shows Discovery assigned to the run): for a reader of the stored counters only.
+async function footerPublishedDocument(pinned,key,{sealed=false}={}){
  if(pinned.epgPin?.authority==='d1'&&typeof PublishedEpg!=='undefined'){
   const run=pinned.epgPin.programmeRunId;
   if(!run)return null;
-  return PublishedEpg.readDocumentAt(pinned,run,key==='watchlist.json'?'watchlist':'programme',pinned.epgPin.generation);
+  return PublishedEpg[sealed?'readSealedDocumentAt':'readDocumentAt'](pinned,run,key==='watchlist.json'?'watchlist':'programme',pinned.epgPin.generation);
  }
  return loadJSON(pinned,key);
 }
@@ -3165,7 +3166,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  if(indexRead&&!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.
  const catalog=!indexRead?null:await guard('catalog',async()=>footerCatalogProjection(await loadJSON(pinned,'epg/discovered-films.json',{project:film=>footerFilmProjection(film,!completedOnly),fields:completedOnly?FOOTER_FILM_FIELDS:[...FOOTER_FILM_FIELDS,'shows']}),!completedOnly));
- const report=publicationFailed||!(stateRead||indexRead)?null:await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
+ const report=publicationFailed||!(stateRead||indexRead)?null:await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json',{sealed:!indexRead})));
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=publicationFailed||!indexRead?null:await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
  if(publicationFailed){
