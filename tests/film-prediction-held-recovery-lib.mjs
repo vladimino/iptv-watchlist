@@ -23,10 +23,12 @@ function legacyRows(file){
 }
 
 export async function heldRecovery({file,profileHash}){
+ // `fault(text)` sees every statement of a batch before it runs and may throw
+ let fault=null;
  for(const size of [7,5]){
   const copy=file+'.held'+size;fs.copyFileSync(file,copy);
   let statements=[];
-  const db=d1Standin(copy,{onQuery:text=>statements.push(text),onBatch:list=>statements.push(...list.map(x=>x.text))});
+  const db=d1Standin(copy,{onQuery:text=>statements.push(text),onBatch:list=>{for(const x of list)fault?.(x.text);statements.push(...list.map(x=>x.text));}});
   await runtimeEndToEnd({file:copy,db,profileHash,scenario:async({tool,env})=>{
    manyFilms(copy,100);
    const objects=[],get=env.BUCKET.get.bind(env.BUCKET);env.BUCKET.get=key=>{objects.push(key);return get(key);};
@@ -99,12 +101,43 @@ export async function heldRecovery({file,profileHash}){
    const run4=fourth.data.runId,pair=fourth.data.films.slice(0,2);
    await step('hold_2','prediction_batch_hold',{runId:run4,epoch:fourth.data.lease.epoch,taskId:'task45',items:pair.map(film=>item(film))});
    interrupt(copy);
+   // the held commits fail: the Films stay held, are not the Task's pending work, and the run of the other Films closes `complete`
+   const lines=[],log=console.log;
+   const faulted=async(match,fn)=>{fault=text=>{if(match.test(text))throw new Error('D1_ERROR: injected');};console.log=line=>lines.push(String(line));try{return await fn();}finally{fault=null;console.log=log;}};
+   const commits=/INSERT[\s\S]*INTO film_prediction_version\b/i;
+   const failing=await faulted(commits,()=>step('start_drain_fails','prediction_batch_start',{taskId:'task30',trigger:'scheduled',manifestSize:size}));
+   assert.equal(failing.data.status,'running',failing.text);assert.equal(failing.data.drained,undefined,failing.text);
+   assert.equal(lines.filter(line=>line.includes('"event":"prediction_held_drain_refused"')).length,2,lines.join('\n'));
+   assert.ok(!lines.some(line=>line.includes('injected')),'no error message is logged');
+   const submitted=await step('submit_rest','prediction_batch_submit',{runId:failing.data.runId,epoch:failing.data.lease.epoch,taskId:'task30',items:failing.data.films.map(film=>item(film))});
+   assert.deepEqual(submitted.data.pendingFilmIds,[],submitted.text);
+   const closed=await step('complete_after_failed_drain','prediction_complete',{runId:failing.data.runId,taskId:'task30'});
+   assert.deepEqual([closed.data.status,closed.data.stopReason,closed.data.counts.pending],['complete','batch_complete',0],closed.text);
+   assert.equal(stageRows(copy).filter(row=>!row.film_id.startsWith('tmdb_')).length,2,'the two results stay held');
    const kept=pair.map(film=>`'${canonical(film.filmId)}'`).join(',');
    sql(copy,`INSERT OR REPLACE INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) SELECT id,99,NULL,'2026-12-20T00:00:00.000Z','parse_error','fixture',NULL,'2026-12-20T00:00:00.000Z' FROM film WHERE id NOT IN (${kept})`);
    const stored=versions(copy);
+   const empty=await faulted(commits,()=>step('start_drain_only_fails','prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:size}));
+   assert.deepEqual([empty.data.status,empty.data.reason,empty.data.drained],['idle','held_drain_failed',undefined],empty.text);
+   assert.equal(versions(copy),stored);
+   // the close of a drain-only run throws: the lease is released and a repeat does not get a manifest without Films
+   const broken=await faulted(/INSERT[\s\S]*INTO prediction_event_outbox\b/i,()=>step('start_drain_only_close_throws','prediction_batch_start',{taskId:'task15',trigger:'scheduled',manifestSize:size}));
+   assert.equal(broken.isError,true,broken.text);assert.equal(versions(copy),stored+2,'the held results were committed before the close');
+   const repeat=await step('repeat_drain_only','prediction_batch_start',{taskId:'task15',trigger:'scheduled',manifestSize:size});
+   assert.equal(repeat.data.status,'idle',repeat.text);
+   // a fresh pair of held results for the successful drain-only start
+   sql(copy,'DELETE FROM film_prediction_retry');
+   interrupt(copy);
+   const fifth=await step('start_again','prediction_batch_start',{taskId:'task45',trigger:'scheduled',manifestSize:size});
+   const again=fifth.data.films.slice(0,2);
+   await step('hold_again','prediction_batch_hold',{runId:fifth.data.runId,epoch:fifth.data.lease.epoch,taskId:'task45',items:again.map(film=>item(film))});
+   interrupt(copy);
+   const rest=again.map(film=>`'${canonical(film.filmId)}'`).join(',');
+   sql(copy,`INSERT OR REPLACE INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) SELECT id,99,NULL,'2026-12-20T00:00:00.000Z','parse_error','fixture',NULL,'2026-12-20T00:00:00.000Z' FROM film WHERE id NOT IN (${rest})`);
+   const before2=versions(copy);
    const only=await step('start_drain_only','prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:size});
    assert.deepEqual([only.data.status,only.data.reason,only.data.filmsSelected,only.data.drained?.committed],['idle','held_drained',0,2],only.text);
-   assert.equal(versions(copy),stored+2);
+   assert.equal(versions(copy),before2+2);
    assert.equal(sql(copy,`SELECT json_extract(document_json,'$.status') status FROM prediction_run WHERE run_id='${only.data.runId}'`)[0].status,'complete');
    assert.ok(sql(copy,"SELECT expires_at FROM prediction_lease WHERE name='runner'")[0].expires_at<=Date.now(),'the lease is released');
    assert.ok(!objects.some(key=>/programme|queue/.test(key)),'no programme or queue object is read: '+objects.join(','));

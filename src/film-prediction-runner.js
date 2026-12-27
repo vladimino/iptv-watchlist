@@ -808,6 +808,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    }
    const rec=await reconcile(current,manifest);               // a committed Film whose receipt was lost is counted before the terminal Event, and a commit that lands after this read fails the count guard below
    current={...current,results:rec.results};delete current.pending;
+   // a held Film this run could not commit was never asked of the model: it leaves the run's selection (it stays held, and in `manifest.drain` for `reconcile`), so it neither counts as pending nor as checked
+   const uncommitted=new Set((manifest?.drain??[]).map(f=>f.filmId).filter(id=>!current.results[id]&&!current.failures[id]));
+   current={...current,selectedIds:current.selectedIds.filter(id=>!uncommitted.has(id))};
    const pending=current.selectedIds.filter(id=>!current.results[id]&&!current.failures[id]);
    const status=reason||pending.length?'partial':'complete',stopReason=reason||(pending.length?'selected_not_settled':'batch_complete');
    const closed={...current,status,stopReason,completedAt:iso(now())};
