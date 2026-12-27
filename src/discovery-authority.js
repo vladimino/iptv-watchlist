@@ -3088,6 +3088,13 @@ export async function markIntentRunning(env,spec){
  ]);
  return {running:true};
 }
+// AIR-1187 (ADR 0142 amendment): an owner assign attaches the observation's showings at once, through the same guarded slot writer the chunk uses, under the lease
+// the decision write holds. The decision is already committed: a refusal or a failure here changes nothing about it and the next chunk's replay repairs the rows.
+async function attachOwnerAssign(env,key,spec,lease){
+ const next=spec.next;
+ if(next?.status!=='verified'||next.ownerIdentity?.effect!=='assign'||next.ownerIdentity.requestId!==spec.idempotencyKey)return;
+ try{await assignObservationSlots(env,{observationKey:key,expectedFilmId:next.filmId},{lease});}catch{}
+}
 export async function ownerDecision(env,spec){
  const gate=await readAuthority(env);
  assertOpen(gate);
@@ -3144,6 +3151,7 @@ export async function ownerDecision(env,spec){
  catch{return {outcome:'unknown'};}
  try{await commitOwnerWrite(env,bound,previous);}
  catch{return {outcome:'unknown'};}
+ await attachOwnerAssign(env,key,spec,lease);
  const after=await readIntent(env,spec.idempotencyKey);
  return {outcome:'written',receipt:after.intent?.receipt||spec.receipt||null};
 }
