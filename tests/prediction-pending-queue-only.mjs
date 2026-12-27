@@ -24,9 +24,18 @@ assert.equal((await world.api('queue/reconcile',{})).status,200);
 const after=await measure(queueOnly);
 assert.equal(after.statements,0);assert.equal(after.catalogReads,0);
 assert.equal(after.snapshot.queueStatus,'not_recorded');assert.equal(after.snapshot.queue,null);
-const answered=page(after.snapshot,{},NOW);
-assert.equal(answered.items?.length??0,0,'no row comes from the stored queue');
+const answered=page(after.snapshot,{limit:20},NOW);
+assert.equal(answered.status,'unavailable');assert.equal(answered.cause,'queue_not_recorded');
+assert.equal(answered.items.length,0,'no row comes from the stored queue');
 assert.doesNotMatch(JSON.stringify(answered),/tmdb_\d/);
+
+// The overview on the `legacy` route of a wired reader: the stored queue exists and is not read.
+world.ctx.PredictionComputedDiagnostics={readerFor:()=>({operation:({legacy})=>legacy({route:'legacy'})})};
+const legacyOverview=await vm.runInContext('loadPredictionDiagnosticSnapshot',world.ctx)(world.env);
+assert.equal(legacyOverview.queueStatus,'not_recorded');assert.equal(legacyOverview.queue,null);
+const overview=vm.runInContext('predictionQueueOverview',world.ctx)(legacyOverview,NOW);
+assert.equal(overview.state,'unavailable');assert.equal(overview.cause,'queue_not_recorded');assert.equal(overview.pending.total,null);
+delete world.ctx.PredictionComputedDiagnostics;
 
 // The route: only `prediction_pending` moved to the queue snapshot; the overview and the film diagnostic still need the full one.
 const mcp=fs.readFileSync('src/mcp.js','utf8');

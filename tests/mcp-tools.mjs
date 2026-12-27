@@ -477,6 +477,8 @@ diagnosticGets.length=0;
 const diagnosticDeferred=await tool(diagnosticEnv,'prediction_pending',{filter:'deferred',limit:2});
 assert.equal(diagnosticDeferred.body.result.isError,undefined);
 assert.deepEqual(diagnosticDeferred.body.result.structuredContent.items,[]);
+assert.equal(diagnosticDeferred.body.result.structuredContent.status,'unavailable');
+assert.equal(diagnosticDeferred.body.result.structuredContent.cause,'queue_not_recorded');
 assert.deepEqual(diagnosticGets,[],'the pending page reads no object');
 const diagnosticReport=JSON.stringify([diagnosticOverview.body.result.structuredContent,diagnosticFilm.body.result.structuredContent,diagnosticSecret.body.result.structuredContent,diagnosticValidation.body.result.structuredContent,diagnosticDeferred.body.result.structuredContent]);
 assert.doesNotMatch(diagnosticReport,/CANARY|Bearer|plotMechanics|mainRisk|enrichment\/|\.json/);
