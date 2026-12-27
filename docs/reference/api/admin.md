@@ -694,6 +694,9 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
 - **POST** `{"action": "preview" | "remove" | "restore"}` needs the owner's Access assertion, the site `Origin` and `X-IPTV-Admin-Action: film_removal`. `preview` writes nothing.
 - A removal is refused (`{result: "refused", reasons}`, nothing written) with `rating`, `viewing`, `watched`, `watchlist`, `anticipated`, `sync` (a pending membership handoff), `import` (a pending row of an unfinished archive import) or `unreadable`. The conditions are asserted again inside the batch that writes the decision.
 - One batch writes the decision and the Film's search unit (empty on removal, rebuilt on restore). A restore is not refused for facts the Film holds.
+- A removed Film is not named by a new Event: the Letterboxd Sync and Ratings Events leave it out of their film lists (the Watchlist added and removed counts follow the names). When the removals cannot be read at that moment, the names are withheld and the counts stay. The Watchlist total and the Diary counters of a run still count it.
+- A stored Event that names a removed Film keeps its text and is read with `film.removed: true` and no Film id, so «События» and the bell toast offer no link.
+- A removed Film that returns to the Watchlist opens no Discovery work: its pending receipt ends `cancelled` with reason `film_removed`.
 
 ## Film metadata owner API: `/api/admin/films/<id>/metadata`
 

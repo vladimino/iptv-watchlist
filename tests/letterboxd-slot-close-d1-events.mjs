@@ -32,6 +32,21 @@ const RATINGS=(over={})=>({outcome:'finished',at:'2026-12-05T17:10:00.000Z',coun
 const close=(env,slot,extra={})=>Sync.closeSlot(env,slot,{status:'finished',ratings:RATINGS(),watchlist:WATCHLIST(),reconciliation:'done',epoch:1,now:NOW,...extra});
 const slotOf=async env=>Sync.readSlot(env,KEY);
 
+// ---- AIR-1195 / ADR 0311: a removed Film gets no new Event; the counts follow the names ------------------------------------------
+{
+ const {file,env}=world();
+ sql(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:gone',1,'Gone','2026-01-01T00:00:00.000Z');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:gone','letterboxd','f2',1,0),('film:gone','letterboxd','f4',1,0);
+INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('r1','film:gone','remove',NULL,'site','2026-01-02T00:00:00.000Z')`);
+ const ratings=RATINGS();ratings.event.details={added:[{id:'f2',rating:4}],updated:[{id:'f1',rating:3}]};
+ await close(env,await slotOf(env),{d1Events:port,ratings});
+ const stored=sql(file,'SELECT id,details FROM event_record ORDER BY id'),refs=JSON.stringify(sql(file,'SELECT * FROM event_ref'))+JSON.stringify(stored);
+ assert.ok(!/"f2"|"f4"|Фильм 2|Фильм 4/.test(refs),refs);
+ assert.ok(/"f1"/.test(refs));
+ const watchlist=JSON.parse(stored.find(row=>row.id===EVENT_IDS[1]).details);
+ assert.deepEqual([watchlist.addedCount,watchlist.removedCount],[1,1]);
+}
+
 // ---- the legacy path is unchanged without the port ------------------------------------------------------------------------
 let legacyPayloads;
 {

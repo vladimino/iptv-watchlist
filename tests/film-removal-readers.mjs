@@ -12,7 +12,7 @@ import {planFilmLocalizationProjection} from '../src/film-localization-projectio
 import {planLocalizationReconcile} from '../src/film-localization-reconciler.js';
 import {planMetadataSyncIntent} from '../src/canonical-metadata-sync-producer.js';
 import {fenced} from '../src/canonical-mutations.js';
-import {listRemovedFilms} from '../src/film-removal.js';
+import {listRemovedFilms,ratingsEventWithoutRemoved,removedReferences,withoutRemovedFilms} from '../src/film-removal.js';
 import {MEMBERS_WITH_REMOVAL_SQL} from '../src/watchlist-d1.js';
 import {LISTED_SQL} from '../src/letterboxd-archive-job.js';
 import {factViewOfKeys,overlayFactView} from '../src/ratings-d1.js';
@@ -84,6 +84,19 @@ sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,
 const anchors=async()=>(await many(env.DB,'SELECT s.film_id AS film_id FROM catalog_enrichment_state s WHERE '+ANCHOR_WHERE+' ORDER BY s.film_id')).map(row=>row.film_id);
 assert.deepEqual(await anchors(),['film:kept'],'a removed Film justifies no selection; its state row stays');
 assert.deepEqual(await readLetterboxdCheck(env,'film:gone'),{state:'none'});
+
+// Events: a removed Film is recognised by its id, a merged id and its trusted claims; a new Event leaves it out, and withholds every name when the removals cannot be read.
+sql(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old','film:gone','${T}')`);
+const named=await removedReferences(env);
+for(const film of [{id:'lidG'},{id:'tmdb_11'},{id:'film:gone'},{id:'film:old'},{id:'lidOther',tmdb:'11'},{filmId:'film:gone'}])assert.equal(named(film),true,JSON.stringify(film));
+for(const film of [{id:'lidK'},{id:'tmdb_12'},{id:'film:kept'},{}])assert.equal(named(film),false,JSON.stringify(film));
+const events=await withoutRemovedFilms(env,{added:[{id:'lidG'},{id:'lidK'}],removed:[{id:'tmdb_11'}]});
+assert.deepEqual(events,{lists:{added:[{id:'lidK'}],removed:[]},hidden:{added:1,removed:1}});
+assert.deepEqual(await ratingsEventWithoutRemoved(env,{id:'e',details:{added:[{id:'lidG'}],updated:[{id:'lidK'}]}}),{id:'e',details:{updated:[{id:'lidK'}]}});
+assert.deepEqual(await ratingsEventWithoutRemoved(env,{id:'e',details:{rated:[{id:'lidG'}]}}),{id:'e'});
+const broken={DB:{prepare:()=>({bind:()=>({all:async()=>{throw new Error('D1_ERROR: overloaded');}})})}};
+assert.deepEqual(await withoutRemovedFilms(broken,{added:[{id:'lidK'}]}),{lists:{added:[]},hidden:{added:0}});
+assert.deepEqual(await withoutRemovedFilms(broken,{added:[],removed:[]}),{lists:{added:[],removed:[]},hidden:{added:0,removed:0}},'nothing to name, nothing read');
 
 // Before migration 0113 the same readers answer as before.
 sql(file,'DROP TRIGGER film_catalog_removal_decision_remove; DROP TRIGGER film_catalog_removal_decision_restore; DROP VIEW film_removed');

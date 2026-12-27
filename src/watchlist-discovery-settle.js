@@ -4,6 +4,7 @@
 // without a caller every added receipt stays pending (`coverage_pending`), because a title scan is not a bounded path (decision 6) and an empty
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {readSchemaFact} from './schema-fact.js';
 import {readAckSchema, acknowledgeChange, withAckSchemaScope} from './watchlist-discovery-ack.js';
 import {currentShowingProof} from './watchlist-discovery-coverage.js';
@@ -49,13 +50,13 @@ async function occurrenceOf(db,row){
 
 // The trusted Letterboxd claim of a lid, followed through at most one redirect. A conflicting claim is ambiguity, a missing one is unresolved.
 async function resolveIdentity(db,lid){
- const claims=await many(db,"SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[lid]);
+ const claims=await removalAware(sql=>many(db,sql("SELECT e.film_id AS film_id, e.trusted AS trusted, e.conflicting AS conflicting, NOT "+notRemoved('e.film_id')+" AS removed FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=?"),[lid]));
  if(!claims.length)return {verdict:'unresolved'};
  if(claims.some(claim=>claim.conflicting===1)||claims.filter(claim=>claim.trusted===1).length>1)return {verdict:'ambiguous'};
  const trusted=claims.find(claim=>claim.trusted===1);
  if(!trusted)return {verdict:'unresolved'};
- const redirect=await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[trusted.film_id]);
- return {verdict:'found',filmId:redirect?.to_film_id||trusted.film_id};
+ const redirect=await removalAware(sql=>one(db,sql('SELECT r.to_film_id AS to_film_id, NOT '+notRemoved('r.to_film_id')+' AS removed FROM film_redirect r WHERE r.from_id=?'),[trusted.film_id]));
+ return {verdict:'found',filmId:redirect?.to_film_id||trusted.film_id,removed:Number(redirect?redirect.removed:trusted.removed)===1};
 }
 
 // Usable core metadata is ADR 0244 decision 7 (`usableCoreReadiness`), not a count of nonempty columns. The facts are the same indexed rows the enrichment drain reads, keyed by `film.id`.
@@ -180,6 +181,9 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     const occurrence=await occurrenceOf(db,row);
     const found=occurrence==='live'?await resolveIdentity(db,row.lid):{verdict:'unresolved'};
     // A trusted claim that moved after an identity was bound is detected BEFORE any metadata, coverage or assignment work: nothing is assigned for a Film the receipt no longer names.
+    // ADR 0311: a removed Film that returns to the Watchlist keeps its membership and gets no Discovery work: the receipt ends here, so it is not asked again every minute.
+    if(found.removed){expected='cancelled';result=await write({state:'cancelled',reason:'film_removed'});}
+    else{
     const moved=occurrence==='live'&&identity!==null&&found.verdict==='found'&&found.filmId!==identity;
     let core=null;
     if(!moved&&occurrence==='live'&&found.verdict==='found'){
@@ -223,6 +227,7 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
     else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{filmId:decision.identity,pin:core?.pin??null,plan:cov.plan,validitySql:cov.validitySql}:null});}
     else{expected='pending';result=await write({state:'pending',dueAt:iso(Math.max(now+SETTLE_RETRY_MS,nextDueMs||0)),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
+    }
    }
    if(result.reason==='stopped')break;
    if(!result.ok){out.refused++;if(result.reason==='conflict')continue;return {...out,ok:false,reason:result.reason};}

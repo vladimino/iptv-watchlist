@@ -1040,7 +1040,7 @@ export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retri
 
 // ADR 0311: a forecast is stored under a public key, so a removed Film's key is one of its trusted claims (a programme show of it stays, without a forecast). Part of the same statements.
 const keyNotRemoved=key=>[["'tmdb'",'substr('+key+',6)'," AND substr("+key+",1,5)='tmdb_'"],["'letterboxd'",key,'']].map(([scheme,value,shape])=>
- ' AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='+scheme+' AND e.value='+value+shape+' AND e.trusted=1 AND e.conflicting=0 AND NOT '+notRemoved('e.film_id')+')').join('');
+ ' AND (NOT EXISTS (SELECT 1 FROM film_removed) OR NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='+scheme+' AND e.value='+value+shape+' AND e.trusted=1 AND e.conflicting=0 AND NOT '+notRemoved('e.film_id')+'))').join('');
 
 // AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
 // holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two

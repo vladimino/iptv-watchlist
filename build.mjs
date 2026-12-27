@@ -446,7 +446,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects'),
  scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings'),
  scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission'),
- scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {parkWhileHeld}=BackgroundPause;\n'+'const {applyFailure,cooldownMs}=OrchestrationPolicy;\n'+
+ scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {ratingsEventWithoutRemoved,withoutRemovedFilms}=FilmRemoval;\n'+'const {parkWhileHeld}=BackgroundPause;\n'+'const {applyFailure,cooldownMs}=OrchestrationPolicy;\n'+
   'const {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;\n'+
   'const {readEventAuthority,eventRoute,withLegacyEventWrite,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\n'+
   'const {planEventInsert,publishEvent}=EventRecordStore;'),

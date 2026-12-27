@@ -5,6 +5,7 @@ import {loadBundle,Probe,TEAM,ADMIN_AUD,AUD,OWNER,SITE} from './get-write-audit-
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {file,sqlite,T} from './support/admin-canonical-fixture.mjs';
+import {switchEventsToD1} from './event-authority-lib.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import {rows} from './support/person-owner-fixture.mjs';
 
@@ -62,6 +63,14 @@ const unit=Index.planFilmSearchReplace(Index.buildFilmSearchRows({filmId:ID,disp
 await env.DB.batch(unit.map(item=>env.DB.prepare(item.sql).bind(...item.params)));
 assert.ok(terms()>0&&await found()>0);
 
+// The bell was rung and cleared before: two stored Events name the Film.
+switchEventsToD1(file);
+const bell=on=>call('/api/anticipated',{method:'POST',headers:{Origin:SITE,'Content-Type':'application/json','Cf-Access-Jwt-Assertion':adminJwt},body:JSON.stringify({id:ID,anticipated:on})});
+assert.deepEqual([(await bell(true)).status,(await bell(false)).status],[200,200]);
+const eventLinks=async()=>(await call('/api/events')).body.events.map(event=>[event.type,event.filmId??null,event.film.filmId??null,event.film.removed??false,event.film.title]);
+const linked=[['unanticipated',ID,ID,false,'Туман'],['anticipated',ID,ID,false,'Туман']];
+assert.deepEqual(await eventLinks(),linked);
+
 // «Туман» goes: the decision, the empty search unit, «не найдено» by its direct address, «Убранные» holds it.
 const removed=(await press('remove')).body;
 assert.equal(removed.result,'removed');
@@ -72,6 +81,8 @@ assert.equal((await press('remove')).body.result,'removed','a repeat writes noth
 assert.deepEqual(decisions(),['remove:site']);
 assert.equal((await call('/api/films/'+encodeURIComponent(ID))).status,404);
 assert.equal(await found(),0);
+// Decision 15: the stored Events stay, with their stored text (none here: the title was a read-side overlay), and lose the link.
+assert.deepEqual(await eventLinks(),linked.map(([type])=>[type,null,null,true,undefined]));
 const list=(await call('/api/admin/films/removed')).body.items;
 assert.deepEqual(list.map(item=>[item.filmId,item.title,item.tmdbId,item.rating,item.watchlist]),[[ID,'Туман','49426',null,false]]);
 // Decision 2: a fact that arrives later is kept and shown in «Убранные»; the Film stays removed.
@@ -83,6 +94,7 @@ assert.equal((await press('restore')).body.result,'restored');
 assert.deepEqual(decisions(),['remove:site','restore:site']);
 assert.ok(terms()>0);
 assert.ok(await found()>0);
+assert.deepEqual(await eventLinks(),linked);
 assert.deepEqual((await call('/api/admin/films/removed')).body.items,[]);
 assert.equal((await press('restore')).body.result,'restored');
 assert.deepEqual(decisions(),['remove:site','restore:site']);

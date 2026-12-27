@@ -1705,6 +1705,8 @@ async function writeEventLegacy(env,event,key,expected){
 }
 // AIR-361: a `ratings` event is immutable and its id is the runId: a second put of the same run finds the key and keeps the first.
 async function writeRatingsEvent(env,event){
+ // ADR 0311: a removed Film gets no new Event.
+ if(typeof FilmRemoval!=='undefined')event=await FilmRemoval.ratingsEventWithoutRemoved(env,event);
  // AIR-720: the historical Ratings carrier's one delivery seam. `d1` is the run-record adapter's form (published and proven visible BEFORE it answers); an unreadable marker answers 'failed' so the
  // obligation stays owed with the carrier's own back-off; `legacy` is the unchanged R2 put behind the fresh precheck.
  const route=await eventsRoute(env);
@@ -1883,6 +1885,20 @@ async function presentRemovalRatings(env,events){
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
+// ADR 0311 decision 15: a stored Event about a removed Film keeps its text; its link to the Film is not offered. Response only.
+async function presentRemovedEventFilms(env,events){
+ if(typeof FilmRemoval==='undefined'||typeof FilmRemoval.removedReferences!=='function')return;
+ const refs=eventFilmRefs(events).map(ref=>({...ref,extra:ref.id}));
+ for(const event of events||[]){
+  if(Array.isArray(event?.stuckItems))for(const item of event.stuckItems)if(item?.kind==='film')refs.push({film:item,extra:item.id});
+  if(event?.type==='anticipated'||event?.type==='unanticipated')refs.push({film:event.film||(event.film={}),extra:event.filmId,event});
+ }
+ if(!refs.length)return;
+ let removed;try{removed=await FilmRemoval.removedReferences(env);}catch{return;}
+ if(!removed)return;
+ // Matched first and changed after: one film object can stand in two refs.
+ for(const ref of refs.filter(ref=>removed(ref.film,ref.extra,ref.event?.filmId))){ref.film.removed=true;delete ref.film.filmId;if(ref.event)delete ref.event.filmId;}
+}
 async function eventPage(env,cursor,after){
  // AIR-797 / ADR 0240 decision 10: GET is D1-only. The merged two-stream reader, the legacy R2 list and `events/bootstrap.json` recovery are retired.
  // `d1` serves `event_record`; any other marker, a missing EventAuthority module, or an unreadable store is the explicit degraded 503. There is no R2 fallback and no archived-payload GET.
@@ -1906,7 +1922,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
