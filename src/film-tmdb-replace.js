@@ -1,5 +1,6 @@
 // AIR-1190, ADR 0305 (amendment of 2026-12-26): the owner replaces the TMDB movie id of a Film whose TMDB core part stopped as not found. `film.id` does not change; the old id stays as the untrusted `tmdb_dead` row.
 // The owner's choice is the proof: the similarity check of the automatic path only warns here. Every refusal writes nothing. Nothing is looked up on Letterboxd and TV records are never written.
+import {readProductionCountries} from './film-tmdb-detail.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {displayTitles} from './canonical-read-model.js';
@@ -103,7 +104,7 @@ export async function previewTmdbReplace(env,filmId,{input,coordinator=null,fetc
  const directorsKnown=director.length>0&&identity.summary.directors.length>0;
  const sameDirector=identity.people.some(person=>stored.ids.has(person.id)||person.names.some(name=>stored.names.has(comparable(name))));
  return {result:'found',from:found.from,to:found.to,revision,
-  current:{title:own.title,original:film?.original_title??null,year:stored.year||null,directors:director,poster},
+  current:{countries:await readProductionCountries(env,filmId),title:own.title,original:film?.original_title??null,year:stored.year||null,directors:director,poster},
   found:identity.summary,
   match:{title:verdict(stored.titles.size>0,identity.titles.some(value=>stored.titles.has(comparable(value)))),
    year:verdict(stored.year&&identity.year,Math.abs(stored.year-identity.year)<=1),

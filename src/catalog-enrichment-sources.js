@@ -9,6 +9,7 @@
 import {allowedHop,isFilmPage,isChallenge,pageEvidence} from './letterboxd-identity.js';
 import {UpstreamCooldownSkip} from './upstream-cooldown.js';
 import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle} from './catalog-enrichment-plan.js';
+import {tmdbDetailOf} from './film-tmdb-detail.js';
 
 export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000,imdb:10000});
 export const WIKIDATA_USER_AGENT='WatchlistAirtime/1.0 (personal film programme)';
@@ -91,6 +92,7 @@ export function parseTmdb(json,id){
   credits:readCredits(json.credits),
   title:selectRussianTitle(json.translations),
   alternatives:tmdbAlternatives(json.alternative_titles),
+  detail:tmdbDetailOf(json),
  };
 }
 export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
@@ -106,6 +108,21 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  const parsed=parseTmdb(json,id);
  if(!parsed)return failedAnswer('unexpected_document',{httpStatus:response.status});
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
+}
+
+// Countries and characters only, for the background fill of Films enriched before they were stored. TMDB does not localize character names, so no language is asked.
+export async function fetchTmdbDetail(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/movie/'+id+'?append_to_response=credits';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',detail:tmdbDetailOf(json)};
 }
 
 // ---- the successor of a dead TMDB movie id (ADR 0305): the IMDb id of the dead record from Wikidata and from its Letterboxd page, and TMDB /find ----
@@ -170,7 +187,7 @@ export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch
  const people=[...list(json.credits?.cast),...list(json.credits?.crew).filter(isDirector)].map(item=>({id:String(item.id),names:[item.name,item.original_name].filter(value=>typeof value==='string')}));
  // what the owner is shown before a manual replacement of the id; the automatic path does not read it
  const summary={title:json.title||json.original_title||'',original:json.original_title||null,year:isoYear(json.release_date),runtime:Number(json.runtime)>0?Number(json.runtime):null,
-  directors:list(json.credits?.crew).filter(isDirector).map(item=>item.name).filter(Boolean).slice(0,3),poster:typeof json.poster_path==='string'&&json.poster_path?'https://image.tmdb.org/t/p/w185'+json.poster_path:null};
+  directors:list(json.credits?.crew).filter(isDirector).map(item=>item.name).filter(Boolean).slice(0,3),countries:tmdbDetailOf(json)?.countries??[],poster:typeof json.poster_path==='string'&&json.poster_path?'https://image.tmdb.org/t/p/w185'+json.poster_path:null};
  return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:summary.year,people,summary};
 }
 

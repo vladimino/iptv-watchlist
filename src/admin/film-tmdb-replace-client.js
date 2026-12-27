@@ -40,12 +40,16 @@ function adminTmdbSide(label,film,id,rows){
  const poster=film.poster?`<img src="${adminEscape(film.poster)}" alt="">`:'<div class="pc-nophoto">нет постера</div>';
  return `<div class="pc-side"><span>${label}</span>${poster}<strong>${adminEscape(film.title||'без названия')}</strong><span>TMDB ${adminEscape(id)}</span><ul>${rows.map(([name,value])=>`<li><span>${name}</span><br>${value}</li>`).join('')}</ul></div>`;
 }
+function adminTmdbCountries(codes){
+ const name=code=>{try{return new Intl.DisplayNames(['ru'],{type:'region'}).of(code)||code;}catch{return code;}};
+ return codes&&codes.length?adminEscape(codes.map(name).join(', ')):'неизвестна';
+}
 function adminTmdbConfirm(found,busy){
  const or=(value,none)=>value?adminEscape(value):none,people=list=>list.length?adminEscape(list.join(', ')):'неизвестен';
  const before=found.current,after=found.found,warning=adminTmdbWarning(found.match);
  return `<div class="pc-confirm"><h4>Заменить TMDB ID ${adminEscape(found.from)} на ${adminEscape(found.to)}?</h4><div class="pc-sides">${
-  adminTmdbSide('Сейчас',before,found.from,[['Оригинальное название',or(before.original,'неизвестно')],['Год',or(before.year,'неизвестен')],['Режиссёр',people(before.directors)],['В TMDB','запись не найдена']])}${
-  adminTmdbSide('Найдено в TMDB',after,found.to,[['Оригинальное название',or(after.original,'неизвестно')],['Год · длительность',or(after.year,'неизвестен')+(after.runtime?' · '+adminEscape(after.runtime)+' мин':'')],['Режиссёр',people(after.directors)],['В TMDB',`<a class="pc-link" href="https://www.themoviedb.org/movie/${encodeURIComponent(found.to)}" target="_blank" rel="noopener noreferrer">открыть запись ↗</a>`]])
+  adminTmdbSide('Сейчас',before,found.from,[['Оригинальное название',or(before.original,'неизвестно')],['Год',or(before.year,'неизвестен')],['Режиссёр',people(before.directors)],['Страна',adminTmdbCountries(before.countries)],['В TMDB','запись не найдена']])}${
+  adminTmdbSide('Найдено в TMDB',after,found.to,[['Оригинальное название',or(after.original,'неизвестно')],['Год · длительность',or(after.year,'неизвестен')+(after.runtime?' · '+adminEscape(after.runtime)+' мин':'')],['Режиссёр',people(after.directors)],['Страна',adminTmdbCountries(after.countries)],['В TMDB',`<a class="pc-link" href="https://www.themoviedb.org/movie/${encodeURIComponent(found.to)}" target="_blank" rel="noopener noreferrer">открыть запись ↗</a>`]])
  }</div>${warning?`<p class="pc-warn">${adminEscape(warning)}</p>`:''}${found.ownerHeld?'<p class="pc-warn">Этот фильм раньше был подтверждён тобой вручную: новый выбор заменит подтверждённый ID.</p>':''}<p>Оценки, просмотры и история останутся у этого фильма. Постер и остальные сведения обновятся из новой записи. Старый ID сохранится как удалённый.</p><p>Отменить замену кнопкой будет нельзя.</p><div class="pc-actions"><button type="button" class="pc-button" data-tmdb-action="replace"${busy?' disabled':''}>${busy==='replace'?'Заменяю…':'Заменить ID'}</button><button type="button" class="pc-link" data-tmdb-action="again"${busy?' disabled':''}>Другой ID</button></div></div>`;
 }
 // `view`: {state, tmdbId, open, input, found, refusal, done}

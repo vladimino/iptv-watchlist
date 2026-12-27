@@ -698,6 +698,8 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
   - Both may answer `{result: "refused", reason}` with nothing written: `bad_input`, `series`, `same_id`, `taken` (with `other`), `removed_id`, `not_found`, `tmdb_unavailable`, `changed`, `unavailable_for_film` (with `why`).
 - A Film from a Letterboxd import is allowed: its `film_rated_admission` row (`tmdb`, `receipt_film_key`) moves in the same batch. `why` is `rated_admission_differs` when that row names another id, and `import_in_progress` when a Letterboxd import chunk without a receipt holds the id.
 
+Both sides of the preview carry `countries` (ISO 3166-1 codes): `current` from `film_production_country` (empty before migration 0116 or before the Film is observed), `found` from TMDB.
+
 ## Remove a Film from the catalogue: `/api/admin/films/<id>/removal`
 
 [ADR 0311](../../adr/0311-a-film-removed-from-the-catalogue-is-hidden-not-deleted.md). Source: [`src/film-removal-owner.js`](../../../src/film-removal-owner.js), [`src/admin/film-removal.js`](../../../src/admin/film-removal.js). Test: [`tests/film-removal-owner.mjs`](../../../tests/film-removal-owner.mjs). The Film card offers «Убрать из каталога», «Панель управления» links to it for a stopped Film without a TMDB id (`/admin/films?id=<id>#remove`), and «Фильмы» → «Убранные» (`/admin/films?removed=1`) lists removed Films. Only the owner removes and restores; nothing restores automatically.

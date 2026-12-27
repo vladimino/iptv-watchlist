@@ -1321,3 +1321,15 @@ Triggers: the row is permanent; the change to `film_id` needs a fenced control r
 | `owner_setting_history` | `key`, `revision`, `value`, `changed_at`, `changed_by` | Written by triggers; append only, also against `INSERT OR REPLACE`. |
 
 Keys and their checks are the registry of [`src/owner-settings.js`](../../../src/owner-settings.js): `epg.xml_url`, `find.rating`, `find.high_rating`, `reminder.gap_days`, `reminder.anticipated_gap_days`. A new key needs no migration; an unregistered or invalid stored value is ignored. No secret belongs in this table. No row, `NULL` or no table means the default.
+
+## Production countries and characters (migration 0116, not applied)
+
+[`migrations/0116_film_tmdb_detail.sql`](../../../migrations/0116_film_tmdb_detail.sql) ([ADR 0244 amendment](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film)) follows a complete version 115. Before it is applied the code of [`src/film-tmdb-detail.js`](../../../src/film-tmdb-detail.js) does nothing.
+
+| Table | Key | Holds |
+| --- | --- | --- |
+| `film_tmdb_detail` | `film_id` | the TMDB id to observe or observed, `observed_at` (NULL: owed), failures, `retry_at`; partial index over the owed rows |
+| `film_production_country` | `film_id, country_code` | one country per row, TMDB order in `position`; index `(country_code, film_id)` |
+| `film_character` | `film_id, record_id, position` | one character of one TMDB actor record per row, `voice` mark; `character_name` is NULL only for an unnamed voice role; index `(record_id, film_id)` |
+
+All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of a character is `person_record.person_id` of `record_id`.
