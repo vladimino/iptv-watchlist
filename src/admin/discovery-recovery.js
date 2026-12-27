@@ -620,8 +620,12 @@ async function diConfirmApply(env,body,{manual=false}={}){
  if(offer?.reason==='writer_active'){
   const free=await acquireOwnerDiscoveryLease(env);
   if(free){
-   try{observed=await drObserve(bucket,versions,key,Date.now(),free.id,env);}finally{await releaseDiscoveryLease(env,free);}
-   offer=diOfferFor(observed.identity,{manualChoice});
+   const seen=observed.record?.decisionHash??null;
+   // A failed re-read keeps the ordinary `writer_active` refusal.
+   try{observed=await drObserve(bucket,versions,key,Date.now(),free.id,env);offer=diOfferFor(observed.identity,{manualChoice});}catch{}
+   finally{try{await releaseDiscoveryLease(env,free);}catch{/* the lease lapses by itself */}}
+   // The chunk may have answered this very record while the request waited: the owner looks again.
+   if((observed.record?.decisionHash??null)!==seen)return drRefused('record_changed',409,{pin:observed.pin});
   }
  }
  if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});

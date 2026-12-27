@@ -494,7 +494,7 @@ for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'
   assert.doesNotMatch(page.html(), /Дольше обычного/);
   const sent = page.sent.length;
   await page.timeout();
-  assert.match(page.html(), /Дольше обычного. Жду, пока Находки пропустят ответ/);
+  assert.match(page.html(), /Дольше обычного. Жду, пока освободится запись/);
   assert.equal(page.sent.length, sent);
 }
 

@@ -26,8 +26,9 @@ const adminJwt=await probe.token();
 const now=Date.now();
 const item=(key,title)=>({key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[95],shows:[{channelId:'c1',channel:'Первый',start:now+3*3600000,end:now+5*3600000}],seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000});
 const items=['Туман','Берег','Остров','Маяк','Лес','Река'].map(name=>item(name.toLowerCase()+'|2001',name));
-const [fog,shore,island,beacon,wood]=items.map(row=>row.key);
-const writerEnv={...env,discoveryLease:null};
+const [fog,shore,island,beacon,wood,river]=items.map(row=>row.key);
+// Its own binding, so a fault put on the routes does not touch the chunk.
+const writerEnv={...env,DB:d1Standin(file),discoveryLease:null};
 const take=async(context={programmeRunId:RUN})=>{const taken=await Authority.acquireLease(writerEnv,context);assert.ok(taken.lease,JSON.stringify(taken.busy));writerEnv.discoveryLease=taken.lease;return taken.lease;};
 const first=await take();
 await Authority.replaceLedger(writerEnv,{programmeRunId:RUN,items});
@@ -117,4 +118,47 @@ sqlite(file,"UPDATE published_epg_authority SET madrid_run_key='2020-01-01' WHER
 assert.equal((await execute(waiting)).body.refusal,'lease_held');
 assert.equal((await notFilm(wood,true)).body.refusal,'lease_held');
 assert.equal(requestRow(),null);
+sqlite(file,`UPDATE published_epg_authority SET madrid_run_key='${candidateOwedDay(Date.now())}' WHERE id=1;`);
+
+// A record the chunk writes while the confirmation waits is refused `record_changed`.
+const changing=items.find(row=>row.key===river).key;
+const view=await call('/api/admin/discovery-recovery?key='+encodeURIComponent(changing));
+const late=await chunkGivesWay(()=>post('identity-confirm',{key:changing,pin:view.body.pin,idempotencyKey:'owner-priority-changed',accepted:true,effect:'assign',tmdbId:'800',basis:'Выбрано',manualChoice:true}),{beforeRelease:async()=>{
+ const stored=await Authority.readActiveDecision(writerEnv,changing);
+ assert.deepEqual((await Authority.writeDecisionDelta(writerEnv,{[changing]:{previous:stored.decision,next:{...stored.decision,attempts:3}}},{lease:writerEnv.discoveryLease})).written,[changing]);
+}});
+assert.equal(late.body.refusal,'record_changed',JSON.stringify(late.body));
+
+// The long wait ends as soon as the publication holds the lease.
+const ends=answer=>Promise.race([answer,sleep(20000).then(()=>assert.fail('the answer is still waiting'))]);
+const asked=async()=>{for(let tries=0;!await requested();tries++){assert.ok(tries<500,'asks for the lease');await sleep(10);}};
+const withdraw=()=>sqlite(file,"DELETE FROM discovery_intent WHERE idempotency_key='owner-lease-request:v1';");
+let held=await take();
+let pending=execute(waiting);
+await asked();
+sqlite(file,"UPDATE discovery_lease SET holder_kind='epg' WHERE id=1;");
+assert.equal((await ends(pending)).body.refusal,'lease_held');
+await Authority.releaseLease(writerEnv,held);
+
+// A failure while waiting (the request, the poll, the retried take) is the ordinary refusal, not an unknown answer.
+const prepare=env.DB.prepare.bind(env.DB);
+const fail=match=>{env.DB.prepare=sql=>{if(match(sql))throw new Error('D1_ERROR: overloaded');return prepare(sql);};};
+const faults={
+ request:sql=>/INSERT[^;]*discovery_intent/i.test(sql),
+ poll:sql=>/^SELECT lease_id, expires_at(, holder_kind)? FROM discovery_lease/.test(sql),
+ take:sql=>/UPDATE discovery_lease/i.test(sql),
+};
+for(const [name,match] of Object.entries(faults)){
+ withdraw();
+ held=await take();
+ // The poll and the take fail only once the wait has begun.
+ if(name==='request')fail(match);
+ pending=execute(waiting);
+ if(name!=='request'){await asked();fail(match);}
+ if(name==='take')await Authority.releaseLease(writerEnv,held);
+ const answer=await ends(pending);
+ env.DB.prepare=prepare;
+ assert.deepEqual([answer.status<500,answer.body.refusal],[true,'lease_held'],name+' '+JSON.stringify(answer));
+ if(name!=='take')await Authority.releaseLease(writerEnv,held);
+}
 console.log('limb-owner-priority: ok');
