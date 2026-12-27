@@ -346,7 +346,8 @@ async function gardenPick(tmdbId) {
   gardenRender();
   if (!await gardenSimilar(card.row, film.tmdbId)) return;
   gd.finding = false;
-  return gardenAdvance();
+  // The marked list is open: its read goes on, and «Назад» brings the next card.
+  return gd.marked ? undefined : gardenAdvance();
 }
 async function gardenPostNotFilm(key, expectedDecisionHash, notFilm) {
   try {
@@ -423,6 +424,8 @@ async function gardenUndo(key) {
     }
     if (!undone) return gd.card ? undefined : gardenAdvance();
     gd.revoked.add(key + ' ' + item.tmdbId);
+    // A postponed question from that answer comes back later as an ordinary record too.
+    for (const entry of gd.bed) if (entry.row.follow?.from === key) entry.row = entry.row.follow.queued || {...entry.row, follow: undefined};
   }
   gd.bed = gd.bed.filter(entry => entry !== item);
   // The questions that came from the answer taken back are not asked.
@@ -478,6 +481,7 @@ function gardenAct(action) {
   if (action === 'marked-more') return gardenMarked();
   if (action === 'marked-close') {
     gd.marked = null;
+    if (gd.finding) return gardenRender();
     // A card whose outcome is unknown leaves the queue, as with «Дальше»: rebuilt, it would offer the write again.
     return gd.card?.unknown ? gardenDone(null) : gardenAdvance();
   }

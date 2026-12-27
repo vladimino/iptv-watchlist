@@ -312,4 +312,30 @@ for (const [title, warned] of [['Дом 2', true], ['Дом (VOSE)', false], ['�
   assert.equal(page.sent.filter(call => call.path === '/limb/candidates').at(-1).params.get('q'), null);
 }
 
+// A postponed question whose first answer was then taken back returns as an ordinary record.
+{
+  const similar = [{key: 'e|', selectable: true, observation: {title: 'Дом (VOSE)', year: null}, decision: {status: 'needs_verification'}}];
+  const page = await boot({rows: [rows[0]], cards: {...cards, 'e|': answer('Дом (VOSE)', null, [film('2', 'Дом', 2003, 89)])}, similar});
+  await page.click('data-pick', '2');
+  await page.click('data-act', 'later');
+  await page.click('data-undo', 'a|2013');
+  await page.click('data-act', 'later');
+  await page.click('data-act', 'restore');
+  assert.doesNotMatch(page.html(), /А это тоже он\?/);
+}
+
+// The marked list opened while the preview is read (a full bed) is not left at «Читаю…».
+{
+  const many = Array.from({length: 10}, (_, index) => row(`m${index}|`, 'Дом', null));
+  const full = await boot({rows: [...many.slice(0, 9).map(item => ({...item, key: 'n' + item.key, title: 'Шоу' + item.key})), rows[0]], cards: {...cards, ...Object.fromEntries(many.map(item => ['n' + item.key, answer('Шоу', null, [])]))}, similar: 'hang'});
+  for (let index = 0; index < 9; index++) await full.click('data-act', 'later');
+  await full.click('data-pick', '2');
+  await full.click('data-act', 'marked');
+  await full.timeout();
+  assert.match(full.html(), /Отмечены «не фильм»[\s\S]*Шоу/);
+  assert.doesNotMatch(full.html(), /Читаю/);
+  await full.click('data-act', 'marked-close');
+  assert.match(full.html(), /Клумба чистая/);
+}
+
 console.log('admin-limb-garden: ok');
