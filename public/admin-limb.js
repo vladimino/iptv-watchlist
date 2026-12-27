@@ -238,7 +238,8 @@ function gardenShared() {
   return year ? '' : '<p class="gd-why">Года в программе нет: позже под тем же названием могут показать другой фильм. Если не уверен, жми «Позже».</p>';
 }
 const gardenHead = (question, why) => `<h2 class="gd-q">${question}</h2>${why ? `<p class="gd-why">${why}</p>` : ''}`;
-const gardenFoot = () => `<p class="gd-key">Ответ запомнится для всех показов «${gardenEscape(gardenName(gd.card.row))}».</p>${gardenShared()}`;
+// What one answer covers: the same plate as in «Другой», right above the answer buttons.
+const gardenFoot = () => `<div class="wz-scope gd-scope">${gardenScope()}</div>`;
 const gardenActs = list => `<div class="gd-acts">${list.join('')}</div>`;
 
 // «Другой» is two steps: choose a film next to what the programme says, then check it and write. Nothing is written before the second.
@@ -324,7 +325,7 @@ function gardenCardHtml() {
     return gardenHead(failed ? 'Поиск не отвечает' : 'Какой это фильм?', failed ? 'Подобрать фильм сейчас нечем.' : 'Поиск фильма с таким названием не нашёл.')
       + error + gardenEpg() + gardenLinks() + gardenFind('Нашёл? Вставь название (можно по-английски) или ссылку на фильм в TMDB') + (card.query ? gardenFound(card.found || []) : '')
       + gardenBox('Фильма нет в TMDB?', 'Тогда добавить его нельзя: жми «Позже».')
-      + gardenActs(failed ? [gardenButton('retry', 'Ещё раз', true), notFilm, gardenButton('later', 'Позже')] : [notFilm, gardenButton('later', 'Позже', true)]) + gardenFoot();
+      + gardenFoot() + gardenActs(failed ? [gardenButton('retry', 'Ещё раз', true), notFilm, gardenButton('later', 'Позже')] : [notFilm, gardenButton('later', 'Позже', true)]);
   }
   const best = films[0];
   const match = gardenMatch(best, p, card.row);
@@ -334,7 +335,7 @@ function gardenCardHtml() {
   // Several films of this title and nothing in the programme picks one: show them side by side.
   if (!card.row.follow && same.length > 1 && (card.row.group === 'same' || !p.year)) {
     return gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenGrid(same)
-      + gardenLinks() + gardenActs([gardenButton('other', 'Другой'), notFilm, gardenButton('later', 'Позже')]) + gardenFoot();
+      + gardenLinks() + gardenFoot() + gardenActs([gardenButton('other', 'Другой'), notFilm, gardenButton('later', 'Позже')]);
   }
   const why = match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
     : match.runtime === false ? `Не сходится длина: в программе ${p.minutes.join(', ')} мин, у фильма ${best.runtime}. Это может быть другая версия или другой фильм.`
@@ -349,9 +350,8 @@ function gardenCardHtml() {
     : gardenBox(gardenRefusal(best), 'Выбери другой или отложи.');
   return gardenHead(card.row.follow ? 'А это тоже он?' : match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
     + `<div class="gd-pair">${gardenEpg()}<div class="gd-guess${gardenChosen(best)}">${gardenPoster(best)}<div class="gd-info"><h3>${gardenEscape(best.title)}</h3><p class="gd-sub">${gardenEscape(gardenFacts(best))}</p>${people ? `<p class="gd-sub">${gardenEscape(people)}</p>` : ''}<div class="gd-chips">${chips}</div>${best.overview ? `<p class="gd-long">${gardenEscape(best.overview)}</p>` : ''}${gardenTmdb(best)}</div></div></div>`
-    + blocked + gardenLinks()
-    + gardenActs([...(gardenPickable(best) ? [gardenPickButton(best, true)] : []), gardenButton('other', 'Другой', !gardenPickable(best)), notFilm, gardenButton('later', 'Позже')])
-    + gardenFoot();
+    + blocked + gardenLinks() + gardenFoot()
+    + gardenActs([...(gardenPickable(best) ? [gardenPickButton(best, true)] : []), gardenButton('other', 'Другой', !gardenPickable(best)), notFilm, gardenButton('later', 'Позже')]);
 }
 
 const gardenUndoButton = item => item.unknown ? '' : `<button type="button" class="pc-link" data-undo="${gardenEscape(item.key)}"${gardenState('undo', item.key)}>${gardenLabel('undo', item.key, 'Отменить')}</button>`;
