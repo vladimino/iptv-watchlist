@@ -1257,12 +1257,12 @@ async function auxFlushRow(env,aux,row){
  }
  if(route==='d1'){
   for(let attempt=0;attempt<3;attempt++){
-   try{const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
+   try{if(attempt)aux=await auxAuthority(env);const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
   }
   return false;
  }
  for(let attempt=0;attempt<3;attempt++){
-  try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
+  try{if(attempt)aux=await auxAuthority(env);const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
  return false;
 }
@@ -1310,9 +1310,15 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
   if(episode===false)return false;
   const identity=episode||id;
   const event={...skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()}),id:'enrichment-skipped-'+identity};
-  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
-  if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
-  return await auxFlushRow(env,aux,out.row);
+  // A repeat of the episode writes nothing: an admission moves the aux generation even when the row exists, under the holder's own writes.
+  let row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('skipped',identity));
+  if(!row){
+   const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
+   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
+   row=out.row;
+  }
+  // the admission moved the aux generation (while the change journal is active): the settle is fenced on a fresh read of it
+  return await auxFlushRow(env,await auxAuthority(env),row);
  }catch{return false;}
 }
 // The batch start's checkpoint of the coverage it began from. v2 writes no start Event (ADR 0146).
@@ -4675,13 +4681,25 @@ async function filmStartAnswer(runtime,manifest,{lease,size,envelope,drained=nul
  const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;
  return json(whole?answer:{...head,kind:'envelope',parts:[{kind:'profile'},{kind:'contract'},...manifest.films.map(entry=>({kind:'film',filmId:filmWireId(entry.filmId)}))]});
 }
+// ADR 0180 at `film_id`: a real start turned away by a live runner lease answers `already_running` (HTTP 200) and leaves the neutral skipped Event of the blocking run.
+// The evidence is D1 only (the `skipped` outbox row and its Event) plus the step-timing note. No R2 run diagnostic (the film_id runner writes none) and no `prediction_run` row:
+// the Footer and the Monitor read the newest run rows as progress evidence, and a row per refusal would push real runs out of that bounded window.
+async function filmTurnedAway(env,body,requestId,holder,{atAcquire=false,reason=null}={}){
+ noteStep(env,()=>{const age=leaseAgeMs(holder);return {leaseRefused:1,...(atAcquire?{leaseRefusedAtAcquire:1}:{}),...(Number.isFinite(age)?{liveLeaseAgeMs:Math.max(0,age)}:{})};});
+ await recordSkippedStart(env,{requestId,body,holder});
+ return json({status:'already_running',runId:holder.runId,...(holder.expiresAt===undefined?{}:{expiresAt:holder.expiresAt}),...(reason?{reason}:{})});
+}
 // ADR 0188/0195 at `film_id`: a repeat of the live run's start (the same Task label, or the same invocation key) with the same arguments gets that run again; other arguments are refused; nothing is written.
-async function filmRejoin(env,ids,{size,envelope}){
+async function filmRejoin(env,ids,{size,envelope,body,requestId}){
  const live=await loadJSON(env,RUNNER_LEASE_KEY);
  if(!live?.runId||!(Number(live.expiresAt)>Date.now()))return null;
  const same=ids.taskId?live.taskId===ids.taskId:!!ids.keyHash&&live.keyHash===ids.keyHash;
  if(!same)return null;
- if(live.argsHash!==ids.argsHash){const code=ids.taskId?'task_args_mismatch':'key_args_mismatch';return json({status:'blocked',reason:code,code,runId:live.runId,epoch:live.epoch??null,...scheduledRunFields()},409);}
+ if(live.argsHash!==ids.argsHash){
+  // ADR 0188: a keyed repeat with other arguments is `already_running` with its reason; a Task's (ADR 0195) is an explicit refusal.
+  if(!ids.taskId)return filmTurnedAway(env,body,requestId,live,{reason:'key_args_mismatch'});
+  return json({status:'blocked',reason:'task_args_mismatch',code:'task_args_mismatch',runId:live.runId,epoch:live.epoch??null,...scheduledRunFields()},409);
+ }
  const manifest=await PredictionAux.readManifest(auxDb(env),live.runId);
  // a run with nothing to generate only commits held results and closes itself: there is no manifest to hand out
  if(!manifest||manifest.keyScheme!=='film_id'||!manifest.films.length)return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...scheduledRunFields()});
@@ -4695,7 +4713,10 @@ async function filmBatchStart(env,body,requestId){
  if(body.pin!==undefined)return json({error:'A pinned dry run is not served at this route',code:'pin_not_served'},400);
  const dryRun=body.dryRun===true,trigger=body.trigger==='scheduled'?'scheduled':'manual',envelope=body.answer==='envelope';
  const ids=dryRun?null:{taskId:body.taskId,keyHash:body.taskId!==undefined?await taskKeyHashOf(body.taskId):body.invocationKey!==undefined?await contentHash({purpose:'iptv-batch-start-key',key:body.invocationKey}):undefined,argsHash:await contentHash(startArgsOf(body))};
- if(ids?.keyHash){const joined=await filmRejoin(env,ids,{size:sized.size,envelope});if(joined)return joined;}
+ const rejoin={size:sized.size,envelope,body,requestId};
+ if(ids?.keyHash){const joined=await filmRejoin(env,ids,rejoin);if(joined)return joined;}
+ // a live lease answers first, before an idle outcome (a repeat of its own run was answered above)
+ if(!dryRun){const live=await loadJSON(env,RUNNER_LEASE_KEY);if(live?.runId&&Number(live.expiresAt)>Date.now()&&!(ids.keyHash&&(ids.taskId?live.taskId===ids.taskId:live.keyHash===ids.keyHash)))return filmTurnedAway(env,body,requestId,live);}
  // no model capacity left: the ordinary idle outcome, no lease and no run
  if(capacityExhausted(body.capacity))return json({status:'blocked',reason:'quota',code:'quota',runId:null,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...scheduledRunFields()});
  const runId=crypto.randomUUID(),runtime=await filmRuntime(env),{runner,repository,context,profile}=runtime;
@@ -4720,7 +4741,10 @@ async function filmBatchStart(env,body,requestId){
  };
  try{
   const taken=await runnerLease(env,runId,'acquire',ids.keyHash?ids:null);
-  if(taken.status!=='owned')return (ids.keyHash&&await filmRejoin(env,ids,{size:sized.size,envelope}))||json(leaseRefusalAnswer(taken),409);
+  if(taken.status!=='owned'){
+   const joined=ids.keyHash&&await filmRejoin(env,ids,rejoin);if(joined)return joined;
+   return taken.status==='already_running'&&taken.runId?filmTurnedAway(env,body,requestId,taken,{atAcquire:true}):json(leaseRefusalAnswer(taken));
+  }
   lease=taken;
   // a correlated acquire is a short claim: it becomes the run's lease (same epoch) before anything is written
   if(ids.keyHash){stage='claim_convert';const converted=await claimConverted(env,{runId,epoch:lease.epoch});if(converted.status!=='owned'){await release();return json(leaseRefusalAnswer(converted),409);}lease.expiresAt=Date.now()+RUNNER_LEASE_TTL;}

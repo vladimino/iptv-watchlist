@@ -313,6 +313,9 @@ await setwiseStart({file:world.file,profileHash:PROFILE});
 // A failed start releases what it took (on copies).
 const {failedStart}=await import('./film-prediction-start-failure-lib.mjs');
 await failedStart({file:world.file,profileHash:PROFILE});
+// ADR 0180: a turned-away start (on a copy).
+const {turnedAway}=await import('./film-prediction-turned-away-lib.mjs');
+await turnedAway({file:world.file,profileHash:PROFILE});
 // AIR-748 residual: interruption, replay and the mixed held stage on the wired runner (copies of the same world).
 const {heldRecovery}=await import('./film-prediction-held-recovery-lib.mjs');
 await heldRecovery({file:world.file,profileHash:PROFILE});

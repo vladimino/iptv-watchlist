@@ -25,6 +25,7 @@ export const RETRY_BUDGET=10;                   // ADR 0152, unchanged (the plan
 export const RETRY_BASE_MS=3600000;             // retry growth of the legacy `mergeRetryRecord`: failedAt + min(6 h, 1 h * 2^(attempts-1))
 export const RETRY_CAP_MS=6*3600000;
 export const RETRYABLE_KINDS=Object.freeze(['parse_error','validation_error','validation_failure']);
+const AUX_RETRIES=8;                              // repeats of one write refused because the auxiliary generation moved
 export const SUBMIT_MAX_ITEMS=10;               // BATCH_RUNNER.submitMaxItems of the legacy runner (asserted equal by the test)
 export const SUBMIT_MAX_BYTES=56*1024;          // BATCH_RUNNER.submitMaxBodyBytes
 export const RUN_ID=/^[A-Za-z0-9_-]{1,100}$/;
@@ -161,6 +162,28 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   if(doc.submitGate?.token!==lease.token)return refuse('gate_lost');
   return null;
  }
+ // ---- the auxiliary generation is ONE counter for every auxiliary write (it moves while the change journal is active), so a concurrent write of another request, such as the skipped Event of a turned-away
+ // start (ADR 0180), moves it under a longer step. A write refused only for that is repeated on a fresh read; every other guard is in the same batch and refuses again. An unmoved generation is never retried.
+ async function movedAux(authority){const next=await requireAuxD1(db,env);return next.generation===authority.generation?null:next;}
+ async function onFreshAux(authority,write){
+  for(let attempt=0;;attempt++){
+   try{return await write(authority);}
+   catch(error){
+    const next=attempt<AUX_RETRIES?await movedAux(authority):null;
+    if(!next)throw error;
+    authority=next;
+   }
+  }
+ }
+ async function onFreshFence(fence,write){
+  for(let attempt=0;;attempt++){
+   const out=await write(fence);
+   if(out.ok||out.refusal!=='fence_lost'||attempt>=AUX_RETRIES)return out;
+   const next=await movedAux(fence.authority);
+   if(!next)return out;
+   fence={...fence,authority:{generation:next.generation}};
+  }
+ }
  async function readRun(runId){
   const row=await one('SELECT document_json AS doc FROM prediction_run WHERE run_id=?',[runId]);
   return row?JSON.parse(row.doc):null;
@@ -200,7 +223,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
    if(stored.state==='present'&&stored.row.last_run_id===run.runId){next[filmId]={...failure,healed:true};continue;}   // already written once for this run (unknown outcome of an earlier attempt)
    const previous=stored.state==='present'?stored.row:null,attempts=(previous?.attempts||0)+1,failedMs=Date.parse(failure.failedAt)||now();
    const observedRetry=previous?{state:'present',attempts:previous.attempts,lastRunId:previous.last_run_id??null,updatedAt:previous.updated_at,retryAt:previous.retry_at??null,kind:previous.kind,failedAt:previous.failed_at,validationSummary:previous.validation_summary_json??null}:{state:'absent'};
-   const out=await repository.saveRetry({filmId,attempts,retryAt:iso(retryAtOf({failedAtMs:failedMs,attempts,previousRetryAtMs:previous?.retry_at?Date.parse(previous.retry_at):0})),failedAt:iso(failedMs),kind:failure.kind,lastRunId:run.runId,validationSummary:failure.validation??null,expected:failure.expected,observedRetry,fence});
+   const out=await onFreshFence(fence,at=>repository.saveRetry({filmId,attempts,retryAt:iso(retryAtOf({failedAtMs:failedMs,attempts,previousRetryAtMs:previous?.retry_at?Date.parse(previous.retry_at):0})),failedAt:iso(failedMs),kind:failure.kind,lastRunId:run.runId,validationSummary:failure.validation??null,expected:failure.expected,observedRetry,fence:at}));
    if(out.ok){wrote=true;next[filmId]={...failure,healed:true,attempts,retryAt:iso(retryAtOf({failedAtMs:failedMs,attempts,previousRetryAtMs:previous?.retry_at?Date.parse(previous.retry_at):0}))};}
    else if(out.refusal==='stale_owner')next[filmId]={...failure,healed:true,obsolete:out.refusal};   // a retired owner: nothing to retry any more
    else if(out.refusal==='pointer_moved'){
@@ -296,8 +319,10 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const rec=await reconcile(current,recManifest);
   const closed={...current,results:rec.results,status:'partial',stopReason:'lease_lost_recovered',recoveredByRunId:lease.runId,completedAt:iso(now())};
   delete closed.retryHeal;delete closed.pending;
-  const terminal=await terminalExtra(closed,{status:'partial',stopReason:'lease_lost_recovered',authority,guardRecovered:true,pre:rec.guard?[rec.guard]:[]});
-  await persistRun(closed,{lease,gate,expectRevision:run.revision??null,extra:terminal.extra});
+  await onFreshAux(authority,async at=>{
+   const terminal=await terminalExtra(closed,{status:'partial',stopReason:'lease_lost_recovered',authority:at,guardRecovered:true,pre:rec.guard?[rec.guard]:[]});
+   await persistRun(closed,{lease,gate,expectRevision:run.revision??null,extra:terminal.extra});
+  });
   tally.wrote=true;
   return row.id;
  }
@@ -347,7 +372,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const keep=[],drop=[];
   const problems=await inOrder(held,item=>pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins));
   held.forEach((item,at)=>(problems[at]?drop:keep).push(problems[at]?{item,problem:problems[at]}:item));
-  if(drop.length)await dropStageRows(db,authority,drop.map(({item})=>tripleOf(item)),{guard:lease,pre:[gate.aux]});
+  if(drop.length)await onFreshAux(authority,at=>dropStageRows(db,at,drop.map(({item})=>tripleOf(item)),{guard:lease,pre:[gate.aux]}));
   return {kept:keep,transferable:keep.map(item=>item.filmId),transferableStage:keep.map(tripleOf),dropped:drop.map(({item,problem})=>({filmId:item.filmId,reason:problem})),wrote:drop.length>0};
  }
 
@@ -471,7 +496,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
   if(!films.length&&!drain.length)return {ok:true,status:'idle',reason:selection.outcome==='exhausted'?'no_ready_work':'nothing_selectable',ending:selection.outcome,...unknownEligibility,skipped,transferable:stage.transferable,wrote:tally.wrote};
   // the manifest first (create-only, under the lease), then the run record: a crash between the two is recovered by the next start of the same run from the stored manifest (above), never a run without a manifest
-  try{await writeManifest(db,authority,runId,manifest,{guard:held,runRow:false,extra:[gate.aux]});tally.wrote=true;}
+  try{await onFreshAux(authority,at=>writeManifest(db,at,runId,manifest,{guard:held,runRow:false,extra:[gate.aux]}));tally.wrote=true;}
   catch(error){
    if(error?.code==='prediction_aux_budget')return refuse('payload_too_large',String(error.detail||'manifest').slice(0,80),{wrote:tally.wrote});
    if(error?.code==='prediction_aux_conflict')return refuse('manifest_conflict',runId,{wrote:tally.wrote});
@@ -538,7 +563,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(stageItems.length){
    const refused=new Map();
    try{
-    await mergeStage(db,authority,({items:current})=>{
+    await onFreshAux(authority,at=>mergeStage(db,at,({items:current})=>{
      refused.clear();
      const next=[...current];
      for(const item of stageItems){
@@ -548,7 +573,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
       refused.set(item.filmId,next[at].origin?.runId===runId?'idempotency_collision':'stage_changed');   // a held row is never replaced by another digest
      }
      return {items:next};
-    },{measure:item=>bytesOf(JSON.stringify(item)),guard:held,pre:[gate.aux,runOpenAux(runId)]});
+    },{measure:item=>bytesOf(JSON.stringify(item)),guard:held,pre:[gate.aux,runOpenAux(runId)]}));
     wrote=true;
    }catch(error){
     const code=error?.detail||error?.code||error?.message;
@@ -566,7 +591,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
  async function submitBody({runId,lease,items=[],useHeld=false},tally){
   const opening=await openRun({runId,lease,allowTerminal:true}),{held,run,control,gate}=opening;
   let {authority}=opening;
-  const drop=async item=>{await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;authority=await requireAuxD1(db,env);};
+  const drop=async item=>{await onFreshAux(authority,at=>dropStageRows(db,at,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]}));tally.wrote=true;authority=await requireAuxD1(db,env);};
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
   if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
@@ -741,9 +766,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    try{
     const fence={...baseFence(),runOpen:{runId,intent:{filmId:id,versionId:built.version.versionId}}};
     const row=staged?item:heldRows.get(id);
-    const stageRef=row?{authority:{generation:authority.generation},itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null}:null;
-    const out=await repository.commitVersion({filmId:id,expected:item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
-     basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence,stage:stageRef});
+    const out=await onFreshFence(fence,at=>repository.commitVersion({filmId:id,expected:item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
+     basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence:at,stage:row?{authority:at.authority,itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null}:null}));
     if(out.ok){
      tally.wrote=tally.wrote||out.wrote===true;
      const settled=out.wrote?kind:'already_current';
@@ -826,8 +850,11 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const pending=current.selectedIds.filter(id=>!current.results[id]&&!current.failures[id]);
    const status=reason||pending.length?'partial':'complete',stopReason=reason||(pending.length?'selected_not_settled':'batch_complete');
    const closed={...current,status,stopReason,completedAt:iso(now())};
-   const terminal=await terminalExtra(closed,{status,stopReason,authority,pre:rec.guard?[rec.guard]:[]});
-   try{await persistRun(closed,{lease:held,gate,expectRevision:current.revision??null,extra:terminal.extra});}
+   let terminal;
+   try{await onFreshAux(authority,async at=>{
+    terminal=await terminalExtra(closed,{status,stopReason,authority:at,pre:rec.guard?[rec.guard]:[]});
+    await persistRun(closed,{lease:held,gate,expectRevision:current.revision??null,extra:terminal.extra});
+   });}
    catch(error){if(error instanceof Refusal&&error.refusal==='run_changed')continue;throw error;}   // a submit raced the close: re-read and settle again
    return {ok:true,replay:false,status,stopReason,event:terminal.event?'pending':null,wrote:true};
   }

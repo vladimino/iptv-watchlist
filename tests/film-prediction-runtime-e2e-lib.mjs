@@ -94,7 +94,9 @@ async function scenario({file,tool,env,worker,jwt,site}){
  const again=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
  assert.equal(again.data.runId,runId,again.text);assert.deepEqual(again.data.films,films,'a repeat of the same start rejoins its run');
  assert.equal((await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:1})).data.code,'task_args_mismatch');
- assert.equal((await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:0}})).data.reason,'quota');
+ // a live lease answers first, before the idle quota outcome
+ assert.equal((await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:0}})).data.status,'already_running');
+ assert.equal((await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:0},dryRun:true})).data.reason,'quota');
  assert.equal((await tool('prediction_batch_start',{trigger:'manual',dryRun:true,pin:{filmIds:['film--1']}})).data.code,'pin_not_served');
  assert.equal((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'})).data.film.filmId,'film--1');
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).data.status,'running');
