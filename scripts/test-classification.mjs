@@ -2997,6 +2997,9 @@ export const FILES={
  "taste-profile-store-switch.mjs": {
   "suite": "core"
  },
+ "film-prediction-retry-budget.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },

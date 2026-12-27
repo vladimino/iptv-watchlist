@@ -80,6 +80,8 @@ export const WEIGHTS={
  'canonical-dictionary-producer-mutation.mjs':23,
  // AIR-662: local estimate (about 3 s solo for 12 mutants of a 1 s functional file), not a CI mean; scheduling only.
  'film-localization-projection-mutation.mjs':2,
+ // AIR-892: local estimate (about 40 s solo, mostly sequential Worker calls), not a CI mean; scheduling only.
+ 'film-prediction-retry-budget.mjs':30,
  'prediction-batch-submit.mjs':22,
  'canonical-catalog-titles-mutation.mjs':20,
  'canonical-person-mutation-producer-mutation.mjs':20,
