@@ -27,6 +27,8 @@ export const DISCOVERY_RECONSIDER_REASONS = [
 // only the series the next EPG commit opens.
 export const DISCOVERY_RECONSIDER_EFFECTS = ['next_ordinary_chunk', 'after_series_wait', 'next_series', 'none'];
 
+// 30 days less the resolver's half day of pass grace.
+const RECOVERY_TERMINAL_RECHECK_MS = 30 * 86400000 - 12 * 3600000;
 const RECOVERY_HOT_BEFORE_MS = 72 * 3600000;
 const RECOVERY_HOT_AFTER_MS = 24 * 3600000;
 const RECOVERY_INTERRUPTION_LIMIT = 2;
@@ -97,6 +99,21 @@ export function observationEvidenceKey(candidate) {
   return [candidate.normalizedTitle || '', candidate.year || '', durations.join(','), shows.join(',')].join('|');
 }
 
+// `observedEvidence` / `sameObserved` of the resolver: airing times are not part of the retry and terminal comparison.
+function observedEvidence(key) {
+  const text = String(key), cut = text.lastIndexOf('|');
+  return cut < 0 ? text : text.slice(0, cut + 1);
+}
+
+function sameObserved(storedKey, candidate) {
+  return !storedKey || observedEvidence(storedKey) === observedEvidence(observationEvidenceKey(candidate));
+}
+
+// `terminalRecheckDue` of the resolver: a given-up decision is looked at again 30 days after its last check.
+function terminalRecheckDue(decision, nowMs) {
+  return !!decision?.terminalReason && Date.parse(decision.checkedAt) <= nowMs - RECOVERY_TERMINAL_RECHECK_MS;
+}
+
 // `screenedNonfilmReason` of the resolver, given the screening result the caller computed from the title.
 function screenedOut(candidate, decision) {
   if (decision?.status === 'verified' || candidate.confirmedTmdbId) return null;
@@ -109,12 +126,12 @@ export function observationActionable(candidate, decision, nowMs) {
   if (decision?.status === 'excluded_nonfilm') return true;
   if (!decision || decision.status !== 'verified') {
     if (!decision) return true;
-    const same = !decision.evidenceKey || decision.evidenceKey === observationEvidenceKey(candidate);
+    const same = sameObserved(decision.evidenceKey, candidate);
     // ADR 0316: the one-time look at a terminal hold stored before the gate read the EPG description.
     const recheck = same && decision.status === 'needs_verification' && !decision.reason && decision.scoring?.status === 'accepted' && decision.gateRevision == null && !!candidate.year
       && (candidate.longDescription === true || typeof candidate.description === 'string' && candidate.description.length >= 150)
       && !(decision.rejectedTmdbIds || []).map(String).includes(String(decision.scoring.acceptedTmdbId)) && String(decision.revokedOwnerAssign?.tmdbId) !== String(decision.scoring.acceptedTmdbId);
-    if (decision.terminalReason && same && !recheck) return false;
+    if (decision.terminalReason && same && !recheck && !terminalRecheckDue(decision, nowMs)) return false;
     if (decision.retryAt && Date.parse(decision.retryAt) > nowMs && same) return false;
     return true;
   }
@@ -333,7 +350,7 @@ function judgeObservation(input, nowMs, key) {
   const activity = observationActivity(observation, nowMs);
   const evidenceKey = observationEvidenceKey(observation);
   const actionable = observationActionable(observation, decision, nowMs);
-  const sameEvidence = !decision || !decision.evidenceKey || decision.evidenceKey === evidenceKey;
+  const sameEvidence = !decision || sameObserved(decision.evidenceKey, observation);
   const retryAtMs = decision?.retryAt ? Date.parse(decision.retryAt) : NaN;
   const anomalies = decision?.retryAt && !Number.isFinite(retryAtMs) ? ['retry_at_unparseable'] : [];
   const observed = {activity, actionable, evidence: !decision ? 'no_decision' : sameEvidence ? 'same' : 'changed'};
@@ -357,7 +374,7 @@ function judgeObservation(input, nowMs, key) {
     return assessment({...base, verdict: 'not_current', reason: activity, retry: {helps: 'no', reason: 'not_in_current_epg'}, next: {actor: 'new_epg_evidence', at: null}, evidence: complete});
   }
   const ambiguous = decision?.status === 'ambiguous';
-  if (decision?.terminalReason && sameEvidence) {
+  if (decision?.terminalReason && sameEvidence && !terminalRecheckDue(decision, nowMs)) {
     const reason = RECOVERY_TERMINAL_REASONS.includes(decision.terminalReason) ? decision.terminalReason : 'terminal';
     return assessment({...base, verdict: 'no_more_evidence', reason, retry: {helps: 'unlikely', reason: 'unchanged_evidence'}, next: {actor: 'new_epg_evidence', at: null}, review: review(true, ambiguous ? 'identity_ambiguous' : reason), evidence: complete});
   }

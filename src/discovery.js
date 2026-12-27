@@ -70,9 +70,25 @@ const budgetExhaustedError=()=>Object.assign(new Error('chunk wall budget exhaus
 function budgetDeferDecision(previous,candidate,now){
  const evidenceKey=candidateEvidence(candidate);
  const base=previous&&typeof previous==='object'&&!Array.isArray(previous)?{...previous}:{};
+ // Other title, year or durations start a new attempt series. The fence writes the new key, so what was counted on the old one must not survive it: the next outcome
+ // would add to the old attempts, and the detail gate would read an old give-up as one on this evidence.
+ if(!sameObserved(base.evidenceKey,candidate)){delete base.attempts;if(base.terminalReason)base.terminalReason=null;}
  return {...base,...ownerMarkerCarry(previous),evidenceKey,lastAttemptAt:new Date(now).toISOString(),retryAt:new Date(now+PAGED_BUDGET_BACKOFF_MS).toISOString(),deferReason:'wall_budget'};
 }
 function candidateEvidence(candidate){const shows=[...(candidate.shows||[])].map(show=>`${show.channelId||''}:${show.start}`).sort(),durations=[...(candidate.durations||[])].filter(Number.isFinite).sort((a,b)=>a-b);return [candidate.normalizedTitle||'',candidate.year||'',durations.join(','),shows.join(',')].join('|');}
+// Whether a stored decision was made on the same observation, for the retry and terminal rules only. The last segment of the key is the airing list: a shifted or added
+// broadcast is not new evidence. The exact key stays stored and stays the write fence. The paged SQL selection repeats this rule (discovery-authority.js).
+function observedEvidence(key){const text=String(key),cut=text.lastIndexOf('|');return cut<0?text:text.slice(0,cut+1);}
+function sameObserved(storedKey,candidate){return !storedKey||observedEvidence(storedKey)===observedEvidence(candidateEvidence(candidate));}
+// Waits are counted in daily passes, not in exact days. A pass reaches a row at another hour than the one before, so a due time of exactly N days later would often be met only by pass N+1.
+// Half a day of grace puts the due time between pass N-1 and pass N.
+const DISCOVERY_PASS_GRACE_MS=12*3600000;
+function discoveryRetryAt(now,attempts){return new Date(now+Math.min(7,2**(attempts-1))*86400000-DISCOVERY_PASS_GRACE_MS).toISOString();}
+// A given-up observation is looked at once more 30 days after its last check. Every resolver write of a give-up stamps `checkedAt`; a decision without a readable one has no anchor and stays held.
+const DISCOVERY_TERMINAL_RECHECK_MS=30*86400000-DISCOVERY_PASS_GRACE_MS;
+function terminalRecheckDue(decision,now){return !!decision?.terminalReason&&Date.parse(decision.checkedAt)<=now-DISCOVERY_TERMINAL_RECHECK_MS;}
+// A re-check that TMDB or admission refuses for good is closed like any other failed one: the hold stays for another 30 days.
+function terminalRecheckKept(held,candidate,now){const {deferReason,...kept}=held;return {...kept,attempts:(held.attempts||0)+1,evidenceKey:candidateEvidence(candidate),checkedAt:new Date(now).toISOString(),retryAt:null};}
 function candidateActivity(candidate,now=Date.now()){
  const from=now-72*3600000,to=now+24*3600000,shows=Array.isArray(candidate.shows)?candidate.shows:null,inWindow=!!shows?.some(show=>Number(show.start)>=from&&Number(show.start)<to);
  if(candidate.seenInLatestSnapshot===true)return inWindow?'current':'historical';
@@ -87,10 +103,11 @@ const DESCRIPTION_GATE_REVISION=2,DESCRIPTION_RECHECK_MIN_CHARS=150;
 function longDescription(candidate){return candidate.longDescription===true||typeof candidate.description==='string'&&candidate.description.length>=DESCRIPTION_RECHECK_MIN_CHARS;}
 function descriptionRecheck(candidate,decision){
  return decision?.status==='needs_verification'&&!!decision.terminalReason&&!decision.reason&&decision.scoring?.status==='accepted'&&decision.gateRevision==null&&!!candidate.year&&longDescription(candidate)
-  &&(!decision.evidenceKey||decision.evidenceKey===candidateEvidence(candidate))&&!ownerRejected(decision,decision.scoring.acceptedTmdbId);
+  &&sameObserved(decision.evidenceKey,candidate)&&!ownerRejected(decision,decision.scoring.acceptedTmdbId);
 }
 // The held decision as it was, marked as looked at. `fenced` is what is stored now: the pre-TMDB fence of this chunk is undone.
-function descriptionRecheckKept(held){return {...held,gateRevision:DESCRIPTION_GATE_REVISION};}
+// The key is rewritten to the current one: the held key may carry older airings, and the decision write is fenced on the exact key.
+function descriptionRecheckKept(held,candidate){return {...held,evidenceKey:candidateEvidence(candidate),gateRevision:DESCRIPTION_GATE_REVISION};}
 // A TMDB answer that will not change by asking again. 401, 403, 429, 5xx, timeouts and storage errors stay retryable.
 function finalTmdbError(error){return /^TMDB HTTP (400|404|410|422)$/.test(error?.message||'');}
 // ADR 0316: every film TMDB shows under this title, whatever its year. Null when one page does not hold them all: then nothing is proven.
@@ -114,8 +131,8 @@ function resolutionActionability(candidate,decision,now=Date.now()){
  if(!decision||decision.status!=='verified'){
   if(!decision)return true;
   if(descriptionRecheck(candidate,decision))return !(decision.retryAt&&Date.parse(decision.retryAt)>now&&decision.deferReason!=='wall_budget');
-  const same=!decision.evidenceKey||decision.evidenceKey===candidateEvidence(candidate);
-  if(decision.terminalReason&&same)return false;
+  const same=sameObserved(decision.evidenceKey,candidate);
+  if(decision.terminalReason&&same&&!terminalRecheckDue(decision,now))return false;
   if(decision.retryAt&&Date.parse(decision.retryAt)>now&&same&&decision.deferReason!=='wall_budget')return false;
   return true;
  }
@@ -151,9 +168,9 @@ function ownerRejected(decision,tmdbId){
  return Array.isArray(decision?.rejectedTmdbIds)&&decision.rejectedTmdbIds.map(String).includes(id);
 }
 function recordUncertain(decisions,candidate,status,now=Date.now(),reason=null){
- const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],same=previous?.evidenceKey===evidenceKey,attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT;
+ const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],same=!!previous?.evidenceKey&&sameObserved(previous.evidenceKey,candidate),attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT||same&&!!previous.terminalReason;
  const carried=ownerMarkerCarry(previous);
- decisions[candidate.key]={status,attempts,evidenceKey,lastAttemptAt:new Date(now).toISOString(),checkedAt:new Date(now).toISOString(),retryAt:terminal?null:new Date(now+Math.min(7,2**(attempts-1))*86400000).toISOString(),terminalReason:terminal?'repeated_uncertain_match':null,...(reason?{reason}:{}),...carried,...(Object.keys(carried).length&&previous.scoring&&typeof previous.scoring==='object'?{scoring:previous.scoring}:{})};
+ decisions[candidate.key]={status,attempts,evidenceKey,lastAttemptAt:new Date(now).toISOString(),checkedAt:new Date(now).toISOString(),retryAt:terminal?null:discoveryRetryAt(now,attempts),terminalReason:terminal?'repeated_uncertain_match':null,...(reason?{reason}:{}),...carried,...(Object.keys(carried).length&&previous.scoring&&typeof previous.scoring==='object'?{scoring:previous.scoring}:{})};
 }
 function emptyDiscoveryCounts(){return {ledgerTotal:0,currentUnresolved:0,readyNow:0,retryBackoff:0,historicalUnresolved:0,ambiguous:0,terminalNoMatch:0,rejectedNonfilm:0,expiredInactive:0};}
 function countDiscoveryItem(counts,candidate,decision,now){
@@ -163,7 +180,7 @@ function countDiscoveryItem(counts,candidate,decision,now){
  if(decision?.status==='verified')return;
  if(activity==='expired'){counts.expiredInactive++;return;}
  if(activity!=='current'){counts.historicalUnresolved++;return;}
- if(decision?.terminalReason&&(!decision.evidenceKey||decision.evidenceKey===candidateEvidence(candidate))){counts.terminalNoMatch++;return;}
+ if(decision?.terminalReason&&sameObserved(decision.evidenceKey,candidate)){counts.terminalNoMatch++;return;}
  counts.currentUnresolved++;
  if(decision?.status==='ambiguous')counts.ambiguous++;
  else if(decision?.retryAt&&Date.parse(decision.retryAt)>now)counts.retryBackoff++;
@@ -320,7 +337,7 @@ async function hydrateCatalogFilms(env,films,keys,lease){
  return need.length;
 }
 function verifiedConfirmation(decision,tmdbId){const id=String(tmdbId);return decision?.status==='verified'&&String(decision.tmdbId)===id?{authority:'verified_decision',tmdbId:id,evidence:{decision:{status:'verified',tmdbId:id,observationKey:decision.observationKey??null}}}:null;}
-function discoveryGateFacts(candidate,decision,now){const evidenceKey=candidateEvidence(candidate),same=!decision?.evidenceKey||decision.evidenceKey===evidenceKey;return {eligible:resolutionActionability(candidate,decision,now),activity:candidateActivity(candidate,now),evidenceChanged:!!decision&&!same,terminal:!!(decision?.terminalReason&&same&&!descriptionRecheck(candidate,decision))};}
+function discoveryGateFacts(candidate,decision,now){const same=sameObserved(decision?.evidenceKey,candidate);return {eligible:resolutionActionability(candidate,decision,now),activity:candidateActivity(candidate,now),evidenceChanged:!!decision&&!same,terminal:!!(decision?.terminalReason&&same&&!descriptionRecheck(candidate,decision)&&!terminalRecheckDue(decision,now))};}
 function detailCompetitors(aliasIndex,candidate,tmdbId,forms=[]){
  const keys=[],seen=new Set();
  const add=value=>{const key=norm(value||'');if(!key||seen.has(key))return;seen.add(key);keys.push(key);};
@@ -349,8 +366,8 @@ function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extr
  return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,newFilm:extra.newFilm===true,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[],description:candidate.description??null},competitors:extra.competitors||[],namesakes:extra.namesakes??null,tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
 }
 function recordNeedsVerification(decisions,candidate,score,now=Date.now(),reason=null){
- const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],same=previous?.status==='needs_verification'&&previous.evidenceKey===evidenceKey,attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT;
- decisions[candidate.key]={status:'needs_verification',gateRevision:DESCRIPTION_GATE_REVISION,attempts,evidenceKey,lastAttemptAt:new Date(now).toISOString(),checkedAt:new Date(now).toISOString(),retryAt:terminal?null:new Date(now+Math.min(7,2**(attempts-1))*86400000).toISOString(),terminalReason:terminal?'awaiting_confirmation':null,...(reason?{reason}:{}),scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(previous)};
+ const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],unchanged=!!previous?.evidenceKey&&sameObserved(previous.evidenceKey,candidate),same=unchanged&&(previous.status==='needs_verification'||!!previous.terminalReason),attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT||unchanged&&!!previous.terminalReason;
+ decisions[candidate.key]={status:'needs_verification',gateRevision:DESCRIPTION_GATE_REVISION,attempts,evidenceKey,lastAttemptAt:new Date(now).toISOString(),checkedAt:new Date(now).toISOString(),retryAt:terminal?null:discoveryRetryAt(now,attempts),terminalReason:terminal?'awaiting_confirmation':null,...(reason?{reason}:{}),scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(previous)};
 }
 function scorePreview(candidate,score,gate,proposed){const row={observationKey:candidate.key,outcome:gate.outcome,reason:gate.reason,scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,confidence:score.confidence,score:score.score,acceptedTmdbId:score.acceptedTmdbId}};if(proposed?.length)row.proposedCandidates=proposed;if(gate.competingEditions?.length)row.competingEditions=gate.competingEditions;return row;}
 function descriptionProvenance(gate){const value=gate.transition?.detail?.descriptionMatch;return value==null?{}:{descriptionMatch:value};}
@@ -1114,6 +1131,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   if(tmdbCalls>=PAGED_TMDB_CALLS||Date.now()+PAGED_MIN_REQUEST_MS+writeEstimate(2)>persistLimit())break;
   let previous=decisions[candidate.key];
   const held=descriptionRecheck(candidate,previous)?previous:null;
+  const due=!held&&sameObserved(previous?.evidenceKey,candidate)&&terminalRecheckDue(previous,Date.now())?previous:null;
   const callsAtStart=tmdbCalls;
   const fenced=await persistBudgetDefer(candidate,previous);
   if(fenced==='changed')return programmeChanged();
@@ -1158,7 +1176,9 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
      decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(previous)};
     }
    }
-   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held);
+   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held,candidate);
+   // A re-check the gate answered with no decision of its own is closed too, or the row would stay due.
+   else if(due&&decisions[candidate.key]===previous)decisions[candidate.key]=terminalRecheckKept(due,candidate,Date.now());
    const saved=await saveCandidate(candidate,previous,filmEntry);
    if(saved==='changed')return programmeChanged();
    if(saved==='late'){if(newFilm){added--;delete films[filmEntry[0]];}if(tmdbCalls>callsAtStart&&!deferredKeys.has(candidate.key))starved.push({candidate,previous});break;}
@@ -1166,7 +1186,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    if(saved==='refused'){
     error='admission_identity_conflict';retryAt=new Date(Date.now()+3600000).toISOString();if(newFilm){added--;delete films[filmEntry[0]];}
     // A refused identity does not change by asking again, so a re-checked hold is closed here too.
-    if(held){decisions[candidate.key]=descriptionRecheckKept(held);if(await saveCandidate(candidate,previous,null)==='changed')return programmeChanged();}else decisions[candidate.key]=previous;
+    if(held||due){decisions[candidate.key]=held?descriptionRecheckKept(held,candidate):terminalRecheckKept(due,candidate,Date.now());if(await saveCandidate(candidate,previous,null)==='changed')return programmeChanged();}else decisions[candidate.key]=previous;
     break;
    }
    deferredKeys.delete(candidate.key);
@@ -1179,8 +1199,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    if(e?.name==='TimeoutError'||e?.name==='AbortError')break;
    if(e?.name==='LeaseLostError'){e.timings??={...timings,sinceStartMs:Date.now()-t0,failedAt:'tmdb'};throw e;}
    if(e?.code&&TYPED_DISCOVERY_CODES.has(e.code))throw e;
-   if(held&&finalTmdbError(e)){
-    decisions[candidate.key]=descriptionRecheckKept(held);
+   if((held||due)&&finalTmdbError(e)){
+    decisions[candidate.key]=held?descriptionRecheckKept(held,candidate):terminalRecheckKept(due,candidate,Date.now());
     const saved=await saveCandidate(candidate,previous,null);
     if(saved==='changed')return programmeChanged();
     if(saved!=='saved')break;
@@ -1360,6 +1380,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  for(const candidate of selected){
   if(Date.now()>deadline||tmdbCalls>=16)break;
   const held=descriptionRecheck(candidate,decisions[candidate.key])?decisions[candidate.key]:null;
+  const due=!held&&sameObserved(decisions[candidate.key]?.evidenceKey,candidate)&&terminalRecheckDue(decisions[candidate.key],now)?decisions[candidate.key]:null;
   try{
    let candidates=knownScorerCandidates(aliasIndex,candidate);
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
@@ -1390,10 +1411,11 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
     if(!saved||!await publishedGenerationMatches(env,source.programmeRunId))return {schemaVersion:2,stage:'programme_changed',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched,tmdbCalls,added,remaining:null,hotRemaining:null,error:null,retryAt:null,at:new Date().toISOString(),programmeRunId:source.programmeRunId};
     decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(decisions[candidate.key])};
    }
-   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held);
+   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held,candidate);
+   else if(due&&decisions[candidate.key]===due)decisions[candidate.key]=terminalRecheckKept(due,candidate,now);
    // A film is committed before its decision. A crash between writes is repaired by alias reuse.
    await persistDecisions();
-  }catch(e){if(e?.name==='LeaseLostError')throw e;if(held&&finalTmdbError(e)){decisions[candidate.key]=descriptionRecheckKept(held);await persistDecisions();continue;}error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;}
+  }catch(e){if(e?.name==='LeaseLostError')throw e;if((held||due)&&finalTmdbError(e)){decisions[candidate.key]=held?descriptionRecheckKept(held,candidate):terminalRecheckKept(due,candidate,now);await persistDecisions();continue;}error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;}
  }
  // The catalog and its alias index serve only the lookups above. Released here, before the programme and the observation
  // index allocate their own copies.

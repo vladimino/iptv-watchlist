@@ -2148,6 +2148,10 @@ export const FILES={
  "discovery-fence-collision.mjs": {
   "suite": "core"
  },
+ "discovery-airtime-retries.mjs": {
+  "suite": "core",
+  "note": "AIR-1219. Airing shifts do not reopen retry or terminal holds; a given-up observation is looked at again after 30 days; SQL and resolver agree."
+ },
  "discovery-recovery.mjs": {
   "suite": "core"
  },

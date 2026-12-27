@@ -63,6 +63,11 @@ const decisionsFor = c => {
     {status: 'duration_mismatch', attempts: 1, retryAt: iso(D)},
     {status: 'no_confident_match', attempts: 1, evidenceKey: same, retryAt: 'not a time'},
     {status: 'no_confident_match', attempts: 1},
+    {status: 'no_confident_match', attempts: 5, evidenceKey: same, terminalReason: 'repeated_uncertain_match', checkedAt: iso(-29.5 * D)},
+    {status: 'no_confident_match', attempts: 5, evidenceKey: same, terminalReason: 'repeated_uncertain_match', checkedAt: iso(-29.5 * D + 1)},
+    {status: 'no_confident_match', attempts: 5, evidenceKey: same, terminalReason: 'repeated_uncertain_match', checkedAt: iso(-31 * D), retryAt: iso(D)},
+    {status: 'no_confident_match', attempts: 2, evidenceKey: same.slice(0, same.lastIndexOf('|') + 1) + 'c9:1', retryAt: iso(D)},
+    {status: 'no_confident_match', attempts: 5, evidenceKey: same.slice(0, same.lastIndexOf('|') + 1) + 'c9:1', terminalReason: 'repeated_uncertain_match'},
   ];
 };
 let compared = 0;
@@ -240,7 +245,7 @@ for (const retryAt of [iso(D), iso(-H)]) {
   assert.deepEqual(result.review, {suggested: true, reason: 'identity_ambiguous', target: 'identity_review', available: false, unavailableReason: 'identity_review_not_built'});
 }
 
-// No more evidence: automatic attempts are finished on unchanged evidence; new airing evidence reopens it on its own.
+// No more evidence: automatic attempts are finished on unchanged evidence; a new title, year or duration reopens it on its own, and so does the 30-day re-check.
 for (const terminalReason of ['repeated_uncertain_match', 'awaiting_confirmation']) {
   result = assess({decision: {status: terminalReason === 'awaiting_confirmation' ? 'needs_verification' : 'no_confident_match', attempts: 5, evidenceKey: same, retryAt: null, terminalReason}});
   assert.equal(result.verdict, 'no_more_evidence');
@@ -249,9 +254,16 @@ for (const terminalReason of ['repeated_uncertain_match', 'awaiting_confirmation
   assert.deepEqual(result.next, {actor: 'new_epg_evidence', at: null});
   assert.equal(result.review.suggested, true);
 }
-result = assess({observation: candidate({shows: [show(3 * H, 'c9')]}), decision: {status: 'no_confident_match', attempts: 5, evidenceKey: same, terminalReason: 'repeated_uncertain_match'}});
+const shifted = candidate({shows: [show(3 * H, 'c9')]});
+const gaveUp = {status: 'no_confident_match', attempts: 5, evidenceKey: same, terminalReason: 'repeated_uncertain_match', checkedAt: iso(-D)};
+result = assess({observation: shifted, decision: gaveUp});
+assert.equal(result.verdict, 'no_more_evidence', 'an airing shift is not new evidence');
+result = assess({observation: candidate({durations: [96]}), decision: gaveUp});
 assert.equal(result.verdict, 'queued');
 assert.equal(result.reason, 'evidence_changed');
+result = assess({observation: shifted, decision: {...gaveUp, checkedAt: iso(-30 * D)}});
+assert.equal(result.verdict, 'queued');
+assert.equal(result.reason, 'retry_due');
 
 // Not in the current EPG window: the resolver does not look at it, so no retry can.
 result = assess({observation: candidate({seenInLatestSnapshot: false, shows: [], lastSeenAt: NOW_MS - 10 * D, lastAiring: NOW_MS - 10 * D})});
