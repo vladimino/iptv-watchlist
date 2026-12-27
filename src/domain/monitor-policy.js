@@ -58,14 +58,17 @@ const hours = ms => Math.max(0, Math.round(ms / HOUR * 10) / 10);
 const unreadable = (stream, key) => ({stream, state: 'degraded', issues: [issue(stream + '_unreadable', 'degraded', stream, 'The ' + key + ' status could not be read')], facts: {readable: false}});
 
 // ---- EPG: a fresh published generation after each Madrid 17:00, judged by the stored result, not by the Task trigger.
+function epgPublication(publishedAt, now, dailyDue) {
+  const today = dailyDue(now, EPG_SCHEDULE);
+  const latest = today.due ? today : dailyDue(today.dueAt - 24 * HOUR, EPG_SCHEDULE); // 24 h back stays on the previous Madrid date across DST
+  return {latest, publishedSince: publishedAt !== null && publishedAt >= latest.dueAt - HOUR};
+}
 export function evaluateEpg(facts, now, {dailyDue}) {
   if (!facts || facts.error) return unreadable('epg', 'EPG');
   const issues = [];
   if (facts.authority === 'held' || facts.authority === 'unreadable') issues.push(critical('epg_authority', 'epg', 'The published EPG authority is ' + facts.authority, metrics({authority: facts.authority})));
-  const today = dailyDue(now, EPG_SCHEDULE);
-  const latest = today.due ? today : dailyDue(today.dueAt - 24 * HOUR, EPG_SCHEDULE); // 24 h back stays on the previous Madrid date across DST
   const publishedAt = time(facts.publishedAt);
-  const publishedSince = publishedAt !== null && publishedAt >= latest.dueAt - HOUR;
+  const {latest, publishedSince} = epgPublication(publishedAt, now, dailyDue);
   const late = now - latest.dueAt;
   let state = 'healthy';
   if (!publishedSince) {
@@ -98,7 +101,20 @@ export function evaluateEpg(facts, now, {dailyDue}) {
 // Facts without a classification are unconfirmed: this policy never re-derives a backlog from the raw continuation reason.
 const DISCOVERY_OWED = new Set(['backlog', 'running', 'failed', 'blocked']);
 const DISCOVERY_INCIDENTS = ['discovery_stalled', 'discovery_unconfirmed'];
-const DISCOVERY_HANDOFF = new Set(['authority_loading', 'generation_mismatch', 'generation_handoff', 'gate_generation_moved']);
+const DISCOVERY_HANDOFF = new Set(['authority_loading', 'generation_mismatch', 'generation_handoff', 'gate_generation_moved', 'live_lease']);
+// A live writer is work in progress, not owed work: `running` is judged by the time rule only when a count or a `running` checkpoint proves work (`owed`). With the
+// records still proving the queue empty under the writer (`recordsProof`) it is as quiet as `empty`; with neither proof it is unconfirmed, on its own clock.
+const discoveryDrained = queue => queue?.state === 'empty' || (queue?.state === 'running' && queue.owed !== true && !!queue.recordsProof);
+const discoveryQuiet = queue => queue?.state === 'paused' || discoveryDrained(queue);
+// What a reader's own live read proves about a STORED issue (the owner panel, between two hourly ticks): true only where this policy itself would not raise the
+// key from that read. Anything unread, unconfirmed or owed proves nothing, and quarantine, resource limits and authority issues are never cleared this way.
+const ENDED_BY_QUIET = new Set([...DISCOVERY_INCIDENTS, 'discovery_executor_stalled', 'discovery_generation_mismatch', 'discovery_unreadable']);
+const ENDED_BY_PUBLICATION = new Set(['epg_stale', 'epg_failed', 'epg_delayed']);
+export function disprovedLive(key, {queue = null, epgPublishedAt = null, now, dailyDue}) {
+  if (ENDED_BY_QUIET.has(key)) return discoveryQuiet(queue);
+  if (ENDED_BY_PUBLICATION.has(key)) return epgPublication(time(epgPublishedAt), now, dailyDue).publishedSince;
+  return false;
+}
 const DISCOVERY_HELD_WHY = {records_unreadable: 'the Discovery records could not be read', queue_unconfirmed: 'the queue state is not confirmed', progress_unconfirmed: 'no chunk has moved the queue since the incident was established'};
 const discoveryOpen = previous => {
   const open = previous?.open && typeof previous.open === 'object' && DISCOVERY_INCIDENTS.includes(previous.open.key) && time(previous.open.firstSeenAt) !== null ? previous.open : null;
@@ -122,12 +138,13 @@ export function evaluateDiscovery(facts, now, previous = null) {
   if (facts.readout?.quarantined) issues.push(critical('discovery_quarantined', 'discovery', 'The Discovery executor retry budget is exhausted and the run is quarantined', metrics({executor: facts.executor ?? null})));
   const record = facts.continuation || null;
   const queue = facts.queue && typeof facts.queue === 'object' ? facts.queue : {state: 'unknown', reason: 'not_classified'};
-  const quiet = queue.state === 'empty' || queue.state === 'paused';
+  const quiet = discoveryQuiet(queue);
   const lastChunk = time(queue.lastChunkAt), checkpoint = time(queue.checkpointAt);
   // Owed work is judged by its time rule only when some usable time of this generation exists; without any (no allowed time, no checkpoint, no finished chunk)
   // it is as unconfirmed as an unknown state: absent timing is never taken as progress within the rule.
   const timed = time(queue.allowedAt) !== null || lastChunk !== null || checkpoint !== null;
-  const backlog = !quiet && DISCOVERY_OWED.has(queue.state) && timed;
+  const working = queue.state === 'running' && queue.owed !== true;
+  const backlog = !quiet && !working && DISCOVERY_OWED.has(queue.state) && timed;
   const unconfirmed = !quiet && !backlog;
   const queueMetrics = {queueState: queue.state ?? null, queueReason: queue.reason ?? null, ...(DISCOVERY_OWED.has(queue.state) && !timed ? {timing: 'unknown'} : {})};
   let state = queue.state === 'paused' ? 'waiting' : 'healthy', stall = null, unknownSince = null, progressAt = null, trackedBacklog = false, usefulNewer = false;
@@ -179,7 +196,7 @@ export function evaluateDiscovery(facts, now, previous = null) {
   if (facts.resourceLimit) issues.push(issue('discovery_resource_limit', 'degraded', 'discovery', 'Discovery recorded a Worker resource limit'));
   const stillOpen = open && issues.some(item => item.key === open.key);
   // Only a confirmed disposition ends an open incident: a proven empty queue, the pause, or owed work measured with real times inside the rule.
-  const recovery = open && !stillOpen ? (queue.state === 'empty' ? 'queue_empty' : queue.state === 'paused' ? 'epg_priority' : backlog ? 'within_policy' : null) : null;
+  const recovery = open && !stillOpen ? (discoveryDrained(queue) ? 'queue_empty' : queue.state === 'paused' ? 'epg_priority' : backlog ? 'within_policy' : null) : null;
   const all = worst(issues);
   return {stream: 'discovery', state: STATE_RANK[all] > STATE_RANK[state] ? all : state, issues, facts: {executor: facts.executor ?? null, backlog, remainingChunks: queue.remainingChunks ?? null, queueState: queue.state ?? null, queueReason: queue.reason ?? null, unknownSince: unknownSince === null ? null : iso(unknownSince), recovery}};
 }

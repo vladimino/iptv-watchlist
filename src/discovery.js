@@ -2717,7 +2717,8 @@ function discoveryAdmission(pause,published){
 // Pure. What the evidence of `readDiscoveryEvidence` (or the same fields from a caller's own consistent read) says about the queue of the published generation.
 // `state`:
 // - `empty`: proven by `discoveryQueueProof` (`reason` `complete` or `drained`); `owed` false.
-// - `running`: a live Discovery writer holds the lease (a lease that could not be read is `unknown` / `lease_unread`, never a writer).
+// - `running`: a live Discovery writer holds the lease (a lease that could not be read is `unknown` / `lease_unread`, never a writer). `recordsProof` (`complete` or
+//   `drained`, else absent): the records of this generation prove that no queue work is owed under that writer.
 // - `backlog`: work is owed (a chunk budget, or a non-zero part of the reading of this generation) and admission is confirmed; `eligible` says whether the policy
 //   allows progress now (a future gate or backoff waits; a `chunk_budget` with a known remaining count is renewed by the Workflow at once).
 // - `paused`: the EPG-priority pause (ADR 0135) holds new admission and the queue is not proven empty (`awaiting_certificate` while the published run is not yet
@@ -2778,7 +2779,12 @@ function discoveryQueueState(evidence,now=Date.now()){
  const known=owed?true:null;
  // A live Discovery writer (a hop between its admission and its `running` checkpoint) is work in progress; a proof is never taken while one holds the lease.
  if(leaseUnread)return out('unknown','lease_unread',{owed:known,eligible:null});
- if(discoveryWriterLive(records.lease,now))return out('running','live_lease',{owed:known,eligible:false});
+ if(discoveryWriterLive(records.lease,now)){
+  // A writer on a drained series (the idle Watchlist handoff settle takes this lease and writes no continuation): the stored records, judged without the lease, may
+  // still prove that no queue work is owed. That is named in `recordsProof`; the state stays `running`, and `empty` is never claimed while a writer holds the lease.
+  const settled=known?null:discoveryQueueProof({programmeRunId:published,continuation:c,workflow,status:records.status,lease:null,now}).proof;
+  return out('running','live_lease',{owed:known,eligible:false,...(settled?{recordsProof:settled}:{})});
+ }
  if(discoveryQuarantined(workflow))return out('blocked','quarantined',{owed:known,eligible:false});
  if(c.reason==='interrupted')return out('blocked','interrupted',{owed:known,eligible:false});
  if(c.reason==='missing_secret')return out('blocked','missing_secret',{owed:known,eligible:false});

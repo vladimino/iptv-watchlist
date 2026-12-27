@@ -36,8 +36,7 @@ const covered=[...view.moodVocabulary.groups.tone,...view.moodVocabulary.groups.
 const schema=await api('schema');assert.equal(schema.fingerprint.fingerprintSchemaVersion,1);assert.equal(schema.fingerprint.moodMapping.version,2);assert.deepEqual(schema.prediction.moodMapping.groups,view.moodVocabulary.groups);
 // AIR-558: no backfill and no index write exists any more, so nothing creates a mood-facet.json object (the display facet is recomputed from D1 at read).
 assert.equal([...records.keys()].some(key=>/\/mood-facet\.json$/.test(key)),false,'no mood-facet.json is written');
-const body={innerHTML:'',querySelectorAll(){return []},contains(){return false}};
-const ui=vm.createContext({Date,Intl,Set,Map,URL,document:{querySelector(sel){return {'#facet-body':body,'#facet-search':{value:''}}[sel]||null;},querySelectorAll(){return [];},activeElement:null}});
+const ui=vm.createContext({Date,Intl,Set,Map,URL,document:{querySelector(sel){return null;},querySelectorAll(){return [];},activeElement:null}});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(MOOD_LABELS)',ui)),labels);
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(MOOD_GROUPS)',ui)),view.moodVocabulary.groups);
@@ -86,11 +85,11 @@ vm.runInContext('films[0].genres=["Драма"];films[0].id="mech";state.genres=
 assert.equal(vm.runInContext('eligible(films[0])',ui),true,'mechanic and execution filters still match');
 assert.equal(vm.runInContext('filmFacets(films[0]).moods.has("heist")',ui),false);
 assert.equal(vm.runInContext('moodTags(films[0]).includes("быстрый")',ui),false);
-vm.runInContext('facetCatalog={moods:[{value:"tense",label:"Напряжённый",count:2},{value:"military",label:"Военная тема",count:2},{value:"noir",label:"Нуарный",count:1},{value:"absurd",label:"Абсурдный",count:1},{value:"violent",label:"Жёсткий",count:1}],genres:[],mechanics:[],channels:[],execution:[]};openFacetName="moods";state.moods=new Set(["noir"]);renderFacetBody();',ui);
-const panel=body.innerHTML;
+vm.runInContext('facetCatalog={moods:[{value:"tense",label:"Напряжённый",count:2},{value:"military",label:"Военная тема",count:2},{value:"noir",label:"Нуарный",count:1},{value:"absurd",label:"Абсурдный",count:1},{value:"violent",label:"Жёсткий",count:1}],genres:[],mechanics:[],channels:[],execution:[]};state.moods=new Set(["noir"]);',ui);
+const panel=vm.runInContext('facetBodyHtml("moods",true,"")',ui);
 for(const heading of ['Настроение','Темы','Стиль','Особенности'])assert.match(panel,new RegExp(heading));
 assert.ok(panel.indexOf('Настроение')<panel.indexOf('Темы')&&panel.indexOf('Темы')<panel.indexOf('Стиль')&&panel.indexOf('Стиль')<panel.indexOf('Особенности'));
-assert.match(panel,/value="noir" checked/);assert.match(panel,/value="violent"/);assert.match(panel,/aria-labelledby="mood-group-/);assert.doesNotMatch(panel,/name="theme"|name="style"|name="format"/);
+assert.match(panel,/data-chip-value="noir" aria-pressed="true"/);assert.match(panel,/data-chip-value="violent"/);assert.match(panel,/aria-labelledby="mood-group-/);assert.doesNotMatch(panel,/name="theme"|name="style"|name="format"/);
 const presets=vm.createContext({URL,URLSearchParams});vm.runInContext(fs.readFileSync('src/filter-presets.js','utf8'),presets);
 const kept=new URLSearchParams(vm.runInContext('normalizePresetQuery("mood=dark&genre=Драма")',presets));
 assert.equal(kept.get('mood'),'dark');assert.equal(kept.get('genre'),'Драма');assert.equal(kept.get('theme'),null);

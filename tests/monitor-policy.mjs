@@ -151,6 +151,37 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.deepEqual(keys(P.evaluateDiscovery({error:true},now)),['discovery_unreadable']);
 }
 
+// 2a. The false `discovery_stalled` of 27 Dec 2026 10:08:33Z: a writer held the lease on a queue drained since 21:33, and the old rule judged it by the idle clock.
+{
+ const now=T('2026-12-27T10:08:33Z'),progress='2026-12-26T21:31:11.000Z',chunk='2026-12-26T21:33:21.000Z';
+ const q=extra=>({state:'running',reason:'live_lease',owed:null,eligible:false,remainingChunks:0,allowedAt:null,checkpointAt:chunk,lastChunkAt:chunk,usefulProgressSince:'2026-12-20T00:00:00.000Z',usefulProgressAt:progress,...extra});
+ const facts=queue=>({executor:'workflow',health:'settled',publishedRunId:'r1',readout:null,continuation:{stage:'paused',reason:'chunk_budget',remainingChunks:queue.remainingChunks,programmeRunId:'r1'},queue});
+ const run=(queue,previous=null,at_=now)=>P.evaluateDiscovery(facts(queue),at_,previous);
+ const open={key:'discovery_stalled',firstSeenAt:'2026-12-27T09:08:30.000Z',metrics:{lastProgressAt:progress}};
+ const drained=run(q({recordsProof:'drained'}));
+ assert.deepEqual([drained.state,keys(drained),drained.facts.unknownSince],['healthy',[],null]);
+ assert.equal(run(q({recordsProof:'drained'}),{open}).facts.recovery,'queue_empty','the false incident recovers even while the same writer is seen again');
+ // Without the proof a live writer with nothing counted is unconfirmed, never a backlog; a writer that stays for 3 hours still alerts.
+ const unproven=run(q());
+ assert.deepEqual([unproven.state,keys(unproven)],['waiting',[]]);
+ assert.deepEqual(keys(run(q(),{unknownSince:at(now-3*H)})),['discovery_unconfirmed']);
+ assert.deepEqual(keys(run(q(),{open})),['discovery_stalled'],'an open incident is not cleared by an unproven writer');
+ // Counter cases: the same idle times with work owed under a live lease, or a waiting backlog, are a real stall.
+ assert.deepEqual(keys(run(q({owed:true,remainingChunks:7}))),['discovery_stalled']);
+ assert.deepEqual(keys(run(q({state:'backlog',reason:'orphaned',owed:true,eligible:true,remainingChunks:7}))),['discovery_stalled']);
+ // A stored issue is disproven for the panel only by what the policy itself would not raise.
+ const cleared=(key,queue)=>P.disprovedLive(key,{queue,now,dailyDue});
+ assert.equal(cleared('discovery_stalled',q({recordsProof:'drained'})),true);
+ assert.equal(cleared('discovery_stalled',{state:'empty'}),true);
+ for(const queue of [null,q(),q({owed:true,recordsProof:'drained'}),{state:'backlog',owed:true},{state:'unknown'}])assert.equal(cleared('discovery_stalled',queue),false);
+ assert.equal(cleared('discovery_quarantined',{state:'empty'}),false);
+ const epgCleared=(key,epgPublishedAt)=>P.disprovedLive(key,{epgPublishedAt,now,dailyDue});
+ assert.equal(epgCleared('epg_stale','2026-12-26T16:20:00.000Z'),true);
+ assert.equal(epgCleared('epg_stale','2026-12-25T16:20:00.000Z'),false);
+ assert.equal(epgCleared('epg_stale',null),false);
+ assert.equal(epgCleared('epg_authority','2026-12-26T16:20:00.000Z'),false);
+}
+
 // 3. Ratings: the read model's health, the mode switch, repeated resource limits. 403 and 429 surface as the model's cooldown or failure.
 {
  const now=T('2026-11-06T18:00:00Z');

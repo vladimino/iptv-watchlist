@@ -90,7 +90,7 @@ const SCENARIOS=[
  {name:'complete, with all zeros from another hop',records:base=>({continuation:{...base.continuation,stage:'complete',reason:null},workflow:{...base.workflow,reason:'complete'},status:{...base.status,hopId:'another-hop'}}),
   expect:{state:'unknown',reason:'drain_unconfirmed',owed:null,eligible:null},footer:{state:'unknown',code:'resolver_unconfirmed'},monitor:'delayed',eventsEmpty:false,executor:{pending:true,eligible:false}},
  {name:'drained records while a Discovery writer holds the lease',records:()=>({lease:{id:'hop-new',expiresAt:T0+60000,holderKind:'discovery'}}),
-  expect:{state:'running',reason:'live_lease',owed:null,eligible:false},footer:{state:'running',code:'running'},eventsEmpty:false,executor:{pending:true,eligible:false}},
+  expect:{state:'running',reason:'live_lease',owed:null,eligible:false,recordsProof:'drained'},footer:{state:'running',code:'running'},monitor:'healthy',eventsEmpty:false,executor:{pending:true,eligible:false}},
  {name:'drained records while the EPG publication holds the lease',records:()=>({lease:{id:'epg-pub',expiresAt:T0+60000,holderKind:'epg'}}),
   expect:{state:'empty',reason:'drained',owed:false,eligible:false},footer:{state:'healthy',code:'queue_empty'},monitor:'healthy',eventsEmpty:true,executor:{pending:false,eligible:false}},
  {name:'a quarantined executor',records:base=>({status:{...base.status,remaining:7},workflow:{...base.workflow,reason:'recovery_exhausted',recovery:{attempts:5,reason:'recovery_exhausted',quarantined:true}}}),

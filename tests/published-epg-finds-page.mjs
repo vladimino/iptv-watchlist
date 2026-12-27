@@ -109,6 +109,9 @@ sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_
  +`('tmdb_4002','4002','movie','tmdb:4002',NULL,${q(G1)},1,'current',${q(JSON.stringify({id:'tmdb_4002',tmdbId:'4002',actors:[{id:'tmdb_actor/special',name:'Special'}],directors:[{id:'tmdb_director/1',name:'Director'}],genres:['Драма']}))})`);
 const actorPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,actorNeedles:['tmdb_actor/special','person:tmdb_actor/special'],minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(actorPage.tmdbIds,['4002'],'actor credit is applied in SQL before LIMIT');
+const byGenres=async genreNeedles=>(await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,genreNeedles,minRating:4,minProbability:.7,limit:16})).tmdbIds;
+assert.deepEqual(await byGenres([['Драма','драма']]),['4002'],'a genre is applied in SQL before LIMIT');
+assert.deepEqual(await byGenres([['Драма','драма'],['Комедия','комедия']]),[],'genres are AND in SQL: every selected genre is asked for');
 
 const archiveStart=now-3*hour,archiveEnd=now-hour,futureStart=now+12*hour,futureEnd=now+14*hour;
 const extraShows=[],extraPointers=[];
