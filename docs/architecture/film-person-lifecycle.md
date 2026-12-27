@@ -172,7 +172,7 @@ flowchart LR
   Q --> O["owner decides (owner name)"]
 ```
 
-Rule and limits: [Platform name check](../reference/domain/person-name-review.md#platform-name-check).
+The first voice is DeepSeek and the second gemma. For a name DeepSeek wrote, gemma is first and qwen second. Rule and limits: [Platform name check](../reference/domain/person-name-review.md#platform-name-check).
 
 ## Owner-review marker
 

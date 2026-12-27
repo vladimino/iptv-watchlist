@@ -37,6 +37,16 @@ assert.deepEqual(verdict('Имя',[[D,'Другое']],G),{verdict:'doubt',propo
 assert.equal(nextVoice({current:'Имя',writer:G,first:{proposal:null}}),Q);
 assert.equal(verdict('Имя',[[D,null],[Q,'Имя']],G).verdict,'confirmed');
 assert.equal(verdict('Имя',[[D,'Другое'],[Q,'Имя']],Q).verdict,'doubt');
+// a name the first voice wrote: gemma opens and qwen is the second voice (amendment 3); the writer is never asked
+assert.equal(nextVoice({current:'Имя',writer:D}),G);
+assert.equal(nextVoice({current:'Имя',writer:D,first:{proposal:'имя'}}),null);
+for(const proposal of ['Другое',null])assert.equal(nextVoice({current:'Имя',writer:D,first:{proposal}}),Q);
+assert.equal(verdict('Имя',[[G,'Имя']],D).verdict,'confirmed');
+assert.equal(verdict('Имя',[[G,'Другое']],D),null);
+assert.deepEqual(verdict('Имя',[[G,'Другое'],[Q,'Имя']],D),{verdict:'confirmed',proposal:null,model:Q});
+assert.deepEqual(verdict('Имя',[[G,'Другое'],[Q,'Третье']],D),{verdict:'doubt',proposal:'Другое',model:G});
+assert.deepEqual(verdict('Имя',[[G,null],[Q,'Третье']],D),{verdict:'doubt',proposal:'Третье',model:Q});
+assert.deepEqual(verdict('Имя',[[G,null],[Q,null]],D),{verdict:'doubt',proposal:null,model:Q});
 for(const model of [D,G,Q]){assert.equal(assertModel(model),model);assert.ok(PRICING[model].input>0);}
 
 // ---- the lane pass ----
@@ -148,6 +158,34 @@ const pass=(env,runner,now=later())=>runNameCheck(env,{runner,generation:7,lease
  const again=await pass(env,m.runner,later((minute+=30)*60e3));
  assert.deepEqual([again.ran,again.asked],[true,1]);
  assert.equal(rows(file)[1].checked_name,'Анна Новая');
+}
+// names DeepSeek wrote: gemma then qwen, DeepSeek is never asked; a name of another writer keeps its order in the same requests
+{
+ const file=world(),env=ON(file);
+ person(file,1,{name:'Анна Один',by:D});
+ person(file,2,{name:'Борис Два',by:D});
+ person(file,3,{name:'Вера Три'});
+ const m=models({[D]:{'Latin 3':'Вера Иная'},[G]:{'Latin 1':'Анна Один','Latin 2':'Борис Иной','Latin 3':'Вера Три'},[Q]:{'Latin 2':'Борис Третий'}});
+ const at=(minute+=30)*60e3;
+ assert.deepEqual([(await pass(env,m.runner,later(at))).model,m.calls[0].names.sort()],[G,['Latin 1','Latin 2']]);
+ assert.deepEqual([rows(file)[1].verdict,rows(file)[1].model],['confirmed',G]);
+ assert.deepEqual([rows(file)[2].verdict,rows(file)[2].first_done,rows(file)[2].first_proposal,rows(file)[2].model],[null,1,'Борис Иной',G]);
+ for(let i=1;i<5;i++)await pass(env,m.runner,later(at+i*60e3));
+ minute+=5;
+ assert.deepEqual(m.calls.map(call=>call.model),[G,Q,D,G]);
+ assert.deepEqual([rows(file)[2].verdict,rows(file)[2].proposal,rows(file)[2].model],['doubt','Борис Иной',G]);
+ assert.deepEqual([rows(file)[3].verdict,rows(file)[3].model],['confirmed',G]);
+}
+// the writer of an unchanged name becomes DeepSeek mid-check: DeepSeek's stored answer is not read as gemma's, the check starts again
+{
+ const file=world(),env=ON(file);
+ const id=person(file,1,{name:'Имя'});
+ const m=models({[D]:{'Latin 1':'Другое'},[G]:{'Latin 1':'Третье'}});
+ await pass(env,m.runner,later((minute+=30)*60e3));
+ assert.deepEqual([rows(file)[1].first_proposal,rows(file)[1].model],['Другое',D]);
+ exec(file,`UPDATE person_localization_source SET source='ai',provenance_json=${q(JSON.stringify({validated:true,kind:'ru_translation',model:D,promptVersion:'pn-ai-1',inputDigest:'d',acceptedValue:'Имя'}))} WHERE person_id='${id}';`);
+ assert.equal((await pass(env,m.runner,later((minute+=30)*60e3))).model,G);
+ assert.deepEqual([rows(file)[1].first_proposal,rows(file)[1].model,rows(file)[1].verdict],['Третье',G,null]);
 }
 // a failed call is no verdict and no attempt; the model backs off; the guards refuse a lost lease
 {

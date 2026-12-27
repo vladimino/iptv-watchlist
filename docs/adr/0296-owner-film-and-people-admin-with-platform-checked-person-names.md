@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, and decision 2 by amendment 3 of 2026-12-27
 
 ## Context
 
@@ -106,3 +106,13 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Owner decision.** The prefilled field with «Сохранить» read as renaming, and the owner did not dare to use it. The Person card («Имя по-русски») and the Film card («Название по-русски») show the current value read-only; under it one empty field with «Добавить». Adding does not change what the site shows: it records a variant that search finds. The other variants are listed read-only with «Сделать главным», which switches the main one and keeps the previous one in the list. An imported value that arrives after the owner's main one does not replace it.
 - **Changes to decisions 6 and 7.** One press still runs preview and confirm, now for «Добавить» and «Сделать главным». The Person card offers adding a name variant again; it still offers no key rejection or record detach. The second Film field «Другой вариант названия» is merged into the single «Добавить».
 - **Engineering choices.** A Person or Film with no Russian value takes the added one as main, since there is nothing to keep. A name replaced by `prefer` is kept as an owner alias of source `previous`. The Film card lists the stored titles of the automatic sources. No migration and no new command.
+
+## Amendment 2026-12-27 (3): a name DeepSeek wrote is checked by gemma, then qwen
+
+**Accepted** 2026-12-27 by the Product Owner (option: «Да, поправить», amend this record so that for a name written by DeepSeek the check starts with gemma and the second voice is qwen), approval source: APPROVAL_URL. Where the text above differs, this section applies.
+
+**Problem.** Since the [ADR 0236 amendment of 2026-12-25](0236-canonical-person-lifecycle-and-person-enrichment.md#amendment-accepted-2026-12-25-a-stronger-model-after-one-refusal) DeepSeek, the first voice of the check, also writes names. Asking it first about its own name spends a call that can never confirm (no self-confirmation).
+
+- **Owner decision.** For a current name written by DeepSeek the check starts with gemma and the second voice is qwen.
+- **Engineering choices.** The writer is the `model` of the stored provenance of the displayed AI name, the dated id of decision 2. The other rules of decision 2 apply to this pair as to the ordinary one: an answer of gemma equal to the current name confirms alone; otherwise qwen is asked, also when gemma gave a usable different answer, and may confirm; a doubt carries gemma's proposal, else qwen's, else none. Names of every other writer, gemma included, keep their voices. An unfinished row records its opening voice and starts again if the writer of the unchanged name now calls for another one. No migration.
+- **Not measured.** The pilot did not measure the order gemma then qwen on names DeepSeek wrote. The pair is the one of the rejected first rule, used here only where gemma did not write the name.

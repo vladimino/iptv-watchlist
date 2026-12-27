@@ -9,7 +9,7 @@ import {nameFactOf,preferredName} from './domain/canonical-person-read-model.js'
 import {declaredLanguage} from './localization-resolution.js';
 import {retryAt} from './person-enrichment-plan.js';
 import {runBatch,requestFor,MAX_BATCH} from './person-enrichment-ai.js';
-import {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,nextVoice,decideVerdict} from './domain/person-name-check.js';
+import {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,voicesOf,nextVoice,decideVerdict} from './domain/person-name-check.js';
 
 export const STATE_PROJECTION='person_name_check';
 export const LEAD_ACTORS=3;
@@ -56,6 +56,8 @@ async function currentNames(handle,ids){
 }
 const blank=(personId,checkedName,input,now)=>({person_id:personId,checked_name:checkedName,input_name:input,prompt_version:NAME_CHECK_VERSION,verdict:null,proposal:null,model:null,first_done:0,first_proposal:null,first_omitted:0,first_broken:0,second_omitted:0,second_broken:0,failures:0,retry_at:null,updated_at:now});
 const firstOf=row=>row.first_done?{proposal:row.first_proposal}:null;
+// An unfinished row holds in `model` the opening voice its first_* columns belong to. When the writer of the unchanged name now calls for another one, the row starts again: an answer is never read as another model's.
+const sameOpening=(row,writer)=>(row.model??(row.first_done?FIRST_VOICE:voicesOf(writer)[0]))===voicesOf(writer)[0];
 
 // -> {inputless: rows to store without a model, waiting: {model: [{row,writer}]}, found: how many People still need the check}
 async function queue(handle,{now}){
@@ -70,7 +72,7 @@ async function queue(handle,{now}){
   const row=stored.get(id);
   if(row&&row.checked_name===current.name&&row.verdict!==null)continue;
   pending++;
-  if(row&&row.checked_name===current.name&&row.prompt_version===NAME_CHECK_VERSION){
+  if(row&&row.checked_name===current.name&&row.prompt_version===NAME_CHECK_VERSION&&sameOpening(row,current.writer)){
    if(!row.retry_at||row.retry_at<=now)open.push({row,writer:current.writer});
   }else fresh.push({id,...current});
  }
@@ -86,7 +88,7 @@ async function queue(handle,{now}){
  for(const entry of open){
   const model=nextVoice({current:entry.row.checked_name,writer:entry.writer,first:firstOf(entry.row)});
   // a row left open although nothing is to be asked (the writer of its name changed) is settled from what it holds
-  if(model===null)inputless.push({...entry.row,...decideVerdict({current:entry.row.checked_name,writer:entry.writer,answers:[{model:FIRST_VOICE,answer:entry.row.first_proposal}]}),updated_at:now});
+  if(model===null)inputless.push({...entry.row,...decideVerdict({current:entry.row.checked_name,writer:entry.writer,answers:[{model:voicesOf(entry.writer)[0],answer:entry.row.first_proposal}]}),updated_at:now});
   else(waiting[model]||=[]).push(entry);
  }
  return {inputless,waiting,found:pending};
@@ -116,11 +118,12 @@ async function writeState(handle,state,context){
 
 // The outcome of one model request for one row: the next stored row. `batch` is runBatch's answer, `alone` whether the Person was the only one asked.
 function settle({row,writer},{model,batch,alone,now}){
- const voice=model===FIRST_VOICE?'first':'second';
+ const [opening]=voicesOf(writer);
+ const voice=model===opening?'first':'second';
  const accepted=batch.accepted.find(item=>item.id===row.person_id);
  // a readable entry about this Person that is null, low confidence or not a Russian name is this voice's answer
  const unusable=batch.rejected.some(item=>item.id===row.person_id&&['null_name','low_confidence','empty','too_long','not_cyrillic','mixed_script','bad_characters','too_many_words'].includes(item.reason));
- const next={...row,failures:0,retry_at:null,updated_at:now};
+ const next={...row,model:opening,failures:0,retry_at:null,updated_at:now};
  let answer=accepted?accepted.value:null;
  if(!accepted&&!unusable){
   if(batch.attempted.includes(row.person_id))next[voice+'_omitted']++;
@@ -131,7 +134,7 @@ function settle({row,writer},{model,batch,alone,now}){
   }
   answer=null;
  }
- const answers=voice==='first'?[{model,answer}]:[{model:FIRST_VOICE,answer:row.first_proposal},{model,answer}];
+ const answers=voice==='first'?[{model,answer}]:[{model:opening,answer:row.first_proposal},{model,answer}];
  if(voice==='first'){next.first_done=1;next.first_proposal=answer;}
  const decided=decideVerdict({current:row.checked_name,writer,answers});
  return decided?{...next,...decided}:next;
@@ -148,7 +151,7 @@ export async function runNameCheck(env,{runner,generation,leaseId,now}){
  try{due=await queue(handle,{now});}catch(error){if(absent(error))return {ran:false,reason:'no_schema'};throw error;}
  const settled=await writeRows(handle,due.inputless.slice(0,MAX_BATCH),context);
  const idle=model=>{const own=state.models[model];return !own||((!own.retryAt||own.retryAt<=now)&&(!own.lastAt||Date.parse(now)-Date.parse(own.lastAt)>=CALL_INTERVAL_MS));};
- // second voices first, so that a started check finishes before a new one begins
+ // the models that close checks first (gemma also opens those of names DeepSeek wrote), so that a started check finishes before a new one begins
  const model=[SECOND_VOICE,THIRD_VOICE,FIRST_VOICE].find(name=>due.waiting[name]?.length&&idle(name));
  if(!model){
   if(!due.found)await writeState(handle,{...state,restUntil:new Date(Date.parse(now)+REST_MS).toISOString()},context);

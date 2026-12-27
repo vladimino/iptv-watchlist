@@ -31,14 +31,17 @@ export function inputName(aliases){
  return usable.filter(item=>item.type==='aka'&&LATIN_ONLY.test(item.value)).sort(order)[0]?.value??null;
 }
 
+// The two voices for a current name, in the order they are asked. A name written by the first voice starts with the second one and the third takes the second place (ADR 0296 amendment 3).
+export const voicesOf=writer=>writer===FIRST_VOICE?[SECOND_VOICE,THIRD_VOICE]:[FIRST_VOICE,writer===SECOND_VOICE?THIRD_VOICE:SECOND_VOICE];
 // Which model is asked next. `first`: null while the first voice has not answered, else {proposal} (null = no usable answer). `writer`: the model that wrote the current name, or null.
 // -> the model, or null when the verdict is already decided.
 export function nextVoice({current,writer=null,first=null}){
- if(!first)return FIRST_VOICE;
- if(confirms(current,writer,FIRST_VOICE,first.proposal))return null;
- if(writer!==SECOND_VOICE)return SECOND_VOICE;
- // for a name the second voice wrote, the third takes its place only when the first gave no usable answer
- return first.proposal===null?THIRD_VOICE:null;
+ const [opening,following]=voicesOf(writer);
+ if(!first)return opening;
+ if(confirms(current,writer,opening,first.proposal))return null;
+ // for a name gemma wrote, the third voice takes its place only when the first gave no usable answer
+ if(writer===SECOND_VOICE&&first.proposal!==null)return null;
+ return following;
 }
 // A model never confirms a current name that it wrote itself.
 export const confirms=(current,writer,model,answer)=>model!==writer&&answer!==null&&sameName(answer,current);
