@@ -106,6 +106,10 @@ const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 360
 assert.equal(byId(silent).predictions.state, 'n');
 assert.equal(byId(silent).monitoring.state, 'r');
 
+// An open predictions incident stays red over a healthy footer row when the Monitor has gone silent.
+const silentAlarm = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-24T00:00:00.000Z'}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: '2026-12-25T09:00:00.000Z'})}), {MONITOR: 'on'}, now);
+assert.equal(byId(silentAlarm).predictions.state, 'r');
+
 // What this request could not read, or what failed, is never green under a healthy verdict; a worse verdict still shows.
 const healthy = monitor({streams: ['epg', 'discovery', 'letterboxd', 'ratings', 'catalog_enrichment', 'predictions'].map(stream => ({stream, state: 'healthy', issues: []}))});
 const recent = '2026-12-25T11:00:00.000Z';

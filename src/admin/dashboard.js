@@ -153,7 +153,7 @@ function dashboardBuild(facts,env,now){
  // AIR-1221: «Прогнозы» is the footer's row (same state and last success). The Monitor's stored stream verdict is hourly and calls a run history it
  // cannot judge «delayed»; only its open incident, the one it alerts about, is added on top.
  const predictionRow=value('predictionSource'),predictionAt=predictionRow?.lastSuccessAt??null;
- const predictionAlarm=heartbeatOk&&openIssues.some(issue=>String(issue.key).startsWith('predictions_'));
+ const predictionAlarm=openIssues.some(issue=>String(issue.key).startsWith('predictions_'));
  const predictionVerdict=predictionAlarm?'r':dashboardFooterState(predictionRow?.state);
  const idleMs=predictionAt?now-Date.parse(predictionAt):null;
  // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».
