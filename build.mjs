@@ -623,7 +623,7 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {retryAt}=PersonEnrichmentPlan;\n'+
   'const {runBatch,requestFor,MAX_BATCH}=PersonEnrichmentAi;\n'+
-  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
+  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,voicesOf,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
