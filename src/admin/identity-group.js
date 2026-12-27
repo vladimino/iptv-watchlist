@@ -48,6 +48,8 @@ async function igObserve(env,tmdbId){
  if(!gate.ready)return {error:'not_authoritative'};
  const found=await DiscoveryAuthority.readGroupFilm(env,tmdbId);
  if(!found.handled)return {error:'not_authoritative'};
+ // AIR-1200 (ADR 0313 decision 9): a removed Film is not assignable, in a group either.
+ if(typeof addFilmRemovedId==='function'&&await addFilmRemovedId(env,String(tmdbId)))return {error:'film_removed',reason:'film_removed'};
  if(!found.film)return {error:found.reason==='not_movie'?'film_not_movie':'film_absent',reason:found.reason};
  if(found.reason==='not_current')return {error:'film_absent',reason:found.reason};
  const film=found.film;
@@ -182,6 +184,7 @@ async function igExecuteApply(env,body){
  if(gate.programmeRunId!==group.programmeRunId)return drRefused('programme_moved',409);
  const found=await DiscoveryAuthority.readGroupFilm(env,group.tmdbId);
  if(!found.film||found.reason)return drRefused('not_eligible',409,{reason:found.reason||'film_absent'});
+ if(typeof addFilmRemovedId==='function'&&await addFilmRemovedId(env,String(group.tmdbId)))return drRefused('not_eligible',409,{reason:'film_removed'});
  const lease=await acquireDiscoveryLease(env);
  if(!lease)return drRefused('lease_held',409);
  const outcomes=[];

@@ -1,0 +1,117 @@
+// AIR-1200 (ADR 0313): «Это он» for a movie that is not in the catalogue, and its undo. No admission path of its own: the entry is the resolver's movie entry
+// (`catalogFilmFromDetail`), written by `upsertAdmissions`, settled by `reconcileDiscoveryMovie`; the owner decision is the ordinary one.
+//  POST /api/admin/discovery-recovery/added-film-remove {key, requestId}   owner only; the second half of undo, after the revoke of `requestId`.
+const ADD_FILM_MOVIE_QUERY='?language=ru-RU&append_to_response=credits,translations,alternative_titles';
+const addFilmRows=(env,sql,params)=>FilmPersonAuthority.many(FilmPersonAuthority.database(env),sql,params);
+
+// The Films that hold this movie id as their TMDB id, removed ones included; `tmdb_dead` is the id a Film held before TMDB removed it.
+async function addFilmHolders(env,tmdbId){
+ return (await addFilmRows(env,"SELECT film_id FROM film_external_id WHERE scheme IN ('tmdb','tmdb_dead') AND value=?",[tmdbId])).map(row=>row.film_id);
+}
+// ADR 0313 decision 9: the removed Film of this movie id, or null. A removed Film keeps its admission row, so this is asked for every assign.
+async function addFilmRemovedId(env,tmdbId){
+ if(typeof FilmRemoval==='undefined'||typeof FilmPersonAuthority==='undefined'||!/^[1-9]\d{0,11}$/.test(tmdbId)||!FilmPersonAuthority.database(env))return null;
+ let holders;
+ try{holders=await addFilmHolders(env,tmdbId);}
+ catch(error){if(/no such table/.test(String(error?.message)+' '+String(error?.cause?.message)))return null;throw error;}
+ const removed=await FilmRemoval.removedFilmIds(env,holders);
+ return holders.find(id=>removed.has(id))??null;
+}
+// Whether this Worker can add at all. -> null | reason. Before the Film schema there is nothing to add to.
+async function addFilmUnavailable(env){
+ try{
+  FilmPersonAuthority.assertWritable(await FilmPersonAuthority.readWriterGate(env));
+  // The canonical admission is open only with its own marker at `d1`: closed there, an add would stop after the admission row.
+  if(LetterboxdAdmissionAuthority.admissionRoute(await LetterboxdAdmissionAuthority.readAdmissionAuthority(env))!=='d1')return 'writer_closed';
+ }catch{return 'writer_closed';}
+ try{await addFilmRows(env,'SELECT film_id FROM film_removed LIMIT 1',[]);}catch{return 'removal_unavailable';}
+ return null;
+}
+// The refusals of ADR 0313 decision 4 that D1 alone answers; execute asks them again under the lease. -> null | reason
+async function addFilmStoredRefusal(env,tmdbId){
+ const unavailable=await addFilmUnavailable(env);
+ if(unavailable)return unavailable;
+ // By the identity index; any row that is not current is an exclusion this action does not revert.
+ const stored=await addFilmRows(env,"SELECT state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=?",[tmdbId]);
+ if(stored.some(row=>row.state!=='current'))return 'film_excluded';
+ if(await FilmAdmissionUnified.retiredTmdbMovie(env,tmdbId))return 'tmdb_retired';
+ return ownerPolicyExcludedTmdb(tmdbId)?'policy_excluded':null;
+}
+// All the refusals and, when none applies, the entry to write. One TMDB read, no write. -> {entry} | {refused}
+async function addFilmEntry(env,{tmdbId,key,observation}){
+ const refused=await addFilmStoredRefusal(env,tmdbId);
+ if(refused)return {refused};
+ let movie;
+ try{movie=await tmdbRequest(env,'movie/'+tmdbId+ADD_FILM_MOVIE_QUERY);}
+ catch(error){return {refused:error?.message==='TMDB HTTP 404'?'tmdb_not_found':'tmdb_unavailable'};}
+ if(!movie||String(movie.id)!==tmdbId||!movie.title&&!movie.original_title)return {refused:'tmdb_not_found'};
+ const pointer=await publishedPointer(env);
+ const entry={...catalogFilmFromDetail(movie,{...observation,key},undefined,pointer.programmeRunId,'tmdb_'+tmdbId,pointer.authority!=='d1'),observationKey:key};
+ if(policyExcludedPresentedFilm(entry))return {refused:'policy_excluded'};
+ return {entry};
+}
+// ADR 0313 decision 7: an earlier intent of this observation and movie that has no receipt and stored `filmAdded`. The intents are owner actions only.
+async function addFilmEarlier(env,key,tmdbId){
+ const rows=await addFilmRows(env,"SELECT command_json FROM discovery_intent WHERE observation_key=? AND kind='identity_assign' AND receipt_json IS NULL",[key]);
+ return rows.some(row=>{try{const command=JSON.parse(row.command_json);return command.filmAdded===true&&String(command.tmdbId)===tmdbId;}catch{return false;}});
+}
+// The write half of execute, under the caller's lease (ADR 0313 decision 5). `filmAdded` is stored in the approved intent before anything else is written.
+// -> {filmAdded} | {refused}
+async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
+ if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
+ const catalog=await diCatalogFilm(env,tmdbId);
+ if(catalog.status==='unavailable')return {refused:'catalogue_unread'};
+ const entry=catalog.film?null:built;
+ if(!catalog.film){
+  // The admission row left between the read and the lease: nothing is written from a read that was not made.
+  const refused=entry?await addFilmStoredRefusal(env,tmdbId):'catalogue_unread';
+  if(refused)return {refused};
+ }
+ let filmAdded=intent.command.filmAdded;
+ if(typeof filmAdded!=='boolean'){
+  const admission=catalog.film;
+  filmAdded=!(await addFilmHolders(env,tmdbId)).length||admission?.observationKey===key&&await addFilmEarlier(env,key,tmdbId);
+  if(!await DiscoveryAuthority.amendIntentCommand(env,intent.idempotencyKey,intent.command,{...intent.command,filmAdded}))return {refused:'add_unstored'};
+ }
+ if(entry){
+  if(!await renewDiscoveryLease(env,lease))return {refused:'lease_held'};
+  let wrote;
+  try{wrote=await DiscoveryAuthority.upsertAdmissions(env,{['tmdb_'+tmdbId]:entry},{lease});}catch{return {refused:'admission_refused'};}
+  if(!wrote.written.includes('tmdb_'+tmdbId))return {refused:'admission_refused'};
+ }
+ try{
+  await DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(env,tmdbId);
+  if(!(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved)return {refused:'film_unresolved'};
+ }catch{return {refused:'film_unresolved'};}
+ return {filmAdded};
+}
+// The second half of undo (ADR 0313 decision 8): the Film this answer added is removed (ADR 0311) unless another observation's current owner answer holds the movie.
+async function addFilmRemoveRoute(request,env,url){
+ if(request.method!=='POST')return adminError('method_not_allowed',405);
+ if(request.headers.get('Origin')!==url.origin)return adminError('origin_not_allowed',403);
+ if(request.headers.get('X-IPTV-Admin-Action')!=='discovery_identity_correct')return adminError('action_not_allowed',403);
+ const access=await identityOwnerAccess(request,env);
+ if(!access.ok)return adminError(access.code,access.status);
+ const body=await drBody(request),key=drKey(body?.key);
+ if(!key||typeof body.requestId!=='string'||!DR_IDEMPOTENCY.test(body.requestId))return drRefused('invalid_request',400);
+ try{
+  const read=await DiscoveryAuthority.readIntent(env,body.requestId);
+  const intent=read.intent;
+  if(!intent||intent.observationKey!==key||intent.kind!=='identity_assign'||intent.receipt?.filmAdded!==true)return drRefused('not_added',409);
+  const tmdbId=String(intent.command.tmdbId);
+  const lease=await acquireDiscoveryLease(env);
+  if(!lease)return drRefused('lease_held',409);
+  try{
+   const holders=await DiscoveryAuthority.readOwnerAssignKeys(env,tmdbId);
+   // The link of this very observation is revoked first; while it stands nothing is removed.
+   if(holders.includes(key))return drRefused('not_revoked',409);
+   const film=(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved;
+   if(!film)return json({result:'absent'});
+   if(holders.length)return json({result:'refused',reasons:['other_answer'],filmId:film});
+   return json({...await FilmRemovalOwner.removeFilm(env,film,{origin:'site',requestId:body.requestId+'-undo'}),filmId:film});
+  }finally{await releaseDiscoveryLease(env,lease);}
+ }catch(error){
+  console.error(JSON.stringify({event:'added_film_remove_failed',code:error?.code??null}));
+  return drRefused('storage_unavailable',503);
+ }
+}

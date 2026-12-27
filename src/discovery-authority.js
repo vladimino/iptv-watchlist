@@ -2965,6 +2965,21 @@ export async function readIntent(env,idempotencyKey){
  try{issued=row.issued_json?JSON.parse(row.issued_json):null;command=row.command_json?JSON.parse(row.command_json):null;}catch{throw failed('discovery_unavailable');}
  return {handled:true,intent:{idempotencyKey:row.idempotency_key,kind:row.kind,state:row.state,observationKey:row.observation_key,before:row.before_json?JSON.parse(row.before_json):null,receipt:row.receipt_json?JSON.parse(row.receipt_json):null,issued,command,expectedHash:row.expected_hash??null,expiresAt:row.expires_at==null?null:Number(row.expires_at),generation:row.generation==null?null:Number(row.generation)}};
 }
+// AIR-1200 (ADR 0313 decision 6): adds `filmAdded` to the command of a still approved intent. A compare-and-swap on the stored command; false when it did not land.
+export async function amendIntentCommand(env,idempotencyKey,previous,next){
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const db=database(env),value=JSON.stringify(next);
+ await commit(db,[['UPDATE discovery_intent SET command_json=? WHERE idempotency_key=? AND state=\'approved\' AND command_json=?',[value,idempotencyKey,JSON.stringify(previous)]]]);
+ const row=await one(db,'SELECT state, command_json FROM discovery_intent WHERE idempotency_key=?',[idempotencyKey]);
+ return row?.state==='approved'&&row.command_json===value;
+}
+// ADR 0313 decision 8: the observations whose current decision is an owner assign of this movie. `discovery_decision` has no index on the movie id.
+export async function readOwnerAssignKeys(env,tmdbId){
+ assertOpen(await readAuthority(env));
+ const rows=await many(database(env),'SELECT observation_key, payload_json FROM discovery_decision WHERE tmdb_id=?',[String(tmdbId)]);
+ return rows.filter(row=>{const owner=JSON.parse(row.payload_json)?.ownerIdentity;return owner?.effect==='assign'&&String(owner.tmdbId)===String(tmdbId);}).map(row=>row.observation_key);
+}
 const IDENTITY_HISTORY_CAP=200;
 // ADR 0178: the stored rows a revoke is proven from. Read only: one intent by primary key, the history of ONE observation
 // (bounded) and its current decision. No scan, no TMDB, no write.
