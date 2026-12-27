@@ -38,6 +38,9 @@ export const FILES={
  "film-removal-owner.mjs": {
   "suite": "core"
  },
+ "film-removal-policy.mjs": {
+  "suite": "core"
+ },
  "film-removal-readers.mjs": {
   "suite": "core"
  },

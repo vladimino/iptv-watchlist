@@ -215,6 +215,18 @@ WHERE id = 1 AND version = 112;
 
 No foreign key to `film`: a merge deletes `film` rows, and append-only rows cannot move.
 
+## Amendment 1 (2026-12-27): the owner removes the retired recordings from a reviewed list
+
+**Status:** Accepted (owner). **Approval source:** pending — the link to the recorded decision is added before merge. The owner chose «Да, после одиночного» (26 December 2026) and then «Да, делаем» (27 December 2026).
+
+The documentaries and concert recordings retired by [ADR 0172](0172-retired-films-are-not-re-admitted.md) are still in the catalogue. Removing them one card at a time is not workable.
+
+- **Candidates** are computed, not stored: an id of `OWNER_POLICY_EXCLUDED_TMDB_IDS` held by a live Film (not redirected, not removed) with no current Discovery admission. No decision history is read; every Film table is reached by key.
+- **The owner reviews and confirms.** Each Film can be left out; the choice is not stored. A Film that was restored before starts unticked.
+- **One Film per request** from the owner's browser, through the existing removal writer with every refusal of decision 9. The candidate conditions are read again for the Film. There is no batch writer, background job, MCP action or migration.
+- **Marking.** The decision's `request_id` is `bulk-policy:<uuid>:<film id>`. «Вернуть все» restores the active removals so marked, again one Film per request.
+- Authority (decision 11) is unchanged: only the owner removes or restores.
+
 ## Evidence
 
 - **Original decision:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2372#issuecomment-8099967293).
