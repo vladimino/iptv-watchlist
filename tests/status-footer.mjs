@@ -245,7 +245,7 @@ assert.equal(ratings.lastSuccessAt,'2026-10-13T09:01:00.000Z');
 assert.equal(ratings.retiredRefresh,undefined);
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:00:00Z',ratingPending:['public-films-list'],ratingObservedAt:'2026-10-12T05:00:00Z',ratingError:'Letterboxd ratings lookup timed out'});
 ratings=await footer();
-assert.equal(ratings.state,'waiting');
+assert.equal(ratings.state,'failed','more than 12 hours without a ratings success');
 assert.equal(ratings.code,'ratings_failed');
 assert.equal(ratings.lastFailureAt,'2026-10-13T09:00:00.000Z');
 assert.equal(ratings.lastSuccessAt,'2026-10-12T05:00:00.000Z');
@@ -571,6 +571,12 @@ console.log('Status footer API: canonical coverage, invariants, duplicate suppre
  const at=Date.parse('2026-10-20T12:00:00Z'),failed=hours=>({state:'failed',code:'watchlist_failed',lastSuccessAt:hours===null?null:new Date(at-hours*3600000).toISOString()});
  const judged=hours=>vm.runInContext('integrationRetried',context)(failed(hours),at).state;
  assert.deepEqual([judged(1),judged(48),judged(49),judged(null)],['waiting','waiting','failed','failed'],'a retried failure is shown once the last success is stale or there is none');
+ // Owner decision of 27 Dec 2026: Watchlist and Ratings failed attempts are shown after 12 hours without a success.
+ for(const [hours,state] of [[6,'waiting'],[12,'waiting'],[13,'failed'],[null,'failed']]){
+  const lastSuccessAt=hours===null?null:new Date(at-hours*3600000).toISOString(),failedAt=new Date(at-60000).toISOString();
+  const {sources}=vm.runInContext('integrationHealth',context)({now:at,watchlistIngest:{failedAt,lastSuccessAt},ratingsRun:{state:'failed',code:'ratings_failed',lastSuccessAt,lastFailureAt:failedAt}});
+  assert.deepEqual(['letterboxd_watchlist','letterboxd_ratings'].map(id=>sources.find(item=>item.id===id).state),[state,state],`${hours} h without a success`);
+ }
  const enrichment=facts=>{const row=vm.runInContext('catalogEnrichmentIntegration',context)(facts,true);return [row.state,row.code];};
  assert.deepEqual(enrichment({state:'active',incidents:0,tickState:'stopped',tickStop:'error_backoff',finishedAt:null}),['healthy','ok'],'one run that ended early is not a stop');
  assert.deepEqual(enrichment({state:'active',incidents:1,tickState:'finished',finishedAt:null}),['degraded','enrichment_attention'],'an open Monitor stoppage incident is');

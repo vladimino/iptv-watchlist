@@ -2686,9 +2686,11 @@ async function footerProducerView(env,readMonitorState,now){
 }
 // Owner rule of 27 Dec 2026 (ADR 0302 amendment 2): the footer warns only when an automation has stopped and cannot progress by itself. A failed attempt
 // that the next scheduled start or retry repeats is a wait while the last success is inside the staleness limit; past it the same failure is shown.
-function integrationRetried(entry,now){
+// Watchlist and Ratings run four times a day (Letterboxd Sync slots), so their failed attempts are shown after 12 hours without a success (owner decision of 27 Dec 2026).
+const LETTERBOXD_RETRY_MS=12*3600000;
+function integrationRetried(entry,now,windowMs=INTEGRATION_STALE_MS){
  const at=Date.parse(entry.lastSuccessAt||'');
- return ['failed','degraded'].includes(entry.state)&&Number.isFinite(at)&&now-at<=INTEGRATION_STALE_MS?{...entry,state:'waiting'}:entry;
+ return ['failed','degraded'].includes(entry.state)&&Number.isFinite(at)&&now-at<=windowMs?{...entry,state:'waiting'}:entry;
 }
 function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null,queueNotRead=false}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
@@ -2703,13 +2705,13 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
    const ok=attempt==='committed'||attempt==='no_change';
    if(attempt&&!ok&&attemptAt&&(!success||Date.parse(attemptAt)>Date.parse(success))){
     const code=attempt==='rate_limited'?(reason==='upstream_cooldown'?'watchlist_cooldown':reason==='http_429'?'watchlist_http_429':'watchlist_rate_limited'):attempt==='unavailable'?(reason==='challenge'?'watchlist_challenge':'watchlist_unavailable'):attempt==='incomplete'?'watchlist_incomplete':'watchlist_failed';
-    return integrationRetried(integrationEntry('letterboxd_watchlist','source',attempt==='rate_limited'||attempt==='incomplete'?'degraded':'failed',code,success,attemptAt),now);
+    return integrationRetried(integrationEntry('letterboxd_watchlist','source',attempt==='rate_limited'||attempt==='incomplete'?'degraded':'failed',code,success,attemptAt),now,LETTERBOXD_RETRY_MS);
    }
    if(!success)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);
    return integrationEntry('letterboxd_watchlist','source',fresh(success),freshCode(success),success,null);
   }
-  if(watchlistFailure&&(!watchlistSuccess||Date.parse(watchlistFailure)>Date.parse(watchlistSuccess)))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',watchlistSuccess,watchlistFailure),now);
-  if(sync?.error&&/watchlist/i.test(sync.error))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',integrationTime(report?.watchlistUpdatedAt)||watchlistSuccess,integrationTime(sync.updatedAt)),now);
+  if(watchlistFailure&&(!watchlistSuccess||Date.parse(watchlistFailure)>Date.parse(watchlistSuccess)))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',watchlistSuccess,watchlistFailure),now,LETTERBOXD_RETRY_MS);
+  if(sync?.error&&/watchlist/i.test(sync.error))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',integrationTime(report?.watchlistUpdatedAt)||watchlistSuccess,integrationTime(sync.updatedAt)),now,LETTERBOXD_RETRY_MS);
   if(sync?.stage==='complete'&&!sync.error)return integrationEntry('letterboxd_watchlist','source',fresh(sync.updatedAt),freshCode(sync.updatedAt),integrationTime(sync.updatedAt),null);
   if(sync&&['metadata','epg'].includes(sync.stage)&&!sync.error){const elapsed=age(sync.updatedAt);return elapsed!=null&&elapsed<15*60000?integrationEntry('letterboxd_watchlist','source','running','running',watchlistSuccess,null):integrationEntry('letterboxd_watchlist','source','degraded','watchlist_stuck',watchlistSuccess,integrationTime(sync.updatedAt));}
   if(sync?.error){const prior=integrationTime(report?.watchlistUpdatedAt);if(!prior)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);return integrationEntry('letterboxd_watchlist','source',fresh(prior),freshCode(prior),prior,null);}
@@ -2734,11 +2736,11 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
    if(ratingsRun.state==='ok')return entry(fresh(ratingsRun.lastSuccessAt),freshCode(ratingsRun.lastSuccessAt),ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'});
    const run=entry(ratingsRun.state,ratingsRun.code,ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'});
    // `ratings_pending` is an isolated or abandoned run: it needs the owner, so it is never a wait.
-   return ratingsRun.code==='ratings_pending'?run:integrationRetried(run,now);
+   return ratingsRun.code==='ratings_pending'?run:integrationRetried(run,now,LETTERBOXD_RETRY_MS);
   }
   if(ratingPending&&(!latestRating||latestRating.ok&&(!pendingSince||Date.parse(latestRating.at)<=Date.parse(pendingSince))))return entry('degraded','ratings_pending',ratingSuccess,ratingFailureAt,{pendingSince});
   if(!latestRating)return entry('unknown','no_data',null,null);
-  if(!latestRating.ok)return integrationRetried(entry(latestRating.code==='ratings_failed'?'failed':'degraded',latestRating.code,ratingSuccess,ratingFailureAt),now);
+  if(!latestRating.ok)return integrationRetried(entry(latestRating.code==='ratings_failed'?'failed':'degraded',latestRating.code,ratingSuccess,ratingFailureAt),now,LETTERBOXD_RETRY_MS);
   return entry(fresh(ratingSuccess),freshCode(ratingSuccess),ratingSuccess,ratingFailureAt);
  })();
  const epgPublication=epgPublicationState(sync,report),epgSuccess=epgPublication.publishedAt,epgAttempt=epgPublication.attempt;
