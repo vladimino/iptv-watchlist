@@ -19,7 +19,7 @@ import {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColum
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
 import {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
 import {composeOwedPass,owedRetryBindings} from './canonical-producer-owed-stage.js';
-import {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity} from './canonical-producer-required-children.js';
+import {EPG_FILM_METADATA_RETIRED,childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity} from './canonical-producer-required-children.js';
 
 const iso=ms=>new Date(ms).toISOString();
 // Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
@@ -78,11 +78,11 @@ function sealedDimension(raw,name){
   ...(typeof raw.authority==='string'?{authority:raw.authority}:{}),
  };
 }
-export function filmFactsOf(film,watchlisted){
+export function filmFactsOf(film,watchlisted,{metadataRetired=EPG_FILM_METADATA_RETIRED}={}){
  // ADR 0203: `watchlisted === undefined` plans NO membership at all (the key is absent, not false): the Producer then never sets or clears `watchlist_film`.
  const facts={...(watchlisted===undefined?{}:{watchlist:watchlisted}),film:{contractVersion:1,canonicalIdentity:film?.canonicalIdentity||null,originalTitle:film?.original||film?.title||null}};
  const metadataAt=clockOf(film?.metadataAt);
- if(metadataAt)facts.metadata={schemaVersion:1,year:film.year??null,runtime:film.runtime??null,synopsis:film.synopsis??null,poster:film.poster??null,url:film.url??null,genres:Array.isArray(film.genres)?film.genres:[],peopleVersion:film.peopleVersion??null,payload:{},r2Key:null,contentSha256:null,updatedAt:metadataAt};
+ if(metadataAt&&!metadataRetired)facts.metadata={schemaVersion:1,year:film.year??null,runtime:film.runtime??null,synopsis:film.synopsis??null,poster:film.poster??null,url:film.url??null,genres:Array.isArray(film.genres)?film.genres:[],peopleVersion:film.peopleVersion??null,payload:{},r2Key:null,contentSha256:null,updatedAt:metadataAt};
  const dimensions={};
  const identity=sealedDimension(film?.dimensions?.identity,'identity');
  const metadataDim=sealedDimension(film?.dimensions?.metadata,'metadata');
@@ -90,7 +90,7 @@ export function filmFactsOf(film,watchlisted){
  if(metadataDim)dimensions.metadata=metadataDim;
  if(identity||metadataDim)facts.dimensions=dimensions;
  const sync={metadataAt,synopsisFetchedAt:clockOf(film?.synopsisFetchedAt),peopleNamesVersion:Number.isInteger(film?.peopleNamesVersion)?film.peopleNamesVersion:null,peopleLocalizedAt:clockOf(film?.peopleLocalizedAt)};
- if(sync.metadataAt||sync.synopsisFetchedAt||sync.peopleNamesVersion!=null||sync.peopleLocalizedAt)facts.sync=sync;
+ if(!metadataRetired&&(sync.metadataAt||sync.synopsisFetchedAt||sync.peopleNamesVersion!=null||sync.peopleLocalizedAt))facts.sync=sync;
  return facts;
 }
 function sourceIdsOf(document,members){
