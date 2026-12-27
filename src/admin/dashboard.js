@@ -4,6 +4,8 @@
 // own source cannot be read or has failed is never green. A stored programme or Discovery issue that this request's own read already disproves (`MonitorPolicy.disprovedLive`,
 // the policy's own rule) is not shown: the Monitor clears it at its next hourly tick. Nothing is written and no provider is called.
 const DASHBOARD_HOUR=3600000,DASHBOARD_MONITOR_STALE_MS=3*DASHBOARD_HOUR;
+// The notification pass is hourly: three hours without a completed one is late.
+const DASHBOARD_NOTIFICATIONS_LATE_MS=3*DASHBOARD_HOUR;
 const DASHBOARD_RANK={g:1,n:0,y:2,r:3};
 const DASHBOARD_PAUSE_KEY={ratings:'letterboxd',watchlist:'letterboxd'};
 // Every Monitor issue key in the owner's words; a test holds this list against the keys of src/domain/monitor-policy.js. An unknown key never reaches the page.
@@ -80,6 +82,7 @@ const DASHBOARD_EPG_SQL='SELECT g.published_at AS at FROM published_epg_authorit
 const DASHBOARD_CONTROL_SQL='SELECT state,revision,updated_at AS updatedAt FROM catalog_enrichment_control WHERE id=1';
 const DASHBOARD_FILM_TICK_SQL="SELECT started_at AS at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1";
 const DASHBOARD_PERSON_TICK_SQL="SELECT started_at AS at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1";
+const DASHBOARD_NOTIFICATIONS_SQL='SELECT last_success_at AS at FROM notification_pass WHERE id=1';
 const DASHBOARD_IMPORT_SQL='SELECT state,created_at,finished_at FROM letterboxd_import_job ORDER BY created_at DESC,id DESC LIMIT 1';
 
 async function dashboardFacts(env,now){
@@ -93,6 +96,7 @@ async function dashboardFacts(env,now){
   control:()=>dashboardFirst(env,DASHBOARD_CONTROL_SQL),
   filmTick:()=>dashboardFirst(env,DASHBOARD_FILM_TICK_SQL,since),
   personTick:()=>dashboardFirst(env,DASHBOARD_PERSON_TICK_SQL,since),
+  notifications:()=>dashboardFirst(env,DASHBOARD_NOTIFICATIONS_SQL),
   posters:async()=>typeof CatalogPosterWeekly==='undefined'?null:CatalogPosterWeekly.readStatus(env,{monitorOn:env.MONITOR==='on',nowMs:now}),
   channels:async()=>{
    const snapshot=await EpgChannelD1.readSnapshot(env.DB);
@@ -138,6 +142,11 @@ function dashboardBuild(facts,env,now){
  const enrichmentState=control==='inactive'?'n':paused?'y':dashboardReadable(control!==null,stream('catalog_enrichment'));
  const personState=stream('person_enrichment');
  const posters=value('posters'),posterState=!posters?'n':posters.state==='healthy_idle'||posters.state==='waiting'?'g':posters.state==='overdue'||posters.state==='stalled'?'y':posters.state==='failed'?'r':'n';
+ // Never run or unread is unknown; a late pass is yellow, however late.
+ // A resume (its own or «stop all») starts the lateness anew: the hours under a pause are not the pass's delay.
+ const notifiedAt=value('notifications')?.at??null;
+ const resumedAt=['notifications','all'].map(key=>facts.pause?.value?.rows?.[key]).map(row=>row?.paused===false?Date.parse(row.changedAt):NaN).filter(Number.isFinite);
+ const notificationState=dashboardAge(notifiedAt&&new Date(Math.max(Date.parse(notifiedAt),...resumedAt)).toISOString(),now,DASHBOARD_NOTIFICATIONS_LATE_MS,Infinity);
  const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionVerdict=dashboardReadable(value('clocks'),stream('predictions'));
  const idleMs=predictionAt?now-Date.parse(predictionAt):null;
  // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».
@@ -162,12 +171,13 @@ function dashboardBuild(facts,env,now){
   dashboardTile('producer','Обработка каталога',stream('canonical_producer'),word(stream('canonical_producer'))),
   ...(typeof CatalogPosterWeekly==='undefined'?[]:[dashboardTile('posters','Постеры',posterState,dashboardTime(posters?.freshnessAt),'раз в неделю')]),
   dashboardTile('predictions','Прогнозы',predictionState,predictionState==='r'&&idleDays>=1?{days:idleDays,prefix:'стоят '}:word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
+  dashboardTile('notifications','Центр уведомлений',notificationState,word(notificationState),notifiedAt?{prefix:'проход ',at:notifiedAt}:''),
   monitoring,
  ];
 
- // The time each row was last seen, kept apart from `value` (a pause replaces it). Only facts already read above; the notification centre has none.
+ // The time each row was last seen, kept apart from `value` (a pause replaces it). Only facts already read above.
  const lastAt={epg:epgAt,discovery:queue?.lastChunkAt,ratings:ratings.at,watchlist:watchlist.at,enrichment:value('filmTick')?.at,people:value('personTick')?.at,
-  producer:value('clocks')?.canonicalProducer?.progressAt,posters:posters?.freshnessAt,predictions:predictionAt,monitoring:monitor?.heartbeatAt};
+  producer:value('clocks')?.canonicalProducer?.progressAt,notifications:notifiedAt,posters:posters?.freshnessAt,predictions:predictionAt,monitoring:monitor?.heartbeatAt};
  for(const tile of processes)tile.lastAt=lastAt[tile.id]??null;
 
  // AIR-1157 (ADR 0303): a paused process is never green, whatever its last success says; an unread pause takes green away.
@@ -212,8 +222,6 @@ function dashboardBuild(facts,env,now){
   }
   todo.push({kind:'process',state:item.state,key,id:item.id,title:item.name+(item.state==='r'?': не работает':': нужно внимание'),lastAt:item.value?.at??null,problems});
  }
- // The notification centre has a switch and no status row of its own.
- if(!stoppedAll&&pauseRows.notifications?.paused===true)todo.push({kind:'paused',state:'y',key:'notifications',title:'Центр уведомлений: на паузе',since:pauseRows.notifications.changedAt??null});
  // An open Monitor issue that no row above shows is still the owner's to see, in plain words.
  for(const issue of openIssues)if(!covered.has(issue.key))todo.push({kind:'issue',state:issue.critical?'r':'y',title:dashboardIssueText(issue.key),since:issue.firstSeenAt});
  if(job?.state==='failed')todo.push({kind:'link',state:'r',title:'Импорт архива Letterboxd не завершён',href:'/admin/letterboxd',label:'Открыть архив'});

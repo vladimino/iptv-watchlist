@@ -63,25 +63,15 @@
 .ov-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:18px;max-width:1040px}
 .ov-tabs button{min-height:44px;margin:0;padding:10px 14px;border:0;border-bottom:3px solid transparent;background:none;color:var(--muted);font:inherit;white-space:nowrap;cursor:pointer}
 .ov-tabs button[aria-selected=true]{color:var(--text);border-bottom-color:var(--lime);font-weight:700}
-.ov-cards,.ov-rows{list-style:none;margin:0;padding:0}
-.ov-card{border:1px solid var(--line);border-left:4px solid var(--ov);border-radius:12px;background:var(--surface);margin-bottom:10px;font-size:14px}
-.ov-head{display:flex;gap:12px;align-items:center;padding:14px 16px}
+.ov-rows{list-style:none;margin:0;padding:0}
 .ov-title{flex:1;min-width:0;overflow-wrap:anywhere}.ov-title>b{display:block}.ov-title small{display:block;color:var(--muted);font-size:13px}
 .ov-body{padding:0 16px 14px 38px}
 .ov-body dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px 12px;margin:0 0 12px;font-size:14px}.ov-body dt{color:var(--muted)}.ov-body dd{margin:0;overflow-wrap:anywhere}
-.ov-acts{display:flex;flex-wrap:wrap;gap:8px}
 .ov-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:44px;margin:0;padding:8px 14px;border:1px solid #465044;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:14px;text-decoration:none;cursor:pointer;white-space:nowrap}
 .ov-btn.main{background:var(--lime);border-color:var(--lime);color:#111510;font-weight:700}.ov-btn:disabled{opacity:.45;cursor:not-allowed}
 .ov-rows{border-top:1px solid var(--line)}.ov-box .ov-rows{border-top:0}
-.ov-row{display:flex;align-items:center;gap:8px 12px;padding:10px 16px}.ov-row+.ov-row{border-top:1px solid var(--line)}
-.ov-card .ov-row{padding-left:38px}
-.ov-row select{min-height:44px;width:200px;max-width:100%;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
 .ov-inline{margin:0;padding:12px 16px}
-.ov-row .ov-title>a{color:inherit}
-a.ov-group{min-height:52px;color:inherit;text-decoration:none}a.ov-group:hover{background:var(--raised)}a.ov-group .ov-title>b{display:inline}
-.ov-read{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}.ov-read .ov-btn{gap:8px}
 .ov-box{border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
-.ov-h{margin:28px 0 10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .ov-since{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
 .ov-chip{display:inline-flex;align-items:center;gap:7px;min-height:40px;margin:0;padding:4px 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;font:inherit;font-size:14px;text-decoration:none;cursor:pointer}
 .ov-page #overview-notice{box-sizing:border-box;max-width:1040px;display:flex;align-items:center;gap:8px;position:sticky;top:8px;z-index:5}.ov-page #overview-notice[hidden]{display:none}
@@ -90,12 +80,10 @@ a.ov-group{min-height:52px;color:inherit;text-decoration:none}a.ov-group:hover{b
 .ov-rows>li+li{border-top:1px solid var(--line)}.ov-rec summary{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 16px;cursor:pointer}
 .ov-rec time{flex:none;width:130px;color:var(--muted);font-size:13px}.ov-rec pre{margin:0;padding:10px;max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ov-since select{min-height:44px;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
-.ov-controls{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .ov-foot{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;font-size:14px;color:var(--muted)}.ov-foot a{color:inherit}.ov-foot .ov-btn.plain{border:0;padding:0;min-height:0;text-decoration:underline}
 @media(max-width:800px){.ov-page .admin-views{flex-direction:row;flex-wrap:wrap}.ov-page .admin-views a{min-height:40px;padding:6px 10px}
-.ov-tabs button{padding:10px 8px}.ov-head{flex-wrap:wrap}.ov-head .ov-title{flex-basis:calc(100% - 30px)}.ov-head>.ov-btn,.ov-head>.background-button{margin-left:22px}
-.ov-body,.ov-card .ov-row{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}.ov-acts>*{flex:1 1 auto}
-.ov-wrap{flex-wrap:wrap}.ov-wrap .ov-title{flex-basis:100%}.ov-wrap select{flex:1}.ov-wrap .ov-controls{width:100%;justify-content:flex-start}.ov-wrap .ov-controls>*{flex:1 1 auto}
+.ov-tabs button{padding:10px 8px}
+.ov-body{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}
 .ov-rec summary{flex-wrap:wrap}.ov-rec time{width:calc(100% - 30px)}.ov-rec .ov-title{flex-basis:100%}}
 /* «Процессы»: one row per process, the buttons in fixed columns. */
 .pr{max-width:1040px;container-type:inline-size}
@@ -179,6 +167,48 @@ a.ov-group{min-height:52px;color:inherit;text-decoration:none}a.ov-group:hover{b
 .pr .background-banner{flex-direction:column;align-items:stretch}.pr .background-banner strong{font-size:22px}
 .ov-page .background-dialog{margin:auto 0 0;width:100%;max-width:100%;border-radius:16px 16px 0 0;box-sizing:border-box}
 .background-dialog-actions button{flex:1}}
+/* «Разобрать»: the rows of «Процессы», with the name opening «что сделать». */
+.td .pr-row{grid-template-columns:18px minmax(0,1fr) 92px 92px 132px 164px;grid-template-areas:"dot name look off alt main" ". more more more more more";column-gap:10px}
+.td .c1{grid-area:look}.td .c2{grid-area:off}.td .c3{grid-area:alt}.td .c4{grid-area:main}
+.td-t{grid-area:name;display:block;width:100%;min-width:0;margin:0;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.td-t b{display:block;font-weight:500;line-height:1.3}
+.td-t small{display:block;margin-top:2px;font-size:13px;line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums}
+.td-t b::after{content:"⌄";margin-left:8px;color:var(--muted)}.td-t[aria-expanded=true] b::after{content:"⌃"}
+.td-t.still{cursor:default}.td-t.still b::after{content:none}
+.td-t:focus-visible,.td-links a:focus-visible,.td-links button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.td-more{grid-area:more;min-width:0;padding:0 0 12px;font-size:14px;line-height:1.5;color:#d5dcd1;overflow-wrap:anywhere}
+.td-more p{margin:0 0 4px}.td-more em{font-style:normal;color:var(--muted)}
+.td-links{display:flex;flex-wrap:wrap;gap:0 20px}
+.td-links a,.td-links button{display:inline-flex;align-items:center;min-height:36px;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.td-links button:disabled{opacity:.4;cursor:default}.td-links .narrow{display:none}
+.td .pr-group{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 14px 8px 16px;border-top:1px solid var(--line);background:var(--raised);font-size:14px;font-weight:700}
+.td .pr-group .pr-b{min-width:164px}.td .pr-box>.pr-group:first-child{border-top:0}
+.td .pr-group+.pr-list,.td .pr-list+.pr-list{border-top:1px solid var(--line)}
+.td-ch{list-style:none;margin:0 0 4px;padding:0;max-width:620px}
+.td-ch li{display:grid;grid-template-columns:minmax(0,1fr) 200px 110px;gap:8px;align-items:center;padding:3px 0}
+.td-ch select{height:40px;min-width:0;border:1px solid #353d32;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;padding:0 8px}
+.td-ev{display:grid;grid-template-columns:18px minmax(0,1fr) 20px;gap:10px;align-items:center;min-height:48px;padding:0 14px 0 16px;color:inherit;text-decoration:none;font-size:14px}
+.td-ev .pr-dot{grid-area:auto}.td-ev:hover{background:var(--raised)}.td-ev i{font-style:normal;color:var(--muted);text-align:right}
+.td-ev:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
+.td li+li>.td-ev{border-top:1px solid var(--line)}.td-part{margin:0;padding:12px 16px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.td-h{display:flex;align-items:center;gap:12px;margin:24px 0 10px;min-height:40px}
+.td-h h2{flex:1;margin:0;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.td .pr-b.plain{width:auto;padding:0 14px;flex:none}.td .pr-bar .pr-sum:empty{flex:1 1 0}
+.td-warn{margin:0 0 12px;padding:10px 14px;border:1px solid #6b5720;border-radius:10px;background:#3a2c10;font-size:14px;line-height:1.45}
+.td-warn a{color:inherit}
+.td-empty{margin:0;padding:28px 16px;text-align:center;color:var(--muted)}
+@container (max-width:939px){.td .pr-row{grid-template-columns:18px minmax(0,1fr) 72px 76px 124px 136px;column-gap:8px}.td .pr-group .pr-b{min-width:136px}.td .c4 .pr-long{display:none}.td .c4 .pr-short{display:inline}}
+@container (max-width:659px){
+.td .pr-row{grid-template-columns:18px minmax(0,1fr) 86px;grid-template-areas:"dot name main" ". more more";column-gap:8px;padding:0 6px 0 12px}
+.td .pr-row>.c1,.td .pr-row>.c2,.td .pr-row>.c3{display:none}
+.td-t b{font-size:15px}
+.td .pr-row.td-id>.c3{display:flex;grid-area:main;white-space:normal;line-height:1.2;text-align:center}.td .pr-row.td-id>.c4{display:none}
+.td-more{padding-right:6px}.td-links .narrow{display:inline-flex}.td-links a,.td-links button{min-height:44px}
+.td .pr-group{padding:6px 6px 6px 12px}.td .pr-group .pr-b{min-width:0;height:44px;flex-direction:row;gap:7px;font-size:13px;width:auto;padding:0 12px}
+.td-ch li{grid-template-columns:minmax(0,1fr) 92px;padding:6px 0}.td-ch li span{grid-column:1/-1}.td-ch select{height:44px}.td-ch .pr-b{height:44px}
+}
+@container (max-width:319px){.td .pr-row{grid-template-columns:14px minmax(0,1fr) 80px;column-gap:4px;padding:0 4px 0 8px}}
+@media(max-width:360px){.ov-tabs button{padding:10px 4px;font-size:15px}}
 /* Limb inventory */
 .limbo-filters h2{margin-bottom:4px}
 .limbo-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px;margin:10px 0 0}
@@ -640,8 +670,7 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pl-pair>.pl-name{align-self:stretch;flex:none;padding:8px 14px}
 .pl-said{color:var(--muted);font-size:14px}
 .background-button{margin-left:22px}
-.ov-body,.ov-card .ov-row{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}.ov-acts>*{flex:1 1 auto}
-.ov-wrap{flex-wrap:wrap}.ov-wrap .ov-title{flex-basis:100%}.ov-wrap select{flex:1}.ov-wrap .ov-controls{width:100%;justify-content:flex-start}.ov-wrap .ov-controls>*{flex:1 1 auto}
+.ov-body{padding-left:16px}.ov-body dl{grid-template-columns:minmax(0,1fr);gap:0}.ov-body dd{margin-bottom:8px}
 .ov-rec summary{flex-wrap:wrap}.ov-rec time{width:calc(100% - 30px)}.ov-rec .ov-title{flex-basis:100%}}
 /* Limb inventory */
 .limbo-filters h2{margin-bottom:4px}
