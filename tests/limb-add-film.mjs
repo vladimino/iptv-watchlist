@@ -29,6 +29,9 @@ const now=Date.now();
 const item=(key,title,channelId)=>({key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[95],shows:[{channelId,channel:'Первый',start:now+3*3600000,end:now+5*3600000}],seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000});
 const names=['Туман','Берег','Остров','Маяк','Лес','Река','Поле','Фильм 900'];
 const items=names.map(name=>item(name.toLowerCase()+'|2001',name,['Поле','Фильм 900'].includes(name)?name:'c1'));
+// A second record of the same title, for a group of two.
+items.push({...item('фильм 900|2002','Фильм 900','second'),year:2002});
+const namesake='фильм 900|2002';
 const [fog,shore,island,beacon,wood,river,field,hill]=items.map(row=>row.key);
 const authorityEnv={...env,discoveryLease:null};
 const lease=await Authority.acquireLease(authorityEnv,{programmeRunId:RUN});
@@ -194,6 +197,10 @@ sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEG
 const unattached=await pick(field,'900');
 assert.equal(attached(field),0);
 sqlite(file,'DROP TRIGGER attach_fault');
+// Another confirmation under the same key reads the receipt and writes nothing.
+const altered={...unattached.confirmed.body.confirmation,confirmedAt:new Date(Date.parse(unattached.confirmed.body.confirmation.confirmedAt)+1).toISOString()};
+assert.equal((await post('identity-correct',{confirmation:altered})).body.replayed,true);
+assert.equal(attached(field),0);
 for(let turn=0;turn<2;turn++){
  assert.equal((await execute(unattached.confirmed)).body.replayed,true);
  assert.equal(attached(field),1);
@@ -201,18 +208,26 @@ for(let turn=0;turn<2;turn++){
 assert.equal(count(`SELECT COUNT(*) AS n FROM discovery_decision WHERE observation_key='${field}' AND status='verified' AND tmdb_id='900'`),1);
 // The group answer attaches through the same owner write.
 const group=await call('/api/admin/discovery-recovery/group-preview?tmdbId=900');
-const grouped=await post('group-confirm',{tmdbId:'900',pin:group.body.pin,keys:[hill],idempotencyKey:'add-film-group-0001',basis:'Группа',accepted:true});
+const grouped=await post('group-confirm',{tmdbId:'900',pin:group.body.pin,keys:[hill,namesake],idempotencyKey:'add-film-group-0001',basis:'Группа',accepted:true});
 assert.equal(grouped.status,200,JSON.stringify(grouped.body));
 sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEGIN SELECT RAISE(ABORT,'fault'); END;");
-const ran=await post('group-execute',{confirmation:grouped.body.confirmation});
-assert.equal(ran.body.state,'applied',JSON.stringify(ran.body));
-assert.equal(attached(hill),0);
-sqlite(file,'DROP TRIGGER attach_fault');
-assert.equal((await post('group-execute',{confirmation:grouped.body.confirmation})).body.replayed,true);
-assert.equal(attached(hill),1);
+// The run stops after the first key; the resume applies the second and only then attaches the first.
+sqlite(file,"CREATE TRIGGER group_stop BEFORE UPDATE ON discovery_intent WHEN NEW.idempotency_key LIKE 'add-film-group-0001%2' AND NEW.state='running' BEGIN SELECT RAISE(ABORT,'fault'); END;");
+const run=()=>post('group-execute',{confirmation:grouped.body.confirmation});
+const outcomes=answer=>answer.body.outcomes.map(o=>o.reason??o.outcome);
+const both=()=>attached(hill)+attached(namesake);
+const partial=await run();
+assert.deepEqual(outcomes(partial),['applied','unknown'],JSON.stringify(partial.body));
+assert.equal(both(),0);
+sqlite(file,'DROP TRIGGER attach_fault');sqlite(file,'DROP TRIGGER group_stop');
+const resumed=await run();
+assert.deepEqual(outcomes(resumed),['applied','applied'],JSON.stringify(resumed.body));
+assert.equal(both(),2);
+assert.equal((await run()).body.replayed,true);
+assert.equal(both(),2);
 // Revoke removes only its own observation's rows, and a repeat of the revoked confirmation attaches nothing.
 await undo(field,unattached.requestId);
-assert.deepEqual([attached(field),attached(hill)],[0,1]);
+assert.deepEqual([attached(field),both()],[0,2]);
 await execute(unattached.confirmed);
 assert.equal(attached(field),0);
 console.log('limb-add-film: ok');

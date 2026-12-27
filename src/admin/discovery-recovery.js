@@ -752,7 +752,12 @@ async function diExecuteD1(env,body){
  if(!parsed)return drRefused('invalid_request',400);
  const intent=await DiscoveryAuthority.readIntent(env,submitted.idempotencyKey);
  if(!intent.intent)return drRefused('confirmation_missing',409);
- if(intent.intent.receipt){await diReattach(env,intent.intent);return json({replayed:true,receipt:intent.intent.receipt,state:'applied',durable:true});}
+ if(intent.intent.receipt){
+  // The stored receipt is answered as before; only the issued confirmation itself (also after its expiry) may write the missing showings.
+  const replayBound=AdminActions.bindIssuance(intent.intent.issued,confirmation,new Date().toISOString());
+  if(replayBound.ok||replayBound.refusal==='confirmation_expired')await diReattach(env,intent.intent);
+  return json({replayed:true,receipt:intent.intent.receipt,state:'applied',durable:true});
+ }
  if(intent.intent.state==='running')return drRefused('in_progress',409,{state:'unknown',note:'An earlier submission with this key started and left no receipt. Its outcome is unknown: read the observation again; nothing is retried.'});
  const bound=AdminActions.bindIssuance(intent.intent.issued,confirmation,new Date().toISOString());
  if(!bound.ok)return drRefused(bound.refusal,409);
