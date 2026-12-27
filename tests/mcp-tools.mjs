@@ -472,10 +472,14 @@ const diagnosticValidation=await tool(diagnosticEnv,'prediction_film_diagnostics
 assert.deepEqual(diagnosticValidation.body.result.structuredContent.retry.validation,{stage:'fingerprint_schema',reportedBy:'worker',issues:[{path:'fingerprint.execution.hero_vulnerability',code:'invalid_enum'}]});
 const diagnosticPage=await tool(diagnosticEnv,'prediction_pending',{filter:'eligible',limit:20});
 assert.deepEqual(diagnosticPage.body.result.structuredContent.items,[]);
+// AIR-892: the pending page never reads the queue document, so this stored one (with five deferred films) yields no rows. The computed page is covered by tests/film-prediction-computed-diagnostics.mjs.
+diagnosticGets.length=0;
 const diagnosticDeferred=await tool(diagnosticEnv,'prediction_pending',{filter:'deferred',limit:2});
-assert.deepEqual(diagnosticDeferred.body.result.structuredContent.items.map(item=>item.filmId),['film-zz-1','film-zz-2']);
-const diagnosticNext=await tool(diagnosticEnv,'prediction_pending',{filter:'deferred',limit:2,cursor:diagnosticDeferred.body.result.structuredContent.nextCursor});
-assert.deepEqual(diagnosticNext.body.result.structuredContent.items.map(item=>item.filmId),['film-zz-3','film-zz-4']);
+assert.equal(diagnosticDeferred.body.result.isError,undefined);
+assert.deepEqual(diagnosticDeferred.body.result.structuredContent.items,[]);
+assert.equal(diagnosticDeferred.body.result.structuredContent.status,'unavailable');
+assert.equal(diagnosticDeferred.body.result.structuredContent.cause,'queue_not_recorded');
+assert.deepEqual(diagnosticGets,[],'the pending page reads no object');
 const diagnosticReport=JSON.stringify([diagnosticOverview.body.result.structuredContent,diagnosticFilm.body.result.structuredContent,diagnosticSecret.body.result.structuredContent,diagnosticValidation.body.result.structuredContent,diagnosticDeferred.body.result.structuredContent]);
 assert.doesNotMatch(diagnosticReport,/CANARY|Bearer|plotMechanics|mainRisk|enrichment\/|\.json/);
 assert.ok(diagnosticReport.length<8000);

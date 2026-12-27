@@ -19,3 +19,6 @@ assert.equal(hits('mutatePredictionQueue('),8);
 // The only two puts of the document are the ones inside those two functions.
 assert.equal(hits('await putPredictionQueue('),2);
 console.log('prediction queue writers: the retired paths have zero hits in the built bundle');
+
+// AIR-892, readers: the legacy-only pending-page loader of the queue document is gone.
+assert.equal(hits('loadPredictionQueueSnapshotLegacy'),0,'retired reader of the queue document is back');
