@@ -110,7 +110,7 @@ async function release(env,projection,lease,outcome,intervalMs){
    .bind(finished,new Date(Date.parse(finished)+intervalMs).toISOString(),outcome,projection,lease).run();
  }catch{/* the claim expires by itself */}
 }
-// `ports.run[process](env,now)` is the scheduled call; `ports.held(env,process)` the pause read; `ports.before[process](env,now)` an optional pure read that answers without running.
+// `ports.run[process](env,now)` is the scheduled call; `ports.held(env,process)` the pause read.
 export async function runNow(env,process,{ports,now=Date.now(),lease=crypto.randomUUID()}){
  if(Object.hasOwn(RUN_NOW_UNAVAILABLE,process))return answer(RUN_NOW_UNAVAILABLE[process]);
  if(!RUN_NOW_PROCESSES.includes(process))return null;
@@ -119,8 +119,6 @@ export async function runNow(env,process,{ports,now=Date.now(),lease=crypto.rand
  const ownerAt=held?new Date(now).toISOString():null;
  const projection='owner_run:'+process;
  try{
-  const early=ports.before?.[process]?await ports.before[process](env,now):null;
-  if(early)return answer(early.outcome,early);
   const refused=await claim(env,projection,lease,now);
   if(refused)return refused;
  }catch{return answer('unavailable',{reason:'storage_unavailable'});}

@@ -29,6 +29,7 @@ flowchart TD
     identity["discovery_identity_correct:<br/>one movie id, assign or reject;<br/>resolver lease, CAS, receipt"]
     similar["Limb after «Это он», and the MCP preview:<br/>bounded prefix-range candidates of one movie;<br/>coverage always partial"]
     groupassign["discovery_identity_group_assign:<br/>1 to 10 explicitly selected keys;<br/>one confirmation, N child intents in one batch"]
+    owner["Owner-approved maintenance call<br/>through Cloudflare Access"]
     exclude["policy_exclude"]
     notfilm["discovery_not_film (ADR 0312):<br/>owner mark and its undo;<br/>resolver lease, CAS, history"]
     notfilm --> ledger
@@ -62,6 +63,7 @@ flowchart TD
     groupassign -->|N fenced per-key owner writes, no all-or-nothing; no TMDB, no chunk| ledger
     reconsider -->|lifts terminal fence of one decision; no TMDB, no chunk| ledger
     identity -->|writes one current decision; no TMDB, no chunk| ledger
+    owner -->|Film id| exclude
     exclude -->|supersede| ledger
     exclude -->|drop catalog| catalogue
     reconsider -.->|refreshes its record| obsindex

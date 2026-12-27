@@ -8,6 +8,8 @@
 **Supersedes:** the clauses of [ADR 0230](0230-events-publication-index-in-d1.md) listed in decision 12 and nothing else. It does not change [ADR 0233](0233-catalog-enrichment-episode-report.md).  
 **Superseded by:** None
 
+**Retirement note (27 December 2026):** the weekly `catalog_posters` producer named below, its checkpoint and its Event delivery are retired by [ADR 0244, amendment of 27 December 2026](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired); stored `catalog_posters` Events stay readable.
+
 ## Context
 
 Confirmed facts at `main` `5016fb9` (offline reading; no production state was read, and the present runtime state must be read live):

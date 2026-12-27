@@ -107,7 +107,7 @@ Errors return `{error}` and nothing else: `invalid_input` (not an object), `inva
 | `continuing` | The next scheduled step runs a chunk | `only_sooner` (`already_queued`) | `scheduled_step` |
 | `recovering` | The next step hands the series to the published generation, or settles or resumes an orphan | `only_sooner` (`already_queued`) | `scheduled_step` |
 | `waiting` | `chunk_budget`, `backoff` (including TMDB throttling) or an error whose gate is in the future | `no` (`series_waiting`) | `scheduled_step` at the gate |
-| `live_writer` | The resolver lease is live (a chunk or the poster maintenance route) | `no` (`writer_active`) | `scheduled_step` at the lease expiry |
+| `live_writer` | The resolver lease is live (a Discovery chunk or an owner action) | `no` (`writer_active`) | `scheduled_step` at the lease expiry |
 | `stopped`, reason `missing_secret` | The TMDB secret is missing | `no` (`configuration_required`) | `owner_investigation` |
 | `stopped`, any other reason | `complete`, `programme_changed`, `idle`, or no budget left | `series_level` (`series_stopped`) | `epg_commit` |
 | `interrupted` | Stopped after repeated interruptions, or an orphan that will fail closed | `series_level` (`series_stopped`) | `epg_commit` |

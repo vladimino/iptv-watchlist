@@ -210,4 +210,38 @@ function assertCaps(seen,{single=0}={}){
  assert.equal(Object.keys(stored(file)).length,0);
 }
 
+// 10. A stored https poster survives re-admission and catalog replacement of the same identity, and never reaches another one. The poster
+// is seeded by admission itself. A lost response with a preserved poster still reconciles as written (AIR-515), batched and one film alone.
+{
+ const POSTER='https://image.tmdb.org/t/p/w342';
+ const bare=(n,extra={})=>film(n,{poster:null,...extra});
+ let mode='ok';
+ const {file,env}=await setup();
+ const real=env.DB;
+ const lossy={...env,DB:{prepare:text=>real.prepare(text),batch:async statements=>{
+  if(mode==='lost'){await real.batch(statements);throw new Error('CHECK constraint failed: lost response');}
+  if(mode==='refused')throw new Error('CHECK constraint failed: refused');
+  return real.batch(statements);
+ }}};
+ const read=id=>JSON.parse(stored(file)[id]);
+ await Authority.upsertAdmissions(env,{tmdb_1:bare(1,{poster:POSTER+'/one.jpg'}),tmdb_2:bare(2,{poster:POSTER+'/two.jpg'})});
+ await Authority.upsertAdmissions(env,{tmdb_1:bare(1,{title:'Renamed'})});
+ assert.equal(read('tmdb_1').poster,POSTER+'/one.jpg','re-admission keeps the poster');assert.equal(read('tmdb_1').title,'Renamed');
+ await Authority.replaceCatalog(env,{tmdb_1:bare(1),tmdb_2:bare(2,{poster:POSTER+'/new.jpg'})});
+ assert.equal(read('tmdb_1').poster,POSTER+'/one.jpg','catalog replacement keeps the poster');
+ assert.equal(read('tmdb_2').poster,POSTER+'/new.jpg','an explicit https poster of the same identity replaces it');
+ const other=await Authority.upsertAdmissions(env,{tmdb_9:bare(1,{id:'tmdb_9'})});
+ assert.deepEqual(other.refused.map(item=>item.filmId),['tmdb_9']);
+ assert.equal(read('tmdb_1').poster,POSTER+'/one.jpg');
+ mode='lost';
+ const batch=await Authority.upsertAdmissions(lossy,{tmdb_1:bare(1,{title:'Lost'}),tmdb_2:bare(2,{title:'Lost too'})});
+ assert.deepEqual([...batch.written].sort(),['tmdb_1','tmdb_2']);
+ const single=await Authority.upsertAdmissions(lossy,{tmdb_1:bare(1,{title:'Lost again'})});
+ assert.deepEqual(single.written,['tmdb_1']);assert.equal(read('tmdb_1').poster,POSTER+'/one.jpg');
+ // A refused write that differs in more than the preserved poster is not reported as written.
+ mode='refused';
+ await assert.rejects(()=>Authority.upsertAdmissions(lossy,{tmdb_1:bare(1,{title:'Never landed'})}));
+ assert.equal(read('tmdb_1').title,'Lost again');
+}
+
 console.log('discovery admission packed tests passed');

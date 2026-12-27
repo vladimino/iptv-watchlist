@@ -1,5 +1,7 @@
 # Events C2: quiescence window, final fenced parity pass and the single authority switch (L3 plan)
 
+> **Stale since 27 December 2026:** the poster weekly writer, its outbox and its cron mentioned below no longer exist ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)). Skip those items; the rest of this page is unchanged.
+
 > **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
 
 Prepared by [AIR-720](https://trello.com/c/yO6f8omz) under [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) decision 8. The exact owner-approvable E4 plan is [events-c2-e4-plan.md](events-c2-e4-plan.md). **Prepared, not executed.** Every step below that writes (quiescence, drain, holds, final pass writes, the marker switch, resume) needs the owner's operation-specific L3 approval of this plan. Nothing here is authorized by the delivering pull request. Read the present state live before each step; the values in this file are contracts, not current facts.
