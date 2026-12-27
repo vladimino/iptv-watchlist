@@ -6,6 +6,7 @@
 // Closed until the owner approves the first production import: LETTERBOXD_ARCHIVE_IMPORT must be exactly `on`, otherwise nothing is stored, started or restarted.
 // Contract: docs/reference/integrations/letterboxd-export.md.
 import {database} from './film-person-authority.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {readImportArchive,planImport} from './domain/letterboxd-archive-import.js';
 import {readFactStates,bulkFactStatements,rowObservation} from './personal-facts.js';
 import {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS} from './personal-diary.js';
@@ -343,6 +344,8 @@ export const DETAIL_TEXT=Object.freeze({
  ledger_refuted:NOT_ADMITTED('Раньше эта связь уже была отклонена как неверная.'),
 });
 const UNREADABLE_ROW='Строку файла не удалось прочитать.';
+// ADR 0311 decision 14: the Films of this archive that are removed now (their facts are stored, they stay hidden), apart from «Не удалось распознать». One statement with that list, so no read is added.
+const LISTED_SQL="SELECT reason,file,record,code,name,year,item_key FROM letterboxd_import_unrecognised WHERE job_id=? UNION ALL SELECT 'removed_film',NULL,NULL,f.code,f.name,f.year,f.code FROM letterboxd_import_film f WHERE f.job_id=? AND f.film_id IS NOT NULL AND NOT "+notRemoved('f.film_id')+' ORDER BY reason,name,item_key';
 // One stored row of the list. A link only where the archive gave the film's own boxd.it code.
 function listedRow({code,reason,...row}){
  const [coarse,detail]=String(reason).split(':');
@@ -358,9 +361,10 @@ export async function readImportStatus(env){
  closed.lastImportedAt=watermark?.generated_at??null;
  if(!job)return closed;
  const done=await one(db,"SELECT COUNT(*) AS n FROM letterboxd_import_film WHERE job_id=? AND state<>'pending'",[job.id]);
- const list=await all(db,'SELECT reason,file,record,code,name,year FROM letterboxd_import_unrecognised WHERE job_id=? ORDER BY reason,name,item_key',[job.id]);
+ const stored=(await removalAware(sql=>all(db,sql(LISTED_SQL),[job.id,job.id]))).map(({item_key,...row})=>row);
+ const list=stored.filter(row=>row.reason!=='removed_film'),removed=stored.filter(row=>row.reason==='removed_film').map(({code,name,year})=>({name,year,url:/^[A-Za-z0-9]{1,16}$/.test(code)?'https://boxd.it/'+code:null}));
  return {...closed,job:{id:job.id,state:job.state,phase:job.phase.split(':')[0],pausedReason:job.state==='paused'?job.paused_reason:null,resumeAfter:job.state==='paused'?job.resume_after:null,generatedAt:job.generated_at,failureCode:job.failure_code,createdAt:job.created_at,finishedAt:job.finished_at,
   filmsTotal:job.films_total,filmsDone:job.state==='completed'?job.films_total:job.state==='failed'?Number(job.phase.split(':')[1]??0):done.n,newFilms:{total:job.new_films_total,done:job.new_films_done,added:job.new_films_added},
   counts:{ratingsAdded:job.ratings_added,ratingsChanged:job.ratings_changed,ratingsRemoved:job.ratings_removed,watchedMarked:job.watched_marked,viewingsAdded:job.viewings_added},
-  unrecognised:list.map(listedRow)}};
+  unrecognised:list.map(listedRow),...(removed.length?{removed}:{})}};
 }

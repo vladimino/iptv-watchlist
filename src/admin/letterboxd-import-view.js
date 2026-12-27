@@ -84,6 +84,14 @@ function importUnrecognisedHtml(list) {
   return '<div class="import-unknown"><p>Не удалось распознать: ' + list.length + '</p><details><summary>Показать список</summary><ul>' + rows + '</ul></details></div>';
 }
 
+// ADR 0311: removed Films of the archive have their own line; their facts are stored and they stay hidden.
+function importRemovedHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const rows = list.map(item => '<li><b>' + importEscape(item.name + (item.year ? ' (' + item.year + ')' : '')) + '</b>'
+    + (item.url ? '<a href="' + importEscape(item.url) + '" target="_blank" rel="noopener noreferrer">Открыть в Letterboxd</a>' : '') + '</li>').join('');
+  return '<div class="import-unknown"><p>Убранные из каталога: ' + list.length + '</p><details><summary>Показать список</summary><ul>' + rows + '</ul></details></div>';
+}
+
 function importDoneHtml(job) {
   const counts = job.counts || {};
   const rows = [
@@ -96,5 +104,6 @@ function importDoneHtml(job) {
   ].map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + importCount(value) + '</dd></div>').join('');
   return '<h2 id="import-title">Успешно импортировано</h2><dl class="import-rows">' + rows + '</dl>'
     + importUnrecognisedHtml(job.unrecognised)
+    + importRemovedHtml(job.removed)
     + '<div class="import-actions"><button type="button" class="admin-more" data-import-again>Загрузить другой архив</button></div>';
 }
