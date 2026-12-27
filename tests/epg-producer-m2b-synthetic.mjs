@@ -115,7 +115,7 @@ const SMALL={
  assert.equal(stress.report.byKind.person_mutation.units,50);
  assert.equal(stress.report.byKind.person_mutation.noop,50);
  assert.equal(stress.report.byKind.person_state,undefined);
- assert.equal(stress.report.d1ReadsPerUnit.total,1*10+50*3+1*4); // AIR-916: a noop Person plan is 3 reads (revision, row and role probe are one statement)
+ assert.equal(stress.report.d1ReadsPerUnit.total,1*10+50*3+1*4+1); // ADR 0311: +1, the schema-21 fixture has no removal view, so the Film snapshot runs a second time without the condition. AIR-916: a noop Person plan is 3 reads (revision, row and role probe are one statement)
  assert.equal(JSON.stringify(measured).includes('film:'),false);
  assert.equal(JSON.stringify(measured).includes('person:'),false);
  assert.equal(JSON.stringify(measured).includes('Synthetic'),false);

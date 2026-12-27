@@ -428,7 +428,8 @@ for(const [stop,off] of [['paused',w=>exec(w,"UPDATE catalog_enrichment_control 
  assert.equal((await select()).queue[0]?.personId,'person:tmdb_actor/974','the survivor takes the rank of the retired Person');
  // bounded access: every Person, credit and signal table is reached by an index, never scanned
  for(const sql of [Priority.WORK_SQL,Priority.personsSql(true),Priority.PROGRAMME_PAGE_SQL,Priority.WATCHLIST_PAGE_SQL]){
-  const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);
+  // ADR 0311: this schema has no removal view; the reader runs the statement with the condition made true.
+  const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replace(/NOT EXISTS \(SELECT 1 FROM film_removed rm WHERE rm\.film_id=[A-Za-z_.]+\)/g,'1').replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);
   assert.ok(!/SCAN (person_enrichment_state|film_person_credit_record|enrichment_signal|published_epg_member|person_record|c|w|g|k|m)\b/.test(plan),plan);
  }
 }

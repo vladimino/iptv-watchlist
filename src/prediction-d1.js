@@ -10,6 +10,7 @@
 // reconstructible events LAST, all in the same atomic batch. While `journal_active=0` the head and the events insert
 // nothing (their statements carry that condition), so serving behaviour is unchanged; the statements only fail closed
 // when the closure is fenced (or the S1 schema is absent, which is why S2 deploys only after S1_APPLY's read-back).
+import {notRemoved} from './film-removal-sql.js';
 import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
 import {sha256Hex} from './sha256-sync.js';
 import {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile} from './prediction-profile-store.js';
@@ -1029,6 +1030,10 @@ export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retri
  return {action:'work',workKey,reason:'unique_holder'};
 }
 
+// ADR 0311: a forecast is stored under a public key, so a removed Film's key is one of its trusted claims (a programme show of it stays, without a forecast). Part of the same statements.
+const keyNotRemoved=key=>[["'tmdb'",'substr('+key+',6)'," AND substr("+key+",1,5)='tmdb_'"],["'letterboxd'",key,'']].map(([scheme,value,shape])=>
+ ' AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='+scheme+' AND e.value='+value+shape+' AND e.trusted=1 AND e.conflicting=0 AND NOT '+notRemoved('e.film_id')+')').join('');
+
 // AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
 // holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
 // indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
@@ -1044,7 +1049,13 @@ export async function projectItems(env,ids,base,moodFacet,shared={}){
  // AIR-993: a large set of ids goes as one JSON parameter (a statement takes at most 100 parameters), so it is two statements, not two per 80 ids.
  const bulk=list.length>OVERLAY_MARKS_MAX,marks=bulk?'SELECT value FROM json_each(?)':list.map(()=>'?').join(','),params=bulk?[JSON.stringify(list)]:list;
  let fingerprints,pointers;
- try{[fingerprints,pointers]=await Promise.all([many(db,'SELECT film_id AS filmId, features_json AS features FROM prediction_fingerprint WHERE film_id IN ('+marks+')',params),many(db,'SELECT film_id AS filmId, display_json AS display FROM prediction_pointer WHERE film_id IN ('+marks+')',params)]);}
+ const rows=live=>Promise.all([['prediction_fingerprint','features_json AS features'],['prediction_pointer','display_json AS display']].map(([table,column])=>
+  many(db,'SELECT film_id AS filmId, '+column+' FROM '+table+' WHERE film_id IN ('+marks+')'+(live?keyNotRemoved(table+'.film_id'):''),params)));
+ try{[fingerprints,pointers]=await rows(true).catch(error=>{
+  // Decision 12: without the removal view (or the claim table) the answer is the one from before.
+  if(!/no such table: (main\.)?(film_removed|film_external_id)\b/.test(String(error?.message)+' '+String(error?.cause?.message)))throw error;
+  return rows(false);
+ });}
  catch(error){throw failed('prediction_domain_unavailable',error);}
  const byFilm=new Map();
  for(const row of fingerprints){let features;try{features=JSON.parse(row.features);}catch{throw failed('prediction_domain_unavailable');}byFilm.set(row.filmId,{...(byFilm.get(row.filmId)||{}),features});}

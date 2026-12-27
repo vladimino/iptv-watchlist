@@ -2187,7 +2187,7 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  if(gate.state==='epg'||gate.state==='legacy')return legacy;
  if(gate.state!=='d1')throw watchlistClosed(gate);
  if(gate.writes!=='open')throw watchlistError('watchlist_writes_held');
- const out=await WatchlistD1.readCurrent(env,{generation:gate.generation});
+ const out=await WatchlistD1.readCurrent(env,{generation:gate.generation,removal:true});
  if(!out.ok){
   if(out.reason==='absent')throw watchlistError('watchlist_snapshot_absent');
   if(out.reason==='held')throw watchlistError('watchlist_writes_held');
@@ -2217,7 +2217,9 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  }
  // AIR-867: a caller that did not load the programme passes a reader instead; it is asked only for the movie identities that can join a stored show.
  if(typeof programme==='function')programme=await programme([...identity.values()].filter(value=>typeof value!=='object').map(String));
- const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
+ let doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
+ // ADR 0311: a removed Film that is (again) a member stays a member and is not listed.
+ if(out.removed?.size)doc={...doc,films:doc.films.filter(film=>!out.removed.has(String(film.id)))};
  await watchlistStill(env,{gate});
  return doc;
 }

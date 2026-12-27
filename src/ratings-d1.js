@@ -12,7 +12,8 @@
 // come from `personal_fact`. This module holds no documents of its own (AIR-1039): every owned key is answered by its Stage B or
 // Stage C relational route; a fact key of a flipped, open Stage A reads as an absent document and refuses writes; any other
 // owned key without a route answer fails closed. Archive ZIP bytes, HTML snapshots, verified-films and owner-action receipts stay in R2.
-// This module does not import. The Worker bundle wraps it.
+// This module imports only the removal condition (ADR 0311: the overlays leave a removed Film out). The Worker bundle wraps it.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 export const CONTRACT=10;
 // Keyset pages, same bound as the prediction overlay: D1 `.all()` without LIMIT is not a complete table.
@@ -345,12 +346,12 @@ export async function projectView(env){
  return {owned:gate.open,changed:0};
 }
 
-const PERSONAL_FACT_IDS_SQL="SELECT DISTINCT film_id FROM personal_fact WHERE film_id>? AND ((kind='watched' AND CAST(value AS INTEGER)=1) OR (kind='rating' AND value IS NOT NULL)) ORDER BY film_id LIMIT ?";
+const PERSONAL_FACT_IDS_SQL="SELECT DISTINCT film_id FROM personal_fact WHERE film_id>? AND ((kind='watched' AND CAST(value AS INTEGER)=1) OR (kind='rating' AND value IS NOT NULL)) AND "+notRemoved('personal_fact.film_id')+" ORDER BY film_id LIMIT ?";
 async function overlayFactViewFromPersonal(db,index){
  const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
  let after='',total=0;
  for(;;){
-  const page=await many(db,PERSONAL_FACT_IDS_SQL,[after,RATINGS_OVERLAY_PAGE]);
+  const page=await removalAware(sql=>many(db,sql(PERSONAL_FACT_IDS_SQL),[after,RATINGS_OVERLAY_PAGE]));
   total+=page.length;
   if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
   if(!page.length)return next;
@@ -389,7 +390,7 @@ export async function overlayFactView(env,index){
 }
 // AIR-891: `overlayFactView` for the given public keys only (the enrichment view at the `film_id` route), in ONE set-based statement. The same facts and gates: a Film counts only when it is watched or rated, and
 // a key is a trusted, non-conflicting `tmdb_<n>` or Letterboxd claim of it.
-const PERSONAL_FACTS_OF_KEYS_SQL=['tmdb','letterboxd'].map(scheme=>`SELECT e.film_id,e.scheme,e.value AS claim,p.kind,p.value FROM json_each(?) k CROSS JOIN film_external_id e ON e.scheme='${scheme}' AND e.value=k.value AND e.trusted=1 AND e.conflicting=0 CROSS JOIN personal_fact p ON p.film_id=e.film_id AND p.kind IN ('watched','rating')`).join(' UNION ALL ');
+const PERSONAL_FACTS_OF_KEYS_SQL=['tmdb','letterboxd'].map(scheme=>`SELECT e.film_id,e.scheme,e.value AS claim,p.kind,p.value FROM json_each(?) k CROSS JOIN film_external_id e ON e.scheme='${scheme}' AND e.value=k.value AND e.trusted=1 AND e.conflicting=0 CROSS JOIN personal_fact p ON p.film_id=e.film_id AND p.kind IN ('watched','rating') WHERE ${notRemoved('p.film_id')}`).join(' UNION ALL ');
 export async function factViewOfKeys(env,index,keys){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);
@@ -398,7 +399,7 @@ export async function factViewOfKeys(env,index,keys){
  const tmdb=[],lids=[];
  for(const key of new Set(keys)){const match=/^tmdb_(.+)$/.exec(key);if(match)tmdb.push(match[1]);else lids.push(key);}
  const byClaim=new Map();
- for(const row of await many(db,PERSONAL_FACTS_OF_KEYS_SQL,[JSON.stringify(tmdb),JSON.stringify(lids)])){
+ for(const row of await removalAware(sql=>many(db,sql(PERSONAL_FACTS_OF_KEYS_SQL),[JSON.stringify(tmdb),JSON.stringify(lids)]))){
   const alias=row.scheme==='tmdb'?'tmdb_'+row.claim:row.claim;
   const item=byClaim.get(alias)||{watched:undefined,actualRating:undefined,consumed:false};
   if(row.kind==='watched'&&(Number(row.value)===1||Number(row.value)===0)){item.watched=Number(row.value)===1;item.consumed||=item.watched;}
