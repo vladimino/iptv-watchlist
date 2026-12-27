@@ -84,9 +84,6 @@ export const FILES={
  "admin-identity-work-api.mjs": {
   "suite": "core"
  },
- "admin-identity-work-page.mjs": {
-  "suite": "core"
- },
  "admin-letterboxd-page.mjs": {
   "suite": "core"
  },
