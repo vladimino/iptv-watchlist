@@ -93,6 +93,20 @@ export async function heldRecovery({file,profileHash}){
    const mixed=await step('use_held_mixed','prediction_batch_submit',{runId:run3,epoch:epoch3,taskId:'task30',useHeld:true});
    assert.deepEqual(mixed.data.results.map(r=>r.status).sort(),['created','created','stale_input'],mixed.text);
    assert.equal(stageRows(copy).length,7);assert.ok(stageRows(copy).every(row=>row.film_id.startsWith('tmdb_')),'only the seven legacy rows remain');
+   // nothing left to generate: the next start commits the dead run's held results, closes its own run and answers the ordinary empty result
+   interrupt(copy);
+   const fourth=await step('start_before_drain_only','prediction_batch_start',{taskId:'task45',trigger:'scheduled',manifestSize:size});
+   const run4=fourth.data.runId,pair=fourth.data.films.slice(0,2);
+   await step('hold_2','prediction_batch_hold',{runId:run4,epoch:fourth.data.lease.epoch,taskId:'task45',items:pair.map(film=>item(film))});
+   interrupt(copy);
+   const kept=pair.map(film=>`'${canonical(film.filmId)}'`).join(',');
+   sql(copy,`INSERT OR REPLACE INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) SELECT id,99,NULL,'2026-12-20T00:00:00.000Z','parse_error','fixture',NULL,'2026-12-20T00:00:00.000Z' FROM film WHERE id NOT IN (${kept})`);
+   const stored=versions(copy);
+   const only=await step('start_drain_only','prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:size});
+   assert.deepEqual([only.data.status,only.data.reason,only.data.filmsSelected,only.data.drained?.committed],['idle','held_drained',0,2],only.text);
+   assert.equal(versions(copy),stored+2);
+   assert.equal(sql(copy,`SELECT json_extract(document_json,'$.status') status FROM prediction_run WHERE run_id='${only.data.runId}'`)[0].status,'complete');
+   assert.ok(sql(copy,"SELECT expires_at FROM prediction_lease WHERE name='runner'")[0].expires_at<=Date.now(),'the lease is released');
    assert.ok(!objects.some(key=>/programme|queue/.test(key)),'no programme or queue object is read: '+objects.join(','));
    console.log('film prediction held recovery S'+size+': ok '+JSON.stringify(cost));
   }});
