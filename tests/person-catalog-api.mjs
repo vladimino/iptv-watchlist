@@ -29,6 +29,8 @@ for (let i = 0; i < COUNT; i += 1) {
 }
 cast(P(1), F((1 * 5) % 24 + 1), 'director', 3); // a second role in the same Film
 cast(P(1), F((1 * 5) % 24 + 1), 'actor', 9); // and a duplicate credit: still one Film
+// ADR 0311: the readers' statements ask `film_removed`; an empty stand-in for the view of migration 0113, which production has.
+exec(file, 'CREATE TABLE film_removed (film_id TEXT);');
 exec(file, creditSql.join('\n'));
 const NAMELESS = 'person:actor/nameless', ALIASED = 'person:tmdb_actor/900', M1 = 'person:tmdb_actor/901', M2 = 'person:tmdb_director/901', PUNCT = 'person:actor/punct';
 await seedPerson(file, NAMELESS, []);

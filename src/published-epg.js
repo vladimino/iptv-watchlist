@@ -13,6 +13,7 @@
 // The publisher uses the Worker binding's batch. It does not send the offline
 // REST body, and it does not write Film, candidate or prediction rows.
 import {readSchemaFact} from './schema-fact.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
@@ -485,6 +486,9 @@ function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
 }
+// ADR 0311 (AIR-1195): the Films the owner removed leave Finds, inside the page statement, so no read is added. While nothing is removed the first arm
+// (uncorrelated, evaluated once) answers for every row.
+const FINDS_NOT_REMOVED=" AND ("+notRemoved('rm.film_id')+" OR NOT EXISTS (SELECT 1 FROM film_external_id tmdb WHERE "+FINDS_TMDB_CLAIM+" AND NOT "+notRemoved('tmdb.film_id')+"))";
 export function findsPageQuery(input={}){
  const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
  const clock=Number.isFinite(now)?Math.trunc(now):0;
@@ -497,7 +501,7 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const consumed=FINDS_CONSUMED_PERSONAL;
+ const consumed=FINDS_CONSUMED_PERSONAL+FINDS_NOT_REMOVED;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
  // AIR-891: versions whose Film's material input has changed are not current (`film_id` only), so they leave before the LIMIT, not after it.
@@ -558,7 +562,7 @@ export async function readFindsPage(env,input){
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});
-  ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params)));
+  ({rows,shows}=splitFindsCombined(await removalAware(text=>many(database(env),text(combined.sql),combined.params))));
  }
  catch(error){throw failed('published_epg_unavailable',error);}
  const closed=await currentGeneration(env);

@@ -72,7 +72,7 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
   // the apply batch re-asserts the pre-image and the revision, and nothing is carried between units. Rows keep the DIMENSION_SQL / SOURCE_SQL shape (an `id` column).
   // `facts.storedUnit` (AIR-966): the stored term rows and sort row the caller already read, so the skip decision does not read them again.
   if(facts){
-   names={exists:true,originalTitle:facts.originalTitle??null,aliases:facts.aliases.map(row=>({kind:row.kind,value:row.value}))};dimensions=facts.dimensions;sources=facts.sources;
+   names={exists:true,removed:facts.removed===true,originalTitle:facts.originalTitle??null,aliases:facts.aliases.map(row=>({kind:row.kind,value:row.value}))};dimensions=facts.dimensions;sources=facts.sources;
    stored=facts.storedUnit??await readFilmSearchStoredUnit(db,id);
   }else [names,dimensions,sources,stored]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id]),readFilmSearchStoredUnit(db,id)]);
  }catch(error){throw failed('film_person_unavailable',error);}
@@ -82,8 +82,10 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  // `film.original_title=COALESCE(excluded,stored)` replaces the stored title by ANY non-null incoming value, an empty string included (nameInputsAfter keeps only non-empty ones).
  if(pending.keepOriginalTitle!==true&&pending.originalTitle==='')after.originalTitle='';
  const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token,policy);
+ // AIR-1195 / ADR 0311: a removed Film has an empty unit, whatever is being written.
+ const named=names.removed?{filmId:id}:{filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases};
  let unit;
- try{unit=await planFilmIndexMaintained(db,{filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases},assertSql,stored);}
+ try{unit=await planFilmIndexMaintained(db,named,assertSql,stored);}
  catch(error){throw failed(error instanceof TypeError||error instanceof RangeError?'film_search_index_unplannable':'film_person_unavailable',error);}
  return {statements:[...(proven?[]:ownerEvidenceStatements(token,assertSql)),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token,skipped:unit.skipped};
 }

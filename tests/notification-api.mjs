@@ -226,7 +226,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.match(await plan(groupPageSql('anticipated',true,false),['anticipated',cut,21,cut,21,21]),/notification_unread/);
  assert.match(await plan(READ_GROUP_SQL,['find','x',1]),/SEARCH notification USING/);
  assert.match(await plan(UNREAD_SQL,[cut]),/notification_unread/);
- assert.match(await plan(TOTAL_SQL,[cut,cut]),/COVERING INDEX notification_feed \(created_at>\?\)/);
+ assert.match(await plan(TOTAL_SQL,[cut,cut]),/INDEX notification_feed \(created_at>\?\)/);
  // Statements are a fixed number whatever the history holds, and the answer stays a page.
  statements=[];
  let asked=0;
@@ -264,6 +264,16 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.deepEqual((await get('/api/notifications?brief=1&unread=1')).groups.map(rowIds),[[6],[7,2]]);
  assert.deepEqual((await get('/api/notifications?group=find')).items.map(item=>item.id),[6,5]);
  assert.deepEqual((await get('/api/notifications?group=find&unread=1')).items.map(item=>item.id),[6]);
+ // ADR 0311: a removed Film's notifications are neither listed nor counted; a restore shows the kept rows again.
+ {
+  const gone=read('SELECT film_id FROM notification WHERE id=6')[0].film_id,total=(await get('/api/notifications')).total;
+  const decide=(columns,values)=>run('INSERT INTO film_catalog_removal_decision ('+columns+",film_id,origin,recorded_at) VALUES ("+values+",'"+gone+"','site','"+iso(now)+"');");
+  decide('seq,request_id,kind',"1,'rm','remove'");
+  const hidden=await get('/api/notifications?group=find');
+  assert.equal(hidden.items.some(item=>item.filmId===gone),false);assert.ok(hidden.total<total&&hidden.unread<unread.unread);
+  decide('request_id,kind,supersedes_seq',"'rs','restore',1");
+  assert.equal((await get('/api/notifications')).total,total);
+ }
  for(const query of ['','&unread=1','&upTo=7'])assert.deepEqual((await get('/api/notifications?group=anticipated'+query)).items.map(item=>item.id),[7,2],query);
  assert.deepEqual((await get('/api/notifications?group=anticipated&upTo=6')).items.map(item=>item.id),[2]);
  // A reason added later revives nothing, unless it makes an unread row «Особо жду».

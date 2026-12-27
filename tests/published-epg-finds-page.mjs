@@ -131,6 +131,16 @@ const soonPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generatio
 assert.deepEqual(soonPage.tmdbIds,Array.from({length:5},(_,i)=>String(5101+i)),'period=soon is lifecycle over channel-scoped shows, not a future-show EXISTS');
 assert.ok(!soonPage.tmdbIds.includes('5001'),'archive+future on the selected channel does not spend LIMIT');
 
+// ADR 0311: a removed Film is not a Find; the next one enters the page. The legacy show id maps to the Film by its trusted tmdb claim.
+const removeFilm=id=>"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-"+id+"','"+id+"','remove',NULL,'site','2026-12-26T12:00:00.000Z')";
+const request={programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16};
+const before=(await PublishedEpg.readFindsPage(env,request)).tmdbIds;
+sql(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:gone',1,'2026-12-26T00:00:00Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:gone','tmdb','"+before[0]+"',1,0)");
+assert.deepEqual((await PublishedEpg.readFindsPage(env,request)).tmdbIds,before,'a Film alone changes nothing');
+sql(file,removeFilm('film:gone'));
+const after=(await PublishedEpg.readFindsPage(env,request)).tmdbIds;
+assert.ok(!after.includes(before[0])&&after.length===16,'the removed Film leaves before the LIMIT');
+
 await assert.rejects(()=>PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:99,from,to,now,minRating:4,minProbability:.7,limit:16}),error=>error.code==='published_epg_fence');
 
 const capped=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:8000});

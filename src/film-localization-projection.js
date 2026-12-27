@@ -141,6 +141,8 @@ export function planFilmLocalizationProjection(snapshot,token,input){
  const id=fenced.filmId(input?.id),at=fenced.text(input.at),requestId=fenced.text(input.requestId);
  if(!plain(token)||!Array.isArray(token.values)||!plain(input.inputs))throw failed('film_person_invalid');
  if(snapshot.redirect)throw failed('film_person_redirect');
+ // AIR-1195 / ADR 0311: nothing is written for a removed Film (neither a source row nor the projection); its stored values stay.
+ if(Number(snapshot.film?.live)===0)return {id,changes:[],skipped:[],effective:null,statements:[],state:'held',held:{reason:'film_removed'}};
  // AIR-935 P1.1: the policy this plan runs under is the ONE the stored resolver inputs name (`inputs.resolver`; a historical input without it is fixed order). It is resolved and validated BEFORE the
  // exact, moved, write and readback branches, so no branch (the exact replay included) can accept an input bound to another policy: an unknown identity fails closed, and a known identity other
  // than the policy the caller runs under (`input.policy`, else the active policy) is `superseded`: never a proof, never executed under a different policy.

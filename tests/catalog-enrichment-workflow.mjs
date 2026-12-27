@@ -496,6 +496,8 @@ const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw 
  // gate-off compatibility: a NORMAL legacy acquire through the real drain issues no expected failing statement, so the legacy tick reports no artificial SQL failure
  {
   const w=world({films:0,from:templateV67});
+  // ADR 0311: production has the view over this schema; without it every due read would run twice.
+  rows(w.file,'CREATE TABLE film_removed (film_id TEXT)');
   const legacyUp=upstream();
   const out=await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(legacyUp));
   assert.equal(out.stop,'idle');

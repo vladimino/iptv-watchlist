@@ -77,6 +77,12 @@ assert.deepEqual(all.exclusions,{rewatchViewings:1,undatedViewings:0,undatedRati
 assert.deepEqual([all.coverage.outcomes,all.coverage.rewatchUnknown,all.coverage.withTraits],[1,0,0]);
 assert.deepEqual(all.dataSince,{predictions:'2026-03-01T00:00:00.000Z',outcomes:day});
 
+// ADR 0311: the one outcome is F1's; a removed F1 leaves the dataset.
+sqlite(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-1','film:tmdb:1','remove',NULL,'site','2026-01-02T00:00:00.000Z')");
+assert.equal((await query({metrics})).total.n,0);
+sqlite(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) SELECT 'rs-1','film:tmdb:1','restore',seq,'site','2026-01-03T00:00:00.000Z' FROM film_catalog_removal_decision WHERE request_id='rm-1'");
+assert.equal((await query({metrics})).total.n,1);
+
 // Traits only from the matching fingerprint: F1's old version has another hash, so it is unknown, not the current 'slow'.
 sqlite(file,"UPDATE personal_viewing SET rating_at_entry=3 WHERE film_id='film:tmdb:6' AND watched_date='2026-03-12';");
 const traits=await query({groupBy:['execution.pace','plotMechanic']});

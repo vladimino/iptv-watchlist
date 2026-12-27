@@ -15,6 +15,7 @@
 // - Idempotency (owner decision 5): every call carries a stable requestId. Without a receipt table the replay is a no-op by CONTENT: if D1 already holds
 //   exactly the rows the call would write (updated_at aside), no batch is opened. A durable per-request receipt for these writes would need a table beyond the
 //   existing ones; that is documented in ADR 0120 and NOT added here (no migration in this change).
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {assertWritable,database,failed,many,one,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -117,7 +118,7 @@ export async function readFilmSnapshot(env,id){
  const filmId=fenced.filmId(id);
  try{
   const [film,redirect,revision,dimensions,metadata,sync,member,tmdb,sources,provenance]=await Promise.all([
-   one(db,'SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=?',[filmId]),
+   one(db,'SELECT id,contract_version,canonical_identity,original_title,updated_at,'+notRemoved('film.id')+' AS live FROM film WHERE id=?',[filmId]),
    one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[filmId]),
    one(db,'SELECT revision FROM canonical_revision WHERE kind=? AND id=?',['film',filmId]),
    many(db,`SELECT ${DIM_COLUMNS} FROM film_dimension WHERE film_id=? AND dimension IN ('identity','metadata','localization')`,[filmId]),
@@ -138,7 +139,7 @@ export async function readFilmSnapshot(env,id){
 // dimension, the metadata or sync rows, watchlist membership, the trusted TMDB ids or the metadata provenance (tests pin that the plan, the inputs and the intent digest equal the full snapshot's).
 // A Film or redirect answer ends the read exactly like the full snapshot. The optional source table keeps its pre-migration tolerance by falling back to single reads when the batch fails.
 const LOCALIZATION_SNAPSHOT_READS=[
- ['SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=?','one'],
+ ['SELECT id,contract_version,canonical_identity,original_title,updated_at,'+notRemoved('film.id')+' AS live FROM film WHERE id=?','one'],
  ['SELECT to_film_id FROM film_redirect WHERE from_id=?','one'],
  ['SELECT revision FROM canonical_revision WHERE kind=? AND id=?','one'],
  [`SELECT ${DIM_COLUMNS} FROM film_dimension WHERE film_id=? AND dimension='localization'`,'many'],
@@ -152,7 +153,7 @@ export async function readLocalizationSnapshot(env,id){
  const specs=LOCALIZATION_SNAPSHOT_READS.map(([sql,kind],index)=>[sql,params[index],kind]);
  try{
   let answers,sourcesMissing=false;
-  try{answers=await readBatch(db,specs);}
+  try{answers=await removalAware(text=>readBatch(db,specs.map(([sql,...rest])=>[text(sql),...rest])));}
   catch(error){
    if(!/no such table/i.test(String(error?.message||error)))throw error;
    // The legacy (pre-0049 source table) tolerance: a missing source table reads as no source rows, FLAGGED so that a maintained index path (both 0060 tables present) refuses instead of planning from

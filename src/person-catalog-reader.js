@@ -11,6 +11,7 @@
 //  - SUBSCRIBED (AIR-1136). `subscribed=1` keeps the Persons with a Person bell (ADR 0291), resolved to their survivors. It drives the statement from that small set, so the other filters probe only those Persons. With
 //    no subscription table the request is 503 `person_subscriptions_unavailable`.
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
+import {notRemoved} from './film-removal-sql.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
 import {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
@@ -59,8 +60,9 @@ export function parsePersonCatalogRequest(input={}){
 }
 
 // ---- the candidate set -------------------------------------------------------------------------------------------------------------
-const CREDITS='film_person_credit_record c WHERE c.person_id=s.person_id';
-const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id) k CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=k.person_id',params});
+// ADR 0311: a removed Film counts, filters and orders nothing; a Person left with none stays listed (decision 3).
+const CREDITS='film_person_credit_record c WHERE c.person_id=s.person_id AND '+notRemoved('c.film_id');
+const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id WHERE '+notRemoved('c.film_id')+') k CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=k.person_id',params});
 // The Persons one request may answer with, as FROM and WHERE over the named Persons `s` of the shared reader (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
 // text; their facts are probed per credit. Without them the personal facts are read once as a set, because the statement visits many Persons.
 // `counted`: the statement computes the watched count itself and keeps the Persons above zero, so the filter is not probed twice.

@@ -1688,7 +1688,8 @@ export async function drainSearch(env,input,{deps={},options=DEFAULT_OPTIONS,bud
  const seenCursors=new Set();
  for(let guard=0;guard<perQueryCap;guard+=1){
   if(budget){budget.currentPage=guard;holdpointBeforeRequest(budget,{kind:'traversal'});}
-  const response=await searchFilms(env,{...input,cursor},{...deps,options});
+  // ADR 0311: the harness databases hold only the search tables, so the reader keeps its plain film statement.
+  const response=await searchFilms(env,{...input,cursor},{removal:false,...deps,options});
   if(response.http!==200)throw new R2HarnessError('page_http','page http '+response.http,{body:response.body?.error||response.body});
   if(response.body?.unavailable?.length){
    throw new R2HarnessError('unexpected_unavailable','required class returned typed unavailable',{unavailable:response.body.unavailable});

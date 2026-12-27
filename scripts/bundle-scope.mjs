@@ -10,8 +10,11 @@ const exportedNames=source=>[...source.matchAll(/^export\s+(?:(?:async\s+)?funct
 // A module that imports one already-scoped binding. The replacement runs in the Worker scope, where that binding exists.
 // AIR-946: `./schema-fact.js` has no imports and keeps its state on globalThis, so a scope that imports it takes the helper's own text: no preamble and no load order, in the Worker and in every test world.
 const SCHEMA_FACT_IMPORT=/^import\s+\{[^}]+\}\s+from\s+'\.\/schema-fact\.js';\r?\n/m;
+// AIR-1195: `./film-removal-sql.js` is pure in the same way and is taken the same way.
+const REMOVAL_SQL_IMPORT=/^import\s+\{[^}]+\}\s+from\s+'\.\/film-removal-sql\.js';\r?\n/m;
 export function readScopeSource(file){
- const source=fs.readFileSync(file,'utf8');
+ let source=fs.readFileSync(file,'utf8');
+ source=source.replace(REMOVAL_SQL_IMPORT,()=>fs.readFileSync(new URL('../src/film-removal-sql.js',import.meta.url),'utf8').replace(/^export\s+(?=const |async function)/gm,''));
  return SCHEMA_FACT_IMPORT.test(source)?source.replace(SCHEMA_FACT_IMPORT,()=>fs.readFileSync(new URL('../src/schema-fact.js',import.meta.url),'utf8').replace(/^export\s+(?=const )/gm,'').replace(/^export\s+(?=async function)/gm,'')):source;
 }
 export function scopedReplacing(file,name,replacement){
@@ -116,8 +119,9 @@ export function loadDiscoveryAuthority(run){
  run(scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\nconst canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\nconst {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'));
  run(scopedImports('src/film-discovery-order.js','FilmDiscoveryOrder','const {database,failed,many,one}=FilmPersonAuthority;\nconst {digestOf}=CanonicalDigest;'));
  leaf('PersonalUpdated',scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'));
+ leaf('FilmRemoval',scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;',{extra:['notRemoved','removalAware']}));
  leaf('FilmAnticipation',scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'));
- run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\nconst {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\nconst {anticipationMergeStatements}=FilmAnticipation;\nconst {personalMergeStatements}=PersonalUpdated;'));
+ run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {removedFilmIds}=FilmRemoval;\n'+'const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\nconst {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\nconst {anticipationMergeStatements}=FilmAnticipation;\nconst {personalMergeStatements}=PersonalUpdated;'));
  run(scopedPersonSearchOperator());
  run(scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'));
  run(scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {isMeasuredScope,measureSchemaPresent,settledMeasure}=CanonicalReceiptMeasure;\nconst {canonicalJson,digestOf}=CanonicalDigest;'));

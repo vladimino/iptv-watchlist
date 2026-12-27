@@ -20,13 +20,15 @@ import {canonicalPosterVerdict,displayablePosterUrl} from './canonical-poster-ve
 import {typedPosterAbsence} from './canonical-typed-absence.js';
 import {usableCoreField} from './film-readiness.js';
 import {database,readAuthority,readServedMarker} from './film-person-authority.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 export const POSTER_READ_CONTRACT='canonical-poster-read/v1';
 export const POSTER_READ_CHUNK=1500;
 export const POSTER_READ_MAX_FILMS=20000;
 export const POSTER_REDIRECT_HOPS=8;
 
-const FILM_SQL='SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))';
+// ADR 0311: a removed Film answers like an unknown one here: no poster, and no poster gap.
+const FILM_SQL='SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?)) AND '+notRemoved('film.id');
 const REDIRECT_SQL='SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
 const META_SQL='SELECT film_id,poster FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
 const FIELD_SQL="SELECT film_id,tier,value_digest FROM film_metadata_field WHERE field='poster' AND film_id IN (SELECT value FROM json_each(?))";
@@ -37,8 +39,8 @@ const ANCHOR_SQL="SELECT e.film_id,e.scheme,e.value,e.trusted,e.conflicting,EXIS
 
 // One statement, so the total, the displayable count and the list of the rest describe one state. The https prefix is the display predicate (`displayablePosterUrl`);
 // it only decides who needs no further look, and every other Film gets the exact verdict. A redirect source is not a canonical Film.
-const COVERAGE_SQL="SELECT COUNT(*) AS films,COALESCE(SUM(shown),0) AS with_poster,json_group_array(id) FILTER (WHERE shown=0) AS gaps FROM (SELECT f.id AS id,CASE WHEN typeof(m.poster)='text' AND substr(m.poster,1,8)='https://' THEN 1 ELSE 0 END AS shown FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) ORDER BY f.id)";
-const LETTERBOXD_SQL="SELECT e.value AS lid,e.film_id AS film_id,m.poster AS poster FROM film_external_id e JOIN film f ON f.id=e.film_id LEFT JOIN film_metadata m ON m.film_id=e.film_id WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))";
+const COVERAGE_SQL="SELECT COUNT(*) AS films,COALESCE(SUM(shown),0) AS with_poster,json_group_array(id) FILTER (WHERE shown=0) AS gaps FROM (SELECT f.id AS id,CASE WHEN typeof(m.poster)='text' AND substr(m.poster,1,8)='https://' THEN 1 ELSE 0 END AS shown FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND "+notRemoved('f.id')+" ORDER BY f.id)";
+const LETTERBOXD_SQL="SELECT e.value AS lid,e.film_id AS film_id,m.poster AS poster FROM film_external_id e JOIN film f ON f.id=e.film_id LEFT JOIN film_metadata m ON m.film_id=e.film_id WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?)) AND "+notRemoved('e.film_id');
 
 export const POSTER_READ_STATEMENTS=Object.freeze({FILM_SQL,REDIRECT_SQL,META_SQL,FIELD_SQL,DIMENSION_SQL,STATE_SQL,CORE_SQL,ANCHOR_SQL,COVERAGE_SQL,LETTERBOXD_SQL});
 
@@ -53,7 +55,7 @@ async function many(db,sql,params=[]){
 }
 
 async function readChunk(db,sql,ids){
- try{return {ok:true,rows:await many(db,sql,[json(ids)])};}
+ try{return {ok:true,rows:await removalAware(text=>many(db,text(sql),[json(ids)]))};}
  catch{return {ok:false,rows:[]};}
 }
 

@@ -64,6 +64,8 @@ for (const [id, film] of films) {
 }
 script += `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:t1','letterboxd_slug','fog',0,0,NULL),('film:t3','letterboxd_slug','fog',0,0,NULL),('film:z00','tmdb','603',1,0,NULL);\n`;
 exec(file, script);
+// ADR 0311: the reader's statements ask `film_removed`; an empty stand-in for the view of migration 0113, which production has.
+exec(file, 'CREATE TABLE film_removed (film_id TEXT);');
 
 // ---- stand-ins and counters -------------------------------------------------------------------------------------------------------------------------------------------------
 const seen = [];
@@ -834,5 +836,15 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   const music = await named('Music');
   assert.equal(music.length, 6);
   for (const genre of ['Музыкальный', 'музыка']) assert.deepEqual(await named(genre), music, genre);
+}
+// ADR 0311: a removed Film leaves the browse list and its own identity lookup answers like an unknown id.
+{
+  const all = async () => { const ids = []; let cursor = null; do { const body = (await run({limit: 50, cursor})).body; ids.push(...body.items.map(item => item.filmId)); cursor = body.next ?? null; } while (cursor); return ids; };
+  const before = await all(), gone = before[0];
+  sql(file, "INSERT INTO film_removed VALUES ('" + gone + "')");
+  assert.deepEqual(await all(), before.slice(1));
+  const [item] = (await run({q: gone})).body.items;
+  assert.equal(item.verdict, 'absent');
+  assert.equal(item.filmId, undefined);
 }
 console.log('film-search-reader: ok');

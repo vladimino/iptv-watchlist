@@ -25,7 +25,7 @@ async function pricBody(request){
 }
 async function pricIdentity(env,filmId){
  if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogFilmIdentityBridge!=='function')return {error:'identity_unavailable'};
- try{return await CanonicalCatalogReader.catalogFilmIdentityBridge(env,filmId);}
+ try{return await CanonicalCatalogReader.catalogFilmIdentityBridge(env,filmId,{presentation:true});}
  catch(error){return {error:typeof error?.code==='string'?error.code:'identity_unavailable'};}
 }
 function pricLane(queue,id){

@@ -230,10 +230,10 @@ function pageShapes(mutate){
  return {opened,shapes};
 }
 const first=pageShapes();
-const onePage=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+const onePage=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,removal:false,options:{workBound:200,setMax:500}});
 assert.equal(onePage.http,200);
 const pageOne=first.shapes.slice();
-const again=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+const again=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,removal:false,options:{workBound:200,setMax:500}});
 const shown=body=>(body.items||[]).map(item=>[item.filmId??null,item.titleState??null,item.title?.value??null,item.originalTitle??null]);
 assert.ok(shown(onePage.body).some(row=>row[0]));
 assert.deepEqual(shown(again.body),shown(onePage.body));
@@ -245,7 +245,7 @@ assert.equal(pageOne.filter(searchInventory).length,0,pageOne.filter(shape=>shap
 assert.equal(pageOne.filter(shape=>shape.startsWith('SELECT version FROM schema_contract')).length,1);
 assert.ok(pageOne.filter(shape=>shape.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority')).length>=2);
 const injected=pageShapes();
-await searchFilms(injected.opened.db,{q:'abyss',limit:25},{db:injected.opened.db,authority:async()=>({state:'open',generation:2}),options:{workBound:200,setMax:500}});
+await searchFilms(injected.opened.db,{q:'abyss',limit:25},{db:injected.opened.db,removal:false,authority:async()=>({state:'open',generation:2}),options:{workBound:200,setMax:500}});
 assert.equal(injected.shapes.filter(personInventory).length,0);
 let fenceN=0;
 async function refuses(sql,check){
@@ -266,7 +266,7 @@ async function refuses(sql,check){
   return {results:rows,meta:{rows_read:rows.length,rows_written:0,duration:1}};
  }});
  let caught=null;
- try{await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,options:{workBound:200,setMax:500}});}
+ try{await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,removal:false,options:{workBound:200,setMax:500}});}
  catch(error){caught=error;}
  assert.equal(applied,0);
  assert.equal(caught&&caught.code,'unavailable');

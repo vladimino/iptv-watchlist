@@ -8,6 +8,7 @@
 // (film, person, role) keeps its ordinal, a new one is appended or takes a free explicit ordinal, nothing is renumbered, and the
 // D1-only TMDB credits (AIR-286) are never deleted by a roster write.
 import {anticipationMergeStatements} from './film-anticipation.js';
+import {removedFilmIds} from './film-removal.js';
 import {personalMergeStatements} from './personal-updated.js';
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
@@ -401,9 +402,14 @@ export async function mergeFilms(env,input){
  // AIR-370: a Film with an owner TMDB retirement decision (schema 16) is not merged away silently; its history outlives it.
  const decisions=!!(await one(db,"SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='tmdb_retirement_decision'"));
  if(decisions&&await one(db,'SELECT 1 AS present FROM tmdb_retirement_decision WHERE film_id=? LIMIT 1',[from]))throw failed('film_person_retirement_history');
+ // ADR 0311 decision 10: neither side of a merge may be removed. The batch asserts it again where the decisions exist.
+ const removed=await removedFilmIds(env,[from,to]);
+ if(removed.has(from)||removed.has(to))throw failed('film_person_removed');
+ const removals=!!(await one(db,"SELECT 1 AS present FROM sqlite_master WHERE type='view' AND name='film_removed'"));
  const entities=[{kind:'film',id:from,expected:expectedFrom},{kind:'film',id:to,expected:expectedTo}];
  const s=head(gate,entities);
  s.push(...shadow.proof);
+ if(removals)s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_removed WHERE film_id IN (?,?))'),[from,to]]);
  if(decisions)s.push([assertSql('NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?)'),[from]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[to]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[from]]);

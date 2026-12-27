@@ -8,6 +8,7 @@
 //  6. refresh: epoch-only (no metadata, no history, no Film revision bump), not_in_scope, stale rows, a mode that moved;
 //  7. hold keeps the owner route; a stale expectedRevision; an automatic clear is not this route's business;
 //  8. the GET: pure (no write statement), values, ranks, locks, C1 conflicts and hints, redirect history and the paginated history.
+import * as FilmRemoval from '../src/film-removal.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +31,7 @@ const fetch=async url=>{if(String(url)===TEAM+'/cdn-cgi/access/certs')return Res
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const adminError=(code,status)=>json({error:code},status);
 const kicks=[];
-const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],FilmMetadataProvenance,CatalogEnrichmentPlan,CanonicalFilmWriters,CanonicalMutations,FilmPersonAuthority,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
+const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,json,adminError,ISSUE_CODES:[],FilmRemoval,FilmMetadataProvenance,CatalogEnrichmentPlan,CanonicalFilmWriters,CanonicalMutations,FilmPersonAuthority,CatalogEnrichmentRunner:{kick:async()=>{kicks.push('kick');return {kicked:true};}}});
 for(const file of ['src/mcp.js','src/admin/identity-owner-action.js','src/admin/film-metadata-route.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 const route=vm.runInContext('adminFilmMetadataRoute',context);
 
@@ -100,6 +101,20 @@ const history=file=>rows(file,'SELECT * FROM film_metadata_history ORDER BY id')
 const fieldRow=(file,name,id=ID)=>rows(file,`SELECT * FROM film_metadata_field WHERE film_id='${id}' AND field='${name}'`)[0];
 const meta=(file,id=ID)=>rows(file,`SELECT * FROM film_metadata WHERE film_id='${id}'`)[0];
 const writes=file=>({commands:commands(file).length,history:history(file).length,fields:rows(file,'SELECT COUNT(*) AS n FROM film_metadata_field')[0].n,revision:rows(file,'SELECT SUM(revision) AS n FROM canonical_revision')[0].n});
+
+// ---- ADR 0311: a removed Film's metadata is not found and takes no edit; another Film's is served ----
+{
+ const {file,env}=await world();
+ exec(file,"CREATE TABLE IF NOT EXISTS film_removed (film_id TEXT)");
+ const table=rows(file,"SELECT type FROM sqlite_master WHERE name='film_removed'")[0].type;
+ exec(file,table==='view'?`INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-1','${ID}','remove',NULL,'site','${T}')`:`INSERT INTO film_removed VALUES ('${ID}')`);
+ const before=JSON.stringify(writes(file));
+ assert.equal((await call(env,{method:'GET'})).status,404);
+ const edit=await post(env,{action:'set',field:'year',value:1999});
+ assert.deepEqual([edit.status,edit.body.error],[404,'not_found'],JSON.stringify(edit.body));
+ assert.equal(JSON.stringify(writes(file)),before,'nothing written');
+ assert.equal((await call(env,{id:OTHER,method:'GET'})).status,200);
+}
 
 // ---- 1. the gates run before anything is read or written ----
 {

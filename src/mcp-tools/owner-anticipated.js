@@ -36,10 +36,12 @@ async function bellSubjects(env,ids){
  try{
   const resolved=[];
   for(const bellFilmId of ids){
-   const found=await FilmAggregateResolver.resolveFilmIdentity(env,bellFilmId);
+   const found=await FilmAggregateResolver.resolveFilmIdentity(env,bellFilmId,{seed:{specs:[]}});
    if(found.verdict==='invalid')return {error:bellRefuse('invalid_request',400,{bellFilmId})};
    if(found.verdict==='unavailable')return {error:bellUnavailable('resolve',{code:found.reason})};
    if(found.verdict!=='found'&&found.verdict!=='redirected')return {error:bellRefuse('film_not_in_catalog',409,{bellFilmId})};
+   // ADR 0311: the owner action answers not found for a removed Film (a subscription cannot exist at removal).
+   if(found.removed)return {error:bellRefuse('film_not_in_catalog',409,{bellFilmId})};
    resolved.push({bellFilmId,found,filmId:found.filmId});
   }
   if(new Set(resolved.map(item=>item.filmId)).size!==resolved.length)return {error:bellRefuse('duplicate_film',400)};

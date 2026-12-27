@@ -12,7 +12,11 @@
 // asserts the authority, the optional caller guards (the Workflow's mode epoch, AIR-570), a compare-and-swap of the pointer on (version, revision), re-asserts the staged shape, and inserts the snapshot,
 // the change rows, the causal effect rows and the admission ledger rows. A loser of the CAS writes nothing but garbage under its own snapshot_id. An unknown outcome is classified BY snapshot_id.
 import {readSchemaFact} from './schema-fact.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
+// ADR 0311: `live` is 0 for a member whose lid is a claim of a removed Film. A column of the members read, so presentation adds no read; membership itself keeps every member (decision 7).
+const MEMBERS_SQL='SELECT ordinal, lid, title, year, url FROM watchlist_member WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1) ORDER BY ordinal';
+export const MEMBERS_WITH_REMOVAL_SQL=MEMBERS_SQL.replace(' FROM watchlist_member',", NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=watchlist_member.lid AND e.trusted=1 AND e.conflicting=0 AND NOT "+notRemoved('e.film_id')+') AS live FROM watchlist_member');
 const FENCE='UPDATE watchlist_cas SET ok=changes() WHERE id=1';
 // AIR-599: the first-seen snapshots of the ledger rows that are still open (retention keeps their headers).
 const LEDGER_REFS="SELECT first_seen_snapshot_id FROM watchlist_admission_pending WHERE state IN ('pending','terminal')";
@@ -131,17 +135,18 @@ export function staleness(lastSuccessAt,now=Date.now()){
 //    snapshot = {version,snapshotId,observedAt,committedAt,lastSuccessAt,listSha256,filmCount,films:[{ordinal,lid,title,year,url}],stale,ageMs,current}
 // `closed`: the marker is not `d1` (this reader never answers for another mode). `held`: writes are held (an import fence): refused, never served. `moved`: `generation` was given and the marker
 // carries another one (the authority changed between the caller's check and this read). `absent`: version 0, nothing was ever promoted or imported.
-export async function readCurrent(source,{now=Date.now(),generation=null}={}){
+// `removal:true` (a presentation read) also answers `removed`, the lids of removed Films.
+export async function readCurrent(source,{now=Date.now(),generation=null,removal=false}={}){
  const db=database(source);
  if(!db||typeof db.batch!=='function')return {ok:false,reason:'unavailable'};
  let parts;
- try{
-  parts=await db.batch([
-   MARKER_SQL,CURRENT_SQL,
-   'SELECT snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key, run_id FROM watchlist_snapshot WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1)',
-   'SELECT ordinal, lid, title, year, url FROM watchlist_member WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1) ORDER BY ordinal',
-  ].map(sql=>db.prepare(sql).bind()));
- }catch{return {ok:false,reason:'unavailable'};}
+ const batch=members=>sql=>db.batch([
+  MARKER_SQL,CURRENT_SQL,
+  'SELECT snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key, run_id FROM watchlist_snapshot WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1)',
+  sql(members),
+ ].map(text=>db.prepare(text).bind()));
+ try{parts=removal?await removalAware(batch(MEMBERS_WITH_REMOVAL_SQL)):await batch(MEMBERS_SQL)(text=>text);}
+ catch{return {ok:false,reason:'unavailable'};}
  const [marker,current,snapshot,members]=parts.map(part=>part.results||[]);
  if(!marker[0]||marker[0].mode!=='d1'||Number(marker[0].cas)!==1)return {ok:false,reason:'closed'};
  if(marker[0].writes!=='open')return {ok:false,reason:'held'};
@@ -157,7 +162,7 @@ export async function readCurrent(source,{now=Date.now(),generation=null}={}){
   const films=members.map(filmOf);
   if(await listDigest(films)!==pointer.listSha256)return {ok:false,reason:'malformed'};
   const age=staleness(pointer.lastSuccessAt,now);
-  return {ok:true,snapshot:{version:pointer.version,snapshotId:pointer.snapshotId,observedAt:row.observed_at,committedAt:row.committed_at,lastSuccessAt:pointer.lastSuccessAt,listSha256:pointer.listSha256,filmCount:pointer.filmCount,films,stale:age.stale,ageMs:age.ageMs,current:pointer,authority:{generation:Number(marker[0].generation),writes:'open'}}};
+  return {ok:true,...(removal?{removed:new Set(members.filter(member=>Number(member.live)===0).map(member=>member.lid))}:{}),snapshot:{version:pointer.version,snapshotId:pointer.snapshotId,observedAt:row.observed_at,committedAt:row.committed_at,lastSuccessAt:pointer.lastSuccessAt,listSha256:pointer.listSha256,filmCount:pointer.filmCount,films,stale:age.stale,ageMs:age.ageMs,current:pointer,authority:{generation:Number(marker[0].generation),writes:'open'}}};
  }catch{return {ok:false,reason:'malformed'};}
 }
 

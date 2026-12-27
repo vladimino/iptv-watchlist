@@ -3,6 +3,7 @@
 // recordLocalizationSources and recordLocalizationConflicts. DORMANT below `open`: one writerRoute read,
 // nothing else. held / unreadable throw and never name R2. No Film is created (requireExisting). Provenance
 // is the parse/localization the call site already ran; clocks and titles are never invented.
+import {notRemoved} from './film-removal-sql.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
@@ -189,8 +190,9 @@ async function planSources(env,input){
  const id=input.id;
  const db=database(env);
  const revision=await revisionOf(db,spec.entity,id);
- const exists=await one(db,spec.entity==='film'?'SELECT 1 AS x FROM film WHERE id=?':'SELECT 1 AS x FROM person WHERE id=?',[id]);
+ const exists=await one(db,spec.entity==='film'?'SELECT '+notRemoved('film.id')+' AS live FROM film WHERE id=?':'SELECT 1 AS live FROM person WHERE id=?',[id]);
  if(!exists)return {absent:true,noop:false,revision};
+ if(Number(exists.live)===0)return {absent:false,noop:true,revision};
  if(spec.entity==='film'&&await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[id]))throw failed('film_person_redirect');
  const stored=await many(db,`SELECT source,value,source_version,request_id,observed_at FROM ${spec.table} WHERE ${spec.column}=?`,[id]).catch(error=>{throw failed('localization_source_unavailable',error);});
  const known=new Map(stored.map(row=>[row.source,row]));
@@ -351,6 +353,8 @@ async function applyFacts(operation,env,{origin,event,input,replan,now,policy=RE
  const clock=clockOf(now);
  const snapshot=await readFilmSnapshot(env,input.id);
  if(!snapshot.film)throw failed('film_person_precondition');
+ // AIR-1195 / ADR 0311: no metadata or title refresh of a removed Film.
+ if(Number(snapshot.film.live)===0)return {state:'skipped',reason:'film_removed',receipt:false,requestId};
  const plan=planFilmFacts(snapshot,{...input,requestId});
  if(plan.noop)return {state:'noop',receipt:false,requestId};
  const spec=factsKindOperation(operation,{replan:replan||(async()=>input),now:clock});
@@ -481,6 +485,8 @@ export async function planMetadataSyncIntent(env,{event,films=[],titles={},peopl
    refused.push({filmId:film.id,errorClass:error?.code||'unclassified',preflight:true});
    continue;
   }
+  // AIR-1195 / ADR 0311: a removed Film plans no unit: no refresh of it and no Person work from it.
+  if(Number(snapshot.film?.live)===0)continue;
   const ev=String(event||'')+':'+id;
   const push=async(operation,suffix,target,input)=>{
    if(!input)return;

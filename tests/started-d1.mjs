@@ -5,7 +5,7 @@
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
 import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
-import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as ReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-started-d1-'));
@@ -51,6 +51,8 @@ const bucket={
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,CanonicalReadModel:ReadModel});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
+// ADR 0311: the removed-Film read of a new mark, as the Worker bundle carries it.
+vm.runInContext(scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;'),ctx);
 vm.runInContext(catalogReaderScope(ctx),ctx);
 vm.runInContext(fs.readFileSync('src/sources.js','utf8'),ctx);vm.runInContext(scoped('src/started-d1.js','StartedD1'),ctx);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
@@ -178,6 +180,11 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  reset();const db=d1Db();const env={BUCKET:bucket,DB:db.db};
  const refuse=async(body,status,environment=env)=>{puts=[];const response=await call('POST',body,environment);assert.equal(response.status,status,JSON.stringify(body));const data=await response.json();assert.deepEqual(puts,[],'zero R2 writes: '+JSON.stringify(body));assert.equal(marks(db.file).length,0,'zero D1 mark writes');return data;};
  assert.equal((await refuse({id:'unknown',started:true},404)).error,'Unknown film');
+ // ADR 0311: a removed Film takes no new mark and answers like an unknown one; after a restore it takes one again (the rest of this block).
+ const film=rows(db.file,"SELECT film_id FROM film_external_id WHERE value='one'")[0].film_id;
+ sqlite(db.file,`INSERT INTO film_catalog_removal_decision (seq,request_id,film_id,kind,origin,recorded_at) VALUES (1,'rm','${film}','remove','site','${T}')`);
+ assert.equal((await refuse({id:'one',started:true},404)).error,'Unknown film');
+ sqlite(db.file,`INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rs','${film}','restore',1,'site','${T}')`);
  assert.equal((await refuse({id:'tmdb_14',started:true},409)).error,'Conflicting film identity');
  assert.equal((await refuse({id:'tmdb_15',started:true},410)).error,'Film retired');
  assert.equal((await refuse({id:'tmdb_16',started:true},410)).error,'Film retired');

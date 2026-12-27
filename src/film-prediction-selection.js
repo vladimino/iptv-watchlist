@@ -25,6 +25,7 @@
 // Honest cost model (reported, never capped): the predicate and the order are computed by D1 over the admitted set through keyed lookups of every fact (EXPLAIN evidence in the test), so a page costs a scan of the
 // admitted set and a temporary B-tree sort (this is NOT a resumable index-order walk: the order key is computed across domains), but at most `pageSize` rows are ever returned or decoded, a full manifest stops without a
 // tail scan, the code retains at most the requested manifest size of held or skipped migration Films (never a whole equal group), and the traversal ends in exactly one typed state. No stop ceiling is invented here.
+import {removalAware} from './film-removal-sql.js';
 import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 export const RETRY_BUDGET=10;           // ADR 0152, unchanged: ten saved retryable attempts exclude a Film from automatic selection
 export const PAGE_SIZE=100;             // an engineering page size of the keyset traversal, never a limit
@@ -224,7 +225,7 @@ r AS (SELECT k.*,
  async function run(text,binds){
   if(stats.statements>=budget.statements)throw new SelectionLimit('statement allowance of '+budget.statements+' reached');
   stats.statements++;
-  const result=await db.prepare(text).bind(...binds).all();
+  const result=await removalAware(sql=>db.prepare(sql(text)).bind(...binds).all());
   if(!result||result.success===false||!Array.isArray(result.results))throw new SelectionError('read_incomplete','the D1 result is missing, malformed or unsuccessful');
   if(Number.isFinite(result.meta?.rows_read))stats.read=(stats.read||0)+result.meta.rows_read;else stats.unmetered=(stats.unmetered||0)+1;
   stats.ms=(stats.ms||0)+(Number(result.meta?.duration)||0);

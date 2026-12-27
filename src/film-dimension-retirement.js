@@ -29,6 +29,7 @@
 // - NO INVENTED CEILINGS. The only bounds are real ones: the parity reader's own page (PARITY_PAGE_MAX Films per call), the statement cap of one fenced batch, the D1 provider limit of 1,000
 //   queries per Worker invocation (every execution of the pass is counted and the limit is ENFORCED by the meter; a stop is normal continuation with explicit row-level `remaining`), and the optional
 //   `maxFilms` the approved operation chooses for itself.
+import {notRemoved} from './film-removal-sql.js';
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
@@ -273,7 +274,7 @@ function proofOfRows(read,id,rows){
 }
 // One keyset page of RAW Film ids in id order (limit + 1 to learn whether more follow).
 async function filmPage(env,{after,limit}){
- try{return (await many(database(env),'SELECT id FROM film WHERE id>? ORDER BY id LIMIT ?',[after,limit+1])).map(row=>row.id);}
+ try{return (await many(database(env),'SELECT id FROM film WHERE id>? AND '+notRemoved('film.id')+' ORDER BY id LIMIT ?',[after,limit+1])).map(row=>row.id);}
  catch(error){throw failed('film_person_unavailable',error);}
 }
 const pageOf=(value,fallback,max)=>{

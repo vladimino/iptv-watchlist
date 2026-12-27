@@ -500,7 +500,7 @@ if(section('10b')){
 }
 if(section('10b')){
  // (3) a transient D1 read failure in the re-plan or the re-validation never abandons a due receipt; a later pass settles it.
- const reads=/SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=/;
+ const reads=/SELECT id,contract_version,canonical_identity,original_title,updated_at(,.*)? FROM film WHERE id=/;
  for(const failOn of [1,2,3]){
   const file=database('open');
   seed(file,1);

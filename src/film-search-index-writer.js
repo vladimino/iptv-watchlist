@@ -18,6 +18,7 @@
 // position on them: it plans and MEASURES the index statements only. Each wiring slice must justify the COMPLETE fenced transaction budget (writer statements plus index
 // statements) from the real workload shape and the provider limits above, keep every supported edit, and write the index in the writer's own fenced batch, never separately.
 import {many,one} from './film-person-authority.js';
+import {notRemoved} from './film-removal-sql.js';
 import {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
 export {filmSearchUnitExact};
 import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY} from './film-title-policy.js';
@@ -72,11 +73,12 @@ export async function filmSearchIndexPresent(db){
 // Read only. The stored name inputs of one Film: its original title (null when absent) and every alias value with its kind. `exists` is false for a missing Film. The authoritative
 // display title is not here: it comes from the canonical title resolution.
 export const FILM_ALIAS_SQL='SELECT kind,value FROM film_alias WHERE film_id=? ORDER BY kind,value';
-export const FILM_ORIGINAL_TITLE_SQL='SELECT original_title FROM film WHERE id=?';
+// AIR-1195 / ADR 0311: `live` is 0 for a removed Film, whose unit is written empty.
+export const FILM_ORIGINAL_TITLE_SQL='SELECT original_title,'+notRemoved('film.id')+' AS live FROM film WHERE id=?';
 export async function readFilmNameInputs(db,filmId){
  const film=await one(db,FILM_ORIGINAL_TITLE_SQL,[filmId]);
  const aliases=await many(db,FILM_ALIAS_SQL,[filmId]);
- return {exists:!!film,originalTitle:film?.original_title??null,aliases:aliases.map(row=>({kind:row.kind,value:row.value}))};
+ return {exists:!!film,originalTitle:film?.original_title??null,aliases:aliases.map(row=>({kind:row.kind,value:row.value})),...(Number(film?.live)===0?{removed:true}:{})};
 }
 
 // PURE. The name set after a write: `pending` is what the writer is about to change (originalTitle replaces the stored one only when it is a non-empty string, like the COALESCE of

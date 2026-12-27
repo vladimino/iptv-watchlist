@@ -128,6 +128,8 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
 {
  const {db,env}=await start();
  fill(db,{fingerprints:3,pointers:3});
+ // ADR 0311: production has the removal view; without it the two reads run a second time without the condition.
+ db.sql('CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
  let prepared=0;
  const counting={...env,DB:new Proxy(env.DB,{get(target,prop){const value=Reflect.get(target,prop,target);if(prop==='prepare')return sql=>{prepared++;return value.call(target,sql);};return typeof value==='function'?value.bind(target):value;}})};
  const shared={};let facts={};
@@ -147,6 +149,7 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  const {db,env}=await start();
  fill(db,{fingerprints:150,pointers:130});
  const ids=Array.from({length:260},(_,n)=>id(n));
+ db.sql('CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
  let parts={};for(let at=0;at<ids.length;at+=80)parts=await projectItems(env,ids.slice(at,at+80),parts,null);
  const shared={};await projectItems(env,[id(0)],{},null,shared);
  let prepared=0;
@@ -155,6 +158,19 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  assert.equal(prepared,2);
  assert.deepEqual(whole,parts);
  assert.ok(whole[id(129)].prediction&&whole[id(149)].fingerprintHash!==undefined);
+}
+
+// ADR 0311: a forecast stored under a claim of a removed Film is not served; another Film's is.
+{
+ const {db,env}=await start();
+ fill(db,{fingerprints:3,pointers:3});
+ db.sql('CREATE VIEW film_removed AS SELECT '+q('film:gone')+' AS film_id');
+ db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:gone',1,'t')");
+ db.sql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:gone','letterboxd',"+q(id(1))+",1,0)");
+ const out=await projectItems(env,[id(0),id(1),id(2)],{},null);
+ assert.ok(out[id(0)].prediction&&out[id(2)].prediction);
+ assert.equal(out[id(1)].prediction,undefined);
+ assert.equal(out[id(1)].fingerprintHash,undefined);
 }
 
 console.log('prediction overlay index tests passed');

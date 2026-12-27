@@ -18,6 +18,7 @@
 import {sha256Hex} from './sha256-sync.js';
 import {database,many,readAuthority,readAuthorityWith,readBatch} from './film-person-authority.js';
 import {classifyClaimLedger} from './claim-ledger-veto.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
 export const FILM_AGGREGATE_CONTRACT='film-aggregate/v1';
@@ -421,7 +422,9 @@ function identitySeedSpec(request){
   +'survivor(id) AS (SELECT c.id FROM chain c WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.id) LIMIT 1),'
   +'own(scheme,value) AS MATERIALIZED (SELECT e.scheme,e.value FROM survivor s CROSS JOIN film_external_id e ON e.film_id=s.id LIMIT '+ROW_LIMIT+')'
   +' SELECT (SELECT json_group_array(id) FROM chain) AS films,(SELECT json_group_array(json_array(scheme,value)) FROM own) AS pairs,'
-  +'(SELECT json_group_array(film) FROM (SELECT DISTINCT e.film_id AS film FROM own o CROSS JOIN film_external_id e ON e.scheme=o.scheme AND e.value=o.value LIMIT '+(IDENTITY_MAX_FILMS+1)+')) AS claimants)',
+  +'(SELECT json_group_array(film) FROM (SELECT DISTINCT e.film_id AS film FROM own o CROSS JOIN film_external_id e ON e.scheme=o.scheme AND e.value=o.value LIMIT '+(IDENTITY_MAX_FILMS+1)+')) AS claimants,'
+  // ADR 0311: which Films of the chain are removed, in the same statement. Only the answer's presentation reads it; the key proposal and the verdict do not.
+  +'(SELECT json_group_array(c.id) FROM chain c WHERE NOT '+notRemoved('c.id')+') AS removed)',
   external?[DB_SCHEME[request.scheme],request.value]:[request.value],'one'];
 }
 function seeded(keys,row){
@@ -433,6 +436,12 @@ function seeded(keys,row){
   for(const [scheme,value] of pairs){next.pairs.add(pairKey(scheme,value));if(String(scheme)==='tmdb')next.movies.add(String(value));}
   return keysOverflow(next)?keys:next;
  }catch{return keys;}
+}
+
+// {removed} for a survivor the seed statement covered, else nothing: the caller then asks by itself.
+function removalOf(row,filmId){
+ try{return parseColumn(row?.films).map(String).includes(filmId)?{removed:parseColumn(row.removed).map(String).includes(filmId)}:{};}
+ catch{return {};}
 }
 
 // `seed:{specs}` (the typed Film detail read) sends the authority read, the key proposal above and the caller's `specs` in one round trip; a found result then carries their answers as `seedAnswers`.
@@ -461,7 +470,7 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
   const {result}=step;
   if(result.verdict!=='found'&&result.verdict!=='redirected')return failure(result.verdict,result.reason);
   const digest=identityDigest(keys,snapshot);
-  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})},...(answers?{seedAnswers:answers.slice(1)}:{})};
+  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})},...(answers?{seedAnswers:answers.slice(1),...removalOf(answers[0],result.filmId)}:{})};
  }
  return failure('conflict','identity_fanout');
 }
@@ -748,13 +757,19 @@ export function captureWriteGuard(capture){
 
 // The final identity fence (decision 4): the same statement over the same key set, after every section read. {ok:true} | {ok:false, reason}.
 // It spends the reserved statement; a missing reservation or a failed read is a fence that cannot run, never a pass.
-export async function fenceFilmIdentity(env,resolution,budget){
+// ADR 0311: with `removal`, the same statement also answers whether the resolved Film is removed (`removed:true` on an otherwise holding fence); the digest does not read that column.
+export async function fenceFilmIdentity(env,resolution,budget,{removal=false}={}){
  if(!resolution?.fence)return {ok:false,reason:'canonical_read_unavailable'};
  if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))return {ok:false,reason:'canonical_read_unavailable'};
  const statement=identityFenceStatement(resolution);
  let rows;
- try{rows=await many(database(env),statement.sql,statement.params);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
- return statement.check(rows);
+ try{
+  rows=removal
+   ?await removalAware(sql=>many(database(env),sql(statement.sql+',(SELECT COUNT(*) FROM film f WHERE f.id=? AND NOT '+notRemoved('f.id')+') AS removed'),[...statement.params,resolution.filmId]))
+   :await many(database(env),statement.sql,statement.params);
+ }catch{return {ok:false,reason:'canonical_read_unavailable'};}
+ const checked=statement.check(rows);
+ return checked.ok&&removal&&Number(rows[0].removed)>0?{ok:true,removed:true}:checked;
 }
 // AIR-649: the same fence as one statement for a caller that sends it inside its own D1 batch: {sql, params, check(rows)}. In a batch the fence and the rows it covers are one snapshot, so the caller
 // needs no separate closing read. `check` answers like fenceFilmIdentity; a resolution without a fence has no statement (null).
@@ -813,8 +828,10 @@ export async function readFilmAggregateIdentity(env,input,{sections=null,budgetL
   try{read=(await sections(resolution,budget))||{};}
   catch{read={};sectionFailure=true;}
  }
- const fence=await fenceFilmIdentity(env,resolution,budget);
+ const fence=await fenceFilmIdentity(env,resolution,budget,{removal:true});
  if(!fence.ok)return identityOnly({verdict:'unavailable',reason:fence.reason,http:503,requested:resolution.requested});
+ // A removed Film answers like an unknown id on the aggregate and history routes (ADR 0311, decisions 4 and 7): no section leaves. No read is added for it.
+ if(fence.removed)return identityOnly({verdict:'absent',reason:null,http:404,requested:resolution.requested});
  const body={contract:FILM_AGGREGATE_CONTRACT,identity:publicIdentity(resolution)};
  if(sectionFailure)body.sectionsUnavailable={reason:'section_read_failed'};
  else for(const [name,value] of Object.entries(read))if(!RESERVED_FIELDS.has(name))body[name]=value;
