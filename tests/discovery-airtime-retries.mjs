@@ -18,7 +18,7 @@ const DAY=86400000,RUN='run-airtime';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-airtime-retries-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
-const soon=Date.now()+3600000;
+const started=Date.now(),soon=started+3600000;
 const obs=(key,{start=soon,duration=100}={})=>({key,title:'Film '+key,normalizedTitle:'film '+key,year:2001,durations:[duration],shows:[{channelId:'c',channel:'C',start,end:start+1000}],seenInLatestSnapshot:true,lastAiring:start});
 const oldKey=(key,options)=>Authority.evidenceKey(obs(key,{...options,start:soon-DAY}));
 const stamp=age=>new Date(Date.now()-age).toISOString();
@@ -129,7 +129,7 @@ const rows=[
  assert.equal(after.terminalReason,'repeated_uncertain_match');
  assert.equal(after.attempts,6);
  assert.equal(after.retryAt,null);
- assert.ok(Date.now()-Date.parse(after.checkedAt)<60000);
+ assert.ok(Date.parse(after.checkedAt)>=started,'the re-check stamped its own time');
  assert.equal(after.evidenceKey,Authority.evidenceKey(obs('gone')));
  const calls=searched.length;
  assert.equal((await chunk(env,context)).checked,0);
@@ -165,7 +165,7 @@ for(const decision of [gaveUp('later',31*DAY),gaveUp('later',DAY,{evidenceKey:ol
  assert.equal(result.error,null);
  const after=stored(file,'later');
  assert.equal(after.terminalReason,'repeated_uncertain_match');
- assert.ok(Date.now()-Date.parse(after.checkedAt)<60000);
+ assert.ok(Date.parse(after.checkedAt)>=started,'the re-check stamped its own time');
  assert.deepEqual((await selected(env)).keys,[]);
 }
 
@@ -190,7 +190,31 @@ for(const decision of [gaveUp('later',31*DAY),gaveUp('later',DAY,{evidenceKey:ol
  assert.equal(after.status,'no_confident_match');
  assert.equal(after.terminalReason,'repeated_uncertain_match');
  assert.equal(after.deferReason,undefined);
- assert.ok(Date.now()-Date.parse(after.checkedAt)<60000);
+ assert.ok(Date.parse(after.checkedAt)>=started,'the re-check stamped its own time');
+}
+
+// 8. A give-up on a TMDB card without a runtime (status duration_mismatch, reason detail_runtime_mismatch) is reached by the re-check, reads the card afresh, never accepts
+// without a runtime, and verifies once TMDB has one. The stored row is the shape a long-held one has: an old airing list and the past budget fence of an earlier look.
+{
+ const held={status:'duration_mismatch',reason:'detail_runtime_mismatch',attempts:5,evidenceKey:oldKey('later'),terminalReason:'repeated_uncertain_match',retryAt:stamp(DAY),deferReason:'wall_budget',checkedAt:stamp(40*DAY)};
+ let runtime=0;
+ const card=url=>url.pathname.includes('/search/')?[200,{total_pages:1,results:[{...movie,id:1494142,runtime:undefined}]}]:[200,{...movie,id:1494142,runtime}];
+ const {file,env}=await fixture([{item:obs('later'),decision:held}]);
+ const {context,searched}=resolver(card);
+ await chunk(env,context);
+ assert.ok(searched.includes('detail:1494142'));
+ const after=stored(file,'later');
+ assert.deepEqual([after.status,after.reason,after.terminalReason],['duration_mismatch','detail_runtime_mismatch','repeated_uncertain_match']);
+ assert.ok(Date.parse(after.checkedAt)>=started);
+ // A month on, the card has a runtime.
+ sql(file,`UPDATE discovery_decision SET payload_json=json_set(payload_json,'$.checkedAt','${stamp(31*DAY)}') WHERE observation_key='later'`);
+ const aged=stored(file,'later');
+ sql(file,`UPDATE discovery_decision SET decision_hash='${await Authority.decisionHash(aged)}' WHERE observation_key='later'`);
+ runtime=100;
+ const calls=searched.filter(item=>item==='detail:1494142').length;
+ await chunk(env,context);
+ assert.equal(searched.filter(item=>item==='detail:1494142').length,calls+1,'the card is read again, not remembered');
+ assert.equal(stored(file,'later').status,'verified');
 }
 
 fs.rmSync(root,{recursive:true,force:true});
