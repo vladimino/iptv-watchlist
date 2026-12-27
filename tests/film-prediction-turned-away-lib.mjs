@@ -45,5 +45,30 @@ export async function turnedAway({file,profileHash}){
   refused(await start(OTHER),rival);
   assert.deepEqual(skipped().map(item=>item.event_key),['skipped:running-'+runId,'skipped:running-'+rival]);
  }});
+ // The first refusal of a run writes (and moves the aux generation) under whatever its holder is doing: a real one fired just before the holder's own batch must not fail the holder.
+ const prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
+ for(const [point,match] of [['manifest',/INSERT INTO prediction_run_manifest\b/],['version commit',/INSERT INTO film_prediction_version\b/],['terminal',/INSERT INTO prediction_event_outbox\b/]]){
+  const under=file+'.under-'+point.replace(' ','-');fs.copyFileSync(file,under);
+  let armed=null;
+  const world=d1Standin(under,{onBatch:async statements=>{if(armed&&statements.some(statement=>match.test(statement.text))){const fire=armed;armed=null;await fire();}}});
+  await runtimeEndToEnd({file:under,db:world,profileHash,scenario:async({tool})=>{
+   readyFilms(under);
+   let turned=null;const racer=async()=>{turned=await tool('prediction_batch_start',OTHER);};
+   if(point==='manifest')armed=racer;
+   const owner=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:3});
+   assert.equal(owner.data.status,'running',point+': '+owner.text);
+   const own={runId:owner.data.runId,taskId:'task00'};
+   if(point==='version commit')armed=racer;
+   const submitted=await tool('prediction_batch_submit',{...own,epoch:owner.data.lease.epoch,items:[{filmId:'film--1',prediction}]});
+   assert.equal(submitted.isError,false,point+': '+submitted.text);
+   assert.equal(sql(under,"SELECT COUNT(*) n FROM film_prediction_version WHERE run_id='"+own.runId+"'")[0].n,1,point+': '+submitted.text);
+   if(point==='terminal')armed=racer;
+   const completed=await tool('prediction_complete',own);
+   assert.equal(completed.isError,false,point+': '+completed.text);
+   assert.equal(armed,null,point+': the racer fired');assert.equal(turned.data.status,'already_running',point+': '+turned.text);
+   const rows=sql(under,'SELECT event_key,state FROM prediction_event_outbox ORDER BY event_key');
+   assert.deepEqual(rows.map(row=>[row.event_key,row.state]),[['skipped:running-'+own.runId,'delivered'],['stop:'+own.runId,'delivered']],point);
+  }});
+ }
  console.log('film prediction turned-away start: ok');
 }

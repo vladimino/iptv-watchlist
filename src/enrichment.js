@@ -1257,12 +1257,12 @@ async function auxFlushRow(env,aux,row){
  }
  if(route==='d1'){
   for(let attempt=0;attempt<3;attempt++){
-   try{const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
+   try{if(attempt)aux=await auxAuthority(env);const out=await PredictionEventVisibilityD1.publishOutboxRow(env,aux,row,auxFence(env));if(['published','confirmed','already_delivered','superseded','compacted'].includes(out?.outcome))return true;if(out?.outcome==='held'||out?.outcome==='absent')return false;}catch{/* tried again */}
   }
   return false;
  }
  for(let attempt=0;attempt<3;attempt++){
-  try{const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
+  try{if(attempt)aux=await auxAuthority(env);const event=row.event,key=removalEventKey(event);if(row.journalKey&&key&&row.journalKey!==key){const error=new Error('event_publication_identity');error.code='event_publication_identity';throw error;}await writeEvent(env,event);await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'delivered',auxFence(env));return true;}catch{/* tried again */}
  }
  return false;
 }
@@ -1310,10 +1310,15 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
   if(episode===false)return false;
   const identity=episode||id;
   const event={...skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()}),id:'enrichment-skipped-'+identity};
-  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
-  if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
+  // A repeat of the episode writes nothing: an admission moves the aux generation even when the row exists, under the holder's own writes.
+  let row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('skipped',identity));
+  if(!row){
+   const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
+   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
+   row=out.row;
+  }
   // the admission moved the aux generation (while the change journal is active): the settle is fenced on a fresh read of it
-  return await auxFlushRow(env,await auxAuthority(env),out.row);
+  return await auxFlushRow(env,await auxAuthority(env),row);
  }catch{return false;}
 }
 // The batch start's checkpoint of the coverage it began from. v2 writes no start Event (ADR 0146).
