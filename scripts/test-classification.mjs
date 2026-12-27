@@ -2970,6 +2970,9 @@ export const FILES={
  "film-prediction-held-recovery-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-task-ownership-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runtime-e2e-lib.mjs": {
   "suite": "core"
  },
