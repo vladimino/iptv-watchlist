@@ -194,7 +194,9 @@ export async function readAvailabilityByFilm(env,filmIds,{nowMs,budgetLimit,perF
  const {db,budget,marker}=pre;
  const {results}=await resolveFilmIdentityBatch(env,requested,{budget,pairVeto:true});
  if(results.some(result=>result?.verdict==='unavailable'))return unavailable(results.find(result=>result?.verdict==='unavailable')?.reason||'canonical_read_unavailable',{marker,statements:budget.used});
- const rootsJson=[],lidClaims=[],tmdbClaims=[],guardsJson=[],guardBuildFailed=new Set(),rootInfo=new Map();
+ // One captured read-set serves every requested Film of its resolver chunk and its guard covers the whole chunk, so it is bound and evaluated ONCE, under the first of those Films (`sharers`); its verdict is
+ // every sharer's. Evaluating it once per Film read about `chunk` times more rows for the same answer.
+ const rootsJson=[],lidClaims=[],tmdbClaims=[],guardsJson=[],sharers=new Map(),captured=new Map(),guardBuildFailed=new Set(),rootInfo=new Map();
  requested.forEach((requestedId,index)=>{
   const result=results[index];
   const survivor=result&&result.filmId?result.filmId:null;
@@ -202,8 +204,11 @@ export async function readAvailabilityByFilm(env,filmIds,{nowMs,budgetLimit,perF
   rootsJson.push([requestedId,survivor??requestedId]);
   for(const lid of result?.authorized?.letterboxd_lid||[])lidClaims.push([requestedId,String(lid)]);
   for(const tmdb of result?.authorized?.tmdb_movie||[])tmdbClaims.push([requestedId,String(tmdb)]);
-  try{guardsJson.push([requestedId,captureGuardPayload(result.capture)]);}
-  catch{guardBuildFailed.add(requestedId);}
+  try{
+   const payload=captureGuardPayload(result.capture),text=JSON.stringify(payload),first=captured.get(text);
+   if(first===undefined){captured.set(text,requestedId);sharers.set(requestedId,[requestedId]);guardsJson.push([requestedId,payload]);}
+   else sharers.get(first).push(requestedId);
+  }catch{guardBuildFailed.add(requestedId);}
  });
  if(!budget.take(1))return unavailable('budget_exceeded',{marker,statements:budget.used});
  const ancLimit=requested.length*(IDENTITY_MAX_FILMS+1)+1;
@@ -214,6 +219,7 @@ export async function readAvailabilityByFilm(env,filmIds,{nowMs,budgetLimit,perF
  if(!sameMarker(snapMarker,marker))return unavailable('generation_moved',{marker:snapMarker,statements:budget.used});
  const moved=await fenceMoved(db,budget,marker);
  if(moved)return unavailable(moved,{marker,statements:budget.used});
+ for(const first of parseJsonColumn(snap.guardFailed,[]))for(const id of sharers.get(String(first))||[])guardBuildFailed.add(id);
  const read=evaluateByFilm({requested,rootInfo,guardBuildFailed,snap,marker,ancLimit,perFilmMax,requestMax,nowMs});
  return {status:read.partial?'partial':'ok',http:200,marker,films:read.films,token:read.token,statements:budget.used,caps:{perFilmMax,requestMax,globalTruncated:read.globalTruncated}};
 }
