@@ -33,7 +33,6 @@ const EXECUTION_VALUES=Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dime
 const EXECUTION_RANK={plot_engine:['weak','medium','strong'],decision_logic:['weak','mixed','strong'],protagonist_competence:['low','mixed','high'],problem_solving:['weak','medium','strong'],chemistry:['weak','medium','strong'],payoff:['weak','mixed','strong'],ending_quality:['weak','mixed','strong'],technical_plausibility:['weak','mixed','strong']};
 function emptyExecution(){return Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set()]));}
 function executionActive(){return EXECUTION_FILTERS.some(dimension=>state.execution[dimension.id]?.size);}
-function facetSummary(labels){if(!labels.length)return 'Любой';if(labels.length===1)return labels[0];return `${labels[0]} +${labels.length-1}`;}
 function moodIdsFromUrl(value){const key=normalizeMood(value).replace(/ё/g,"е").replace(/[^\p{L}\p{N}]+/gu," ").trim();if(Object.hasOwn(MOOD_LABELS,value))return [value];const direct=Object.entries(MOOD_LABELS).filter(([,label])=>normalizeMood(label).replace(/ё/g,"е").replace(/[^\p{L}\p{N}]+/gu," ").trim()===key).map(([id])=>id);return direct.length?direct:enrichment.moodVocabulary?.aliases?.[key]||[];}
 let mechanics=[],moods=[];
 function defaultSearchScopes(){return {titles:true,people:false,plot:false};}
@@ -1301,20 +1300,13 @@ function viewingMatches(film){
  return ratingsLoaded&&(state.viewing==='rewatch')===hasActualRating(film);
 }
 function filmFacets(film,item=filmEnrichmentItem(film)){const fingerprint=item.fingerprint||{},mechanics=(fingerprint.plotMechanics||[]).filter(m=>Object.hasOwn(MECHANIC_LABELS,m)),moods=(item.moodIds||fingerprint.moodIds||item.prediction?.moodIds||[]).filter(id=>Object.hasOwn(MOOD_LABELS,id));return {mechanics:new Set(mechanics),moods:new Set(moods)};}
-function filterMoodOptions(){const search=$('#mood-search'),count=$('#mood-option-count');if(!search||!count)return;const query=normalizeMood(search.value);let visible=0;document.querySelectorAll('#moods label').forEach(label=>{const show=!query||normalizeMood(moodLabel(label.querySelector('input').value)).replace(/ё/g,'е').includes(query.replace(/ё/g,'е'));label.hidden=!show;if(show)visible++;});count.textContent=query?`${visible} из ${moods.length} вариантов`:`${moods.length} вариантов · частые выше`;}
+// The mechanics and moods the programme carries (plus the selected ones): what a model-tool call may name.
 function updateFacetOptions(){
  const counts={mechanics:new Map(),moods:new Map()};
  for(const film of films){const facets=filmFacets(film);for(const key of ['mechanics','moods'])for(const value of facets[key])counts[key].set(value,(counts[key].get(value)||0)+1);}
  const listed=(key,known)=>[...new Set([...counts[key].keys(),...state[key]])].filter(known);
  mechanics=listed('mechanics',value=>Object.hasOwn(MECHANIC_LABELS,value)).sort((a,b)=>MECHANIC_LABELS[a].localeCompare(MECHANIC_LABELS[b],'ru'));
  moods=listed('moods',value=>Object.hasOwn(MOOD_LABELS,value)).sort((a,b)=>(counts.moods.get(b)||0)-(counts.moods.get(a)||0)||a.localeCompare(b,'ru'));
- const options=(values,key,label)=>values.map(value=>`<label class="genre-label"><input type="checkbox" value="${escapeHTML(value)}"><span>${escapeHTML(label(value))}</span><span class="genre-count">${counts[key].get(value)||0}</span></label>`).join('');
- const mechanicsBox=$('#mechanics'),moodsBox=$('#moods');
- if(mechanicsBox)mechanicsBox.innerHTML=options(mechanics,'mechanics',value=>MECHANIC_LABELS[value]);
- if(moodsBox)moodsBox.innerHTML=options(moods,'moods',moodLabel);
- document.querySelectorAll('#mechanics input').forEach(input=>input.checked=state.mechanics.has(input.value));document.querySelectorAll('#moods input').forEach(input=>input.checked=state.moods.has(input.value));
- const mechanicsEmpty=$('#mechanics-empty'),moodsEmpty=$('#moods-empty');
- if(mechanicsEmpty)mechanicsEmpty.hidden=mechanics.length>0;if(moodsEmpty)moodsEmpty.hidden=moods.length>0;filterMoodOptions();updateExecutionOptions();
 }
 function storedExecution(film){const value=filmEnrichmentItem(film).fingerprint?.execution;return value&&typeof value==='object'?value:null;}
 function matchesExecution(film){const stored=storedExecution(film);for(const dimension of EXECUTION_FILTERS){const selected=state.execution[dimension.id];if(!selected?.size)continue;if(!selected.has(stored?.[dimension.id]))return false;}return true;}
@@ -1332,103 +1324,115 @@ function scopedChannels(film){
 // The channel constraint does not depend on the selected period: a film passes when it has a show on a selected channel in the window (the lifecycle over those shows is not
 // «Недоступно»). The period then picks the archive or the soon part of that same set, so the three counters are fixed by the filters and never by the tab.
 function matchesChannels(film){if(!state.channels?.size)return true;return periodShows(film,'all').length>0;}
+// The films of the current selection; `except` drops one OR facet (channels or one execution dimension) from it.
 function filmsMatching(except){
- const backup={genres:state.genres,mechanics:state.mechanics,moods:state.moods,channels:state.channels,execution:state.execution};
- if(except==='genres')state.genres=new Set();
- else if(except==='mechanics')state.mechanics=new Set();
- else if(except==='moods')state.moods=new Set();
- else if(except==='channels')state.channels=new Set();
- else if(except.startsWith('execution:'))state.execution={...backup.execution,[except.slice(10)]:new Set()};
+ const backup={channels:state.channels,execution:state.execution};
+ if(except==='channels')state.channels=new Set();
+ else if(except?.startsWith('execution:'))state.execution={...backup.execution,[except.slice(10)]:new Set()};
  try{return films.filter(film=>eligible(film)&&inSelectedScope(film));}
- finally{state.genres=backup.genres;state.mechanics=backup.mechanics;state.moods=backup.moods;state.channels=backup.channels;state.execution=backup.execution;}
+ finally{state.channels=backup.channels;state.execution=backup.execution;}
 }
-function countedOptions(except,selected,known){
+// A count is the number of films that stay (for genres, mechanics and moods: after the value is added to the selection, AND). A value with none is left out unless selected.
+function countedOptions(matching,valuesOf,selected,known){
  const counts=new Map();
- for(const film of filmsMatching(except)){
-  const values=except==='channels'?scopedChannels(film):except==='genres'?new Set(film.genres||[]):except==='mechanics'?filmFacets(film).mechanics:filmFacets(film).moods;
-  for(const value of values)if(known(value))counts.set(value,(counts.get(value)||0)+1);
+ for(const film of matching)for(const value of valuesOf(film))if(known(value))counts.set(value,(counts.get(value)||0)+1);
+ return [...new Set([...counts.keys(),...selected])].filter(value=>known(value)&&(counts.get(value)||selected.has(value))).map(value=>({value,count:counts.get(value)||0}));
+}
+// Genres are one option per canonical genre (the Letterboxd and TMDB spellings are the same genre); the label is the selected one, else the commonest.
+function countedGenres(matching){
+ const byKey=new Map();
+ for(const film of matching){
+  const seen=new Set();
+  for(const name of film.genres||[]){
+   const key=findsGenreKey(name);if(!key)continue;
+   const entry=byKey.get(key)||{count:0,names:new Map()};byKey.set(key,entry);
+   entry.names.set(name,(entry.names.get(name)||0)+1);
+   if(!seen.has(key)){seen.add(key);entry.count++;}
+  }
  }
- return [...new Set([...counts.keys(),...selected])].filter(value=>known(value)&&(counts.get(value)||selected.has(value))).map(value=>({value,count:counts.get(value)||0})).filter(item=>item.count>0||selected.has(item.value));
+ const chosen=new Set();
+ const items=[...state.genres].map(value=>{const key=findsGenreKey(value);chosen.add(key);return {value,count:byKey.get(key)?.count||0};});
+ for(const [key,entry] of byKey)if(!chosen.has(key))items.push({value:[...entry.names].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'ru'))[0][0],count:entry.count});
+ return items;
 }
 function buildFacetCatalog(){
  const label=(kind,value)=>kind==='mechanics'?MECHANIC_LABELS[value]:kind==='moods'?moodLabel(value):value;
- const flat=(kind,selected,known)=>countedOptions(kind,selected,known).map(item=>({...item,label:label(kind,item.value)})).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label,'ru'));
+ const flat=(kind,items)=>items.map(item=>({...item,label:label(kind,item.value)})).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label,'ru'));
+ const matching=filmsMatching();
  const executionCounts=dimension=>{const counts=new Map();for(const film of filmsMatching('execution:'+dimension.id)){const value=storedExecution(film)?.[dimension.id];if(EXECUTION_VALUES[dimension.id]?.[value])counts.set(value,(counts.get(value)||0)+1);}return counts;};
  return {
-  genres:flat('genres',state.genres,value=>typeof value==='string'&&value.length>0),
-  mechanics:flat('mechanics',state.mechanics,value=>Object.hasOwn(MECHANIC_LABELS,value)),
-  moods:flat('moods',state.moods,value=>Object.hasOwn(MOOD_LABELS,value)),
-  channels:flat('channels',state.channels,value=>typeof value==='string'&&value.length>0),
+  genres:flat('genres',countedGenres(matching)),
+  mechanics:flat('mechanics',countedOptions(matching,film=>filmFacets(film).mechanics,state.mechanics,value=>Object.hasOwn(MECHANIC_LABELS,value))),
+  moods:flat('moods',countedOptions(matching,film=>filmFacets(film).moods,state.moods,value=>Object.hasOwn(MOOD_LABELS,value))),
+  channels:flat('channels',countedOptions(filmsMatching('channels'),scopedChannels,state.channels,value=>typeof value==='string'&&value.length>0)),
   execution:EXECUTION_FILTERS.map(dimension=>{const counts=executionCounts(dimension);return {id:dimension.id,label:dimension.label,options:dimension.values.map(([value,text])=>({value,label:text,count:counts.get(value)||0})).filter(item=>item.count>0||state.execution[dimension.id].has(item.value))};}).filter(group=>group.options.length),
  };
 }
-let facetCatalog=buildFacetCatalog(),openFacetName='',facetTrigger=null;
-function facetInputKey(input){return `${input.dataset?.execution||''}:${input.value}`;}
-function selectedFacetLabels(kind){
- const options=facetCatalog[kind]||[];
- const selected=state[kind];
- return options.filter(item=>selected.has(item.value)).map(item=>item.label);
+// The five sidebar pickers: a collapsed group shows its selected chips, an open one every option (a long list first shows FACET_LIMIT of them).
+const FACET_KINDS=['genres','mechanics','moods','channels','execution'];
+const FACET_LIMIT=8,FACET_SEARCH_MIN=12;
+let facetCatalog={genres:[],mechanics:[],moods:[],channels:[],execution:[]};
+const openFacets=new Set(),fullFacets=new Set();
+function facetSelectedCount(kind){return kind==='execution'?Object.values(state.execution).reduce((n,set)=>n+set.size,0):state[kind].size;}
+function facetChip(item,selected,dimension){return `<button type="button" class="f-chip facet-chip" data-chip-value="${escapeHTML(item.value)}"${dimension?` data-chip-dimension="${escapeHTML(dimension)}"`:''} aria-pressed="${selected}">${escapeHTML(item.label)}${selected?' <span aria-hidden="true">✓</span>':''} <span class="facet-count">${item.count}</span></button>`;}
+function facetChips(list){return `<div class="facet-chips">${list}</div>`;}
+function facetBodyHtml(kind,open,query){
+ const found=label=>!query||normalizeTitle(label).includes(query);
+ let hidden=0;
+ // The chips of one list: closed shows the selected ones only; open and without a search, the first `limit` and every selected one.
+ const list=(items,selected,limit,dimension)=>{
+  const shown=items.filter((item,index)=>{const on=selected.has(item.value);if(!open)return on;if(query)return true;if(on||fullFacets.has(kind)||index<limit)return true;hidden++;return false;});
+  return shown.length?facetChips(shown.map(item=>facetChip(item,selected.has(item.value),dimension)).join('')):'';
+ };
+ let html;
+ if(kind==='execution')html=facetCatalog.execution.map(group=>{const items=list(group.options.filter(item=>found(item.label)||found(group.label)),state.execution[group.id],Infinity,group.id);return items?`<section class="execution-facet"><h3 class="execution-name">${escapeHTML(group.label)}</h3>${items}</section>`:'';}).join('');
+ else if(kind==='moods')html=MOOD_GROUP_ORDER.map(bucket=>{const heading=MOOD_GROUP_LABELS[bucket],ids=new Set(MOOD_GROUPS[bucket]),items=list((facetCatalog.moods||[]).filter(item=>ids.has(item.value)&&(found(item.label)||found(heading))),state.moods,FACET_LIMIT);return items?`<section class="mood-facet-group" aria-labelledby="mood-group-${bucket}"><h3 class="mood-group-name" id="mood-group-${bucket}">${escapeHTML(heading)}</h3>${items}</section>`:'';}).join('');
+ else html=list((facetCatalog[kind]||[]).filter(item=>found(item.label)),state[kind],FACET_LIMIT);
+ if(open&&!query&&(hidden||fullFacets.has(kind)&&kind!=='execution'))html+=`<button type="button" class="facet-more" data-facet-more="${kind}">${hidden?`ещё ${hidden}…`:'свернуть'}</button>`;
+ if(open&&!html)html='<p class="facet-none">Нет вариантов</p>';
+ return html;
 }
-function renderFacetBody(){
- const body=$('#facet-body'),search=$('#facet-search');if(!body||!openFacetName)return;
- const active=document.activeElement;
- const before=typeof body.querySelectorAll==='function'?[...body.querySelectorAll('input')]:[];
- const focused=active&&typeof body.contains==='function'&&body.contains(active)&&active.tagName==='INPUT'?active:null;
- const key=focused?facetInputKey(focused):'',index=focused?before.indexOf(focused):-1;
- const query=normalizeTitle(search?.value||'');
- const show=label=>!query||normalizeTitle(label).includes(query);
- const optionHtml=(item,checked)=>`<label class="genre-label"><input type="checkbox" value="${escapeHTML(item.value)}"${checked?' checked':''}><span>${escapeHTML(item.label)}</span><span class="genre-count">${item.count}</span></label>`;
- const html=openFacetName==='execution'
-  ?facetCatalog.execution.map(group=>{const options=group.options.filter(item=>show(item.label)||show(group.label));if(!options.length)return '';return `<section class="execution-facet"><h3 class="execution-name">${escapeHTML(group.label)}</h3>${options.map(item=>`<label class="genre-label"><input type="checkbox" data-execution="${escapeHTML(group.id)}" value="${escapeHTML(item.value)}"${state.execution[group.id].has(item.value)?' checked':''}><span>${escapeHTML(item.label)}</span><span class="genre-count">${item.count}</span></label>`).join('')}</section>`;}).join('')
-  :openFacetName==='moods'
-  ?MOOD_GROUP_ORDER.map(bucket=>{const heading=MOOD_GROUP_LABELS[bucket],ids=new Set(MOOD_GROUPS[bucket]),options=(facetCatalog.moods||[]).filter(item=>ids.has(item.value)&&(show(item.label)||show(heading)));if(!options.length)return '';return `<section class="mood-facet-group" aria-labelledby="mood-group-${bucket}"><h3 class="mood-group-name" id="mood-group-${bucket}">${escapeHTML(heading)}</h3>${options.map(item=>optionHtml(item,state.moods.has(item.value))).join('')}</section>`;}).join('')
-  :(facetCatalog[openFacetName]||[]).filter(item=>show(item.label)).map(item=>optionHtml(item,state[openFacetName].has(item.value))).join('');
- body.innerHTML=html;
- if(!focused||typeof body.querySelectorAll!=='function')return;
- const inputs=[...body.querySelectorAll('input')];
- const next=inputs.find(input=>facetInputKey(input)===key)||inputs[Math.max(0,Math.min(index,inputs.length-1))];
- if(next)next.focus();
+function facetOptionTotal(kind){return kind==='execution'?facetCatalog.execution.reduce((n,group)=>n+group.options.length,0):(facetCatalog[kind]||[]).length;}
+function facetKey(node){return node.dataset.facetMore?'more':`${node.dataset.chipDimension||''}:${node.dataset.chipValue}`;}
+function renderFacet(kind){
+ const body=$('#facet-body-'+kind);if(!body)return;
+ const open=openFacets.has(kind),search=$('#facet-search-'+kind),panel=$('#facet-panel-'+kind);
+ if(panel)panel.dataset.open=String(open);
+ if(search)search.hidden=!open||!(facetOptionTotal(kind)>FACET_SEARCH_MIN||search.value);
+ const html=facetBodyHtml(kind,open,open?normalizeTitle(search?.value||''):'');
+ if(body.facetHtml===html)return;
+ const active=document.activeElement,buttons=()=>typeof body.querySelectorAll==='function'?[...body.querySelectorAll('button')]:[];
+ const focused=active&&typeof body.contains==='function'&&body.contains(active)?active:null;
+ const key=focused?facetKey(focused):'',index=focused?buttons().indexOf(focused):-1;
+ body.innerHTML=html;body.facetHtml=html;
+ if(!focused)return;
+ const after=buttons();
+ (after.find(node=>facetKey(node)===key)||after[Math.max(0,Math.min(index,after.length-1))]||$('#facet-trigger-'+kind))?.focus();
 }
 function syncFacetPickers(){
  facetCatalog=buildFacetCatalog();
- for(const kind of ['genres','mechanics','moods','channels']){const node=$('#summary-'+kind);if(node)node.textContent=facetSummary(selectedFacetLabels(kind));}
- const executionNode=$('#summary-execution');
- if(executionNode){const labels=[];for(const group of facetCatalog.execution)for(const item of group.options)if(state.execution[group.id].has(item.value))labels.push(`${group.label}: ${item.label}`);executionNode.textContent=facetSummary(labels);}
- const chips=$('#filter-chips');
- if(chips){
-  const items=[];
-  for(const kind of ['genres','mechanics','moods','channels'])for(const option of facetCatalog[kind]||[])if(state[kind].has(option.value))items.push({kind,value:option.value,label:option.label});
-  for(const group of facetCatalog.execution)for(const item of group.options)if(state.execution[group.id].has(item.value))items.push({kind:'execution',value:`${group.id}:${item.value}`,label:`${group.label}: ${item.label}`});
-  chips.innerHTML=items.map(item=>`<button type="button" class="filter-chip" data-chip-kind="${escapeHTML(item.kind)}" data-chip-value="${escapeHTML(item.value)}">${escapeHTML(item.label)} <span aria-hidden="true">×</span></button>`).join('');
+ for(const kind of FACET_KINDS){const node=$('#summary-'+kind),count=facetSelectedCount(kind);if(node)node.textContent=count?String(count):'';renderFacet(kind);}
+}
+function setFacetOpen(kind,open){
+ if(open)openFacets.add(kind);else{openFacets.delete(kind);fullFacets.delete(kind);const search=$('#facet-search-'+kind);if(search)search.value='';}
+ $('#facet-trigger-'+kind)?.setAttribute('aria-expanded',String(open));
+ if(open)syncFacetPickers();else renderFacet(kind);
+}
+function toggleFacetValue(kind,value,dimension){
+ const selected=kind==='execution'?state.execution[dimension]:state[kind];if(!selected)return;
+ if(selected.has(value))selected.delete(value);else selected.add(value);
+}
+function bindFacetPickers(){
+ for(const kind of FACET_KINDS){
+  $('#facet-trigger-'+kind)?.addEventListener('click',()=>setFacetOpen(kind,!openFacets.has(kind)));
+  $('#facet-search-'+kind)?.addEventListener('input',()=>renderFacet(kind));
+  $('#facet-body-'+kind)?.addEventListener('click',event=>{
+   const chip=event.target.closest?.('button');if(!chip)return;
+   if(chip.dataset.facetMore){if(fullFacets.has(kind))fullFacets.delete(kind);else fullFacets.add(kind);renderFacet(kind);return;}
+   toggleFacetValue(kind,chip.dataset.chipValue,chip.dataset.chipDimension);render();
+  });
+  $('#facet-group-'+kind)?.addEventListener('keydown',event=>{if(event.key!=='Escape'||!openFacets.has(kind))return;event.preventDefault();setFacetOpen(kind,false);$('#facet-trigger-'+kind)?.focus();});
  }
- if(openFacetName)renderFacetBody();
-}
-function closeFacet(){const trigger=facetTrigger;openFacetName='';facetTrigger=null;const pop=$('#facet-popover');if(pop)pop.hidden=true;if(typeof document.querySelectorAll==='function')document.querySelectorAll('.facet-trigger').forEach(button=>button.setAttribute('aria-expanded','false'));if(trigger)trigger.focus();}
-function openFacet(kind,button){
- openFacetName=kind;facetTrigger=button||facetTrigger;syncFacetPickers();
- const pop=$('#facet-popover'),title=$('#facet-title'),search=$('#facet-search');
- if(!pop)return;
- document.querySelectorAll('.facet-trigger').forEach(item=>item.setAttribute('aria-expanded',String(item===button)));
- const names={genres:'Жанры',mechanics:'Механика',moods:'Настроение',channels:'Канал',execution:'Исполнение'};
- if(title)title.textContent=names[kind]||kind;
- if(search){search.value='';search.placeholder=kind==='channels'?'Найти канал':kind==='execution'?'Найти характеристику':'Найти';}
- pop.hidden=false;pop.classList.toggle('sheet',window.matchMedia('(max-width:760px)').matches);
- if(!pop.classList.contains('sheet')&&button){const rect=button.getBoundingClientRect();pop.style.top=`${Math.min(rect.bottom+8,window.innerHeight-280)}px`;pop.style.left=`${Math.max(12,Math.min(rect.left,window.innerWidth-332))}px`;}
- renderFacetBody();if(search)search.focus();
-}
-function removeFacetValue(kind,value){
- if(kind==='execution'){const separator=value.indexOf(':');const selected=state.execution[value.slice(0,separator)];if(selected)selected.delete(value.slice(separator+1));}
- else state[kind]?.delete(value);
-}
-function updateExecutionOptions(){
- const box=$('#execution');if(!box)return;
- const counts=Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Map()]));
- for(const film of films){const stored=storedExecution(film);if(!stored)continue;for(const dimension of EXECUTION_FILTERS){const value=stored[dimension.id];if(EXECUTION_VALUES[dimension.id]?.[value])counts[dimension.id].set(value,(counts[dimension.id].get(value)||0)+1);}}
- const sections=[];
- for(const dimension of EXECUTION_FILTERS){const values=dimension.values.filter(([value])=>counts[dimension.id].has(value)||state.execution[dimension.id].has(value));if(!values.length)continue;const options=values.map(([value,label])=>`<label class="genre-label"><input type="checkbox" data-execution="${escapeHTML(dimension.id)}" value="${escapeHTML(value)}"><span>${escapeHTML(label)}</span><span class="genre-count">${counts[dimension.id].get(value)||0}</span></label>`).join('');sections.push(`<section class="execution-facet"><h3 class="execution-name">${escapeHTML(dimension.label)}</h3><div class="facet-list">${options}</div></section>`);}
- box.innerHTML=sections.join('');
- const empty=$('#execution-empty');if(empty)empty.hidden=sections.length>0;
- if(typeof box.querySelectorAll==='function')box.querySelectorAll('input').forEach(input=>{input.checked=!!state.execution[input.dataset.execution]?.has(input.value);});
 }
 // AIR-1051 (ADR 0285 decision 6): «Особо жду» only narrows what the page already shows. A card carries programme ids (Letterboxd id or `tmdb_<n>`), never `film.id`,
 // so the match goes through the typed ids of the list. While the list is loading or unavailable nothing matches, and the page says why instead of showing all films or «не найдено».
@@ -1436,7 +1440,9 @@ function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matc
 // The list changed (first read, a bell, a return to the tab): repaint only when the filter is on; the Finds page is cut by the list on the server, so it is read again.
 function onAnticipatedList(){if(!state.anticipatedOnly||!report)return;renderPreservingScroll();if(catalogFilterKey!==null)loadCatalog();}
 function anticipatedState(){return typeof anticipatedStatus==='function'?anticipatedStatus():'unavailable';}
-function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size || film.genres.some(g => state.genres.has(g))) && (!state.mechanics.size||[...state.mechanics].some(m=>facets.mechanics.has(m))) && (!state.moods.size||[...state.moods].some(m=>facets.moods.has(m))) && matchesChannels(film) && matchesExecution(film); }
+// Genres, mechanics and moods are AND: the film has every selected value (ADR 0065 amendment).
+function hasAll(have,wanted){for(const value of wanted)if(!have.has(value))return false;return true;}
+function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size||hasAll(findsGenreKeys(film.genres),findsGenreKeys(state.genres))) && hasAll(facets.mechanics,state.mechanics) && hasAll(facets.moods,state.moods) && matchesChannels(film) && matchesExecution(film); }
 // The lifecycle of a film at the viewing clock over its shows inside the product windows and the loaded programme (`findsWindowShows` and the envelope: none in the black zone),
 // restricted to the SELECTED channels when there are any (as the Finds do): a recording on another channel is not an archive for a viewer who chose this channel, and a
 // repeat on the chosen channel is the only show there. `archive` holds the ready recordings, `ahead` the show on air and the shows that start inside the next 24 hours; the
@@ -2576,14 +2582,13 @@ function findsMatchesContext(film,context,now,scope){
  if(context.minProbability!==null&&!(p.probability4Plus>=context.minProbability))return false;
  if((context.from!==1900||context.to!==MAX_YEAR)&&!(Number.isFinite(year)&&film.year&&year>=context.from&&year<=context.to))return false;
  if(context.maxRuntime!==null&&!(runtime>0&&runtime<=context.maxRuntime))return false;
- if(context.genres.size){const keys=findsGenreKeys(film.genres);if(![...context.genreKeys].some(key=>keys.has(key)))return false;}
- if(context.mechanics.size&&![...context.mechanics].some(id=>facets.mechanics.has(id)))return false;
- if(context.moods.size&&![...context.moods].some(id=>facets.moods.has(id)))return false;
+ if(context.genres.size&&!hasAll(findsGenreKeys(film.genres),context.genreKeys))return false;
+ if(!hasAll(facets.mechanics,context.mechanics)||!hasAll(facets.moods,context.moods))return false;
  for(const [dimension,selected] of Object.entries(context.execution))if(selected.size&&!selected.has(film.fingerprint?.execution?.[dimension]))return false;
  if(context.lastChanceOnly){const until=findsUntil(film,now,scope);if(!(until>now&&until-now<8*3600000))return false;}
  return findsSearchRank(film,context)!==null;
 }
-// What a find matched among the selected genres, mechanics and moods; mechanics and moods weigh above genres in the ranking.
+// What a find matched among the selected genres, mechanics and moods (the card names it), and which selected people it has.
 function findsMatched(film,context){
  if(!context)return {people:[],mechanics:[],moods:[],genres:[]};
  const facets=findsFacets(film),keys=findsGenreKeys(film.genres),seen=new Set();
@@ -2609,7 +2614,7 @@ function franchiseKey(film){const base=String(film.original||film.title||'').nor
 function findsSignal(film){return `${film.prediction.predictedRating.toFixed(1)}|${film.prediction.probability4Plus.toFixed(2)}`;}
 function findsRank(film,now,scope){const avail=findsAvail(film,now,scope);return avail?.state==='available'?0:1;}
 function findsCompare(a,b,now,scope=findsScope(),context=null){
- if(context){const ma=findsMatched(a,context),mb=findsMatched(b,context);const person=mb.people.length-ma.people.length;if(person)return person;const facet=(mb.mechanics.length+mb.moods.length)-(ma.mechanics.length+ma.moods.length)||mb.genres.length-ma.genres.length;if(facet)return facet;}
+ if(context){const ma=findsMatched(a,context),mb=findsMatched(b,context);const person=mb.people.length-ma.people.length;if(person)return person;}
  return b.prediction.predictedRating-a.prediction.predictedRating||b.prediction.probability4Plus-a.prediction.probability4Plus||findsRank(a,now,scope)-findsRank(b,now,scope)||(findsUntil(a,now,scope)??Infinity)-(findsUntil(b,now,scope)??Infinity)||String(a.title||'').localeCompare(String(b.title||''),'ru',{sensitivity:'base'})||String(a.id).localeCompare(String(b.id));}
 function buildFinds(input=findsSource.films,now=nowMs(),scope=findsScope(),context=findsContext()){
  const known=watchlistIdentities();
@@ -3121,7 +3126,7 @@ function render(){
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();rememberMain(true);}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();for(const kind of [...openFacets])setFacetOpen(kind,false);state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';render();rememberMain(true);}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3151,9 +3156,6 @@ function applyFilters(input){
  state.period=input.period===undefined?state.period:normalizePeriod(input.period);state.genres=new Set(input.genres??state.genres);state.mechanics=new Set(input.mechanics??state.mechanics);state.moods=new Set(input.moods??state.moods);
  state.from=from;state.to=to;state.maxRuntime=maxRuntime;
  $('#year-from').value=from;$('#year-to').value=to;$('#runtime-max').value=maxRuntime??'';
- document.querySelectorAll('#genres input').forEach(i=>i.checked=state.genres.has(i.value));
- document.querySelectorAll('#mechanics input').forEach(i=>i.checked=state.mechanics.has(i.value));
- document.querySelectorAll('#moods input').forEach(i=>i.checked=state.moods.has(i.value));
  return render();
 }
 const LIVE_REFRESH_MS=60000;
@@ -3170,14 +3172,9 @@ function syncPeopleSources(){
  for(const key of ['directors','actors']) peopleSources[key]=(report.people?.[key]||[]).slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ru',{sensitivity:'base'}));
 }
 function refreshGenreOptions(){
- const box=$('#genres');if(!box)return;
- const counts=new Map();
- for(const film of films) for(const genre of film.genres||[]) counts.set(genre,(counts.get(genre)||0)+1);
- const ordered=[...counts.keys()].sort((a,b)=>a.localeCompare(b,'ru'));
- for(const genre of state.genres) if(!counts.has(genre)) ordered.push(genre);
- genres=ordered;
- box.innerHTML=ordered.map(genre=>`<label class="genre-label"><input type="checkbox" value="${escapeHTML(genre)}"><span>${escapeHTML(genre)}</span><span class="genre-count">${counts.get(genre)||0}</span></label>`).join('');
- document.querySelectorAll('#genres input').forEach(input=>input.checked=state.genres.has(input.value));
+ const names=new Set();
+ for(const film of films) for(const genre of film.genres||[]) names.add(genre);
+ genres=[...new Set([...[...names].sort((a,b)=>a.localeCompare(b,'ru')),...state.genres])];
 }
 let gridTimeKey='',shortTimeKey='',statusTimeKey='';
 function showBucket(show){return isFuture(show)?'f':isArchive(show)?'a':'x';}
@@ -3226,7 +3223,7 @@ function showProgrammeUnavailable(error){
  const badge=$('#connection-badge');if(badge){badge.textContent='Ошибка обновления';badge.title='Программу не удалось загрузить. Это не статус сохранённого окна.';badge.classList?.remove('is-ok','is-warning','is-critical');badge.classList?.add('is-error');}
 }
 async function registerModelTool(){
- if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},myRating:{type:['string','null'],enum:[null,'4','3','low','none'],description:'Own Letterboxd rating: 4 is 4 and above, 3 is 3 to 3.5, low is up to 2.5, none is watched without a rating; unknown facts match none of them; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
+ if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Selected genres, mechanics and moods must all be on a film; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},myRating:{type:['string','null'],enum:[null,'4','3','low','none'],description:'Own Letterboxd rating: 4 is 4 and above, 3 is 3 to 3.5, low is up to 2.5, none is watched without a rating; unknown facts match none of them; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
 }
 let presetView=null;
 function presetQuery(){return urlForState('https://iptv.example/').searchParams.toString();}
@@ -3344,18 +3341,7 @@ function bindControls(){
    render();
   });
  });
- const genresBox=$('#genres');if(genresBox)genresBox.addEventListener('change',e=>{const i=e.target;i.checked?state.genres.add(i.value):state.genres.delete(i.value);render();});
- for(const [selector,key] of [['#mechanics','mechanics'],['#moods','moods']]){const box=$(selector);if(box)box.addEventListener('change',e=>{const input=e.target;if(input.tagName!=='INPUT')return;input.checked?state[key].add(input.value):state[key].delete(input.value);render();});}
- const executionBox=$('#execution');if(executionBox)executionBox.addEventListener('change',e=>{const input=e.target;if(!input||input.tagName!=='INPUT')return;const selected=state.execution[input.dataset.execution];if(!selected)return;input.checked?selected.add(input.value):selected.delete(input.value);render();});
- const moodSearch=$('#mood-search');if(moodSearch)moodSearch.addEventListener('input',filterMoodOptions);
- document.querySelectorAll('.facet-trigger').forEach(button=>button.addEventListener('click',()=>{if(openFacetName===button.dataset.facet)closeFacet();else openFacet(button.dataset.facet,button);}));
- const facetBody=$('#facet-body');if(facetBody)facetBody.addEventListener('change',event=>{const input=event.target;if(input.tagName!=='INPUT')return;if(input.dataset.execution){const selected=state.execution[input.dataset.execution];if(!selected)return;input.checked?selected.add(input.value):selected.delete(input.value);}else if(state[openFacetName]){input.checked?state[openFacetName].add(input.value):state[openFacetName].delete(input.value);}render();});
- const facetSearch=$('#facet-search');if(facetSearch)facetSearch.addEventListener('input',renderFacetBody);
- const facetClear=$('#facet-clear');if(facetClear)facetClear.addEventListener('click',()=>{if(openFacetName==='execution'){for(const selected of Object.values(state.execution))selected.clear();}else state[openFacetName]?.clear();render();});
- const facetClose=$('#facet-close');if(facetClose)facetClose.addEventListener('click',closeFacet);
- const chips=$('#filter-chips');if(chips)chips.addEventListener('click',event=>{const button=event.target.closest('[data-chip-kind]');if(!button)return;removeFacetValue(button.dataset.chipKind,button.dataset.chipValue);render();});
- document.addEventListener('keydown',event=>{if(event.key==='Escape'&&openFacetName){event.preventDefault();closeFacet();}});
- document.addEventListener('click',event=>{if(!openFacetName)return;const pop=$('#facet-popover');if(pop&&(pop.contains(event.target)||event.target.closest?.('.facet-trigger')))return;closeFacet();});
+ bindFacetPickers();
  document.querySelectorAll('[data-period]').forEach(b=>b.addEventListener('click',()=>{state.period=b.dataset.period;render();}));
  for(const [selector,key] of [['#year-from','from'],['#year-to','to']])$(selector).addEventListener('input',e=>{state[key]=e.target.value===''?NaN:Number(e.target.value);render();});
  document.querySelectorAll('[data-year-from]').forEach(b=>b.addEventListener('click',()=>applyFilters({from:Number(b.dataset.yearFrom),to:b.dataset.yearTo==='current'?MAX_YEAR:Number(b.dataset.yearTo)})));

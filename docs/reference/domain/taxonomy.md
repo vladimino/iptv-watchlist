@@ -56,7 +56,7 @@ The sidebar control is still the mood control. Inside it, options are grouped as
 
 `normalizePresetQuery` still keeps a `mood` value that matches `^[a-z0-9_]{1,80}$` and drops a value with a space or any other character. A stored `mood=dark&genre=Драма` round-trips. Presets are not migrated.
 
-OR within the selected mood ids and AND across filter families are unchanged. Mechanic and execution filters stay separate.
+The selected mood ids are AND, as selected mechanics and genres are (a film has every one), and filter families combine with AND ([ADR 0065 amendment 1](../../adr/0065-finds-person-filter-d1-read.md#amendment-1-2026-12-27-air-1216)). Mechanic and execution filters stay separate.
 
 ## Sidecars
 
