@@ -109,7 +109,7 @@ function adminBindRemoval(host){
 }
 
 // «Убранные» (decision 14): what each removed Film holds now is read with the list. A title is not a link: the card of a removed Film is not found (decision 4).
-let adminRemovedSeq=0,adminRemovedNote={text:'',failed:false};
+let adminRemovedSeq=0,adminRemovedNote={text:'',failed:false},adminRestoreAsk=false;
 function adminRemovedRow(item){
  const holds=[item.watchlist?'в Watchlist':'',item.rating!=null?'оценка '+adminRemovalRating(item.rating):'',item.watched?'просмотрен':''].filter(Boolean);
  const facts=['убран '+adminRemovalDay(item.removedAt),item.tmdbId?'TMDB '+item.tmdbId:'',holds.length?'хранится: '+holds.join(', '):''].filter(Boolean).join(' · ');
@@ -117,7 +117,8 @@ function adminRemovedRow(item){
 }
 function adminRemovedMarkup(items){
  const bulk=(items||[]).filter(item=>item.bulk).length;
- const batch=bulk?`<div class="pc-batch"><span class="pc-removed-name"><strong>Документалки и концерты</strong><small>Убраны списком · сейчас в убранных: ${bulk}</small></span><button type="button" class="pc-button is-quiet" data-policy="restore-all">Вернуть все ${bulk}</button></div>`:'';
+ const ask=`<div class="pc-confirm" role="group" aria-labelledby="admin-restore-title"><h4 id="admin-restore-title" tabindex="-1">Вернуть в каталог ${bulk} ${adminRemovalForm(bulk,'фильм','фильма','фильмов')}?</h4><p>Вернутся только убранные списком «Документалки и концерты». Фильмы возвращаются по одному — не закрывай страницу до конца.</p><div class="pc-actions"><button type="button" class="pc-button" data-policy="restore-run">Вернуть ${bulk}</button><button type="button" class="pc-link" data-policy="restore-cancel">Отмена</button></div></div>`;
+ const batch=bulk?adminRestoreAsk?ask:`<div class="pc-batch"><span class="pc-removed-name"><strong>Документалки и концерты</strong><small>Убраны списком · сейчас в убранных: ${bulk}</small></span><button type="button" class="pc-button is-quiet" data-policy="restore-all">Вернуть все ${bulk}</button></div>`:'';
  const note=adminRemovedNote.text?`<p class="${adminRemovedNote.failed?'pc-error':'pc-ok'}" role="status">${adminEscape(adminRemovedNote.text)}</p>`:'';
  const head='<p><a class="pc-link" href="/admin/films" data-removed-back>← Все фильмы</a></p>';
  if(!items)return head+'<p class="pc-error" role="alert">Список не прочитан. Обнови страницу.</p>';
@@ -138,6 +139,7 @@ function adminRemovedSync(state){
   adminRun.stop=true;
   if(!adminRun.running)adminRun=null;
  }
+ adminRestoreAsk=false;
  if(!screen){host.innerHTML='';adminRemovedNote={text:'',failed:false};adminPolicy=null;}
  if(screen&&adminRun&&adminRun.screen===screen)return adminRunPaint(host);
  if(screen==='policy')return adminPolicyLoad(host,seq);
@@ -159,7 +161,7 @@ const ADMIN_FILMS_FORM=count=>adminRemovalForm(count,'фильм','фильма'
 const adminPolicyBack='<p><a class="pc-link" href="/admin/films" data-removed-back>← Все фильмы</a></p>';
 const adminPolicyName=item=>item.title+(item.year?' ('+item.year+')':'');
 const adminPolicyCard=item=>`<a class="pc-link" href="${adminEscape(adminUrl({view:'films',kind:'film',id:item.filmId}))}" target="_blank" rel="noopener" aria-label="${adminEscape('Карточка: '+item.title)}">Карточка</a>`;
-const adminPolicyRefusalWords={rating:'есть оценка',viewing:'есть просмотр',watched:'отмечен как просмотренный',watchlist:'фильм в Watchlist',anticipated:'включено «Особо жду»',sync:'идёт синхронизация Watchlist',import:'не закончен импорт архива Letterboxd',unreadable:'не удалось прочитать отметки',admitted:'снова в программе как принятый',not_listed:'больше не в списке'};
+const adminPolicyRefusalWords={rating:'есть оценка',viewing:'есть просмотр',watched:'отмечен как просмотренный',watchlist:'фильм в Watchlist',anticipated:'включено «Особо жду»',sync:'идёт синхронизация Watchlist',import:'не закончен импорт архива Letterboxd',unreadable:'не удалось прочитать отметки',admitted:'снова в программе как принятый',not_listed:'больше не в списке',not_bulk:'убран по отдельности, оставлен убранным'};
 function adminPolicyReason(item){
  return item.reasons.map(name=>name==='rating'&&item.rating!=null?'оценка '+adminRemovalRating(item.rating)+' из 5':adminPolicyRefusalWords[name]||'нельзя убрать').join(', ');
 }
@@ -228,7 +230,7 @@ async function adminRunLoop(host){
  while(run.next<run.items.length&&!run.stop){
   const item=run.items[run.next];
   run.current=item.title;paint();
-  const answer=await adminRemovalSend(item.filmId,run.action,run.batch?{batch:run.batch}:undefined);
+  const answer=await adminRemovalSend(item.filmId,run.action,run.action==='restore'?{bulk:true}:{batch:run.batch});
   run.next++;
   if(answer.result===(run.action==='remove'?'removed':'restored'))run.ok++;
   else run.problems.push({item,words:adminRunProblem(run.action,answer)});
@@ -253,7 +255,15 @@ function adminPolicyPress(host,name){
  if(name==='continue'){if(adminRun&&!adminRun.running)return adminRunLoop(host);return;}
  if(name==='reload'){if(adminRun?.running)return;adminRun=null;adminRemovedNote={text:'',failed:false};return adminRemovedSync(adminState());}
  if(adminRun)return;
- if(name==='restore-all'){
+ if(name==='restore-all'||name==='restore-cancel'){
+  adminRestoreAsk=name==='restore-all';
+  host.innerHTML=adminRemovedMarkup(adminRemovedItems);
+  if(adminRestoreAsk)host.querySelector('#admin-restore-title')?.focus?.();
+  return;
+ }
+ if(name==='restore-run'){
+  if(!adminRestoreAsk)return;
+  adminRestoreAsk=false;
   const items=adminRemovedItems.filter(item=>item.bulk).map(item=>({filmId:item.filmId,title:item.title}));
   return items.length?adminRunStart(host,'removed','restore',items,null):undefined;
  }

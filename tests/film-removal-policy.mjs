@@ -8,7 +8,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {file,sqlite,T} from './support/admin-canonical-fixture.mjs';
 import {rows} from './support/person-owner-fixture.mjs';
-import {POLICY_CANDIDATES_SQL,POLICY_REFUSALS_SQL} from '../src/film-removal-owner.js';
+import {CANONICAL_READ_MAX_IDS} from '../src/canonical-read-model.js';
+import {POLICY_CANDIDATES_SQL,POLICY_REFUSALS_SQL,REMOVAL_REFUSAL_SQL} from '../src/film-removal-owner.js';
 
 // Ids of the ADR 0172 list; 424242 is not on it.
 const film=(id,tmdb,title)=>`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${id}',1,'${title}','${T}');
@@ -57,15 +58,53 @@ assert.deepEqual((await removedList()).map(item=>[item.filmId,item.bulk]).sort()
 assert.equal((await press('film:tmdb:1777',{action:'restore'})).body.result,'restored');
 assert.deepEqual((await removedList()).map(item=>item.bulk),[false]);
 assert.equal((await list()).items.find(item=>item.filmId==='film:tmdb:1777').returned,true);
+// A stale «Вернуть все» cannot restore a removal made on the card: the server reads the mark of the active decision.
+assert.equal((await press('film:tmdb:1777',{action:'remove'})).body.result,'removed');
+assert.deepEqual((await press('film:tmdb:1777',{action:'restore',bulk:true})).body,{result:'refused',reasons:['not_bulk']});
+assert.deepEqual((await removedList()).map(item=>item.filmId).sort(),['film:tmdb:11194','film:tmdb:1777']);
+assert.equal((await press('film:tmdb:1777',{action:'restore'})).body.result,'restored');
+assert.equal((await press('film:tmdb:1777',{action:'remove',batch:BATCH})).body.result,'removed');
+assert.equal((await press('film:tmdb:1777',{action:'restore',bulk:true})).body.result,'restored');
+
+// Above the maximum of one `displayTitles` call every Film still has its canonical title: the list is read in chunks.
+const many=Array.from({length:CANONICAL_READ_MAX_IDS+5},(_,i)=>'film:tmdb:'+(900000+i));
+sqlite(file,many.map((id,i)=>film(id,String(900000+i),'Original '+i)
+ +`INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${id}','tmdb','Каноническое ${i}','1','{}','loc-${i}','${T}','${T}');
+INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('many-${i}','${id}','remove',NULL,'site','${T}');`).join(''));
+const long=await removedList();
+assert.ok(long.length>CANONICAL_READ_MAX_IDS);
+assert.equal(long.filter(item=>item.title.startsWith('Каноническое ')).length,many.length);
+
+// The list reads the pending imports once; per candidate it must answer what the removal asserts: by Film id, by Letterboxd code and by TMDB id.
+const hex=c=>c.repeat(64);
+sqlite(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1781','letterboxd','lidB',1,0);
+INSERT INTO letterboxd_import_job (id,archive_sha256,generated_at,state,phase,created_at,updated_at) VALUES ('j','${hex('b')}','${T}','running','write','${T}','${T}');
+INSERT INTO letterboxd_import_film (job_id,code,uri,name,watched) VALUES ('j','lidB','u','B',1);
+INSERT INTO personal_import_intent (archive_sha256,chunk_no,items_hash,origin_generated_at,origin_generated_source,item_count,opened_at) VALUES ('${hex('c')}',0,'${hex('d')}','${T}','owner_declared',1,'${T}');
+INSERT INTO personal_import_chunk_item (archive_sha256,chunk_no,lid,tmdb,admit,planned_json,item_digest,state,rev,updated_at) VALUES ('${hex('c')}',0,'lidZ','11194',0,'{}','${hex('e')}','planned',1,'${T}');`);
+assert.equal((await press('film:tmdb:11194',{action:'restore'})).body.result,'restored');
+const importing=(await list()).blocked.filter(item=>item.reasons.includes('import')).map(item=>item.filmId).sort();
+assert.deepEqual(importing,['film:tmdb:11194','film:tmdb:1781']);
+for(const id of [...importing,'film:tmdb:1777']){
+ const bound=REMOVAL_REFUSAL_SQL.replaceAll('?',`'${id}'`);
+ assert.equal(Number(rows(file,bound)[0].import),importing.includes(id)?1:0,id);
+}
+sqlite(file,`DELETE FROM letterboxd_import_film;DELETE FROM letterboxd_import_job;DELETE FROM personal_import_chunk_item;DELETE FROM personal_import_intent;`);
+assert.equal((await press('film:tmdb:11194',{action:'remove'})).body.result,'removed');
 
 // Production D1 is loaded: both list statements reach the Film tables by key.
 const ids=JSON.stringify(['1777','1781']);
 for(const statement of [POLICY_CANDIDATES_SQL,POLICY_REFUSALS_SQL]){
  const plan=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+statement.replace(/\?/g,`'${ids}'`)+';',encoding:'utf8'}).stdout;
  // The only scans left are the id list itself, the partial index of pending import rows and the list of import intents; no Film-keyed table is walked.
- const scans=plan.split('\n').filter(line=>/\bSCAN\b/.test(line)&&!/VIRTUAL TABLE|letterboxd_import_film_pending|autoindex_personal_import_intent_1/.test(line));
+ const scans=plan.split('\n').filter(line=>/\bSCAN\b/.test(line)&&!/VIRTUAL TABLE|letterboxd_import_film_pending|autoindex_personal_import_intent_1|SCAN (job|intent|importing)$/.test(line));
  assert.deepEqual(scans,[],plan);
  assert.doesNotMatch(statement,/discovery_decision_history/);
+ // The pending imports are read while the once-only sets are built, never under a correlated (per candidate) step.
+ if(statement===POLICY_REFUSALS_SQL){
+  assert.equal(plan.match(/letterboxd_import_film_pending/g).length,1,plan);
+  assert.equal(plan.match(/autoindex_personal_import_intent_1/g).length,1,plan);
+ }
 }
 
 // The page: the ticks, one confirmation, one request per Film, stop and continue, lost answers.
@@ -105,10 +144,18 @@ assert.ok(sent.every(([,body])=>body.action==='remove'&&body.batch===BATCH));
 assert.match(host.innerHTML,/Готово, но не всё[\s\S]*Убрано 3 из 4[\s\S]*не убран: оценка 3 из 5/);
 // Three lost answers in a row stop «Вернуть все».
 sent.length=0;answers=()=>null;
-run("adminRun=null;screen=true;adminRemovedItems="+JSON.stringify(items(5).map(item=>({...item,bulk:true}))));
+run("adminRun=null;screen=true;adminRemovedItems="+JSON.stringify(items(5).map(item=>({...item,bulk:true,removedAt:'2026-12-27T10:00:00.000Z',held:{}}))));
+// «Вернуть все» asks once: the first press and «Отмена» send nothing.
+await run("adminPolicyPress(host,'restore-run')");
 await run("adminPolicyPress(host,'restore-all')");
+assert.match(host.innerHTML,/Вернуть в каталог 5 фильмов\?/);
+await run("adminPolicyPress(host,'restore-cancel')");
+await run("adminPolicyPress(host,'restore-run')");
+assert.equal(sent.length,0);
+await run("adminPolicyPress(host,'restore-all')");
+await run("adminPolicyPress(host,'restore-run')");
 assert.equal(sent.length,3);
-assert.ok(sent.every(([,body])=>body.action==='restore'&&body.batch===undefined));
+assert.ok(sent.every(([,body])=>body.action==='restore'&&body.bulk===true&&body.batch===undefined));
 assert.match(host.innerHTML,/Возвращено 0 из 5\. Остальные 2 не тронуты\./);
 console.log('film-removal-policy: ok');
 // A tick is kept in the page only.

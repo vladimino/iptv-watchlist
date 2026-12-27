@@ -818,7 +818,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  // AIR-1190 (ADR 0305): the owner's replacement of the TMDB id of one stopped Film.
  scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {removedFilmIds}=FilmRemoval;\n'+'const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
  // AIR-1195 (ADR 0311): the owner's removal and restore.
- scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
+ scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
