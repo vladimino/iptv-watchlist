@@ -3852,6 +3852,9 @@ export const FILES={
  "prediction-queue-head-seed-d1.mjs": {
   "suite": "core"
  },
+ "prediction-queue-writers-retired.mjs": {
+  "suite": "core"
+ },
  "prediction-queue-hotenteredat.mjs": {
   "suite": "core"
  },

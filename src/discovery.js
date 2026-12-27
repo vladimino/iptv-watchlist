@@ -1395,8 +1395,8 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    await persistDecisions();
   }catch(e){if(e?.name==='LeaseLostError')throw e;if(held&&finalTmdbError(e)){decisions[candidate.key]=descriptionRecheckKept(held);await persistDecisions();continue;}error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;}
  }
- // The catalog and its alias index serve only the lookups above. Released here, before the programme, the prediction
- // queue (which reads its own copy of the catalog) and the observation index allocate their own copies.
+ // The catalog and its alias index serve only the lookups above. Released here, before the programme and the observation
+ // index allocate their own copies.
  films=null;aliasIndex.clear();knownTmdb.clear();
  const currentReport=await loadJSON(env,'programme.json');
  if(source.programmeRunId&&currentReport?.runId&&currentReport.runId!==source.programmeRunId){
@@ -1404,7 +1404,6 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
   const changedOutcome={...changed,stage:'programme_changed',currentProgrammeRunId:currentReport.runId};
   await fence();await saveJSON(env,'epg/discovery-status.json',changed);if(checkpoint)await checkpoint(changedOutcome);await saveScorePreview(env,source,preview,fence);return changedOutcome;
  }
- try{await refreshPredictionQueue(env,currentReport||report,'resolver_checkpoint',{beforeWrite:fence});}catch(e){if(e?.name==='LeaseLostError')throw e;error=error||'prediction_queue_checkpoint: '+String(e.message).slice(0,100);}
  const persistedDecisions=error?await loadJSON(env,'epg/discovery-resolution.json')||{}:decisions,ready=source.items.filter(c=>resolutionActionability(c,persistedDecisions[c.key],Date.now())),summary={schemaVersion:2,stage:error?'partial':ready.length?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched,tmdbCalls,added,remaining:ready.length,hotRemaining:ready.filter(c=>candidateIsHot(c)).length,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...VARIANT_DIAGNOSTIC};
  await fence();await saveJSON(env,'epg/discovery-status.json',summary);if(checkpoint)await checkpoint(summary);await saveScorePreview(env,source,preview,fence);await saveObservationIndex(env,source,persistedDecisions,fence,{kind:'resolver_chunk',hopId});return summary;
 }

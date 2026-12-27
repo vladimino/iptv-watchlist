@@ -53,7 +53,7 @@ A pass reports `exact: true` only when **all** hold: the caller says the old wri
 | `stop_run_record` | run record | `runNotSupersededGuard` (not the lease) |
 | `runner_lease` | the lease | the lease compare-and-swap; the closing run takes this lease, and a start refuses while a live lease exists |
 | `retry_settle` | retry or hold records | **only the generation compare-and-swap.** No commit guard: it runs through `mutatePredictionQueue` and `writeQueue` with the plain environment |
-| `queue_rebuild` (EPG commit tail, `epg_scan`, `profile_updated`, `resolver_checkpoint`, `queue/reconcile`, `reconcilePredictionOrdering`) | the derived queue; `boundRetryRecords` also **prunes retry records** of Films that left the catalog | only the generation compare-and-swap |
+| `queue_rebuild` (the legacy runner and `queue/reconcile`; the other callers are removed, ADR 0245 P12) | the derived queue; `boundRetryRecords` also **prunes retry records** of Films that left the catalog | only the generation compare-and-swap |
 | `profile_publish` | the profile | the generation compare-and-swap |
 | `recovery_confirm_cancel` | recovery revision and intents | the revision compare-and-swap |
 

@@ -221,10 +221,10 @@ for(const mode of ['document','emit']){
  assert.deepEqual(phases.slice(-3),['publish','finalize','queue'],'phases: '+phases.join(','));
  assert.equal(phases.filter(phase=>phase==='publish').length,1);
  const order=events.map(e=>e[0]);
- assert.ok(order.indexOf('publish')<order.indexOf('queue')&&order.indexOf('queue')<order.indexOf('persist')&&order.indexOf('persist')<order.indexOf('refresh'),'event order: '+order.join(','));
+ assert.ok(order.indexOf('publish')<order.indexOf('queue')&&order.indexOf('queue')<order.indexOf('persist'),'event order: '+order.join(','));
  assert.equal(events.find(e=>e[0]==='persist')[1],'seal','the commit tail persists while the run is still sealing');
- assert.equal(events.find(e=>e[0]==='refresh')[1],'seal','the queue refresh runs before the run is complete');
- if(mode==='emit'){assert.ok(run.enrichmentQueueError&&run.enrichmentQueueError.length<=160,'a failed refresh is recorded, bounded, and does not hold the run');}
+ assert.equal(events.some(e=>e[0]==='refresh'),false,'the commit tail builds no prediction queue (ADR 0245 P12)');
+ assert.equal(run.enrichmentQueueError,undefined);
  assert.equal(result.ratingsPipeline,'separate');
  const published=events.filter(e=>e[0]==='publish');
  assert.equal(published.length,1);

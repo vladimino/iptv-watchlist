@@ -37,7 +37,7 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 While fenced, every legacy prediction read and write is refused: predictions disappear from the pages, and the queue refresh of an EPG publication fails (the publication records `enrichmentQueueError` and completes). A fence ends with `--flip` or `--reopen`. Do not run it without a GO that names that effect.
 
-**After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the refresh of an EPG publication and of the other callers returns without writing, the hourly ordering writer logs `skipped` / `queue_retired`, `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`, and the policy exclusion of a Film has no queue to clean. Queue counts (`enrichment_queue`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
+**After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the EPG publication, the other former callers, the hourly ordering writer and the policy exclusion no longer write it (ADR 0245 P12), and `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`. Queue counts (`enrichment_queue`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
 
 ### Legacy run left open
 

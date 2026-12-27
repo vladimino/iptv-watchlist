@@ -123,7 +123,7 @@ const FILE_SITES={
  // ADR 0145: +1 r2 put of `epg/seal/<runId>/publication.json` in `stageSealedGeneration` and +1 dynamic delete of that key in `sealQueueStep`
  // (the leftover `payload.json` delete stays). Neither object is a projector input; both sit on the publication path that already takes the lease.
  // AIR-1061: the R2 archive pointer is retired: -2 r2 and -2 dynamic, the pointer swap of the writer and the tombstone put of the removed cutover operator.
- 'src/worker.js':{r2:15,wrapper:55,dynamic:18}, // AIR-871: -2 wrapper, the two saveJSON writes of the retired `uncertain.json` (no reader). AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
+ 'src/worker.js':{r2:15,wrapper:54,dynamic:18}, // ADR 0245 P12: -1 wrapper, the `sync.json` save of a failed queue refresh in the commit tail. AIR-871: -2 wrapper, the two saveJSON writes of the retired `uncertain.json` (no reader). AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
 };
 const actualSites=Object.fromEntries([...perFile].sort().map(([f,v])=>[f,v]));
 assert.deepEqual(actualSites,FILE_SITES,'the R2 write sites per file changed: look at the new site, classify it against the projector inputs, then update this table');
@@ -172,9 +172,7 @@ const classes={
  'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'putStoredJson@src/worker.js':'generic writer: titles.json/people.json freeze at BUCKET.put, else R2',
  // State that is not a projector input at all: the prediction queue, its D1 mirror, the removal queue.
- 'writeQueue@src/prediction-d1.js':'prediction queue (not a projector input)',
  'mirror@src/prediction-d1.js':'prediction R2 mirror (not a projector input)',
- 'putPredictionQueue@src/enrichment.js':'prediction queue (not a projector input)',
  'enqueueRemovalRefs@src/enrichment.js':'ratings removal queue (not a projector input)',
  'mergeStoredJSON@src/enrichment.js':'compare-and-swap writer of the removal queue and view-index maintenance (callers classified)',
  // Compatibility mirrors of D1-owned published documents: written by read-repair without the lease, never read by the projector under a
@@ -229,7 +227,6 @@ const NAMING={
  'persistWatchlist@src/worker.js':'publication path, under the lease',
  'persistScan@src/worker.js':'publication scan path; reads view-index to plan watchlist false retention, writes no frozen mirror',
  'sealPublishStep@src/worker.js':'publication path, under the sealStep lease',
- 'buildPredictionQueue@src/enrichment.js':'reads watchlist.json only while the programme snapshot is unsealed, for membership; it writes neither watchlist nor a projector input',
 };
 const seen=new Set([...naming(chunk),...naming(publication)]);
 for(const key of seen)assert.ok(NAMING[key],'a reachable function names a projector input and is not classified: '+key);

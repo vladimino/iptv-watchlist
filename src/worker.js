@@ -2619,16 +2619,15 @@ async function finishSyncPersist(env,run,report){
  await persistEvents(env,run,report);
 }
 async function finishSync(env,run,report){
- // ADR 0185: in d1 mode this route attempts the queue refresh BEFORE completion, like the seal route, so the one completion operation can certify. Its error stays best-effort.
+ // ADR 0185: in d1 mode completion is the one operation that also certifies.
  if((await epgCheckpointState(env)).state==='d1'){
   await finishSyncPersist(env,run,report);await prepareEpgCompletion(env,run,report);
-  try{await tracedPhase(run.runId,'queue_refresh',()=>refreshPredictionQueue(env,report,'programme_updated'));}catch(e){run.enrichmentQueueError=(String(e.message)+(e?.guard?':'+String(e.guard):'')).slice(0,160);}
   run.stage='complete';run.updatedAt=run.completedAt||new Date().toISOString();delete run.watchlist;delete run.pending;
   const certificate=await completeCheckpointRun(env,run);
   await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);
   return {runId:run.runId,stage:run.stage,updatedAt:report.updatedAt,watchlistCount:report.watchlistCount,...report.stats,...(certificate?{certificate}:{})};
  }
- await finishSyncPersist(env,run,report);await prepareEpgCompletion(env,run,report);run.stage='complete';run.updatedAt=run.completedAt||new Date().toISOString();delete run.watchlist;delete run.pending;await saveJSON(env,'sync.json',run);await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);try{await tracedPhase(run.runId,'queue_refresh',()=>refreshPredictionQueue(env,report,'programme_updated'));}catch(e){run.enrichmentQueueError=(String(e.message)+(e?.guard?':'+String(e.guard):'')).slice(0,160);await saveJSON(env,'sync.json',run);}return {runId:run.runId,stage:run.stage,updatedAt:report.updatedAt,watchlistCount:report.watchlistCount,...report.stats};}
+ await finishSyncPersist(env,run,report);await prepareEpgCompletion(env,run,report);run.stage='complete';run.updatedAt=run.completedAt||new Date().toISOString();delete run.watchlist;delete run.pending;await saveJSON(env,'sync.json',run);await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);return {runId:run.runId,stage:run.stage,updatedAt:report.updatedAt,watchlistCount:report.watchlistCount,...report.stats};}
 // AIR-212: opens the discovery series for the generation this run has just published, before the commit's
 // memory-heavy tail (finishSync, the prediction queue, ratings). queueDiscovery is idempotent and fenced: it
 // refuses a generation that is no longer the published one, keeps a live writer and keeps the progress of a
@@ -3553,13 +3552,10 @@ async function completeCheckpointRun(env,run){
  try{epgPhase(run.runId,'seal_certify','exit',{outcome});}catch{}
  return outcome;
 }
-async function sealQueueStep(env,run,deadline=Infinity){
+// The last seal phase keeps its persisted name `queue`; it only completes the run (ADR 0245 P12: no queue document is built here).
+async function sealQueueStep(env,run){
  const payload=await sealPayload(env,run);
  const report=payload.report;
- const out=await sealUnits(env,run,deadline,[
-  {name:'refresh',phase:'queue',work:async()=>{try{await refreshPredictionQueue(env,report,'programme_updated');}catch(e){run.enrichmentQueueError=(String(e.message)+(e?.guard?':'+String(e.guard):'')).slice(0,160);}return 'ok';}},
- ]);
- if(!out.done)return await sealCheckpoint(env,run,out);
  await prepareEpgCompletion(env,run,report);
  run.stage='complete';run.updatedAt=run.completedAt||new Date().toISOString();delete run.watchlist;delete run.pending;delete run.seal;
  // ADR 0175 decision 4: the certificate comes after the durable `complete` save and before the event flushes below. A failure never stops the flushes; the
@@ -3606,7 +3602,7 @@ async function sealStep(env,run,entryAt=Date.now()){
   const publicationDeadline=entryAt+SEAL_PUBLICATION_BUDGET_MS;
   if(run.seal.phase==='publish')return await tracedPhase(run.runId,'seal_publish',()=>sealPublishStep(env,run,lease,publicationDeadline));
   if(run.seal.phase==='finalize')return await tracedPhase(run.runId,'seal_finalize',()=>sealFinalizeStep(env,run,publicationDeadline));
-  if(run.seal.phase==='queue')return await tracedPhase(run.runId,'seal_queue',()=>sealQueueStep(env,run,publicationDeadline));
+  if(run.seal.phase==='queue')return await tracedPhase(run.runId,'seal_queue',()=>sealQueueStep(env,run));
   throw new Error('seal_phase_unknown');
  }finally{await releaseDiscoveryLease(env,lease);}
 }
@@ -3969,7 +3965,7 @@ execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!
 execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
 const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;
 // ADR 0315: the queue census runs once (again only if D1 was overloaded, within the same bound), after the other heavy work of the tick; the Monitor judges from that fresh result. Without the summary table it is null at once and the Monitor reads as before.
-const work=[reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()];
+const work=[reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()}))];
 const census=Promise.resolve().then(()=>typeof refreshQueueCounts==='function'?refreshQueueCounts(env,{after:()=>settledWithin(work,SCHEDULED_CENSUS_WAIT_MS),retryBy:at+SCHEDULED_RECONCILE_HEAD_MS+SCHEDULED_CENSUS_WAIT_MS,keep:later=>execution.waitUntil(later)}):null).catch(()=>null);
 await Promise.allSettled([...work,census,typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000,census:()=>census})]);})();execution.waitUntil(hourly);
 // AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.

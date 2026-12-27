@@ -48,18 +48,17 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
   }
   const reconcile=await call('POST','/api/enrichment/queue/reconcile',{});
   assert.deepEqual([reconcile.status,reconcile.data.code],[409,'prediction_queue_retired']);
-  // the minute tick: the ordering writer of the queue document stands down
+  // the minute tick: no ordering writer of the queue document exists any more (ADR 0245 P12)
   const waiting=[];
   await worker.scheduled({scheduledTime:Date.now(),cron:'* * * * *'},env,{waitUntil:p=>waiting.push(p)});
   await Promise.allSettled(waiting);
  }finally{Object.assign(console,real);}
  const ordering=lines.filter(line=>line.includes('"prediction_ordering_reconcile"')).map(line=>JSON.parse(line));
- assert.deepEqual(ordering.map(line=>[line.outcome,line.reason]),[['skipped','queue_retired']]);
+ assert.deepEqual(ordering,[]);
  assert.equal(stored(),frozen);
 
- // Callers that cannot be driven on this world, alone: the rebuild an EPG publication asks for, and the queue clean-up of the owner's policy exclusion.
+ // Callers that cannot be driven on this world, alone: the rebuild the legacy runner asks for.
  const retired={predictionQueueRetired:async()=>true};
  assert.equal(await lone('src/enrichment.js','refreshPredictionQueue',retired)({},{},'programme_updated'),null);
- assert.deepEqual({...await lone('src/admin/discovery-recovery.js','peReconcileQueue',retired)({},'frozen')},{outcome:'absent'});
  console.log('film prediction consumers after the flip: ok');
 }

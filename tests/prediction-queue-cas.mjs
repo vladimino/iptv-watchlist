@@ -77,13 +77,10 @@ reset();await refresh(programme(),'programme_updated');
 park(byTrigger('manual_reconcile'),()=>publishProfile(3));
 await refresh(programme(),'manual_reconcile');assert.equal(queue().profileVersion,3,'a conflict with a newer profile rebuilds from it');
 
-// 6. A lost lease, a crashed put and an unknown outcome write nothing more and repeat nothing blindly.
+// 6. A crashed put and an unknown outcome write nothing more and repeat nothing blindly.
 reset();await refresh(programme(),'programme_updated');await putRetry('tmdb_2',retryRecord(1,'run-a'));
-let before={value:queue(),etag:etags.get(QUEUE)},puts=ops.queuePuts;
-const lost=Object.assign(new Error('Lease lost'),{name:'LeaseLostError'});
-await assert.rejects(refresh(programme(),'resolver_checkpoint',{beforeWrite:async()=>{throw lost;}}),error=>error===lost);
-assert.equal(ops.queuePuts,puts,'no put after a lost lease');assert.equal(etags.get(QUEUE),before.etag);
-failKey=QUEUE;puts=ops.queuePuts;
+let before={value:queue()},puts=ops.queuePuts;
+failKey=QUEUE;
 await assert.rejects(refresh(programme(),'manual_reconcile'),/Storage write interrupted/);
 assert.equal(ops.queuePuts,puts+1,'a put that throws is not repeated');assert.deepEqual(queue(),before.value);
 ambiguousKey=QUEUE;puts=ops.queuePuts;
@@ -154,4 +151,4 @@ const source=fs.readFileSync('src/enrichment.js','utf8')+fs.readFileSync('src/di
 assert(!/saveJSON\(env,predictionQueueKey/.test(source),'no unconditional queue write');
 assert.equal((source.match(/\.put\(predictionQueueKey/g)||[]).length,1,'one conditional put');
 
-console.log('Prediction queue CAS: reconcile ↔ every writer, stale generation/profile, lost lease, crash, unknown outcome, bounded conflict, monotonic retries, bounded cost and the batch v2 retry write ↔ concurrent queue writer in D1 passed');
+console.log('Prediction queue CAS: reconcile ↔ every writer, stale generation/profile, crash, unknown outcome, bounded conflict, monotonic retries, bounded cost and the batch v2 retry write ↔ concurrent queue writer in D1 passed');

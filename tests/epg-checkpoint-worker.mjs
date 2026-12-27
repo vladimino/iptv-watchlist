@@ -168,7 +168,7 @@ const stubs=()=>{
  return order;
 };
 {
- // d1: the queue is attempted BEFORE completion, completion is one batch, then the flushes
+ // d1: completion is one batch, then the flushes; no prediction queue is built (ADR 0245 P12)
  const {file,db}=database(D1);const env=step({DB:db,BUCKET:bucket});reset();
  await seedRun(env);
  const order=stubs();
@@ -176,30 +176,23 @@ const stubs=()=>{
  context.flushEpgEvent=async()=>{order.push('flush_epg');seen.push(runRow(file).stage);};
  const loaded=await load(env,'sync.json');
  const out=await run('finishSync')(env,loaded,{updatedAt:T,watchlistCount:2,stats:{}});
- assert.deepEqual(order,['persist','prepare','queue','flush_epg','flush_watchlist'],'the queue refresh comes before completion in d1 mode');
+ assert.deepEqual(order,['persist','prepare','flush_epg','flush_watchlist'],'no queue refresh in the commit tail');
  assert.deepEqual(seen,['complete'],'the checkpoint is complete before the first flush');
  assert.deepEqual([runRow(file).stage,runRow(file).queue_attempted,runRow(file).watchlist_present,counts(file).film],['complete',1,0,0]);
  assert.equal(out.stage,'complete');assert.equal(out.certificate,'skipped','no pause table or frozen day in this stub world: completed, not certified');
  assert.deepEqual(gets.concat(puts),[],'no R2 write of sync.json');
- // an error of the queue refresh stays best-effort: recorded, and the run still completes
- const second=database(D1);const env2=step({DB:second.db,BUCKET:bucket});await seedRun(env2);stubs();
- context.refreshPredictionQueue=async()=>{throw Object.assign(new Error('queue exploded'),{guard:'g'});};
- const loaded2=await load(env2,'sync.json');
- await run('finishSync')(env2,loaded2,{updatedAt:T,watchlistCount:2,stats:{}});
- assert.equal(runRow(second.file).stage,'complete');
- assert.match((await load(env2,'sync.json')).enrichmentQueueError,/queue exploded:g/);
  // a refused completion (the lease was taken) throws and writes nothing
  const third=database(D1);const env3=step({DB:third.db,BUCKET:bucket});await seedRun(env3);stubs();
  const loaded3=await load(env3,'sync.json');
  sqlite(third.file,"UPDATE epg_orchestration_document SET body=json_set(body,'$.holder','other') WHERE key='lease'");
  assert.equal(await code(run('finishSync')(env3,loaded3,{updatedAt:T,watchlistCount:2,stats:{}})),'epg_checkpoint_conflict');
  assert.equal(runRow(third.file).stage,'metadata');
- // r2 (the local stand-in only): complete is saved FIRST, the queue refresh follows, exactly the old order
+ // r2 (the local stand-in only): complete is saved first, then the flushes
  const old=database('');const oldEnv={DB:old.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();
  const oldOrder=stubs();
- context.refreshPredictionQueue=async()=>{oldOrder.push('queue@'+(records.get('sync.json')?.stage||'none'));};
+ context.refreshPredictionQueue=async()=>{oldOrder.push('queue');};
  await run('finishSync')(oldEnv,{runId:'r',stage:'epg',startedAt:T,updatedAt:T,watchlist:[{id:'a'}],pending:[]},{updatedAt:T,watchlistCount:1,stats:{}});
- assert.deepEqual(oldOrder,['persist','prepare','flush_epg','flush_watchlist','queue@complete'],'r2 mode keeps the old order: complete first, queue after');
+ assert.deepEqual(oldOrder,['persist','prepare','flush_epg','flush_watchlist'],'r2 mode builds no queue either');
  assert.equal(records.get('sync.json').stage,'complete');assert.equal(counts(old.file).run,0);
 }
 {
@@ -207,8 +200,7 @@ const stubs=()=>{
  const worker=fs.readFileSync('src/worker.js','utf8');
  const queue=worker.slice(worker.indexOf('async function sealQueueStep'),worker.indexOf('// ADR 0074, ADR 0161'));
  assert.match(queue,/state==='d1'\)certificate=await completeCheckpointRun\(env,run\);\s*else\{await saveJSON\(env,'sync\.json',run\);certificate=await certifyCompletedRun\(env,run\);\}/,'d1 completes once; r2 keeps the save then the certify call');
- assert.ok(queue.indexOf("'queue',work")>=0||queue.indexOf("phase:'queue'")>=0,'the queue refresh unit still runs before completion');
- assert.ok(queue.indexOf('completeCheckpointRun')>queue.indexOf('refreshPredictionQueue'),'completion follows the refresh');
+ assert.doesNotMatch(queue,/refreshPredictionQueue/,'the last seal phase builds no prediction queue');
  // only the two completion functions set stage complete
  const sets=[...worker.matchAll(/\.stage='complete'/g)].length;
  assert.equal(sets,3,'only two functions set stage complete: sealQueueStep once and finishSync twice (its d1 branch and its unchanged r2 line); each routes d1 through completeCheckpointRun');
