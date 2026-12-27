@@ -113,8 +113,9 @@ const cards = {
 {
   const page = await boot({rows, cards, later: ['b|']});
   await page.click('data-act', 'other');
-  assert.match(page.html(), /Тогда какой\?/);
-  assert.match(page.html(), /data-pick="1"/);
+  assert.match(page.html(), /Выбери фильм[\s\S]*Ответ запомнится для всех показов[\s\S]*В программе/);
+  assert.match(page.html(), /data-choose="2"[\s\S]*data-choose="1"/, 'every variant beside the programme, the first guess too');
+  assert.doesNotMatch(page.html(), /data-pick/);
   const reads = page.count('/limb/candidates');
   await page.type('https://www.themoviedb.org/tv/1399');
   assert.match(page.html(), /Это ссылка на сериал/);
@@ -124,6 +125,100 @@ const cards = {
   await page.click('data-act', 'back');
   await page.click('data-act', 'later');
   assert.match(page.html(), /Какой это фильм\?/, 'the postponed row is not shown again');
+}
+
+// «Другой» writes only from its second step: choosing shows what will be written, «Назад» keeps the choice list.
+{
+  const cardsTwo = {'a|2013': answer('Дом', 2013, [film('1', 'Дом 2', 2013, 89), film('9', 'Дом', 2003, 120, 'film_absent'), film('5', 'Дом', 2013, 89, 'already_current')])};
+  const page = await boot({rows: [rows[0]], cards: cardsTwo});
+  await page.click('data-act', 'other');
+  assert.doesNotMatch(page.html(), /data-choose="5"/);
+  assert.match(page.html(), /Уже привязан/);
+  await page.click('data-choose', '9');
+  assert.match(page.html(), /Ты выбираешь[\s\S]*Год расходится: в программе 2013, у фильма 2003\. Длина расходится: в программе 89 мин, у фильма 120\. Фильм добавится в каталог\.[\s\S]*data-pick="9"[^>]*>Записать для всех показов/);
+  assert.deepEqual([page.sent.length, page.writes().length], [2, 0]);
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /data-choose="9"/);
+  assert.equal(page.sent.length, 2);
+  await page.click('data-choose', '9');
+  await page.click('data-pick', '9');
+  assert.deepEqual(page.writes().map(call => [call.path, call.body.tmdbId]), [['/discovery-recovery/identity-confirm', '9'], ['/discovery-recovery/identity-correct', undefined]]);
+}
+
+// The second step keeps the progress of the write; a record that changed goes back to the choice.
+{
+  const slow = await boot({rows: [rows[0]], cards, execute: 'hang'});
+  await slow.click('data-act', 'other');
+  await slow.click('data-choose', '2');
+  await slow.click('data-pick', '2');
+  assert.match(slow.html(), /class="wz-back" data-act="back" disabled[\s\S]*is-chosen[\s\S]*aria-busy="true" disabled><i class="gd-spin" aria-hidden="true"><\/i>Запоминаю…[\s\S]*class="gd-progress"/);
+  const stale = await boot({rows: [rows[0]], cards, hash: 'hash-2'});
+  await stale.click('data-act', 'other');
+  await stale.click('data-choose', '2');
+  await stale.click('data-pick', '2');
+  assert.match(stale.html(), /успела измениться[\s\S]*data-choose="2"/);
+  assert.equal(stale.count('/discovery-recovery/identity-correct'), 0);
+}
+
+// What the field answers: a film found apart from the earlier ones, nothing, links that are no film, a search that fails.
+{
+  const all = {'a|2013': answer('Дом', 2013, [film('2', 'Дом', 2003, 89)])};
+  const page = await boot({rows: [rows[0]], cards: all});
+  await page.click('data-act', 'other');
+  all['a|2013'] = answer('Дом', 2013, [film('7', 'Хата', 2013, 89)]);
+  await page.type('https://www.themoviedb.org/movie/7');
+  assert.match(page.html(), /Нашёл по твоей ссылке[\s\S]*data-choose="7"[\s\S]*Были раньше[\s\S]*data-choose="2"/);
+  await page.type('https://letterboxd.com/film/dom/');
+  assert.match(page.html(), /Ссылка на Letterboxd не подходит[\s\S]*Были раньше/);
+  all['a|2013'] = answer('Дом', 2013, []);
+  await page.type('изба');
+  assert.match(page.html(), /По «изба» ничего не нашлось[\s\S]*Google/);
+  all['a|2013'] = answer('Дом', 2013, [], {searchFailed: true});
+  await page.type('изба');
+  assert.match(page.html(), /Поиск сейчас не отвечает[\s\S]*Нажми «Найти»[\s\S]*data-choose="2"/);
+  assert.equal(page.writes().length, 0);
+}
+
+// The channels under «В программе»: three names, the rest behind «ещё N», on the answer card and on both steps of «Другой».
+{
+  const card = answer('Дом', 2013, [film('2', 'Дом', 2003, 89)]);
+  card.programme.channels = ['Первый', 'Кино <HD>', 'Мир', 'Дом кино', 'Ретро'];
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': card}});
+  // Two names, then the third (hidden on a phone by the stylesheet) and the rest; each width has its own count.
+  const shown = /gd-channels">Каналы: <b>Первый, Кино &lt;HD&gt;<\/b><span class="gd-third">, <b>Мир<\/b><\/span><span hidden>, <b>Дом кино, Ретро<\/b><\/span> <button type="button" data-channels="1"><i class="is-wide">ещё 2<\/i><i class="is-narrow">ещё 3</;
+  assert.match(page.html(), shown);
+  await page.click('data-act', 'other');
+  assert.match(page.html(), shown);
+  await page.click('data-choose', '2');
+  assert.match(page.html(), shown);
+}
+
+// A film found by the field of a card without candidates is checked before it is written; on the grid the scope comes before the buttons.
+{
+  const all = {'c|2020': answer('Шоу', 2020, []), 'b|': cards['b|']};
+  const page = await boot({rows: [rows[2]], cards: all});
+  all['c|2020'] = answer('Шоу', 2020, [film('8', 'Шоу', 2020, 89)]);
+  await page.type('https://www.themoviedb.org/movie/8');
+  assert.match(page.html(), /Ответ запомнится для всех показов[\s\S]*data-choose="8"/);
+  assert.doesNotMatch(page.html(), /data-pick/);
+  await page.click('data-choose', '8');
+  assert.match(page.html(), /Ты выбираешь[\s\S]*data-pick="8"/);
+  assert.equal(page.writes().length, 0);
+  await page.click('data-act', 'back');
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /Какой это фильм\?/);
+  const grid = await boot({rows: [rows[1]], cards: all});
+  assert.match(grid.html(), /Какой из них[\s\S]*Ответ запомнится для всех показов[\s\S]*data-pick="3"/);
+}
+
+// The card's own search failed: a typed search and «Назад» leave «Ещё раз» in place.
+{
+  const all = {'c|2020': answer('Шоу', 2020, [], {searchFailed: true})};
+  const page = await boot({rows: [rows[2]], cards: all});
+  all['c|2020'] = answer('Шоу', 2020, []);
+  await page.type('шоу');
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /Поиск не отвечает[\s\S]*data-act="retry"/);
 }
 
 // A film that is not in the catalogue (ADR 0313): «Это он» adds it; «Отменить» revokes and then removes the added film.
