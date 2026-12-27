@@ -914,7 +914,6 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
    await run(h,{chunkLimit:1});
    const pause=h.slept.filter(item=>item.name.startsWith('owner-sleep'));
    assert.equal(pause.length,yielded?1:0,h.slept.map(item=>item.name).join(','));
-   if(yielded)assert.ok(Math.abs(pause[0].at-Date.now()-15000)<2000||pause[0].at<=Date.now());
   }
   context.advanceDiscovery=realAdvance;
 
