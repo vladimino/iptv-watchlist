@@ -2149,22 +2149,41 @@ async function summaryOrCensusStatus(env,reader){
  if(!summary)return {...await reader.status(),...scheduledRunFields()};
  return {...reader.summaryStatus(summary.view,summary),fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,...scheduledRunFields()};
 }
-// ADR 0315 decision 5: the census of the hourly tick, run once, stored as the `queue` row and handed to the Monitor. `after` waits for the tick's other D1 work first.
+// ADR 0315 decision 5: the census of the hourly tick, succeeding at most once, stored as the `queue` row and handed to the Monitor. `after` waits for the tick's other D1 work first.
 // Null (no table, the legacy route, a failed census) leaves the Monitor to read the census itself. A failed write keeps the previous row; the fresh result still returns.
-async function refreshQueueCounts(env,{after=null}={}){
+// An overloaded D1 gets ONE more attempt per tick after a short pause. A failed census is run again only if that attempt starts by `retryBy`, so the Monitor, which waits for it,
+// reads no later than the tick's own census bound allows. A failed write repeats the write alone; `keep` takes it over, so the Monitor does not wait for it.
+const DISPLAY_CENSUS_RETRY_PAUSE_MS=30000;
+const d1Overloaded=error=>/overloaded|too many requests|queued for too long/i.test(String(error?.message??'')+' '+String(error?.cause?.message??''));
+async function refreshQueueCounts(env,{after=null,retryBy=0,keep=null,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  if(typeof DisplayCounts==='undefined'||typeof PredictionComputedDiagnostics==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return null;
  if(after)await after();
  const startedAt=Date.now(),report=result=>console.log(JSON.stringify({event:'display_counts',group:'queue',...result,ms:Date.now()-startedAt}));
  const code=error=>String(error?.code||error?.message||'error').slice(0,80);
- let census=null;
- try{
-  const reader=PredictionComputedDiagnostics.readerFor(env);
-  if(!reader){report({written:false,reason:'reader_unavailable'});return null;}
-  census=await reader.operation({legacy:async()=>null,filmId:()=>reader.census()});
- }catch(error){report({written:false,reason:'failed',error:code(error)});return null;}
+ let census=null,retried=false;
+ for(;;){
+  try{
+   const reader=PredictionComputedDiagnostics.readerFor(env);
+   if(!reader){report({written:false,reason:'reader_unavailable'});return null;}
+   census=await reader.operation({legacy:async()=>null,filmId:()=>reader.census()});
+   break;
+  }catch(error){
+   const again=!retried&&d1Overloaded(error)&&Date.now()+DISPLAY_CENSUS_RETRY_PAUSE_MS<=retryBy;
+   report({written:false,reason:'failed',error:code(error),...(again?{retry:true}:{})});
+   if(!again)return null;
+   retried=true;await pause(DISPLAY_CENSUS_RETRY_PAUSE_MS);
+  }
+ }
  if(!census){report({written:false,reason:'legacy_route'});return null;}
- try{await DisplayCounts.writeQueueCounts(env,census);report({written:true});}
- catch(error){report({written:false,reason:'write_failed',error:code(error)});}
+ const store=async()=>{
+  try{await DisplayCounts.writeQueueCounts(env,census);report({written:true});return null;}
+  catch(error){const again=!retried&&d1Overloaded(error);report({written:false,reason:'write_failed',error:code(error),...(again?{retry:true}:{})});return again;}
+ };
+ if(await store()){
+  retried=true;
+  const later=pause(DISPLAY_CENSUS_RETRY_PAUSE_MS).then(store);
+  if(keep)keep(later);else await later;
+ }
  return census.inputs;
 }
 // AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.

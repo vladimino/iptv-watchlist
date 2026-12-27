@@ -98,5 +98,41 @@ for(const fail of [false,true]){
  await census;
  assert.deepEqual(censusRuns(),fail?['monitorInputs']:['summary'],JSON.stringify(facts));
 }
+// An overloaded D1: one more attempt per tick, a census only while it can still start in time, never for another error. The Monitor does not wait for a repeated write.
+{
+ const RETRY_BY=()=>Date.now()+60000;
+ const failing=(match,times,message='D1_ERROR: D1 DB is overloaded. Requests queued for too long.')=>{
+  const path=P.copyWorld(file);P.sqlite(path,'DELETE FROM display_count_summary');
+  const env=writerEnv(path),db=env.DB,left={n:times};
+  env.DB={...db,prepare:text=>{if(left.n>0&&text.includes(match)){left.n--;throw new Error(message);}return db.prepare(text);},batch:list=>db.batch(list)};
+  return {path,env};
+ };
+ const rows=async path=>(await d1Standin(path).prepare("SELECT COUNT(*) AS n FROM display_count_summary WHERE count_group='queue'").all()).results[0].n;
+ const attempt=async(world,options={})=>{
+  logs.length=0;const pauses=[];
+  const inputs=await inWorld('refreshQueueCounts')(world.env,{retryBy:RETRY_BY(),pause:async ms=>{pauses.push(ms);},...options});
+  return {inputs:plain(inputs),pauses,lines:logs.map(line=>JSON.parse(line)).filter(line=>line.event==='display_counts').map(line=>[line.written,line.reason??null,!!line.retry])};
+ };
+ let world=failing('AS proven_refresh',1),out=await attempt(world);
+ assert.equal(out.inputs.pendingCount,1);assert.deepEqual(out.pauses,[30000]);assert.deepEqual(out.lines,[[false,'failed',true],[true,null,false]]);assert.equal(await rows(world.path),1);
+ world=failing('AS proven_refresh',2);out=await attempt(world);
+ assert.equal(out.inputs,null);assert.deepEqual(out.pauses,[30000]);assert.deepEqual(out.lines,[[false,'failed',true],[false,'failed',false]]);assert.equal(await rows(world.path),0);
+ for(const [label,options,message] of [['too late',{retryBy:Date.now()+29000}],['no bound',{retryBy:0}],['other error',{},'D1_ERROR: no such table: x']]){
+  world=failing('AS proven_refresh',1,message);out=await attempt(world,options);
+  assert.equal(out.inputs,null,label);assert.deepEqual(out.pauses,[],label);assert.deepEqual(out.lines,[[false,'failed',false]],label);
+ }
+ // The write alone is repeated: no second census, and with `keep` the inputs return before it.
+ world=failing('INSERT INTO display_count_summary',1);
+ let kept=null,release;const gate=new Promise(resolve=>{release=resolve;});
+ out=await attempt(world,{retryBy:0,keep:later=>{kept=later;},pause:()=>gate});
+ assert.equal(out.inputs.pendingCount,1);assert.equal(await rows(world.path),0);
+ release();await kept;assert.equal(await rows(world.path),1);assert.deepEqual(censusRuns(),['summary']);
+ world=failing('INSERT INTO display_count_summary',2);out=await attempt(world);
+ assert.equal(out.inputs.pendingCount,1);assert.deepEqual(out.pauses,[30000]);assert.deepEqual(out.lines,[[false,'write_failed',true],[false,'write_failed',false]]);
+ // One retry per tick: a repeated census leaves no repeat for its write.
+ world=failing('AS proven_refresh',1);const db=world.env.DB;let writes=0;
+ world.env.DB={...db,prepare:text=>{if(text.includes('INSERT INTO display_count_summary')){writes++;throw new Error('overloaded');}return db.prepare(text);},batch:list=>db.batch(list)};
+ out=await attempt(world);assert.deepEqual(out.pauses,[30000]);assert.equal(writes,1);
+}
 console.log=realLog;
 console.log('display counts, queue group: one census per tick, reads answer from the row, unknown is never zero, inert without the table');
