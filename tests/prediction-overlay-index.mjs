@@ -128,8 +128,7 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
 {
  const {db,env}=await start();
  fill(db,{fingerprints:3,pointers:3});
- // ADR 0311: production has the removal view and the claim table; without them the two reads run a second time without the condition.
- db.sql('CREATE TABLE film_external_id (film_id TEXT, scheme TEXT, value TEXT, trusted INTEGER, conflicting INTEGER)');
+ // ADR 0311: production has the removal view; without it the two reads run a second time without the condition.
  db.sql('CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
  let prepared=0;
  const counting={...env,DB:new Proxy(env.DB,{get(target,prop){const value=Reflect.get(target,prop,target);if(prop==='prepare')return sql=>{prepared++;return value.call(target,sql);};return typeof value==='function'?value.bind(target):value;}})};
@@ -150,6 +149,7 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  const {db,env}=await start();
  fill(db,{fingerprints:150,pointers:130});
  const ids=Array.from({length:260},(_,n)=>id(n));
+ db.sql('CREATE VIEW film_removed AS SELECT NULL AS film_id WHERE 0');
  let parts={};for(let at=0;at<ids.length;at+=80)parts=await projectItems(env,ids.slice(at,at+80),parts,null);
  const shared={};await projectItems(env,[id(0)],{},null,shared);
  let prepared=0;
