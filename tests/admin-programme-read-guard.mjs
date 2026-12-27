@@ -9,10 +9,7 @@ const admin = ['src/admin-live-reader.js', ...fs.readdirSync('src/admin').filter
 const PROGRAMME = /(?<!LetterboxdAdmissionDocuments\.)\breadDocument(?:At)?\b|\breadCompletedShows\b|\breadCompletedProgramme\b|\breadProgrammeDocument\b|['"`](?:\.\/)?programme\.json['"`]|\/programme\.json|\b(?:FROM|JOIN) published_epg_document\b/g;
 const found = [];
 for (const file of admin) for (const match of read(file).match(PROGRAMME) || []) found.push(file + ' ' + match);
-assert.deepEqual(found.sort(), [
-  // Not an Admin answer: the prediction queue rebuild after an owner's policy exclusion takes the report as its input. It is the one allowed read.
-  "src/admin/discovery-recovery.js 'programme.json'",
-]);
+assert.deepEqual(found.sort(), []);
 // The reader takes the run and its membership from the publication, nothing else.
 assert.match(read('src/admin-live-reader.js'), /^import \{currentGeneration,readMembers\} from '\.\/published-epg\.js';$/m);
 assert.equal(read('src/admin-live-reader.js').match(/from '\.\/published-epg\.js'|import\([^)]*published-epg/g).length, 1);

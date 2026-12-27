@@ -731,11 +731,10 @@ await Authority.releaseLease(httpEnv,httpLease.lease);
 httpEnv.discoveryLease=null;
 await httpBucket.put('epg/published-generation.json',JSON.stringify({phase:'published',programmeRunId:RUN}));
 const httpReads=[];
-let denyQueueGet=false,denyQueueAfterPut=false;
 const guardedBucket={
- async get(key){httpReads.push(key);if(denyQueueGet&&key==='enrichment/prediction-queue.json')throw new Error('queue unread');return httpBucket.get(key);},
+ async get(key){httpReads.push(key);return httpBucket.get(key);},
  async head(key){return httpBucket.head(key);},
- async put(key,body,options){const written=await httpBucket.put(key,body,options);if(denyQueueAfterPut&&key==='enrichment/prediction-queue.json')denyQueueGet=true;return written;},
+ async put(key,body,options){const written=await httpBucket.put(key,body,options);return written;},
  async delete(){throw new Error('delete');},
  async list(){throw new Error('list');},
 };
@@ -974,31 +973,18 @@ await httpBucket.put('programme.json',JSON.stringify({runId:RUN,updatedAt:new Da
 const policyExecuted=await call('/api/admin/discovery-recovery/policy-exclude',{method:'POST',headers:ownerHeaders('catalog_policy_exclude'),body:JSON.stringify({filmId:'tmdb_70',idempotencyKey:'policy-exclude-00001'})});
 assert.equal(policyExecuted.status,200,JSON.stringify(policyExecuted.body));
 assert.equal(policyExecuted.body.outcome,'written');
-assert.equal(policyExecuted.body.queue,'removed');
+assert.equal(policyExecuted.body.queue,'absent');
 assert.equal(one(httpDb.db,"SELECT state FROM discovery_admission WHERE film_id='tmdb_70'").state,'superseded');
 const queued=await (await httpBucket.get('enrichment/prediction-queue.json')).json();
-assert.equal((queued.coldPending||[]).includes('tmdb_70'),false);
-assert.equal((queued.pending||[]).includes('tmdb_70'),false);
-assert.equal(queued.priority.tmdb_70,undefined);
+assert.equal(queued.coldPending.includes('tmdb_70'),true,'the exclusion leaves the legacy queue document alone (ADR 0245 P12)');
+assert.deepEqual(queued.pending,['tmdb_70']);
 const policyReplay=await call('/api/admin/discovery-recovery/policy-exclude',{method:'POST',headers:ownerHeaders('catalog_policy_exclude'),body:JSON.stringify({filmId:'tmdb_70',idempotencyKey:'policy-exclude-00001'})});
 assert.equal(policyReplay.body.replayed,true,JSON.stringify(policyReplay.body));
-assert.equal(policyReplay.body.queue,'removed');
+assert.equal(policyReplay.body.queue,'absent');
 const policyCross=await call('/api/admin/discovery-recovery/policy-exclude',{method:'POST',headers:ownerHeaders('catalog_policy_exclude'),body:JSON.stringify({filmId:'tmdb_82',idempotencyKey:'policy-exclude-00001'})});
 assert.equal(policyCross.status,409,JSON.stringify(policyCross.body));
 assert.equal(policyCross.body.refusal,'idempotency_conflict');
 assert.equal(one(httpDb.db,"SELECT state FROM discovery_admission WHERE film_id='tmdb_82'").state,'current');
-await httpBucket.put('enrichment/prediction-queue.json',JSON.stringify({
- schemaVersion:3,profileVersion:1,profileHash:'p1',programmeRunId:RUN,refreshedAt:new Date().toISOString(),lastCheckAt:new Date().toISOString(),
- lastBatch:{finishedAt:new Date().toISOString(),stage:'complete',reason:null},hotPending:[],coldPending:['tmdb_83'],pending:['tmdb_83'],
- priority:{tmdb_83:{rank:2,hot:false}},priorityCount:0,coldRemaining:1,urgentCount:0,retries:{},work:{},
-}));
-denyQueueAfterPut=true;
-const policyUnread=await call('/api/admin/discovery-recovery/policy-exclude',{method:'POST',headers:ownerHeaders('catalog_policy_exclude'),body:JSON.stringify({filmId:'tmdb_83',idempotencyKey:'policy-exclude-00002'})});
-denyQueueAfterPut=false;denyQueueGet=false;
-assert.equal(policyUnread.status,409,JSON.stringify(policyUnread.body));
-assert.equal(policyUnread.body.refusal,'queue_unreconciled');
-assert.equal(policyUnread.body.queue,'unknown');
-assert.equal(one(httpDb.db,"SELECT state FROM discovery_admission WHERE film_id='tmdb_83'").state,'superseded');
 
 const hour=3600000,catalogNow=Date.now();
 const catalogShow=start=>({channelId:'c1',channel:'One',start,end:start+2*hour});

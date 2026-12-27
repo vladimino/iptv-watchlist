@@ -160,7 +160,6 @@ async function publishProfile(env,body){
  catch(error){if(error?.code==='prediction_domain_cas')return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);if(error?.code==='prediction_profile_version_exists')return json({error:'Version record already exists',code:'version_exists'},409);throw error;}
  const moved=routed.handled?{etag:'d1'}:await env.BUCKET.put(profileKey,JSON.stringify(value),{httpMetadata:{contentType:'application/json'},onlyIf:currentEtag?{etagMatches:currentEtag}:{etagDoesNotMatch:'*'}});
  if(moved===null)return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);
- try{await refreshPredictionQueue(env,await loadJSON(env,'programme.json'),'profile_updated');}catch{}
  if(!tasteProfileEventExpected(value))return json(value);
  return publishedProfileResponse(value,await ensureTasteProfileEvent(env,value));
 }
@@ -1776,11 +1775,9 @@ async function settlePreviousRun(env,heldRunId=null){
  if(await settleRunRetries(env,run,'start_retries')){await saveJSON(env,runKey(run.runId),run);return null;}
  return json({status:'blocked',reason:'retry_heal_pending',code:'prediction_retry_heal_pending',pendingRunId:run.runId,...scheduledRunFields()},503);
 }
-// `beforeWrite` lets a lease-holding caller renew its lease immediately before each queue write; `amend` changes the rebuilt
-// queue inside the same conditional write (run bookkeeping), so a conflict re-applies it to the fresh rebuild.
 // `capture` (an object) receives the inputs of the rebuild that was written (report, profile, index, catalog), so a caller that needs them
 // next does not read the same large objects again in the same request.
-async function refreshPredictionQueue(env,report,trigger='reconcile',{beforeWrite=null,amend=null,capture=null}={}){
+async function refreshPredictionQueue(env,report,trigger='reconcile',{capture=null}={}){
  // ADR 0245 (P11a): once film_id serves, the queue document has no consumer: there is nothing to rebuild.
  if(await predictionQueueRetired(env))return null;
  for(let attempt=0;attempt<PREDICTION_QUEUE_ATTEMPTS;attempt++){
@@ -1791,8 +1788,7 @@ async function refreshPredictionQueue(env,report,trigger='reconcile',{beforeWrit
   const source=previous?.programmeRunId&&previous.programmeRunId!==report?.runId?await loadJSON(env,'programme.json')||report:report;
   if(!source?.runId&&!(Array.isArray(source?.films)&&source.films.length))return previous;
   const queue=await buildPredictionQueue(env,source,trigger,previous,capture);if(!queue)return null;
-  const next=amend?amend(queue)||queue:queue;
-  if(beforeWrite)await beforeWrite();
+  const next=queue;
   if((head?await PredictionD1.writeQueue(env,head,next):await putPredictionQueue(env,object,next))!==null)return next;
  }
  throw new PredictionQueueConflictError(trigger);
@@ -3693,8 +3689,6 @@ const ORDERING_DRIFT_CAUSES=new Set(['shows_signature_changed','window_transitio
 // The start defers a drift only while the stored queue was rebuilt less than this long ago; an older queue is refreshed by the start as before, so a writer that never runs (a failed
 // tick, a lease that is never free) cannot leave the ranking stale for longer than this.
 const ORDERING_MAX_LAG_MS=90*60000;
-// The writer waits at most this long for a moment without a start or a submit in flight, checking every ORDERING_POLL_MS; then it gives the tick up (the next tick or the start's lag bound repairs).
-const ORDERING_WAIT_MS=5*60000,ORDERING_POLL_MS=15000;
 function orderingDeferrable(pre,now=Date.now()){
  if(!ORDERING_DRIFT_CAUSES.has(pre?.priorityCause))return false;
  // A queue ranked while the signature could not be read stores none: its basis was never verified, so it is not a proven drift and the start rebuilds it as before.
@@ -3703,79 +3697,8 @@ function orderingDeferrable(pre,now=Date.now()){
  const built=Date.parse(pre.queue?.refreshedAt||'');
  return Number.isFinite(built)&&now-built<ORDERING_MAX_LAG_MS;
 }
-// A start (its claim) or a commit (the persist or submit gate) holds the runner lease: the writer does not rebuild under it, so it never moves the queue between a start's preflight and
-// its revalidation, nor under a gated commit. A run in its research phase (lease live, no gate) does not block it: its submits settle through the guarded settlement on whatever queue is stored.
-async function predictionRunnerBusy(env,now=Date.now()){
- const lease=await loadJSON(env,RUNNER_LEASE_KEY);
- if(!(lease?.runId&&Number(lease.expiresAt)>now))return false;
- return lease.phase==='claim'||(!!lease.submitGate&&Number(lease.submitGate.expiresAt)>now);
-}
-// The admission of the ordering writer, decided on ONE snapshot: the stored queue head and the profile and programme read for it. Null when admitted (with the drift cause in `out`), otherwise
-// the outcome and reason to report. Only a queue that passes the advance gate, is ranked on this completed generation with a verified signature and owes ordering drift is admitted.
-async function orderingAdmission(env,stored,programme,profile,now){
- if(!profile||!programme?.runId)return {outcome:'skipped',reason:'inputs'};
- if(!stored)return {outcome:'skipped',reason:'no_queue'};
- // A queue that fails the advance gate, or one not ranked on this completed generation, is the start's to refresh (or refuse): never this writer's.
- if(queueAdvanceGate(stored,programme,profile,(await fingerprintRegistryDigests()).registry,(await predictionRecoveryOverlay(env)).revision))return {outcome:'skipped',reason:'not_current'};
- if(stored.priorityBasis!=='completed'||stored.programmeRunId!==programme.runId)return {outcome:'skipped',reason:'not_same_generation'};
- if(typeof stored.showsSignature!=='string'||!stored.showsSignature)return {outcome:'skipped',reason:'unverified_basis'};
- const drift=await sameGenerationPriority(env,stored,programme,now);
- if(!drift.cause)return {outcome:'current',...(drift.deferred?{deferred:true}:{})};
- if(!ORDERING_DRIFT_CAUSES.has(drift.cause))return {outcome:'skipped',reason:drift.cause};
- return {admitted:true,cause:drift.cause};
-}
-// A rebuilt candidate is written only when it is again a current, verified ranking of the SAME completed generation as the head it replaces: a build whose signature read failed (stored
-// `showsSignature: null`) or whose basis or generation moved is refused, never published.
-function orderingCandidateRefusal(candidate,stored,programme,profile,registry,recoveryRevision){
- if(!candidate)return 'no_candidate';
- if(queueAdvanceGate(candidate,programme,profile,registry,recoveryRevision))return 'candidate_not_current';
- if(candidate.priorityBasis!=='completed'||candidate.programmeRunId!==programme.runId||candidate.programmeRunId!==stored.programmeRunId)return 'candidate_basis_changed';
- if(typeof candidate.showsSignature!=='string'||!candidate.showsSignature)return 'candidate_unverified';
- return null;
-}
-// The writer, called once per hourly tick. Writes nothing unless the stored queue is current for its generation and owes an ordering re-rank. Every attempt (the first and each retry after a lost
-// compare-and-swap) reads the queue head, the profile and the programme afresh and decides the admission on that snapshot, builds from the same inputs, refuses a candidate that is not a verified
-// ranking of the same generation, re-checks the runner lease and only then writes against that head. A repair by another writer in the meantime ends the tick as `current`. One sanitized log line.
-// ADR 0245 (P11a): the legacy queue document is retired while film_id serves (migration 0109 refuses its write). One place answers it for every writer of the document.
+// ADR 0245 (P11a): the legacy queue document is retired while film_id serves (migration 0109 refuses its write). The remaining writers of the legacy runner ask here.
 async function predictionQueueRetired(env){return typeof PredictionWiring!=='undefined'&&(await PredictionWiring.route(env)).route==='film_id';}
-async function reconcilePredictionOrdering(env,{now=Date.now(),waitMs=ORDERING_WAIT_MS,pollMs=ORDERING_POLL_MS,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),hooks=null}={}){
- const started=Date.now();
- const done=(outcome,extra={})=>{const line={event:'prediction_ordering_reconcile',outcome,...extra,ms:Date.now()-started};try{console.log(JSON.stringify(line));}catch{/* a log line never changes the outcome */}return line;};
- try{
-  const authority=typeof PredictionD1==='undefined'?null:await PredictionD1.readPredictionAuthority(env?.DB??null,env);
-  if(authority?.mode!=='d1')return done('skipped',{reason:'authority'});
-  if(await predictionQueueRetired(env))return done('skipped',{reason:'queue_retired'});
-  const snapshot=async()=>{
-   const head=await PredictionD1.openQueue(env);
-   const [profile,report]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,'programme.json')]);
-   return {head,stored:head?.queue??null,profile,programme:report&&Array.isArray(report.films)?report:null};
-  };
-  // A first admission before any wait: a tick with nothing to do ends here.
-  {const first=await snapshot(),admission=await orderingAdmission(env,first.stored,first.programme,first.profile,now);if(!admission.admitted){const {outcome,...rest}=admission;return done(outcome,rest);}}
-  for(let waited=0;;waited+=pollMs){
-   if(!await predictionRunnerBusy(env))break;
-   if(waited+pollMs>waitMs)return done('skipped',{reason:'busy'});
-   await sleep(pollMs);
-  }
-  for(let attempt=0;attempt<PREDICTION_QUEUE_ATTEMPTS;attempt++){
-   await predictionQueuePause(attempt);
-   const {head,stored,profile,programme}=await snapshot();
-   const admission=await orderingAdmission(env,stored,programme,profile,Date.now());
-   if(!admission.admitted){const {outcome,...rest}=admission;return done(outcome,{...rest,...(attempt?{attempts:attempt+1}:{})});}
-   if(hooks?.beforeBuild)await hooks.beforeBuild(attempt);
-   const candidate=await buildPredictionQueue(env,programme,'ordering_reconcile',stored);
-   const refused=orderingCandidateRefusal(candidate,stored,programme,profile,(await fingerprintRegistryDigests()).registry,(await predictionRecoveryOverlay(env)).revision);
-   if(refused)return done('skipped',{reason:refused,cause:admission.cause});
-   if(await predictionRunnerBusy(env))return done('skipped',{reason:'busy_at_write',cause:admission.cause});
-   if(hooks?.beforeWrite)await hooks.beforeWrite(attempt);
-   if(await PredictionD1.writeQueue(env,head,candidate)!==null)return done('rebuilt',{cause:admission.cause,...(attempt?{attempts:attempt+1}:{})});
-  }
-  return done('skipped',{reason:'contended'});
- }catch(error){
-  const code=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'error';
-  return done('failed',{code});
- }
-}
 async function batchRefreshQueue(env,body,pre,tally=null){
  let queue=pre.queue,settled=0;const limit=resolveManifestSize(body).size;
  if(pre.stale||pre.priorityDue)queue=await currentPredictionQueue(env,pre.report,pre.profile,body.trigger==='scheduled'?'scheduled':'manual',{force:!pre.stale&&!!pre.priorityDue,fallback:true});
@@ -3996,7 +3919,7 @@ async function batchStartCore(env,body,requestId,tally,claim){
  const turned=claim?null:await timedStage(env,'turned_away',()=>batchTurnedAway(env,body,tally,requestId));if(turned)return turned;
  // AIR-588 (A2, ADR 0204): proven ordering drift of the SAME completed generation (a changed assigned-shows signature or a reached window edge) no longer rebuilds the queue inside the start
  // while the stored queue has films to deliver and its last rebuild is younger than ORDERING_MAX_LAG_MS: the start delivers from the stored queue (the accepted lag of AIR-542) and the named
- // writer `reconcilePredictionOrdering` rebuilds it off the Task's path. Everything else is unchanged: a stale queue (advance gate), an unreadable signature, a new or carried generation,
+ // lag bound below then refreshes it (the hourly ordering writer is retired, ADR 0245 P12). Everything else is unchanged: a stale queue (advance gate), an unreadable signature, a new or carried generation,
  // films found already current or without an admission, an idle queue and an overdue queue still refresh here, or fail closed, exactly as before.
  const orderingDeferred=!pre.stale&&pre.priorityDue&&orderingDeferrable(pre);
  if(orderingDeferred){tally.orderingDeferred=1;if(pre.priorityCause==='window_transition')tally.orderingDeferredWindow=1;}
@@ -5840,7 +5763,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   const cache=await loadJSON(pinned,'epg/discovered-films.json')||{},known=new Set(report.films.map(f=>String(f.tmdbId)));const result=await scanEPG(response.body,[...report.films,...Object.values(cache).filter(f=>!known.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now);if(result.stats.epgEnd<now+8*3600000)return json({error:'EPG horizon too short'},502);
   const old=await loadJSON(pinned,'epg/discovery-latest.json'),items=mergeDiscoveryCandidates(old?.items,result.discovery,{replaceShows:true,programmeRunId:report.runId});const replaced=replaceCatalogAvailability(cache,result.discovery,report.runId,{writeAvailability:pinned?.epgPin?.authority!=='d1'});
   await updatePublishedFiles(env,{'discovery-latest.json':{programmeRunId:report.runId,updatedAt:new Date(now).toISOString(),rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies,items},'discovered-films.json':replaced.catalog});
-  await refreshPredictionQueue(env,report,'epg_scan');const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'scan_committed',report.runId));return json({programmeRunId:report.runId,candidates:items.length,newCandidates:items.length-(old?.items?.length||0),scanned:result.stats.scanned,...presented});
+  const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'scan_committed',report.runId));return json({programmeRunId:report.runId,candidates:items.length,newCandidates:items.length-(old?.items?.length||0),scanned:result.stats.scanned,...presented});
  }
  if(['/api/enrichment/discovery/status','/api/enrichment/pipeline/status'].includes(path)&&request.method==='GET'){
   // AIR-430: `view=operational` is the light status (small records only, no ledger scan); no `view` or `view=detailed` is the unchanged full status.

@@ -933,40 +933,9 @@ function pePrincipal(request,url){
  return {owner:typeof assertion==='string'&&assertion.length>0&&assertion.length<=8192&&request.headers.get('Origin')===url.origin&&request.headers.get('X-IPTV-Admin-Action')==='catalog_policy_exclude'&&(request.method==='GET'||type==='application/json')};
 }
 function peActionKey(idempotencyKey){return PE_ACTION_PREFIX+idempotencyKey+'.json';}
-function peQueuePresent(queue,filmId){
- const id=String(filmId);
- return !!(queue&&((queue.pending||[]).includes(id)||(queue.hotPending||[]).includes(id)||(queue.coldPending||[]).includes(id)||queue.priority?.[id]||queue.work?.[id]||queue.retries?.[id]));
-}
-async function peReconcileQueue(env,filmId){
- const id=String(filmId);
- // ADR 0245: a retired queue document offers no Film to anyone and migration 0109 refuses its write, so there is nothing to reconcile.
- try{if(await predictionQueueRetired(env))return {outcome:'absent'};}catch{return {outcome:'unknown'};}
- let head=null;
- try{head=await readQueueHead(env);}catch{return {outcome:'unknown'};}
- if(!head?.current)return {outcome:'absent'};
- try{
-  await mutatePredictionQueue(env,current=>{
-   const next=settleQueueFilms(current,[id]);
-   if(next)next.trigger='catalog_policy_exclude';
-   return next;
-  },'catalog_policy_exclude');
- }catch(error){
-  return {outcome:error?.name==='PredictionQueueConflictError'?'conflict':'unknown'};
- }
- try{
-  const report=await loadJSON(env,'programme.json');
-  if(report)await refreshPredictionQueue(env,report,'catalog_policy_exclude');
- }catch{}
- try{head=await readQueueHead(env);}catch{return {outcome:'unknown'};}
- if(!head?.current)return {outcome:'unknown'};
- return {outcome:peQueuePresent(head.current,id)?'present':'removed'};
-}
+// ADR 0245 P12: a policy exclusion leaves the legacy queue document alone (selection reads the database). `queue` stays in the answer's shape.
 async function peFinishExclude(env,filmId,payload){
- const queue=await peReconcileQueue(env,filmId);
- if(queue.outcome==='present'||queue.outcome==='conflict'||queue.outcome==='unknown'){
-  return drRefused('queue_unreconciled',409,{durable:true,filmId,queue:queue.outcome,outcome:payload.outcome});
- }
- return json({...payload,queue:queue.outcome});
+ return json({...payload,queue:'absent'});
 }
 async function pePreview(request,env,url){
  const filmId=url.searchParams.get('filmId');

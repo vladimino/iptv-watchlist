@@ -78,10 +78,13 @@ const horror={impactSchemaVersion:1,from:{version:1,profileHash:h1},scope:'selec
 const dry=await api('enrichment/profile','PUT',{version:2,schemaVersion:1,profile:changed,changeImpact:horror,dryRun:true});
 assert.equal(dry.data.code,'selective_requires_owner_approval');
 const approved={...horror,approval:{approvedBy:'owner',approvedAt:'2026-10-27T22:00:00.000Z',reviewRef:'trello-comment:test',declarationSha256:dry.data.declarationSha256}};
+const beforePublish=JSON.stringify(read('enrichment/prediction-queue.json'));
 assert.equal((await api('enrichment/profile','PUT',{version:2,schemaVersion:1,profile:changed,changeImpact:approved})).status,200);
+assert.equal(JSON.stringify(read('enrichment/prediction-queue.json')),beforePublish,'the profile publication writes no queue document');
 // Selective decides with no variable: the unaffected drama keeps its prediction; the shadow shows what strict would requeue.
+assert.equal((await api('enrichment/queue/reconcile','POST',{})).status,200);
 queue=read('enrichment/prediction-queue.json');
-assert.equal(queue.trigger,'profile_updated');
+assert.equal(queue.trigger,'manual_reconcile');
 assert.deepEqual(pending(queue),['film001','film002','film003']);
 assert.deepEqual(JSON.parse(JSON.stringify(queue.compatibility)),{mode:'selective',evaluatorVersion:1,profileVersion:2,films:4,missing:1,strict:{current:0,stale:3},selective:{current:0,compatible:1,stale:2},reasons:{profile_unaffected:1,profile_impacted:1,film_features_unknown:1},wouldKeep:1,wouldRequeue:0,strictDisagreements:0});
 // Queue/reader agreement: a predicted film is pending exactly when the view calls its prediction stale.
@@ -164,7 +167,7 @@ write('enrichment/profile/current.json',current);
 
 // v3: a global edit makes every prediction stale in either mode.
 assert.equal((await api('enrichment/profile','PUT',{version:3,schemaVersion:1,profile:{...changed,calibration:'Recalibrated'},changeImpact:{impactSchemaVersion:1,from:{version:2,profileHash:current.profileHash},scope:'global',changedFields:['calibration'],selectors:[]}})).status,200);
-queue=read('enrichment/prediction-queue.json');
+queue=await reconcile();
 // The dramas pass v2 and stop at the global v3; the horror film recalculated under v2 stops there too.
 assert.deepEqual(pending(queue),['film000','film001','film002','film003']);assert.deepEqual(JSON.parse(JSON.stringify(queue.compatibility.reasons)),{profile_global_change:3});
 assert.equal(queue.compatibility.selective.compatible,0);

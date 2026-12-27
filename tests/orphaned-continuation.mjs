@@ -264,15 +264,6 @@ assert.equal(records.get(GENERATION_CATALOG).tmdb_7.shows.length,1,'the replacem
 assert.equal(records.get('epg/discovered-films.json').tmdb_7.shows.length,1,'the shared catalog is the replacement\'s copy');
 assert.equal(records.get('epg/discovery-status.json').hopId,fenced.replacementHop);assert.equal(continuation().hopId,fenced.replacementHop);assert.equal(continuation().stage,'paused');
 assert.equal(decided(),3+CHUNK,'one chunk of decisions, from the replacement only');
-// 12c. The queue refresh renews after its reads and right before its write: an old hop stalled inside
-//      `refreshPredictionQueue` past the TTL does not overwrite the replacement's queue snapshot.
-seedOrphan();
-fenced=await stallOldHop({gateKey:'enrichment/view-index.json',operation:'get'});
-assert.ok(records.has('enrichment/prediction-queue.json'),'the replacement wrote the queue checkpoint');
-assert.equal(records.get('epg/discovery-status.json').hopId,fenced.replacementHop);assert.equal(records.get('epg/discovery-status.json').stage,'partial');assert.ok(records.get('epg/discovery-status.json').finishedAt);
-assert.equal(continuation().hopId,fenced.replacementHop);assert.equal(decided(),2+2*CHUNK,'the stalled hop\'s decisions landed before it stalled; the replacement added one more chunk');
-assert.equal(records.get('epg/resolver-lease.json').id,fenced.replacementHop);
-
 // 14. Regression B: the publication finished (pointer and shared programme name the new generation, the sync run is
 //     `complete`) but the invocation ended before the discovery checkpoint was queued. The checkpoint still holds the
 //     previous generation's terminal record, or a `programme_changed` record the mid-publication chunk wrote for the

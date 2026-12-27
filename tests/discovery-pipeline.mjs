@@ -18,7 +18,7 @@ const profileKey=vm.runInContext('profileKey',context);records.set(profileKey,{v
 records.set('epg/discovery-latest.json',{programmeRunId:'test',items:[cold,hot]});context.report=report;
 let result=await vm.runInContext('resolveDiscoveryBatch(env,report,1)',context);
 assert.equal(result.added,1);assert(calls[0].includes('Hot+Film'),'hot title bypasses a cold candidate at the head of the source');assert.equal(records.get('epg/discovered-films.json').tmdb_42.canonicalIdentity,'tmdb:42');
-const queueKey=vm.runInContext('predictionQueueKey',context);assert.deepEqual(records.get(queueKey).pending,['tmdb_42']);
+const queueKey=vm.runInContext('predictionQueueKey',context);assert.equal(records.has(queueKey),false,'the resolver writes no queue document');await vm.runInContext('refreshPredictionQueue(env,report)',context);assert.deepEqual(records.get(queueKey).pending,['tmdb_42']);
 // A translated alias is scored from the index and verified by one detail read; a yearless short title is ambiguous without any read. No second entity either way.
 records.get('epg/discovery-latest.json').items.push(candidate('Гарячий фільм',2020,now),candidate('Hot Film',null,now));calls=[];
 result=await vm.runInContext('resolveDiscoveryBatch(env,report,2)',context);assert.equal(result.checked,2);assert.equal(result.reused,0);assert.equal(calls.length,1);assert(calls[0].includes('/movie/42'));assert.equal(records.get('epg/discovery-resolution.json')['гарячий фільм|2020'].identitySource,'tmdb_detail');assert.equal(records.get('epg/discovery-resolution.json')['hot film|null'].status,'ambiguous');assert.equal(Object.keys(records.get('epg/discovered-films.json')).length,1);
@@ -28,7 +28,7 @@ await vm.runInContext('refreshPredictionQueue(env,report)',context);assert.equal
 // Promotion uses a verified alias and refreshes availability without a TMDB lookup.
 // A historical showing stays in the ledger. It becomes actionable again only after a current broadcast.
 const revived=records.get('epg/discovery-latest.json').items.find(item=>item.key===cold.key);revived.shows=[{channelId:'test',channel:'Test',start:now,end:now+7200000}];revived.lastAiring=now;revived.seenInLatestSnapshot=true;
-calls=[];await vm.runInContext('resolveDiscoveryBatch(env,report,1)',context);assert.equal(records.get(queueKey).pending[0],'tmdb_42');assert.equal(calls.length,2,'only the unresolved current candidate requires TMDB; known hot aliases do not');
+calls=[];await vm.runInContext('resolveDiscoveryBatch(env,report,1)',context);await vm.runInContext('refreshPredictionQueue(env,report)',context);assert.equal(records.get(queueKey).pending[0],'tmdb_42');assert.equal(calls.length,2,'only the unresolved current candidate requires TMDB; known hot aliases do not');
 // A live lease rejects overlapping writers, and an expired lease can be recovered.
 records.set('epg/resolver-lease.json',{id:'running',expiresAt:Date.now()+60000});assert.equal((await vm.runInContext('resolveDiscoveryBatch(env,report,1)',context)).stage,'busy');records.get('epg/resolver-lease.json').expiresAt=0;
 // Interrupted decision persistence: the catalog write stands, and the next chunk re-verifies the recovered film from its alias with one detail read.

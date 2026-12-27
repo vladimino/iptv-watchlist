@@ -37,7 +37,7 @@ const outA=await a.ctx.completeWithRatings({...env(),BUCKET:{get:k=>a.records.ha
 assert.equal(outA.ratingsPipeline,'blocked');
 assert.equal(a.requests.some(url=>url.includes('/rss/')),false,'the commit does not fetch Diary');
 const seq=markers(a.lines).map(m=>m.phase+':'+m.edge);
-assert.deepEqual(seq,['finish_sync:enter','queue_refresh:enter','queue_refresh:exit','finish_sync:exit']);
+assert.deepEqual(seq,['finish_sync:enter','finish_sync:exit']);
 const all=markers(a.lines);
 assert.ok(all.every(m=>m.runId==='run-markers'&&typeof m.at==='string'));
 assert.ok(all.filter(m=>m.edge==='exit').every(m=>typeof m.elapsedMs==='number'));
