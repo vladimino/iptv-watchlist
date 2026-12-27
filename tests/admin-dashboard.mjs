@@ -58,7 +58,7 @@ for (const [name, text] of statements) {
 
 // Judgement, over supplied facts.
 const now = Date.parse('2026-12-25T12:00:00.000Z'), ok = value => ({ok: true, value}), no = {ok: false, value: null};
-const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'notifications', 'archive', 'predictionRuns'];
+const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'channels', 'notifications', 'archive', 'predictionRuns'];
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
@@ -161,10 +161,10 @@ const run = code => vm.runInContext(code, page);
 const off = {paused: false, changedAt: null};
 page.input = {
   data: JSON.parse(JSON.stringify(stalled)),
-  background: {available: true, stopAll: off, processes: Object.fromEntries(['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'].map(name => [name, name === 'discovery' ? {paused: true, changedAt: recent} : off]))},
+  background: {available: true, stopAll: off, processes: Object.fromEntries(['epg', 'discovery', 'letterboxd', 'people', 'producer', 'predictions', 'notifications'].map(name => [name, name === 'discovery' ? {paused: true, changedAt: recent} : off]))},
   channels: {revision: 7, categories: [{key: 'movies', name: 'Фильмы'}], channels: [{channelId: 'a', name: '<b>ES: AMC</b>'}]},
   events: [{id: '1', type: 'catalog_enrichment', outcome: 'stopped', stop: 'error', counts: {}, at: recent}, {id: '2', type: 'watchlist', outcome: 'committed', status: 'success', added: [{title: 'Flow'}], removed: [], at: recent}],
-  runNow: {...Object.fromEntries(['epg', 'discovery', 'letterboxd', 'enrichment', 'people', 'producer', 'posters', 'notifications'].map(name => [name, {available: true}])), predictions: {available: false, reason: 'external_runner'}},
+  runNow: {...Object.fromEntries(['epg', 'discovery', 'letterboxd', 'enrichment', 'people', 'producer', 'notifications'].map(name => [name, {available: true}])), predictions: {available: false, reason: 'external_runner'}},
 };
 run('input.background.runNow=input.runNow;Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt}})');
 const todo = run('overviewTodoHtml(overviewState)');

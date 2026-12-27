@@ -24,7 +24,7 @@ const bundle = served.__assets['/admin-overview.js'].body;
 
 const at = '2026-11-27T10:00:00.000Z';
 const off = {paused: false, changedAt: null};
-const names = ['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'];
+const names = ['epg', 'discovery', 'letterboxd', 'people', 'producer', 'predictions', 'notifications'];
 const pauses = {available: true, stopAll: off, processes: Object.fromEntries(names.map(name => [name, off]))};
 const control = state => ({state, revision: 3, updatedAt: at});
 function run({state = 'active', background = pauses, answer = null, timer = setTimeout} = {}) {

@@ -114,8 +114,8 @@ function overviewPredictionsRow(item,state,rows){
    +overviewTodo(item.recovered?'ничего: монитор проверит в течение часа.':'проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
   links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
 }
-const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён',posters:'обновлены'};
-const OVERVIEW_MANY=['ratings','people','posters'];
+const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён'};
+const OVERVIEW_MANY=['ratings','people'];
 function overviewProcessItemRow(item,state,rows){
  const info=OVERVIEW_ROWS[item.key]||{},bad=item.state==='r',now=state.data.checkedAt,problems=(item.problems||[]).join('. ');
  const word=bad?'Не работает':OVERVIEW_MANY.includes(item.id)?'Задерживаются':'Задерживается';
