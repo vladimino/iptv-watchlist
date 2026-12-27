@@ -1198,7 +1198,17 @@ export async function walkObservationPages(env,options={}){
 // Mirrors resolutionActionability except the title non-film screen (JavaScript only). Same-evidence
 // excluded_nonfilm rows stay out: a screen-rule change without an evidence_key change is a follow-up.
 // A missing decision evidence_key is "same", as in JS. Verified rows are never TMDB-actionable.
-const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key)`;
+// The retry and terminal rules compare `observedEvidence` of the resolver: the key without its last segment, the airing list. The observation's prefix is located
+// forward, in linear time: the title ends where `normalized_title` does (it may hold separators), then the year and the durations end at the next two. The decision
+// has the same evidence when it starts with that prefix and holds no further separator. A stored exclusion is still reopened by the exact key: that is not a retry rule.
+const TITLE_END=`(length(IFNULL(o.normalized_title,''))+1)`;
+const YEAR_END=`(${TITLE_END}+instr(substr(o.evidence_key,${TITLE_END}+1),'|'))`;
+const PREFIX_END=`(${YEAR_END}+instr(substr(o.evidence_key,${YEAR_END}+1),'|'))`;
+export const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key OR (${YEAR_END}>${TITLE_END} AND ${PREFIX_END}>${YEAR_END}
+  AND substr(d.evidence_key,1,${PREFIX_END})=substr(o.evidence_key,1,${PREFIX_END}) AND instr(substr(d.evidence_key,${PREFIX_END}+1),'|')=0))`;
+// `terminalRecheckDue` of the resolver: a given-up row is selected again 30 days (less the half day of pass grace) after its last check. Bound: that instant.
+export const TERMINAL_RECHECK_MS=30*86400000-12*3600000;
+const TERMINAL_DUE=`json_extract(d.payload_json,'$.checkedAt')<=?`;
 // ADR 0316: `descriptionRecheck` of the resolver. It reads only the two rows the selection already joins, so it adds no rows read.
 const DESCRIPTION_RECHECK=`(d.status='needs_verification' AND json_extract(d.payload_json,'$.gateRevision') IS NULL AND IFNULL(json_extract(d.payload_json,'$.reason'),'')=''
   AND json_extract(d.payload_json,'$.scoring.status')='accepted' AND o.year IS NOT NULL AND o.year<>0 AND length(json_extract(o.payload_json,'$.description'))>=150)`;
@@ -1210,10 +1220,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND IFNULL(d.status,'')<>'verified'
  AND (
   d.observation_key IS NULL
-  OR NOT ${ACTIONABLE_SAME}
+  OR (d.status='excluded_nonfilm' AND d.evidence_key IS NOT NULL AND d.evidence_key IS NOT o.evidence_key)
+  OR (IFNULL(d.status,'')<>'excluded_nonfilm' AND NOT ${ACTIONABLE_SAME})
   OR (
    IFNULL(d.status,'')<>'excluded_nonfilm'
-   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK})
+   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK} OR ${TERMINAL_DUE})
    AND (d.retry_at IS NULL OR d.retry_at<=?)
   )
  )`;
@@ -1232,11 +1243,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND o.seen_in_latest=1
  AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND s.start_ms>=? AND s.start_ms<?)
  AND IFNULL(d.status,'')<>'verified'
- AND ${ACTIONABLE_SAME}
  AND IFNULL(d.status,'')<>'excluded_nonfilm'
  AND (d.terminal_reason IS NULL OR d.terminal_reason='')
  AND d.retry_at IS NOT NULL AND d.retry_at>?
- AND json_extract(d.payload_json,'$.deferReason')='wall_budget'`;
+ AND json_extract(d.payload_json,'$.deferReason')='wall_budget'
+ AND ${ACTIONABLE_SAME}`;
 export const WAITING_RETRY_SQL='SELECT COUNT(*) AS n, MIN(d.retry_at) AS next_retry '+WAITING_RETRY_FROM;
 export const TOUCH_PAGE_SQL='SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json '+TOUCH_FROM+' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?';
 // ADR 0301: unresolved active rows whose title may match the series rule, whatever their retry or window state. SQL only narrows
@@ -1267,8 +1278,9 @@ export async function selectActionableObservations(env,options={}){
  const startAfter=typeof options.after==='string'?options.after:'';
  const db=database(env);
  const windowParams=[from,to,nowIso];
+ const actionableParams=[from,to,new Date(now-TERMINAL_RECHECK_MS).toISOString(),nowIso];
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'count'});
- const counted=await one(db,ACTIONABLE_COUNT_SQL,windowParams);
+ const counted=await one(db,ACTIONABLE_COUNT_SQL,actionableParams);
  const remaining=Number(counted?.n||0);
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'waiting_retry'});
  const waitingRow=await one(db,WAITING_RETRY_SQL,windowParams);
@@ -1280,7 +1292,7 @@ export async function selectActionableObservations(env,options={}){
   if(options.shouldStop&&options.shouldStop())break;
   if(options.beforeQuery)await options.beforeQuery({query:queries,after:cursor});
   const take=pageSize-items.length;
-  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...windowParams,cursor,take]);
+  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...actionableParams,cursor,take]);
   queries++;
   if(!rows.length){
    if(!cursor||wrapped){complete=true;break;}
@@ -3117,13 +3129,38 @@ export async function markIntentRunning(env,spec){
  ]);
  return {running:true};
 }
+// AIR-1187 (ADR 0142 amendment): an owner assign attaches the observation's showings at once, through the same guarded slot writer the chunk uses, under the caller's
+// lease. The decision is already committed: a refusal or a failure here changes nothing about it and the next chunk's replay repairs the rows.
+const carriesAssign=(decision,requestId)=>decision?.status==='verified'&&decision.ownerIdentity?.effect==='assign'&&decision.ownerIdentity.requestId===requestId;
+function logUnattached(requestId,reason){console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId,reason}));}
+export async function attachOwnerAssign(env,key,decision,requestId,lease){
+ if(!carriesAssign(decision,requestId))return;
+ try{
+  const result=await assignObservationSlots(env,{observationKey:key,expectedFilmId:decision.filmId},{lease});
+  if(!result.outcomes.assigned&&!result.outcomes.present)logUnattached(requestId,result.reason||Object.keys(result.outcomes).find(name=>result.outcomes[name])||'no_slot');
+ }catch(error){logUnattached(requestId,error?.code||'failed');}
+}
+// A repeated confirmation (receipt or replay path): the decision to attach for, or null when it no longer carries this request or no slot of the observation is
+// without a row. One keyed read, so a finished replay takes no lease and writes nothing.
+const UNATTACHED_SQL="SELECT d.payload_json FROM discovery_decision d JOIN discovery_observation o ON o.source_key='active' AND o.observation_key=d.observation_key JOIN published_epg_authority a ON a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=o.programme_run_id WHERE d.observation_key=? AND o.residence='active' AND o.seen_in_latest=1 AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=a.programme_run_id AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms))";
+export async function unattachedOwnerAssign(env,key,requestId){
+ try{
+  const row=await one(database(env),UNATTACHED_SQL,[key]);
+  const decision=row?JSON.parse(row.payload_json):null;
+  return carriesAssign(decision,requestId)?decision:null;
+ }catch{return null;}
+}
 export async function ownerDecision(env,spec){
  const gate=await readAuthority(env);
  assertOpen(gate);
  const existing=await readIntent(env,spec.idempotencyKey);
  if(!existing.handled)throw failed('discovery_not_authoritative');
  if(!existing.intent)return {outcome:'missing'};
- if(existing.intent.receipt)return {outcome:'replay',receipt:existing.intent.receipt};
+ if(existing.intent.receipt){
+  const lease=spec.lease||leaseOf(env);
+  if(lease)await attachOwnerAssign(env,existing.intent.observationKey,await unattachedOwnerAssign(env,existing.intent.observationKey,spec.idempotencyKey),spec.idempotencyKey,lease);
+  return {outcome:'replay',receipt:existing.intent.receipt};
+ }
  if(existing.intent.state==='running')return {outcome:'unknown'};
  const storedExpires=existing.intent.expiresAt;
  if(storedExpires!=null){if(storedExpires<=nowMs())return {outcome:'expired'};}
@@ -3173,6 +3210,7 @@ export async function ownerDecision(env,spec){
  catch{return {outcome:'unknown'};}
  try{await commitOwnerWrite(env,bound,previous);}
  catch{return {outcome:'unknown'};}
+ await attachOwnerAssign(env,key,spec.next,spec.idempotencyKey,lease);
  const after=await readIntent(env,spec.idempotencyKey);
  return {outcome:'written',receipt:after.intent?.receipt||spec.receipt||null};
 }

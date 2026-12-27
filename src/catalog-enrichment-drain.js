@@ -22,7 +22,9 @@ import {notRemoved} from './film-removal-sql.js';
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
 // `requests` is the UPSTREAM subrequest budget of one drain (every fetch the sources actually send, redirect hops included): a Worker invocation has a fixed subrequest ceiling, and the drain hands over at `requestsHandoverAt`, which
 // leaves headroom for the D1 and orchestration calls of the same invocation. It is a conservative engineering placeholder, not a product limit: a Film that needs more resumes from its persisted state in the next run.
-export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350});
+// `personUnits` (AIR-1194): Person units of one Film chunk in flight at once. A paced run, or one that has seen a D1 `overloaded` answer, is sequential.
+export const PERSON_UNIT_WIDTH=4;
+export const BUDGET=Object.freeze({personUnits:PERSON_UNIT_WIDTH,statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350});
 async function repairGuard(handle,leaseId,generation,now){
  const lease=`EXISTS (SELECT 1 FROM projection_run WHERE projection='catalog_enrichment' AND lease_id=? AND lease_until>?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=?)`;
  void handle;
@@ -749,7 +751,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    let step;
    // the unit-group gate: before EVERY group of units of a Film the producer asks whether the remaining budget covers it plus the finalize-and-successor reserve (no whole-Film-fit rule: a Film resumes from its persisted state)
    let held=null;
-   const gate={canStart:()=>counter.statements+(budget.unitEstimate||60)+budget.reserve<=budget.statements&&counter.statements<budget.handoverAt&&(!budget.requestsHandoverAt||sent.n<budget.requestsHandoverAt),
+   const gate={unitWidth:()=>pace.delayMs||counter.overloaded?1:budget.personUnits??PERSON_UNIT_WIDTH,
+    canStart:(units=1)=>counter.statements+(budget.unitEstimate||60)*units+budget.reserve<=budget.statements&&counter.statements<budget.handoverAt&&(!budget.requestsHandoverAt||sent.n<budget.requestsHandoverAt),
     // the narrow yield, asked at the WRITE boundary (see processFilm): an injected predicate for offline runs, the publication's own state otherwise
     // the answer is reused for HOLD_CACHE_MS of the run's own clock: every write boundary would otherwise repeat three reads. A publication that starts inside the window can see a few more enrichment writes, which the canonical
     // Film/Person authority fence in each write batch still serializes; the hold is a courtesy to the publication, not a correctness fence.

@@ -178,6 +178,7 @@ async function igExecuteApply(env,body){
  const pending=children.filter(child=>child.state==='approved');
  if(!pending.length){
   if(!bound.ok&&bound.refusal!=='confirmation_expired')return drRefused(bound.refusal,409);
+  for(const child of children)await diReattach(env,child);
   return json({replayed:true,state:'applied',group:{id:groupId,size:ids.length,tmdbId:group.tmdbId},outcomes:children.map((child,index)=>({key:child.observationKey,index:index+1,outcome:'applied',replayed:true,receipt:child.receipt}))});
  }
  if(!bound.ok)return drRefused(bound.refusal,409);
@@ -220,6 +221,9 @@ async function igExecuteApply(env,body){
    const after=await DiscoveryAuthority.readGateSnapshot(env);
    if(after.ready)last=after.generation;
   }
+  // AIR-1187: applied children attach what is missing only after the pending keys: an attach moves the generation the drift check compares, and spends the run budget.
+  const replayed=children.filter(child=>child.state==='receipt');
+  if(replayed.length&&(await DiscoveryAuthority.renewLease(env,lease,{programmeRunId:group.programmeRunId})).ok)for(const child of replayed)await diReattach(env,child,lease);
  }finally{await releaseDiscoveryLease(env,lease);}
  return json({replayed:false,state:DiscoveryIdentityGroup.groupOutcomeState(outcomes),group:{id:groupId,size:ids.length,tmdbId:group.tmdbId},outcomes});
 }

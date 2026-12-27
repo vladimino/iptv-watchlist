@@ -16,7 +16,8 @@ const answer = (title, year, candidates, extra = {}) => ({programme: {title, yea
 
 async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar, confirm, remove} = {}) {
   const sent = [], listeners = {};
-  const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const scrolled = [];
+  const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: selector => ({scrollIntoView: options => scrolled.push(`${selector} ${options.block}`)})};
   const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
   const reply = (body, status = 200) => ({ok: status < 400, status, json: async () => body});
   const fetch = async (input, init = {}) => {
@@ -54,7 +55,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
   const count = path => sent.filter(call => call.path === path).length;
   const writes = () => sent.filter(call => call.method === 'POST');
   const timeout = async () => { timers.at(-1).run(); await settle(); };
-  return {sent, store, click, type, count, writes, timeout, html: () => garden.innerHTML};
+  return {sent, store, scrolled, click, type, count, writes, timeout, html: () => garden.innerHTML};
 }
 
 const rows = [row('a|2013', 'Дом', 2013), row('b|', 'Война', null, 'same'), row('c|2020', 'Шоу', 2020, 'title')];
@@ -113,6 +114,7 @@ const cards = {
 {
   const page = await boot({rows, cards, later: ['b|']});
   await page.click('data-act', 'other');
+  assert.deepEqual(page.scrolled, ['.wz-top start'], 'step 1 opens at its header');
   assert.match(page.html(), /Выбери фильм[\s\S]*Ответ запомнится для всех показов[\s\S]*В программе/);
   assert.match(page.html(), /data-choose="2"[\s\S]*data-choose="1"/, 'every variant beside the programme, the first guess too');
   assert.doesNotMatch(page.html(), /data-pick/);
@@ -383,7 +385,9 @@ for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['l
   assert.equal(page.writes().length, 4, 'one ordinary confirm and execute per answer');
   assert.equal(page.count('/discovery-recovery/group-preview'), 1, 'one preview per chain');
   // «Другой» searches this record once; «Назад» returns to the same question.
+  const before = page.scrolled.length;
   await page.click('data-act', 'other');
+  assert.deepEqual(page.scrolled.slice(before), ['.wz-top start']);
   assert.equal(page.sent.at(-1).params.get('q'), null);
   await page.click('data-act', 'back');
   assert.match(page.html(), /А это тоже он\?/);
@@ -548,3 +552,15 @@ for (const paused of [true, false]) {
 }
 console.log('admin-limb-garden pause: ok');
 
+
+// A film TMDB names no length for says so beside the other marks; a real mismatch keeps its own words; an unread detail claims nothing.
+for (const [runtime, said, differs] of [[0, true, false], [120, false, true], [null, false, false]]) {
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('1', 'Дом', 2013, runtime)])}});
+  const check = () => assert.deepEqual([/В TMDB не указана длительность/.test(page.html()), /Не сходится длина|Длина расходится|≠ длина/.test(page.html())], [said, differs], String(runtime));
+  check();
+  await page.click('data-act', 'other');
+  assert.equal(/В TMDB не указана длительность/.test(page.html()), said);
+  await page.click('data-choose', '1');
+  check();
+}
+console.log('admin-limb-garden runtime: ok');

@@ -1231,6 +1231,7 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  assert.deepEqual(found.body.programme.channels,['Первый'],'channel names of the observation');
  const linked=await api('/api/admin/limb/candidates?key='+encodeURIComponent(other.key)+'&q='+encodeURIComponent('https://www.themoviedb.org/movie/55-dom-2'));
  assert.deepEqual([linked.body.candidates.map(row=>row.tmdbId),tmdb.length],[['55'],4],'a pasted TMDB link is one detail read by id, no text search');
+ assert.equal(linked.body.candidates[0].runtime,89);
  httpContext.fetch=saved;
  const post=(path,body)=>api('/api/admin/discovery-recovery/'+path,{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify(body)});
  const pin=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(other.key))).body.pin;

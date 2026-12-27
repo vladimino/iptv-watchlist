@@ -568,6 +568,10 @@ export const FILES={
  "person-credit-names-rearm.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-person-concurrency.mjs": {
+  "suite": "core",
+  "note": "AIR-1194: concurrent Person units of one credits chunk: same stored result, role siblings never in flight together, one failing unit, paced run sequential."
+ },
  "original-title-g2-rearm.mjs": {
   "suite": "core"
  },
@@ -2155,6 +2159,10 @@ export const FILES={
  },
  "discovery-fence-collision.mjs": {
   "suite": "core"
+ },
+ "discovery-airtime-retries.mjs": {
+  "suite": "core",
+  "note": "AIR-1219. Airing shifts do not reopen retry or terminal holds; a given-up observation is looked at again after 30 days; SQL and resolver agree."
  },
  "discovery-recovery.mjs": {
   "suite": "core"
