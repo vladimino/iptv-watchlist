@@ -2779,6 +2779,8 @@ function footerPausedSchedule(next,read,sources){
 // the guard one closed source (for example the Discovery ledger while its transfer is `loading`, which fails closed with `discovery_incomplete` by design)
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
+// ADR 0315: the hourly summary writer has no visitor waiting, and its sources take longer while the tick runs. A visitor's limit is unchanged.
+const DISPLAY_SOURCE_TIMEOUT_MS=60000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
 // AIR-993. Why a source failed, as fixed vocabulary only: without it a failed source cannot be told apart from an overloaded D1 or an exhausted
 // per-invocation limit. No text of a message reaches the log (a JSON parse error quotes the stored record): only a class and the first code-like token.
@@ -2800,8 +2802,8 @@ function footerSourceNote(source,kind,started,stage,error){
  const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
  try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now())),...(error?footerFailureCause(error):{})}));}catch{/* a log line is never part of the answer */}
 }
-function footerGuard(env,degraded,stages={}){
- const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
+function footerGuard(env,degraded,stages={},atLeast=0){
+ const limit=Math.max(atLeast,Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS);
  return async(name,load)=>{
   let timer=null;
   const started=Date.now();
@@ -3063,7 +3065,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  if(part==='index'&&!compute&&typeof DisplayCounts!=='undefined'){const stored=await storedFooterIndex(env);if(stored)return stored;}
  const stateRead=!part||part==='state',recognitionRead=!part||part==='recognition',indexRead=!part||part==='index';
  // AIR-993: how long each source of this read took (source names and milliseconds only), so the next saving is chosen by measurement. Sources read together overlap.
- const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages);
+ const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages,compute?DISPLAY_SOURCE_TIMEOUT_MS:0);
  let filmPersonGate=null,filmPersonRefused=false;
  if(indexRead&&typeof CanonicalCatalogReader!=='undefined'){
   const filmPersonStarted=Date.now();
