@@ -56,7 +56,7 @@ Rollback is reverting the page reader. No row, flag, binding or schedule changes
 
 ## Amendment 1 (2026-12-27, AIR-1216)
 
-**Status:** Accepted, 2026-12-27. **Approval source:** [Approval source](APPROVAL_URL). Card: [AIR-1216](https://trello.com/c/HbqcJBU0).
+**Status:** Accepted, 2026-12-27. **Approval source:** [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2434#issuecomment-8119388874). Card: [AIR-1216](https://trello.com/c/HbqcJBU0).
 
 It replaces «Inside a facet, OR is unchanged» in decision 5. The rule holds wherever these filters apply: the watchlist grid, Finds in the page and the Finds route.
 
