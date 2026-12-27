@@ -203,7 +203,9 @@ const Monitor=(()=>{
  };
  // AIR-1223 (owner decision of 2026-12-27): one judge. The predictions stream is the footer's «Прогнозы» row (`footerPredictionSource`); the Monitor has no rule of its own.
  // The stored clock is the footer's memory of a success that its bounded run history has since evicted, so a row that names none keeps it.
- const predictionFacts=(env,now,previous)=>guarded(async()=>{
+ const predictionFacts=(env,now,previous,after=null)=>guarded(async()=>{
+  // The hourly tick passes the queue census of its summary step: the row is read, and the tick's state written, after it, so the two do not load D1 together.
+  if(after)await after().catch(()=>{});
   const row=await footerPredictionSource(env,now,async()=>({predictions:previous}));
   return {state:row.state,code:row.code,lastSuccessAt:row.lastSuccessAt||predictionStoredClockAt(previous,now)};
  });
@@ -243,7 +245,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // Only the failed sources are read again, once, after `rereadMs`; the scheduled runs pass REREAD_MS, a caller without it reads once.
  const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable'||value?.identityCheck?.ledgerUnreadable===true
   ||(value?.complete===false&&(value.problems||[]).some(problem=>problem==='storage_unavailable'||problem==='facts_unreadable'))||(value?.state==='unknown'&&/unread|read_failed/.test(String(value.reasonCode||'')));
- async function collect(env,now,state,{rereadMs=0}={}){
+ async function collect(env,now,state,{rereadMs=0,after=null}={}){
   const twice=async read=>{
    const value=await read();
    if(!(rereadMs>0)||!unread(value))return value;
@@ -251,7 +253,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    return read();
   };
   const epg=await twice(()=>epgFacts(env));
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null,after)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
   const personEnrichment=await twice(()=>personEnrichmentFacts(env,now,catalogEnrichment));
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(personEnrichment===null?{}:{personEnrichment})};
  }
@@ -310,7 +312,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  }
 
  // One scheduled evaluation. Never throws into the cron handler.
- async function run(env,{now=Date.now(),rereadMs=0}={}){
+ async function run(env,{now=Date.now(),rereadMs=0,after=null}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
   // AIR-1193: once the commit is attempted a failed run keeps its lease until it expires, so "committed and released" means the run completed (see `retry`).
@@ -322,7 +324,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    lease=await takeLease(env);
    if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
    const state=await readState(env),doc=toDocument(state);
-   const facts=await collect(env,now,doc,{rereadMs});
+   const facts=await collect(env,now,doc,{rereadMs,after});
    // AIR-1223: an open predictions incident is passed to the policy, which keeps it open while the footer row cannot show that it ended.
    const openPrediction=doc.alerts?.issues?.predictions_stopped||null;
    // AIR-598: the open Discovery incident (either key) and the clock of an unconfirmed queue state are passed the same way: an unreadable or unconfirmed tick

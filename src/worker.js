@@ -4027,10 +4027,10 @@ execution.waitUntil(unlessHeld('enrichment',()=>typeof FilmTmdbDetail!=='undefin
 execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!=='undefined'?PersonSearchIndexOperator.advancePersonSearchAutorun(env):undefined).catch(()=>{}));return;}
 execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
 const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;
-// ADR 0315: the queue census runs once (again only if D1 was overloaded, within the same bound), after the other heavy work of the tick. Without the summary table it is null at once. The Monitor reads no census (AIR-1223).
+// ADR 0315: the queue census runs once (again only if D1 was overloaded, within the same bound), after the other heavy work of the tick. Without the summary table it is null at once. The Monitor reads no census (AIR-1223), but finishes after it, so the two do not load D1 together.
 const work=[reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()}))];
 const census=Promise.resolve().then(()=>typeof refreshQueueCounts==='function'?refreshQueueCounts(env,{after:()=>settledWithin(work,SCHEDULED_CENSUS_WAIT_MS),retryBy:at+SCHEDULED_RECONCILE_HEAD_MS+SCHEDULED_CENSUS_WAIT_MS,keep:later=>execution.waitUntil(later)}):null).catch(()=>null);
-await Promise.allSettled([...work,census,typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000})]);})();execution.waitUntil(hourly);
+await Promise.allSettled([...work,census,typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000,after:()=>census})]);})();execution.waitUntil(hourly);
 // AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.
 // AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
 // ADR 0315: the summary step starts when the rest of the hourly work has settled, so it does not run beside it. It is not held by the owner's pause (decision 10).

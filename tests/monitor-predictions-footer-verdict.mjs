@@ -85,6 +85,21 @@ for(const reason of ['api_error','storage_error','model_unavailable','format_err
  await w.tick(P+2*H);
  assert.deepEqual(mine(w),[['alert','predictions_stopped'],['recovery','predictions_stopped']],reason);
 }
+// 3b. A later quota stop does not cover an unresolved real hard stop: the incident stays and no recovery is sent.
+{
+ const w=await productive();await stopped(w,'hard',P+15*MIN,'api_error');await w.tick(P+H);
+ await stopped(w,'quota',P+H+15*MIN,'quota');
+ assert.deepEqual(await look(w,P+2*H),{monitor:'degraded',footer:'degraded',code:'prediction_blocked'});
+ assert.deepEqual(mine(w),[['alert','predictions_stopped']]);
+}
+// 3c. The `film_id` route, no incident open: a live run does not hide a success older than 48 hours.
+{
+ const w=await productive(),computed={readerFor:()=>({operation:async paths=>paths.filmId(),footerSlices:async()=>null})};
+ await w.start('live',P+49*H-5*MIN);
+ w.ctx.PredictionComputedDiagnostics=computed;w.ctx.footerQueueLoad=async()=>({computed:true,slices:null,refused:'queue_census_not_computed'});
+ assert.deepEqual(await look(w,P+49*H),{monitor:'degraded',footer:'stale',code:'stale'});
+ assert.deepEqual(mine(w),[['alert','predictions_stopped']]);
+}
 // 4. The stored clock is the footer's last success and survives the run history that evicts it.
 {
  const w=await productive();w.bucket.set(QUEUE,{...queueDoc({lastBatch:null}),hotPending:[],coldPending:[],pending:[]});await w.tick(P+H);

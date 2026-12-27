@@ -2560,13 +2560,12 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  const lastSuccessAt=predictionLatestAt(evidence.lastProgressAt,predictionLastBatchProgressAt(queue,now),predictionStoredClockAt(clock,now));
  const startedMs=live?Date.parse(run?.createdAt||''):NaN,liveYoung=Number.isFinite(startedMs)&&now-startedMs<PREDICTION_ACTIVE_RUN_MAX_MS;
  const latest=facts[0]||null;
- const newestHard=facts.find(isHard);
  const lastFailureAt=latest?integrationTime(latest.endedAt||latest.startedAt):null;
  const successMs=lastSuccessAt?Date.parse(lastSuccessAt):null;
- const unresolved=!!newestHard&&(successMs===null||predictionFactMs(newestHard)>=successMs);
- // AIR-1223 (owner decision of 2026-12-27): a used-up model quota passes by itself. It is neither a hard stop nor a stall to report; a success older than the staleness limit still is.
- const quotaStop=unresolved&&newestHard.reason==='quota';
- const lastHard=newestHard,hardUnresolved=unresolved&&!quotaStop;
+ const unresolved=fact=>!!fact&&(successMs===null||predictionFactMs(fact)>=successMs);
+ // AIR-1223 (owner decision of 2026-12-27): a used-up model quota passes by itself. It is neither a hard stop nor a stall to report. It never covers another hard stop that no success has followed, and a success older than the staleness limit is still reported.
+ const lastHard=facts.find(fact=>isHard(fact)&&fact.reason!=='quota'),hardUnresolved=unresolved(lastHard);
+ const quotaStop=!hardUnresolved&&unresolved(facts.find(fact=>isHard(fact)&&fact.reason==='quota'));
  const hardFailureAt=hardUnresolved?integrationTime(lastHard.endedAt||lastHard.startedAt)||lastFailureAt:null;
  // No progress time at all: the silence is measured from the oldest recorded attempt.
  const oldest=facts[facts.length-1],oldestMs=Date.parse(oldest?.startedAt||oldest?.at||'');
@@ -2575,7 +2574,8 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  const stall=predictionStallAssessment({now,sinceMs:successMs,eligibleNow,nextRetryAtMs:slices_.nextRetryAt?Date.parse(slices_.nextRetryAt):null,activeRun:!!live,activeStartedAtMs:Number.isFinite(startedMs)?startedMs:null,observedSinceMs,orphanStarts});
  // An unreadable split is unknown health (ADR 0182 decision 4), whatever the run line says: never running, never healthy from an earlier success. A proven hard stop stays proven.
  // A queue this caller deliberately did not read (the public footer) is not a failed read: health then comes from the run history alone, and stalled work stays the Monitor's finding.
- if(queueNotRead&&liveYoung&&!hardUnresolved)return integrationEntry('predictions','capability','running','running',null,null);
+ // A live run does not hide a success older than the staleness limit: without the queue nothing else would report it.
+ if(queueNotRead&&liveYoung&&!hardUnresolved&&!(successMs!==null&&now-successMs>INTEGRATION_STALE_MS))return integrationEntry('predictions','capability','running','running',null,null);
  if(!queueNotRead&&stall.state==='unknown'&&stall.reason==='queue_unreadable')return hardUnresolved?integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt):integrationEntry('predictions','capability','unknown','no_data',lastSuccessAt,lastFailureAt);
  if(stall.state==='no_progress'&&!quotaStop)return integrationEntry('predictions','capability','degraded',hardUnresolved?'prediction_blocked':'prediction_no_recent_progress',lastSuccessAt,hardUnresolved?hardFailureAt:lastFailureAt);
  // Nothing is proven: a live run younger than the limit is working (one overlap or a start is not an outage).
