@@ -217,7 +217,7 @@ No foreign key to `film`: a merge deletes `film` rows, and append-only rows cann
 
 ## Amendment 1 (2026-12-27): the owner removes the retired recordings from a reviewed list
 
-**Status:** Accepted (owner). **Approval source:** pending — the link to the recorded decision is added before merge. The owner chose «Да, после одиночного» (26 December 2026) and then «Да, делаем» (27 December 2026).
+**Status:** Accepted (owner). **Approval source:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2423#issuecomment-8116685720). The owner chose «Да, после одиночного» (26 December 2026) and then «Да, делаем» (27 December 2026).
 
 The documentaries and concert recordings retired by [ADR 0172](0172-retired-films-are-not-re-admitted.md) are still in the catalogue. Removing them one card at a time is not workable.
 
