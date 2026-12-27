@@ -313,7 +313,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  async function reconcile(run,manifest){
   const intents=run.pending&&typeof run.pending==='object'?run.pending:{};
   const results={...(run.results||{})},ids=Object.keys(intents);
-  const valid=ids.filter(id=>{const entry=manifest?.films?.find(f=>f.filmId===id),intent=intents[id];return entry&&intent&&entry.inputDigest===intent.inputDigest&&text(intent.versionId)&&text(intent.itemDigest);});
+  const valid=ids.filter(id=>{const entry=(manifest?.films?.find(f=>f.filmId===id)??manifest?.drain?.find(f=>f.filmId===id)),intent=intents[id];return entry&&intent&&entry.inputDigest===intent.inputDigest&&text(intent.versionId)&&text(intent.itemDigest);});
   const found=await repository.readVersionPairs(valid.map(id=>[id,intents[id].versionId]));
   const present=new Set(found.filter(row=>row.run_id===run.runId).map(row=>row.film_id+'\0'+row.version_id));
   const unresolved=ids.filter(id=>!(valid.includes(id)&&present.has(id+'\0'+intents[id].versionId)));
@@ -342,13 +342,13 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
  // The held stage at start: every row is re-pinned against the film's current canonical input, pointer and the active profile and contract; a row whose pin moved is dropped by its exact triple, a valid one is reported transferable.
  async function reviewStage({authority,lease,pins,gate}){
   const held=await readFilmStage();
-  if(!held.length)return {transferable:[],transferableStage:[],dropped:[],wrote:false};
+  if(!held.length)return {kept:[],transferable:[],transferableStage:[],dropped:[],wrote:false};
   const ids=held.map(item=>item.filmId),inputs=await readInputs(ids),current=await repository.readCurrent(ids);
   const keep=[],drop=[];
   const problems=await inOrder(held,item=>pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins));
   held.forEach((item,at)=>(problems[at]?drop:keep).push(problems[at]?{item,problem:problems[at]}:item));
   if(drop.length)await dropStageRows(db,authority,drop.map(({item})=>tripleOf(item)),{guard:lease,pre:[gate.aux]});
-  return {transferable:keep.map(item=>item.filmId),transferableStage:keep.map(tripleOf),dropped:drop.map(({item,problem})=>({filmId:item.filmId,reason:problem})),wrote:drop.length>0};
+  return {kept:keep,transferable:keep.map(item=>item.filmId),transferableStage:keep.map(tripleOf),dropped:drop.map(({item,problem})=>({filmId:item.filmId,reason:problem})),wrote:drop.length>0};
  }
 
  // ------------------------------------------------------------------------------------------------------------------------------ start
@@ -381,7 +381,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(!dryRun&&(!held||held.runId!==runId))return refuse('invalid_input','lease');
   const startedAtMs=now();
   if(!dryRun){const problem=await leaseProblem(held);if(problem)return problem;}
-  const {authority,control,cut,gate}=await opened();
+  const {control,cut,gate,...seen}=await opened();
+  let {authority}=seen;
   const pins={profile:profile?{hash:profile.hash,version:profile.version}:{hash:context.profileHash??null,version:context.profileVersion??null},
    context:{fingerprintSchemaVersion:context.fingerprintSchemaVersion,fingerprintPromptVersion:context.fingerprintPromptVersion,predictionPromptVersion:context.predictionPromptVersion}};
   const obs0=await readObservation(context,pins.profile);
@@ -403,8 +404,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    adopted=await readManifest(db,runId);                                                   // a start that crashed between its manifest and its run record: the stored manifest is the pin
   }
   if(adopted){const conflict=pinConflict(adopted);if(conflict)return refuse('manifest_conflict',conflict,{wrote:tally.wrote});return await createRun({runId,manifest:adopted,held,trigger,cut,tally,replay:true,gate});}
-  const stage=dryRun?{transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
-  if(stage.wrote)tally.wrote=true;
+  const stage=dryRun?{kept:[],transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
+  // a drop is an auxiliary write: with the change journal on it moves the auxiliary generation, so every later write of this start is fenced on the generation read again (the drop is not this start's conflict)
+  if(stage.wrote){tally.wrote=true;authority=await requireAuxD1(db,env);}
   const selection=await planner.select({size,context});
   // Unknown eligibility alone does not block the batch: those Films are left out and reported, the ready ones run. Any other unknown ending refuses.
   if(!selection||(selection.outcome==='unknown'&&selection.blockedBy!=='eligibility')||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
@@ -445,12 +447,17 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    if(first)return refuse('selection_moved',first.filmId,{status:'blocked',wrote:tally.wrote});
   }
   {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
+  // The valid held results of dead runs (every pin re-proven above): the planner leaves a staged Film out of the selection, so this run takes them as its own to commit from the stage (`useHeld`), without a new
+  // generation. They join `selectedIds` but not `films`: nothing about them is asked of the model. A Film the planner no longer finds eligible or ready stays held.
+  const kept=stage.kept.filter(item=>!films.some(f=>f.filmId===item.filmId));
+  const standing=new Map((kept.length?await planner.inspect(kept.map(item=>item.filmId),context):[]).map(r=>[r.filmId,r]));
+  const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true;}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
   const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
   const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,...unknownEligibility,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
-   drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:films.map(f=>f.filmId),skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
+   drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:[...drain,...films].map(f=>f.filmId),drain,skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
-  if(!films.length)return {ok:true,status:'idle',reason:selection.outcome==='exhausted'?'no_ready_work':'nothing_selectable',ending:selection.outcome,...unknownEligibility,skipped,transferable:stage.transferable,wrote:tally.wrote};
+  if(!films.length&&!drain.length)return {ok:true,status:'idle',reason:selection.outcome==='exhausted'?'no_ready_work':'nothing_selectable',ending:selection.outcome,...unknownEligibility,skipped,transferable:stage.transferable,wrote:tally.wrote};
   // the manifest first (create-only, under the lease), then the run record: a crash between the two is recovered by the next start of the same run from the stored manifest (above), never a run without a manifest
   try{await writeManifest(db,authority,runId,manifest,{guard:held,runRow:false,extra:[gate.aux]});tally.wrote=true;}
   catch(error){
@@ -545,7 +552,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
  // pins (input, expected pointer, profile and contract) still equal the manifest's. A film already settled by this run answers from its EXACT receipt (the content digest), never from the model-input digest alone.
  async function submit(args){const tally={wrote:false};try{return await submitBody(args,tally);}catch(error){if(error instanceof Refusal)error.extra={...error.extra,wrote:tally.wrote};throw error;}}
  async function submitBody({runId,lease,items=[],useHeld=false},tally){
-  const {held,run,authority,control,gate}=await openRun({runId,lease,allowTerminal:true});
+  const opening=await openRun({runId,lease,allowTerminal:true}),{held,run,control,gate}=opening;
+  let {authority}=opening;
+  const drop=async item=>{await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;authority=await requireAuxD1(db,env);};
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
   if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
@@ -555,7 +564,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(useHeld){
    if(terminal)return refuse('run_finished',run.status);
    for(const item of await readFilmStage()){
-    const entry=manifest.films.find(f=>f.filmId===item.filmId);
+    const entry=manifest.films.find(f=>f.filmId===item.filmId)??manifest.drain?.find(f=>f.filmId===item.filmId);
     const own=item.origin?.runId===runId,transferable=(manifest.transferableStage||[]).some(t=>t.filmId===item.filmId&&t.itemDigest===item.itemDigest&&t.heldByRunId===(item.origin?.runId??null));
     if(!entry||(!own&&!transferable))continue;                                                                // not this run's business: never touched, never reported
     if(run.failures?.[item.filmId]){results[item.filmId]={status:'refused',refusal:'idempotency_collision',detail:'failed_in_run'};continue;}   // a film this run recorded as failed is never committed from the stage
@@ -631,7 +640,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     const pinned=replayOf?null:await pinProblem(item,inputs.get(id),pointer);
     if(pinned){
      results[id]={status:pinned==='unavailable'?'refused':pinned,...(pinned==='unavailable'?{refusal:'unavailable'}:{}),inputDigest:item.inputDigest};
-     if(staged&&['stale_input','stale_owner','pointer_moved'].includes(pinned)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
+     if(staged&&['stale_input','stale_owner','pointer_moved'].includes(pinned)){await drop(item);}
      continue;
     }
     const view=inspected.get(id);
@@ -704,7 +713,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   }
   if(!latest)return {ok:false,refusal:'run_changed',detail:'settlement_raced',results,wrote:tally.wrote};
   // ---- B: the Film commits (each in its own guarded batch, with the run-open and marker guards)
-  const baseFence={control,lease:held,authority:{generation:authority.generation},gate:gateOf};
+  const baseFence=()=>({control,lease:held,authority:{generation:authority.generation},gate:gateOf});
+  // a direct submit settles the held row of its Film too: the commit and the delete of that exact row are one batch
+  const heldRows=new Map(prepared.some(entry=>!entry.staged)?(await readFilmStage()).map(item=>[item.filmId,item]):[]);
   const receipts={},aborted=new Set();
   let fenceLost=null;
   for(const entry of prepared){
@@ -716,8 +727,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     continue;
    }
    try{
-    const fence={...baseFence,runOpen:{runId,intent:{filmId:id,versionId:built.version.versionId}}};
-    const stageRef=staged?{authority:{generation:authority.generation},itemDigest:item.itemDigest,heldByRunId:item.origin?.runId??null}:null;
+    const fence={...baseFence(),runOpen:{runId,intent:{filmId:id,versionId:built.version.versionId}}};
+    const row=staged?item:heldRows.get(id);
+    const stageRef=row?{authority:{generation:authority.generation},itemDigest:row.itemDigest,heldByRunId:row.origin?.runId??null}:null;
     const out=await repository.commitVersion({filmId:id,expected:item.expected,version:built.version,generation:built.generation??undefined,generationRef:built.generation?undefined:item.reuse.eventId,
      basis:item.basis,generationBasis:built.generation?item.basis:null,assessment:built.assessment,fence,stage:stageRef});
     if(out.ok){
@@ -725,7 +737,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
      const settled=out.wrote?kind:'already_current';
      receipts[id]={kind:out.wrote?kind:kind,status:'created',versionId:out.versionId,inputDigest:item.inputDigest,itemDigest:item.itemDigest,generatedAt:built.version.generatedAt};
      results[id]={status:out.wrote?'created':'already_current',settledAs:settled,versionId:out.versionId,inputDigest:item.inputDigest,...(!out.wrote?{replay:true}:{})};
-     if(staged&&!out.wrote){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
+     if(row&&!out.wrote&&!staged)await drop(row);
+     if(staged&&!out.wrote)await drop(item);
     }else if(out.refusal==='fence_lost'||out.refusal==='fence_required'){
      const late=await leaseProblem(held),closed=late?null:await readRun(runId);
      fenceLost=late?late.refusal:(closed&&closed.status!=='running'?'run_finished':'lease_lost');
@@ -733,7 +746,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     }else{
      results[id]={status:'refused',refusal:out.refusal,detail:out.detail,inputDigest:item.inputDigest};
      if(out.refusal==='unavailable')results[id].outcome='unknown';else aborted.add(id);   // an unknown batch outcome keeps its durable intent: reconcile verifies the version row
-     if(staged&&['pointer_moved','stale_owner'].includes(out.refusal)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
+     if(staged&&['pointer_moved','stale_owner'].includes(out.refusal))await drop(item);
     }
    }catch(error){
     if(error instanceof Refusal)throw error;
@@ -751,7 +764,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    catch(error){if(!(error instanceof Refusal))throw error;return {ok:!fenceLost,...(fenceLost?{refusal:fenceLost,detail:'lost_during_submit'}:{}),wrote:tally.wrote,results,receiptsDeferred:true,...(latest.retryHeal==='pending'?{retryHeal:'pending'}:{})};}
   }
   if(latest.retryHeal==='pending'){
-   const healed=await healRetries(latest,{fence:{control,lease:held,authority:{generation:authority.generation},gate:gateOf}});
+   const healed=await healRetries(latest,{fence:baseFence()});
    if(healed.wrote)tally.wrote=true;
    const cleared={...latest,failures:healed.failures};
    if(healed.complete)delete cleared.retryHeal;

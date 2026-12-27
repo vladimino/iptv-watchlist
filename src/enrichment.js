@@ -4602,11 +4602,11 @@ async function filmManifest(env,runId,taskId){
 // The stored manifest of a run in the legacy start shape. An answer that cannot be shown whole (a part that is not readable, or over the manifest budget) is the envelope: every part is read by prediction_batch_manifest.
 // Films left out because their eligibility cannot be decided (at most `size` of them): the caller sees them instead of a silently shorter or empty batch.
 const filmUnknownEligibility=ids=>Array.isArray(ids)&&ids.length?{unknownEligibility:ids.map(filmWireId)}:{};
-async function filmStartAnswer(runtime,manifest,{lease,size,envelope}){
+async function filmStartAnswer(runtime,manifest,{lease,size,envelope,drained=null}){
  const part=await filmModelView(runtime);
  const [profilePart,contractPart,...filmParts]=await Promise.all([part(manifest,'profile'),part(manifest,'contract'),...manifest.films.map(entry=>part(manifest,'film',entry.filmId))]);
  const films=filmParts.filter(film=>film.ok).map(film=>film.part.film);
- const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
+ const head={...(drained?{drained}:{}),status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
  const answer=batchStartAnswer({...head,films,...(profilePart.ok?{profile:profilePart.part.profile}:{}),...(contractPart.ok?{contract:contractPart.part.contract}:{})});
  const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;
  return json(whole?answer:{...head,kind:'envelope',parts:[{kind:'profile'},{kind:'contract'},...manifest.films.map(entry=>({kind:'film',filmId:filmWireId(entry.filmId)}))]});
@@ -4669,8 +4669,17 @@ async function filmBatchStart(env,body,requestId){
    // the runner answers a storage failure as a refusal: it is a failed start like a thrown one
    if(!out.ok){refused=true;filmFailureLog('film_batch_start_failed',{requestId,runId,stage,error:{name:'refusal',code:out.refusal,message:String(out.detail??'')}});return filmRefusalAnswer(out,{runId});}
    if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...filmUnknownEligibility(out.unknownEligibility),...scheduledRunFields()});
-   started=true;stage='answer';
-   return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope});
+   stage='answer';
+   const drained=await filmDrain(runner,out.manifest,held);
+   // nothing to generate: the run only committed held results, so it is closed here and the answer is the ordinary empty one
+   if(!out.manifest.films.length){
+    const closed=await runner.complete({runId,lease:held});
+    if(!closed.ok)return filmRefusalAnswer(closed,{runId});
+    await filmFlushStop(env,runId);
+    return json({status:'idle',reason:'held_drained',runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...(drained?{drained}:{}),...scheduledRunFields()});
+   }
+   started=true;
+   return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope,drained});
   });
   if(refused)await abandon();else if(!started)await release();
   return answer;
@@ -4680,6 +4689,18 @@ async function filmBatchStart(env,body,requestId){
   throw error;
  }
 }
+// AIR-891: the held results this start took over are committed here, without a new generation. A failure does not fail the start: the rows stay held for the next one.
+async function filmDrain(runner,manifest,lease){
+ let results={};
+ if(manifest.drain?.length){
+  try{results=(await runner.submit({runId:manifest.runId,lease,useHeld:true})).results||{};}
+  catch(error){console.log(JSON.stringify({event:'prediction_held_drain_failed',runId:manifest.runId,code:String(error?.code||'error').slice(0,60)}));}
+ }
+ const committedIds=Object.entries(results).filter(([,r])=>r.status==='created'||r.status==='already_current').map(([id])=>filmWireId(id));
+ const droppedReasons=(manifest.droppedStage||[]).map(row=>({filmId:filmWireId(row.filmId),reason:row.reason}));
+ return committedIds.length||droppedReasons.length?{committed:committedIds.length,dropped:droppedReasons.length,committedIds,droppedIds:droppedReasons.map(row=>row.filmId),droppedReasons}:null;
+}
+async function filmFlushStop(env,runId){const aux=await auxAuthority(env);await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',runId)));}
 async function filmManifestPart(env,runId,{part='envelope',filmId,taskId}={}){
  const found=await filmManifest(env,runId,taskId);
  if(found.refused){
@@ -4741,6 +4762,8 @@ async function filmBatchWrite(env,body,requestId,kind){
   const out=kind==='hold'?await runner.hold({runId:body.runId,lease,items}):await runner.submit({runId:body.runId,lease,...(body.useHeld===true?{useHeld:true}:{items})});
   if(!out.ok&&!out.results)return filmRefusalAnswer(out,{runId:body.runId,epoch:body.epoch});
   const run=await runner.readRun(body.runId),pending=manifest.selectedIds.filter(id=>!run?.results?.[id]&&!run?.failures?.[id]);
+  // the hold contract of ADR 0157 and the installed Task prompt: `status: held` and the Films of this request that are held
+  if(kind==='hold'&&out.ok){const filmIds=out.results.filter(r=>r.status==='held').map(r=>filmWireId(r.filmId));return json({status:'held',runId:body.runId,epoch:body.epoch,manifestHash:manifest.manifestHash,filmIds,counts:{held:filmIds.length},results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false});}
   return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false},out.ok?200:409);
  });
 }
@@ -4762,8 +4785,7 @@ async function filmComplete(env,body,requestId){
  const finish=async lease=>{
   const out=await runner.complete({runId:run.runId,lease,reason});
   if(!out.ok)return filmRefusalAnswer(out,{runId:run.runId});
-  const aux=await auxAuthority(env);
-  await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',run.runId)));
+  await filmFlushStop(env,run.runId);
   return json({runId:run.runId,status:out.status,...(out.stopReason?{stopReason:out.stopReason}:{}),counts:counts(await runner.readRun(run.runId))});
  };
  if(run.status!=='running')return finish({runId:run.runId,epoch:run.epoch,token:'terminal'});
