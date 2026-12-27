@@ -316,4 +316,7 @@ await failedStart({file:world.file,profileHash:PROFILE});
 // AIR-748 residual: interruption, replay and the mixed held stage on the wired runner (copies of the same world).
 const {heldRecovery}=await import('./film-prediction-held-recovery-lib.mjs');
 await heldRecovery({file:world.file,profileHash:PROFILE});
+// AIR-892: Task ownership and lease expiry on the film.id route (on copies).
+const {taskOwnership}=await import('./film-prediction-task-ownership-lib.mjs');
+await taskOwnership({file:world.file,profileHash:PROFILE});
 await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:async context=>{await tasteProfilePreviewCounts(context);await consumersAfterFlip(context);}});
