@@ -14,7 +14,12 @@ const objects = file => sql(file, "SELECT name FROM sqlite_master WHERE name LIK
 const before = migrated(108);
 assert.deepEqual(await readServing(d1Standin(before)), {installed: false, keyScheme: 'legacy', generation: 0, newCommits: 0});
 assert.deepEqual(await createPredictionWiring(MARKER_SEAM).route({DB: d1Standin(before)}), {route: 'legacy', token: 'serving:0'});
-assert.deepEqual(await createPredictionWiring(MARKER_SEAM).route({DB: {prepare: () => { throw new Error('D1_ERROR: overloaded'); }}}), {problem: 'route_unreadable'});
+const lines = [], realLog = console.log;
+console.log = line => lines.push(line);
+try {
+ assert.deepEqual(await createPredictionWiring(MARKER_SEAM).route({DB: {prepare: () => { throw new Error('D1_ERROR: overloaded'); }}}), {problem: 'route_unreadable'});
+} finally { console.log = realLog; }
+assert.deepEqual(lines.map(line => JSON.parse(line)), [{event: 'prediction_route_read_failed', class: 'd1_overloaded'}]);
 
 const refused = migrated(107);
 assert.throws(() => sql(refused, M109), 'follows a complete 108 only');
