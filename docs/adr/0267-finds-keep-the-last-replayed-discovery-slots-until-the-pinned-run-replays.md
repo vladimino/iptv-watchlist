@@ -94,3 +94,12 @@ Required tests (offline, real schema): pin B with 0 to N discovery slots while A
 ## Follow-ups
 
 Implementation card work follows Accept. Documentation: `docs/architecture/epg-and-availability.md`, and on delivery `docs/reference/domain/candidate-discovery.md` and the catalog API reference for the reading contract.
+
+## Amendment of 2026-12-27: one snapshot, by one statement or one D1 batch
+
+**Status:** Accepted  
+**Selected option:** the page and its shows come from one data snapshot, given by one statement or by one D1 batch  
+**Decision date:** 2026-12-27  
+**Approval source:** [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2454#issuecomment-8128559257) ([AIR-1155](https://trello.com/c/CHNGNRn7))
+
+"One consistent read of the page and its shows" keeps its guarantee: no replay write, revalidation or mark falls between the page and its shows. Where that section says **one statement**, one D1 batch also satisfies it, because a batch is one transaction. AIR-1155 uses the batch form so that Finds reads showings by `film.id` through the shared availability reader. Nothing else in this record changes.
