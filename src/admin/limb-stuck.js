@@ -81,7 +81,9 @@ async function adminLimbCandidates(env,url){
  if(!stored||!stored.decision)return adminError('not_found',404);
  const {observation,decision,decisionHash}=stored;
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
-  description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
+  description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[],
+  // Only a hint for the owner: a failed read leaves the card without it.
+  channels:await DiscoveryAuthority.readActiveChannels(env,key).catch(()=>[])};
  const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
  try{results=linked?[]:await limbSearch(env,q||observation.title||'');}

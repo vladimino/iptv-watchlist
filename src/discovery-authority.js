@@ -1681,6 +1681,13 @@ export async function readActiveDecision(env,key){
  if(!row)return null;
  return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null};
 }
+// The names of the channels that show one active observation, the most airings first, for the Limb card. It reads that observation's
+// own show rows by the primary key, nothing else.
+export async function readActiveChannels(env,key){
+ assertOpen(await readAuthority(env));
+ const rows=await many(database(env),"SELECT channel FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel<>'' GROUP BY channel ORDER BY COUNT(*) DESC, channel",[key]);
+ return rows.map(row=>row.channel);
+}
 // The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
 // statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).
 export const STUCK_WINDOW_SQL="SELECT o.observation_key, o.residence, o.payload_json, d.payload_json AS decision_json FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?";

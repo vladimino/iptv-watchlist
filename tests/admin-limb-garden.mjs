@@ -179,6 +179,37 @@ const cards = {
   assert.equal(page.writes().length, 0);
 }
 
+// The channels under «В программе»: three names, the rest behind «ещё N», on the answer card and on both steps of «Другой».
+{
+  const card = answer('Дом', 2013, [film('2', 'Дом', 2003, 89)]);
+  card.programme.channels = ['Первый', 'Кино <HD>', 'Мир', 'Дом кино', 'Ретро'];
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': card}});
+  const shown = /gd-channels">Каналы: <b>Первый, Кино &lt;HD&gt;, Мир<\/b><span hidden>, <b>Дом кино, Ретро<\/b><\/span> <button type="button" data-channels="1">ещё 2</;
+  assert.match(page.html(), shown);
+  await page.click('data-act', 'other');
+  assert.match(page.html(), shown);
+  await page.click('data-choose', '2');
+  assert.match(page.html(), shown);
+}
+
+// A film found by the field of a card without candidates is checked before it is written; on the grid the scope comes before the buttons.
+{
+  const all = {'c|2020': answer('Шоу', 2020, []), 'b|': cards['b|']};
+  const page = await boot({rows: [rows[2]], cards: all});
+  all['c|2020'] = answer('Шоу', 2020, [film('8', 'Шоу', 2020, 89)]);
+  await page.type('https://www.themoviedb.org/movie/8');
+  assert.match(page.html(), /Ответ запомнится для всех показов[\s\S]*data-choose="8"/);
+  assert.doesNotMatch(page.html(), /data-pick/);
+  await page.click('data-choose', '8');
+  assert.match(page.html(), /Ты выбираешь[\s\S]*data-pick="8"/);
+  assert.equal(page.writes().length, 0);
+  await page.click('data-act', 'back');
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /Какой это фильм\?/);
+  const grid = await boot({rows: [rows[1]], cards: all});
+  assert.match(grid.html(), /Какой из них[\s\S]*Ответ запомнится для всех показов[\s\S]*data-pick="3"/);
+}
+
 // A film that is not in the catalogue (ADR 0313): «Это он» adds it; «Отменить» revokes and then removes the added film.
 {
   const cardsAbsent = {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, 'film_absent')])};
