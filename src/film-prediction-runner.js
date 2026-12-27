@@ -26,6 +26,7 @@ export const RETRY_BASE_MS=3600000;             // retry growth of the legacy `m
 export const RETRY_CAP_MS=6*3600000;
 export const RETRYABLE_KINDS=Object.freeze(['parse_error','validation_error','validation_failure']);
 const AUX_RETRIES=8;                              // repeats of one write refused because the auxiliary generation moved
+export const FORMAT_STORM_LIMIT=5;             // consecutive format failures that stop a run (legacy `batchSubmitItem`)
 export const SUBMIT_MAX_ITEMS=10;               // BATCH_RUNNER.submitMaxItems of the legacy runner (asserted equal by the test)
 export const SUBMIT_MAX_BYTES=56*1024;          // BATCH_RUNNER.submitMaxBodyBytes
 export const RUN_ID=/^[A-Za-z0-9_-]{1,100}$/;
@@ -58,6 +59,18 @@ class Refusal extends Error{constructor(refusal,detail,extra){super(refusal);thi
 
 // The backoff of one failed attempt (legacy `mergeRetryRecord`): never earlier than the stored `retryAt`.
 export const retryAtOf=({failedAtMs,attempts,previousRetryAtMs=0})=>Math.max(previousRetryAtMs||0,failedAtMs+Math.min(RETRY_CAP_MS,RETRY_BASE_MS*2**(attempts-1)));
+
+// The legacy storm rule (`countsTowardFormatStorm`): a caller claim with a closed reason is neutral; every other failure counts, an issued prediction resets, any other Film is neutral.
+// `order` is the request order of the Films; `at` is the position of the Film that reached the limit (-1: none).
+function formatStreak(start,order,failures,issued){
+ let streak=start||0;
+ for(let at=0;at<order.length;at++){
+  const id=order[at],failure=failures[id];
+  if(issued[id])streak=0;
+  else if(failure&&!(failure.validation?.stage==='caller_reported'&&failure.validation.claimed?.reason)&&++streak>=FORMAT_STORM_LIMIT)return {streak,at};
+ }
+ return {streak,at:-1};
+}
 
 // ---- validation of one submitted film (decision 8: "prepare"). The contracts are the LEGACY submit's own pure functions (injected as `contracts`): the same fingerprint, prediction and assessment rules, the same derived
 // source fields, the same caller failure vocabulary. The Worker stamps provenance from the pinned manifest and its own clock, never from the caller.
@@ -694,7 +707,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   }
   // ---- A: the durable settlement intents and failures, in ONE run write under the revision compare-and-set. A success and a failure of the same Film are mutually exclusive here (whichever write lands first moves the
   // revision; the other re-reads, sees it and refuses), so no Film is ever settled twice, and the original attempt outcome is preserved.
-  let latest=null;
+  let latest=null,streakStart=0,streakOrder=[],streakFailures={};
   for(let attempt=0;attempt<4;attempt++){
    const fresh=await readRun(runId);
    if(!fresh||fresh.recoveredByRunId||fresh.status!=='running'){
@@ -732,10 +745,20 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     if(blocked){results[id]=blocked;delete candidateFailures[id];continue;}
     failures[id]=failure;results[id]={status:'validation_failure',validation:failure.validation};
    }
+   // the format-failure streak of the run, in request order (decided on the fresh record, so it travels with the run's revision compare-and-set). Past the limit nothing of the run is taken any more.
+   const order=useHeld?work.map(w=>w.item.filmId):items.map(item=>item?.filmId);
+   streakStart=fresh.formatFailureStreak||0;streakOrder=order;streakFailures=failures;   // only the failures THIS call records: a replayed one was counted when it was recorded
+   const storm=formatStreak(streakStart,order,failures,intents);
+   for(const id of fresh.systemicStopReason?order:storm.at<0?[]:order.slice(storm.at+1)){
+    if(!intents[id]&&!failures[id])continue;
+    delete intents[id];delete failures[id];results[id]={status:'blocked',reason:'format_error_storm'};
+    const at=prepared.findIndex(entry=>entry.id===id);if(at>=0)prepared.splice(at,1);
+   }
    if(!Object.keys(intents).length&&!Object.keys(failures).length&&!Object.keys(promoted).length){return {ok:true,wrote:tally.wrote,results};}
    const pendingNow={...(fresh.pending||{}),...intents};for(const id of Object.keys(promoted))delete pendingNow[id];
    const merged={...fresh,pending:pendingNow,results:{...(fresh.results||{}),...promoted},failures:{...(fresh.failures||{}),...failures}};
    if(!Object.keys(merged.pending).length)delete merged.pending;
+   if(!fresh.systemicStopReason){merged.formatFailureStreak=storm.streak;if(storm.at>=0)merged.systemicStopReason='format_error_storm';}
    if(Object.values(merged.failures).some(f=>f.healed!==true))merged.retryHeal='pending';
    try{latest=await persistRun(merged,{lease:held,gate,expectRevision:fresh.revision??null});tally.wrote=true;break;}
    catch(error){
@@ -796,6 +819,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const pendingNext={...(latest.pending||{})};for(const id of [...settledIds,...dropIds])delete pendingNext[id];
    const next={...latest,results:{...(latest.results||{}),...receipts},pending:pendingNext};
    if(!Object.keys(next.pending).length)delete next.pending;
+   // a commit that was refused issued nothing: it does not reset the streak
+   if(next.systemicStopReason!=='format_error_storm'){const storm=formatStreak(streakStart,streakOrder,streakFailures,receipts);next.formatFailureStreak=storm.streak;if(storm.at>=0)next.systemicStopReason='format_error_storm';}
    try{latest=await persistRun(next,{lease:held,gate,expectRevision:latest.revision});tally.wrote=true;}
    catch(error){if(!(error instanceof Refusal))throw error;return {ok:!fenceLost,...(fenceLost?{refusal:fenceLost,detail:'lost_during_submit'}:{}),wrote:tally.wrote,results,receiptsDeferred:true,...(latest.retryHeal==='pending'?{retryHeal:'pending'}:{})};}
   }
@@ -848,7 +873,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const uncommitted=new Set((manifest?.drain??[]).map(f=>f.filmId).filter(id=>!current.results[id]&&!current.failures[id]));
    current={...current,selectedIds:current.selectedIds.filter(id=>!uncommitted.has(id))};
    const pending=current.selectedIds.filter(id=>!current.results[id]&&!current.failures[id]);
-   const status=reason||pending.length?'partial':'complete',stopReason=reason||(pending.length?'selected_not_settled':'batch_complete');
+   const stop=reason||current.systemicStopReason||null;
+   const status=stop||pending.length?'partial':'complete',stopReason=stop||(pending.length?'selected_not_settled':'batch_complete');
    const closed={...current,status,stopReason,completedAt:iso(now())};
    let terminal;
    try{await onFreshAux(authority,async at=>{

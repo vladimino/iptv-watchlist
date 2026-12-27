@@ -10,7 +10,7 @@
 // WHAT IT KEEPS (nothing here merges two outcomes):
 //   refused admission  a skipped request beyond the 256 active-pending cap is a diagnostic count, never a row and never an Event (admitOutbox, unchanged);
 //   admitted skipped   a neutral, visible Event admitted lease-free (fence `target`): no run, lease, queue or film effect; replays as a no-op also at capacity and after compaction;
-//   superseded         terminal and never visible: the adapter publishes nothing for it and settles a pending stop row whose run a successor recovered as superseded;
+//   superseded         terminal and never visible: the adapter publishes nothing for it and settles a pending stop row whose run a successor recovered as superseded (never a `film_id` row);
 //   quarantined        a hold: not visible until an EXPLICIT replay (`replay: true`), which settles through the same batch;
 //   delivered          visible, with the digest of the admitted payload preserved on the row for ever.
 // ADR 0194 decision 8 is unchanged: the `event_json` copy is NOT compacted at the flip; `compactSettled` removes it 14 days after `settled_at`, the key, event id, original `at`, state, `payload_digest` and
@@ -149,7 +149,8 @@ export async function publishOutboxRow(env,authority,row,{guard=null,writer=null
  if(await sha256(current.event)!==current.payloadDigest)throw fault('prediction_aux_corrupt','outbox_payload_digest');
  // SUPERSESSION DOES NOT DEPEND ON PUBLICATION ELIGIBILITY (re-review P1.2). A stop row whose run a successor recovered needs no Event body and no publication plan: it is settled `superseded` BEFORE the Event-specific
  // mapping, the inline bound and the publisher's schema gate, so an oversized or otherwise unpublishable payload of a recovered run is a settlement, not a failed delivery.
- const isStop=current.kind==='stop'&&current.runId;
+ // A `film_id` stop row is never superseded: the recovery close itself marks its run `recoveredByRunId` in the batch that admits this row, and it is the run's only terminal Event.
+ const isStop=current.kind==='stop'&&current.runId&&current.event?.keyScheme!=='film_id';
  const from=replay?['pending','quarantined']:['pending'];
  const supersede=async()=>{
   const settle=await planSettleOutbox(db,authority,current.eventKey,'superseded',{guard,writer,fence,supersededRun:current.runId,now,from,strict:true});
