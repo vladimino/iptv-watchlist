@@ -2643,6 +2643,7 @@ function producerIntegration(view){
 //   failing              degraded / person_failing            only backed-off units after failures
 //   unknown              unknown  / person_progress_unread | person_unreadable   never green; the reason is typed
 // `failed` (red) is reserved for hard stops, as for the other rows. A count is a whole number or null (shown as «нет данных», never 0). The cursor, run ids and the raw reason code never leave this function.
+// The footer shows person_stale as calm, and person_failing / person_stuck as a warning only when the Monitor's Person policy raises an issue (ADR 0302 amendment 2); the map is the base state.
 const PERSON_STATE_MAP={not_activated:['off','person_not_activated'],disabled:['off','person_disabled'],paused:['waiting','person_paused'],bootstrapping:['running','person_bootstrapping'],active:['waiting','person_between_runs'],idle:['healthy','person_idle'],stale:['degraded','person_stale'],stuck:['degraded','person_stuck'],failing:['degraded','person_failing']};
 function personIntegration(view,now=Date.now()){
  const status=view?.status&&typeof view.status==='object'?view.status:null;
