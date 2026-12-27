@@ -6,11 +6,17 @@ import {sql} from './prediction-d1-flow-lib.mjs';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 export async function pendingDelivery({file,profileHash}){
- const copy=file+'.delivery';fs.copyFileSync(file,copy);
+ for(const route of ['r2','d1'])await deliveryAt({file,profileHash,route});
+ console.log('film prediction pending Event delivery: ok');
+}
+async function deliveryAt({file,profileHash,route}){
+ const copy=file+'.delivery-'+route;fs.copyFileSync(file,copy);
  let broken=false;
  const fail=text=>{if(broken&&/UPDATE prediction_event_outbox SET state\b/.test(text))throw new Error('D1_ERROR: injected delivery failure');};
  const db=d1Standin(copy,{onQuery:fail,onBatch:statements=>{for(const statement of statements)fail(statement.text);}});
- await runtimeEndToEnd({file:copy,db,profileHash,scenario:async({tool})=>{
+ if(route==='d1')sql(copy,"UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-08T11:00:00.000Z' WHERE id=1");
+ assert.equal(sql(copy,'SELECT mode FROM event_authority WHERE id=1')[0]?.mode==='d1',route==='d1',route+' route');
+ await runtimeEndToEnd({file:copy,db,profileHash,scenario:async({tool,env})=>{
   readyFilms(copy);
   const rows=()=>sql(copy,"SELECT event_key,state,attempts FROM prediction_event_outbox WHERE kind='stop' ORDER BY rowid");
   const first=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:3});
@@ -30,7 +36,12 @@ export async function pendingDelivery({file,profileHash}){
   sql(copy,"UPDATE prediction_lease SET expires_at=0,document_json=json_set(document_json,'$.expiresAt',0) WHERE name='runner'");
   const third=await tool('prediction_batch_start',{taskId:'task30',trigger:'scheduled',manifestSize:3});
   assert.equal(third.isError,false,third.text);
-  assert.deepEqual(rows().map(row=>row.state),['delivered','delivered'],JSON.stringify(rows()));
+  assert.deepEqual(rows().map(row=>row.state),['delivered','delivered'],route+': '+JSON.stringify(rows()));
+  // both closes are readable Events, the recovered run's included
+  for(const {event_key} of rows()){
+   const id='enrichment-'+event_key.slice('stop:'.length);
+   const seen=route==='d1'?sql(copy,"SELECT COUNT(*) n FROM event_record WHERE id='"+id+"'")[0].n:[...env.BUCKET.records.keys()].filter(key=>key.startsWith('events/items/')&&key.endsWith(id+'.json')).length;
+   assert.equal(seen,1,route+': '+id);
+  }
  }});
- console.log('film prediction pending Event delivery: ok');
 }

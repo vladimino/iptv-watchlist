@@ -1274,23 +1274,23 @@ async function auxPark(env,aux,kind,identity,event,runId){
 const auxStopRecord=(row,run)=>row?{event:row.event||run?.event||null,delivered:row.state==='delivered'||row.state==='superseded',superseded:row.state==='superseded',row}:null;
 // `outboxOnly` (the `film_id` route): every run record and its outbox row commit in one batch there, so a pending row is only published as it is stored. The legacy parking of the latest run's Event and
 // the legacy stop recorder (which settles into the retired queue and rewrites the run record) are never run for it.
-async function auxDeliverPending(env,aux,now=Date.now(),{outboxOnly=false}={}){
+async function auxDeliverPending(env,aux,now=Date.now(),{outboxOnly=false,limit=PredictionAux.AUX_LIMITS.drainLimit}={}){
  const report={checked:0,delivered:0,failed:0,quarantined:0};
  try{
   const latest=outboxOnly?null:await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');
   // A batch_v2 stop whose record was never parked (the process ended between the run record and the park) is admitted from the run's own event; an existing identity is a no-op.
   if(isBatchV2Run(latest)&&isText(latest?.runId,100)&&latest.event&&['complete','partial'].includes(latest.status)&&!runHasNoNews(latest))await auxPark(env,aux,'stop',latest.runId,latest.event,latest.runId);
-  const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:isText(latest?.runId,100)?latest.runId:null,limit:PredictionAux.AUX_LIMITS.drainLimit});
+  const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:isText(latest?.runId,100)?latest.runId:null,limit});
   for(const row of snapshot.pending){
    report.checked++;let result='failed';
    try{
-    if(!outboxOnly&&row.kind==='stop'&&row.event&&!(row.event.presentation===BATCH_V2_SKIPPED||row.event.stage==='complete')){const stop=await recordRunStop(env,row.event.runId,row.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
+    if(!outboxOnly&&row.kind==='stop'&&row.event&&row.event.keyScheme!=='film_id'&&!(row.event.presentation===BATCH_V2_SKIPPED||row.event.stage==='complete')){const stop=await recordRunStop(env,row.event.runId,row.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
     else result=await auxFlushRow(env,aux,row)?'delivered':'failed';
    }catch{}
    if(result==='delivered')report.delivered++;
    else{report.failed++;try{if(await PredictionAux.failOutbox(auxDb(env),aux,row,auxFence(env))==='quarantined')report.quarantined++;}catch{/* the next start counts it */}}
   }
-  if(snapshot.compactable.length){try{await PredictionAux.compactSettled(auxDb(env),aux,{keys:snapshot.compactable});}catch{/* compaction is retried by the next start; it never blocks a delivery */}}
+  if(snapshot.compactable.length){try{await PredictionAux.compactSettled(auxDb(env),aux,{keys:snapshot.compactable.slice(0,limit)});}catch{/* compaction is retried by the next start; it never blocks a delivery */}}
  }catch{report.failed++;}
  if(report.checked||report.failed||report.quarantined)logEventOutbox(report);
  return report;
@@ -4663,9 +4663,11 @@ async function filmGated(env,{runId,epoch,requestId},work){
  // a gate that cannot be cleared expires by itself (BATCH_GATE_TTL_MS): it must not turn a committed call into an error
  finally{await filmCleanup({requestId,runId},'gate_clear',()=>batchGateClear(env,runId,epoch,token));}
 }
-// AIR-416 at `film_id`: an authorized start delivers the Events an earlier call could not (the same bounded drain and quarantine as the legacy start). It never fails the start.
+// AIR-416 at `film_id`: an authorized start delivers the Events an earlier call could not (the drain and quarantine of the legacy start). It never fails the start.
+// At most FILM_START_DRAIN rows (and as many compactions) per start, oldest first: the start already spends most of its D1 statement budget on itself; a backlog drains over the next starts.
+const FILM_START_DRAIN=5;
 async function filmDeliverPending(env){
- try{await auxDeliverPending(env,await auxAuthority(env),Date.now(),{outboxOnly:true});}catch{/* the rows stay pending for the next start */}
+ try{await auxDeliverPending(env,await auxAuthority(env),Date.now(),{outboxOnly:true,limit:FILM_START_DRAIN});}catch{/* the rows stay pending for the next start */}
 }
 // The stored manifest of a run, only for the Task label that started it.
 async function filmManifest(env,runId,taskId){

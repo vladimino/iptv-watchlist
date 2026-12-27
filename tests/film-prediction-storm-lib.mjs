@@ -54,5 +54,20 @@ export async function formatStorm({file,profileHash}){
   assert.equal(out.data.mustComplete,false,out.text);assert.equal(out.data.results.filter(r=>r.status==='validation_failure').length,7,out.text);
   assert.equal(JSON.parse(sql(reset,"SELECT document_json d FROM prediction_run WHERE run_id='"+own.runId+"'")[0].d).formatFailureStreak,3);
  }});
+ // replayed failures of an earlier call are not counted again, whether the new Film is good or bad
+ for(const [name,item,streak] of [['replay-good',()=>({filmId:'film--1',prediction:PREDICTION}),0],['replay-bad',fresh=>bad(fresh[3]),4]]){
+  const copy=file+'.storm-'+name;fs.copyFileSync(file,copy);
+  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({tool})=>{
+   moreFilms(copy);
+   const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:10});
+   const own={runId:start.data.runId,taskId:'task00'},fresh=start.data.films.map(film=>film.filmId).filter(id=>!['film--1','film--2'].includes(id));
+   const submit=items=>tool('prediction_batch_submit',{...own,epoch:start.data.lease.epoch,items});
+   await submit(fresh.slice(0,3).map(bad));
+   const out=await submit([...fresh.slice(0,3).map(bad),item(fresh)]);
+   assert.equal(out.data.mustComplete,false,name+': '+out.text);
+   const run=JSON.parse(sql(copy,"SELECT document_json d FROM prediction_run WHERE run_id='"+own.runId+"'")[0].d);
+   assert.deepEqual([run.formatFailureStreak,run.systemicStopReason??null],[streak,null],name);
+  }});
+ }
  console.log('film prediction format storm: ok');
 }

@@ -707,7 +707,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   }
   // ---- A: the durable settlement intents and failures, in ONE run write under the revision compare-and-set. A success and a failure of the same Film are mutually exclusive here (whichever write lands first moves the
   // revision; the other re-reads, sees it and refuses), so no Film is ever settled twice, and the original attempt outcome is preserved.
-  let latest=null,streakStart=0,streakOrder=[];
+  let latest=null,streakStart=0,streakOrder=[],streakFailures={};
   for(let attempt=0;attempt<4;attempt++){
    const fresh=await readRun(runId);
    if(!fresh||fresh.recoveredByRunId||fresh.status!=='running'){
@@ -747,7 +747,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    }
    // the format-failure streak of the run, in request order (decided on the fresh record, so it travels with the run's revision compare-and-set). Past the limit nothing of the run is taken any more.
    const order=useHeld?work.map(w=>w.item.filmId):items.map(item=>item?.filmId);
-   streakStart=fresh.formatFailureStreak||0;streakOrder=order;
+   streakStart=fresh.formatFailureStreak||0;streakOrder=order;streakFailures=failures;   // only the failures THIS call records: a replayed one was counted when it was recorded
    const storm=formatStreak(streakStart,order,failures,intents);
    for(const id of fresh.systemicStopReason?order:storm.at<0?[]:order.slice(storm.at+1)){
     if(!intents[id]&&!failures[id])continue;
@@ -820,7 +820,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const next={...latest,results:{...(latest.results||{}),...receipts},pending:pendingNext};
    if(!Object.keys(next.pending).length)delete next.pending;
    // a commit that was refused issued nothing: it does not reset the streak
-   if(next.systemicStopReason!=='format_error_storm'){const storm=formatStreak(streakStart,streakOrder,latest.failures||{},receipts);next.formatFailureStreak=storm.streak;if(storm.at>=0)next.systemicStopReason='format_error_storm';}
+   if(next.systemicStopReason!=='format_error_storm'){const storm=formatStreak(streakStart,streakOrder,streakFailures,receipts);next.formatFailureStreak=storm.streak;if(storm.at>=0)next.systemicStopReason='format_error_storm';}
    try{latest=await persistRun(next,{lease:held,gate,expectRevision:latest.revision});tally.wrote=true;}
    catch(error){if(!(error instanceof Refusal))throw error;return {ok:!fenceLost,...(fenceLost?{refusal:fenceLost,detail:'lost_during_submit'}:{}),wrote:tally.wrote,results,receiptsDeferred:true,...(latest.retryHeal==='pending'?{retryHeal:'pending'}:{})};}
   }
