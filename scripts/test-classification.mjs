@@ -560,6 +560,10 @@ export const FILES={
  "person-credit-names-rearm.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-person-concurrency.mjs": {
+  "suite": "core",
+  "note": "AIR-1194: concurrent Person units of one credits chunk: same stored result, role siblings never in flight together, one failing unit, paced run sequential."
+ },
  "original-title-g2-rearm.mjs": {
   "suite": "core"
  },

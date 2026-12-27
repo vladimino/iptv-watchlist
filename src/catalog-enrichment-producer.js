@@ -12,7 +12,8 @@ import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.
 import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
 import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
-import {readPersonSchema} from './canonical-person-key.js';
+import {nativeKeyOf,readPersonSchema} from './canonical-person-key.js';
+import {nativeSiblingOf} from './canonical-person-shadow.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
 
@@ -74,6 +75,30 @@ async function runUnit(env,spec){
   if(STALE_CODES.has(error?.code))return {state:'stale',code:error.code};
   throw error;
  }
+}
+
+// AIR-1194: which Person units of one chunk may run at the same time. Two records that are one human (the same current holder, a role sibling, a claimed native key) write the same holder, and its batch fences would refuse the second
+// writer (safe, but a lost pass), so they share a LANE and run one after another. One read for the whole chunk. -> waves of at most `width` ids, one per lane, in lane order
+async function personWaves(env,ids,width){
+ if(width<2||ids.length<2)return ids.map(id=>[id]);
+ const records=[...new Set(ids.flatMap(id=>[id,nativeSiblingOf(id)].filter(Boolean)))],keys=ids.map(nativeKeyOf).filter(item=>item?.scheme==='tmdb_person').map(item=>item.value);
+ let rows;
+ try{rows=await many(db(env),"SELECT record_id,person_id,NULL AS claim FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) UNION ALL SELECT NULL,person_id,value FROM person_key_claim WHERE scheme='tmdb_person' AND value IN (SELECT value FROM json_each(?))",[JSON.stringify(records),JSON.stringify(keys)]);}
+ catch(error){
+  if(!/no such table/i.test(String(error?.cause?.message||error?.message||error)))throw error;
+  rows=[]; // before the Person schema there is no holder: only role siblings share a row of identity
+ }
+ const held=new Map(rows.filter(row=>row.record_id).map(row=>[row.record_id,row.person_id])),claimed=new Map(rows.filter(row=>row.claim!=null).map(row=>[String(row.claim),row.person_id]));
+ const lanes=new Map();
+ for(const id of ids){
+  const native=nativeKeyOf(id);
+  const lane=held.get(id)??held.get(nativeSiblingOf(id))??(native?.scheme==='tmdb_person'?claimed.get(String(native.value)):undefined)??(native?native.scheme+'/'+native.value:id);
+  if(!lanes.has(lane))lanes.set(lane,[]);
+  lanes.get(lane).push(id);
+ }
+ const queues=[...lanes.values()],waves=[];
+ while(queues.some(queue=>queue.length))waves.push(queues.filter(queue=>queue.length).slice(0,width).map(queue=>queue.shift()));
+ return waves;
 }
 
 // ---- state rows ----
@@ -153,7 +178,9 @@ export const NAME_LINK_LIMIT=50;
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
 export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={},deadIds={left:1}}){
  progress.stage='read';
- const canStart=()=>!budget||budget.canStart();
+ const canStart=units=>!budget||budget.canStart(units);
+ // AIR-1194: how many Person units may be in flight; 1 (the default, and a paced or overloaded run) is the sequential path
+ const unitWidth=()=>Math.max(1,Number(budget?.unitWidth?.())||1);
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
  // The WRITE BOUNDARY: before every group of canonical writes the drainer is asked (1) whether the remaining statement budget covers it and (2) whether a progressing EPG publication holds the writes. Fetching, anchor checks and the planning rows above
  // this boundary are not held; a held boundary stops the Film here with everything persisted so far, and the Film resumes from D1 when the hold ends.
@@ -165,8 +192,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   if(on)state.writeWaitSince=now;else delete state.writeWaitSince;
   await putRow(env,ctx,{...row,film:state},{expectEpoch:row.planEpoch});
  };
- const mayWrite=async()=>{
-  if(!canStart())return 'budget';
+ const mayWrite=async units=>{
+  if(!canStart(units))return 'budget';
   if(budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld()){await markWait(true);return 'held';}
   await markWait(false); // writes can progress again: the wait is over
   return null;
@@ -735,8 +762,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
      await putRow(env,ctx,slotRow);
      // every unit of the chunk asserts the anchor set, the Film's plan epoch and the chunk row's own epoch, the lease and the control generation
      const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:chunk.slot,refreshEpoch:slotRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)];
-     for(const personId of [...missing.persons,...unnamed]){
-      {const stop=await mayWrite();if(stop)return partial(report,stop);}
+     const personUnit=async personId=>{
       const item=chunk.items.find(entry=>entry.personId===personId),row=stored.get(personId);
       // an existing Person keeps its stored role id and contract version: the unit only adds its names
       const person={roleId:row?row.role_id:item.roleId,contractVersion:row?Number(row.contract_version):context.film.contractVersion,aliases:sourceNameAliases(item)};
@@ -744,6 +770,18 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       report.units.push({part:'person',state:unit.state});
       if(!['applied','noop','settled'].includes(unit.state)){allDone=false;}
       else{people.add(personId);written.add(personId);}
+     };
+     // AIR-1194: the units of one wave write different Persons and each keeps its own receipt and fenced batch; a wave is gated as a whole and fully settled before anything else happens, so a failure never leaves a write in flight
+     const owed=[...missing.persons,...unnamed];
+     let width=unitWidth();
+     const waves=await personWaves(env,owed,width);
+     for(let at=0;at<waves.length;at++){
+      width=Math.min(width,unitWidth()); // pressure seen meanwhile: the rest of the chunk goes one by one
+      for(const wave of width<2?waves[at].map(id=>[id]):[waves[at]]){
+       {const stop=await mayWrite(wave.length);if(stop)return partial(report,stop);}
+       const failure=(await Promise.allSettled(wave.map(personUnit))).find(outcome=>outcome.status==='rejected');
+       if(failure)throw failure.reason;
+      }
      }
      // a name still owed keeps the chunk row due (it resumes from D1), but never holds the credits back
      const named=unnamed.every(personId=>written.has(personId));
