@@ -21,4 +21,11 @@ It does not apply the page limit, the stale-version list or the title suppressio
 
 ## Result
 
-Not measured.
+Measured on production D1 (SELECT only) on 2026-12-27, generation 551, replayed run, 19 028 show rows; the pin was the same before and after.
+
+| Measure | Old reading | By `film.id` |
+|---|---|---|
+| Finds films (without the page limit) | 44 | 44, all `same` |
+| Films with a showing in the window | 7 309 | 7 309, none leaving or entering |
+
+The veto statement returned 412 ledger rows (206 pairs). Every pair is one accepted historical assert with one inference-only restriction, which identity mode suppresses, so no survivor is vetoed. Had all 206 been vetoed, 200 films would have left the coverage window.
