@@ -189,7 +189,7 @@ function filmRouteId(id){if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0
 function filmIdFromLocation(href=window.location.href){const path=new URL(href,'https://iptv.local').pathname.replace(/\/+$/,'')||'/';const match=path.match(/^\/film\/([^/]+)$/);if(!match)return null;let id;try{id=decodeURIComponent(match[1]);}catch{return null;}if(id.startsWith('tmdb_')&&!id.startsWith('tmdb_tv:')||id.startsWith('film:'))return filmRouteId(id);return !id.includes('%')&&/^[\x21-\x7e]{1,200}$/.test(id)?'film:'+id:null;}
 function filmSearchFrom(href){const url=new URL(href);url.searchParams.delete('screen');return url.search;}
 // AIR-380: the way back to the programme is the home target carried in the URL of the screen (`return`, see return-home.js), never remembered in
-// storage: a bookmark or a deep link goes to the canonical home, and a reload keeps the target.
+// storage: a bookmark or a deep link goes to the canonical home, and a reload keeps the target. The filters a bare home shows are AIR-1204 (below).
 function currentPathname(){return new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';}
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
@@ -365,7 +365,7 @@ function openFilmsScreen(){
  const fromHome=fromStartScreen(),target=originTarget();
  saveGuide();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
- window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/films',target));
+ window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(typeof recalledFilms==='function'?recalledFilms('/films'):'/films',target));
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(null);
@@ -609,7 +609,7 @@ function focusFilmReturn(id){
 function filmFiltersChanged(){return filmFiltersAtOpen!=null&&filmFiltersAtOpen!==filterStateKey(state);}
 function showHome(target){
  // A real navigation to the target: Back returns to the screen that was left.
- const next=ReturnHome.parseTarget(target)||ReturnHome.HOME;
+ const wanted=ReturnHome.parseTarget(target)||ReturnHome.HOME,next=typeof recalledHome==='function'?recalledHome(wanted):wanted;
  const leavingFilm=!!filmScreen,returnId=filmReturnId,filtersChanged=filmFiltersChanged();
  saveGuide();
  window.history.pushState({iptvHome:true},'',next);
@@ -768,9 +768,35 @@ function syncUrl(){
  refreshReturnLinks();
  markCurrentPreset();
 }
-function restoreUrl(){
+// AIR-1204: the programme filters are remembered between visits (filter-memory.js). `rememberedMain` is what the address brought; only a later change is
+// the owner's own and is saved, so a link is shown without replacing the memory.
+let rememberedMain=null;
+const mainFilters=()=>FilterMemory.pick('main',urlForState('https://iptv.local/').search);
+function rememberMain(always=false){
+ if(typeof FilterMemory==='undefined'||!urlReady||urlRestoring)return;
+ const current=mainFilters();
+ if(always||rememberedMain!==null&&current!==rememberedMain)FilterMemory.save('main',current);
+ rememberedMain=current;
+}
+// A home address that names no filter gets the remembered ones.
+function recalledHome(href){
+ if(typeof FilterMemory==='undefined')return href;
+ const url=new URL(href,window.location.href);
+ if(url.pathname!=='/')return href;
+ const saved=FilterMemory.recall('main',url.search);
+ if(!saved)return href;
+ for(const [key,value] of new URLSearchParams(saved))url.searchParams.append(key,value);
+ return url.pathname+url.search+url.hash;
+}
+function recalledFilms(href){return typeof CatalogSearch==='undefined'?href:CatalogSearch.recalledHref(href);}
+function recallOnLoad(){
+ const here=new URL(window.location.href),current=here.pathname+here.search+here.hash;
+ const next=onHomeScreen()?recalledHome(current):currentPathname()==='/films'?recalledFilms(current):current;
+ if(next!==current)window.history.replaceState(window.history.state,'',next);
+}
+function restoreUrl(href=window.location.href){
  urlRestoring=true;
- Object.assign(state,readUrlState(new URL(window.location.href)));
+ Object.assign(state,readUrlState(new URL(href,window.location.href)));
  $('#sort').value=state.sort;
  
  $('#year-from').value=state.from;$('#year-to').value=state.to;$('#runtime-max').value=state.maxRuntime??'';
@@ -778,6 +804,7 @@ function restoreUrl(){
  updateFacetOptions();
  for(const key of ['directors','actors']){const input=$('#'+key+'-input');const known=report?.people?.[key]?.find(person=>person.id===state[key]);input.value=known?.name||state[key]||'';input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');$('#'+key+'-options').hidden=true;}
  render();urlRestoring=false;
+ if(typeof FilterMemory!=='undefined')rememberedMain=mainFilters();
 }
 let films = [];
 let eventCursor=null,eventLoading=false,eventLoadingMore=false,activityShownCount=0;const loadedEvents=new Map();
@@ -850,6 +877,15 @@ function ratingsUnmatched(event){
  const d=event?.diary,count=d?.unresolvedNew??d?.unresolved;
  return Number.isInteger(count)&&count>0?count:0;
 }
+// The stored slot result of a Ratings event when it is not a success (the outcome word, else a warning or error status), or null. The AIR-361 contract can say `finished`
+// for a run whose slot step failed: a later phase finished the same pipeline run.
+function ratingsStoredFailure(event){
+ const outcome=event?.outcome;
+ if(typeof outcome==='string'&&outcome!=='finished'&&outcome!=='noop')return outcome;
+ return event?.status==='warning'||event?.status==='error'?event.status:null;
+}
+// A stored failure that is an interruption: the card, its details and the toast word it the same way.
+function ratingsInterrupted(event){return event?.outcome==='interrupted'||['lease_lost','unknown','run_mismatch','not_running'].includes(event?.reason);}
 function eventPresentationStatus(event){
  if(!event||typeof event!=='object')return null;
  const int=v=>Number.isInteger(v)&&v>=0;
@@ -932,7 +968,12 @@ function eventPresentationStatus(event){
     if(event.outcome==='error')return 'error';
     return null;
    }
-   if(event.state==='finished')return ratingsUnmatched(event)?'warning':'success';
+   if(event.state==='finished'){
+    const failure=ratingsStoredFailure(event);
+    // A confirmed Diary read makes a failed step a warning; without one the failure keeps its own class.
+    if(failure&&!(event.diary?.pages>0))return ratingsInterrupted(event)?'interrupted':failure==='error'?'error':'warning';
+    return failure||ratingsUnmatched(event)?'warning':'success';
+   }
    if(cause==='blocked'||cause==='rate_limited')return 'warning';
    if(cause==='interrupted'||cause==='abandoned'||event.state==='unknown')return 'interrupted';
    if(event.state==='error')return 'error';
@@ -1218,7 +1259,7 @@ function filmEnrichmentItem(film){
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
-// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотр»
+// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотрено?»
 // (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint. The
 // values are the ranges of «Фильмы»: '4' is 4 and above, '3' is 3 to 3.5, 'low' is up to 2.5, 'none' is a known watched Film known to have
 // no rating. '3.5' and '4.5' are the thresholds of old links and scenarios and keep their «or above» rule. An unknown fact matches none of
@@ -3073,13 +3114,14 @@ function render(){
   const sortBox=$('#sort');if(sortBox)sortBox.value=state.sort;
  syncSearchControls();
   syncUrl();
+  rememberMain();
   // AIR-935: the programme's search box is the catalog's input too; before the first URL restore `state.query` is not yet the URL's, so only the input event feeds it then.
   if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();rememberMain(true);}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3102,7 +3144,7 @@ function applyFilters(input){
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
  state.myRating=input.myRating===undefined?state.myRating:input.myRating;
- // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ // «Просмотрено: нет» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
  if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
  if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;
@@ -3195,6 +3237,7 @@ function applyPresetQuery(query){
  window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
  restoreUrl();
  syncUrl();
+ rememberMain(true);
 }
 // A saved scenario is "current" only when its canonical app parameters equal the filters on screen. A manual change drops the mark.
 // The key is canonical: the old values of a preset saved before AIR-434 (`period=future`, `shortlist=today|now`) read as the same state as `period=soon` / `shortlist=soon`, and a default is absent.
@@ -3345,6 +3388,9 @@ async function finishProgrammeUi(){
  refreshGenreOptions();
  const openingFilm=filmIdFromLocation();
  if(openingFilm)applyFilmScreen(openingFilm);
+ // AIR-1204: the address of «Программа» is the guide's own (its `channel` and `anticipated` are also programme keys), so the programme filters come from
+ // the home it returns to.
+ else if(guideRequested())restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
  else if(!personRouteFromLocation())restoreUrl();
  urlReady=true;
  programmeReady=true;
@@ -3557,6 +3603,7 @@ function initCatalogSearch(){
 }
 async function init(){
  redirectCatalogLink();
+ recallOnLoad();
  decorateEventFilters();
  bindControls();
  initCatalogSearch();
@@ -3743,6 +3790,9 @@ function footerView(facts,now=Date.now()){
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');
  const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
+ // ADR 0315: stored counts carry their time; without `summary` the numbers were computed on read and nothing is said.
+ const summary=index?.summary,summed=footerWhen(summary?.computedAt,now);view.asOfStale=!!summed&&summary.stale===true;
+ view.asOf=summed?[footerNowrap(`Цифры на ${summed}`),view.asOfStale?'устарели':'',summary.previousProfile===true?'прогнозы по прошлой версии модели вкуса':''].filter(Boolean).join(' · '):'';
  return view;
 }
 function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -3785,6 +3835,8 @@ function footerKeepKnown(data,now=Date.now()){
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
   merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
  }
+ // An unread stored row has no time of its own: kept numbers keep theirs.
+ if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;
  return times.length?merged:data;
 }
 function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
@@ -3800,6 +3852,7 @@ function renderFooterStatus(data){
  const view=footerView(footerFacts);
  for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(!node)continue;
   if(key==='taste')node.innerHTML=footerEscape(view.taste).replace(/ (v\d+)/,' <strong>$1</strong>');else node.textContent=view[key];}
+ if(parts.includes('index')){const asOf=$('#footer-asof');if(asOf){asOf.textContent=view.asOf;asOf.hidden=!view.asOf;asOf.className=view.asOfStale?'footer-asof is-stale':'footer-asof';}}
  if(parts.includes('index'))for(const key of ['localMeter','windowMeter']){const meter=$('#footer-'+key);if(meter){meter.hidden=view[key]===null;meter.style?.setProperty?.('--fill',`${view[key]??0}%`);}}
  // The health line and the cards belong to `state`: another part may add a queue number but never restores health after a failed read.
  if(footerFacts.state&&!footerHealthLost){
@@ -3959,6 +4012,24 @@ function ratingsTitle(added,changed){
  if(added)return `${verb(added,'Добавлена','Добавлено','Добавлено')} ${marks(added)}`;
  return `${verb(changed,'Изменена','Изменены','Изменено')} ${marks(changed)}`;
 }
+// Why a slot step of a Ratings run failed, from stored codes only. An event without `failure` did not record the step: nothing is inferred.
+const RATINGS_STEP_TEXT=Object.assign(Object.create(null),{run_read:'чтение состояния запуска',run_start:'создание запуска',run_step:'обработка запуска'}),RATINGS_PHASE_TEXT=Object.assign(Object.create(null),{diary:'чтение Diary',removal:'проверка удалений'});
+const RATINGS_CLASS_TEXT=Object.assign(Object.create(null),{d1_overloaded:'база данных перегружена',d1_unavailable:'база данных недоступна',d1_error:'ошибка базы данных',epoch_mismatch:'режим синхронизации сменился во время запуска',schema_absent:'нужная таблица базы данных отсутствует',slot_closed:'запуск по расписанию уже закрыт',write_contention:'одновременная запись в базу данных',authority_held:'данные оценок закрыты для записи',program_error:'ошибка в программе',other:'неклассифицированная ошибка'});
+const RATINGS_REASON_TEXT=Object.assign(Object.create(null),{d1_unavailable:'база данных недоступна',epoch_mismatch:'режим синхронизации сменился во время запуска',schema_absent:'нужная таблица базы данных отсутствует',slot_closed:'запуск по расписанию уже закрыт',diary_failed:'Diary не удалось прочитать',diary_unconfirmed:'чтение Diary не подтверждено',network_error:'связь с Letterboxd не удалась',config_invalid:'неверная настройка хранилища',storage_unsupported:'хранилище оценок не поддерживается',evidence_contradictory:'обработка оценок остановлена после повторных прерываний',owner_unknown:'не удалось подтвердить создание запуска',port_absent:'обновление оценок не настроено',lease_lost:'потеряна аренда шага',window_elapsed:'закончилось окно запуска',step_cap:'исчерпан лимит шагов',background_paused:'фоновая работа приостановлена',challenge:'Letterboxd потребовал проверку браузера',http_403:'Letterboxd отклонил запрос',upstream_blocked:'Letterboxd заблокировал запрос',http_429:'Letterboxd ограничил частоту запросов',upstream_cooldown:'действует пауза после ограничения Letterboxd',unknown:'выполнение прервано',interrupted:'выполнение прервано',abandoned:'выполнение прервано',run_mismatch:'запуск не совпал с ожидаемым',not_running:'запуск уже не выполнялся',budget_exhausted:'исчерпан лимит повторов',authority_held:'данные оценок закрыты для записи'});
+// An outcome that says why by itself, for an event without a reason.
+const RATINGS_OUTCOME_TEXT=Object.assign(Object.create(null),{blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',interrupted:'выполнение прервано',skipped_missed:'запуск по расписанию пропущен'});
+function ratingsFailureNotes(event){
+ const failure=event.failure&&typeof event.failure==='object'?event.failure:null,cls=RATINGS_CLASS_TEXT[failure?.class],interrupted=ratingsInterrupted(event),done=interrupted?'прерван':'не выполнен';
+ if(cls){
+  const step=RATINGS_STEP_TEXT[failure.step],phase=RATINGS_PHASE_TEXT[failure.runPhase];
+  return [step?`${interrupted?'Прерван':'Не выполнен'} шаг: ${step}${phase?` (этап: ${phase})`:''}.`:`Какой именно шаг ${done}, не записано.`,`Причина: ${cls}.`];
+ }
+ const reason=RATINGS_REASON_TEXT[event.reason]||RATINGS_OUTCOME_TEXT[event.outcome],named=typeof event.reason==='string'&&event.reason!==''&&event.reason!=='step_failed';
+ // A missed run had no step to name.
+ if(event.outcome==='skipped_missed')return [`Причина: ${reason}.`];
+ if(reason)return [`Причина: ${reason}.`,`Какой именно шаг ${done}, не записано.`];
+ return named?['Причина не из известного списка.',`Какой именно шаг ${done}, не записано.`]:[`Какой именно шаг ${done} и почему, не записано.`];
+}
 function ratingsCard(event){
  const d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:null,details=event.details&&typeof event.details==='object'?event.details:null;
  const causes={blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',failed:'Diary не удалось прочитать',interrupted:'Выполнение прервано',abandoned:'Выполнение прервано'},legacyWhy={lease_lost:'Выполнение прервано: потеряна аренда шага',unknown:'Выполнение прервано',run_mismatch:'Выполнение прервано',not_running:'Выполнение прервано',window_elapsed:'Выполнение прервано: закончилось окно запуска',step_cap:'Выполнение прервано: исчерпан лимит шагов'};
@@ -3979,7 +4050,10 @@ function ratingsCard(event){
  else title='Оценки обновлены';
  if(unmatched)title=title?`${title} · ${unmatchedText}`:unmatchedText[0].toUpperCase()+unmatchedText.slice(1);
  if(finished&&!details&&d&&eventInt(d.written)&&d.written>0)lines.push(`Новых записей: ${d.written}`);
- return {title,lines,body:ratingsDetailsHTML(details),rows,extra};
+ const failure=event.state==='finished'?ratingsStoredFailure(event):null;
+ if(failure&&d?.pages>0)lines.unshift(`Diary прочитан, но один из шагов запуска ${ratingsInterrupted(event)?'был прерван':'не выполнен'}.`);
+ else if(failure){title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';lines.unshift(`Один из шагов запуска ${ratingsInterrupted(event)?'был прерван':'не выполнен'}.`);}
+ return {title,lines,body:ratingsDetailsHTML(details),rows,notes:event.failure||ratingsStoredFailure(event)?ratingsFailureNotes(event):[],extra};
 }
 function predictionSuccess(details){return Array.isArray(details?.success)?details.success.filter(f=>f&&typeof f==='object'):[];}
 function predictionFailure(details){return Array.isArray(details?.failure)?details.failure.filter(f=>f&&typeof f==='object'):[];}
@@ -4462,7 +4536,7 @@ function eventToastDetail(event){
    const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':event.status==='interrupted'&&!int(event.remaining)?'остаток неизвестен':'';
    return [head,counters,queue].filter(Boolean).join(' · ');
   }
-  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
+  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [event.state==='finished'&&ratingsStoredFailure(event)?`шаг запуска ${ratingsInterrupted(event)?'прерван':'не выполнен'}`:'',d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{};
    if(event.report==='transition'||event.report==='final'||event.report==='progress'){

@@ -9,7 +9,7 @@ const footer=html.match(/<footer class="status-footer"[\s\S]*?<\/footer>/)?.[0]|
 // AIR-1152: «Моя коллекция», «Покрытие прогнозами» and one status line are always visible; everything else is behind «Показать детали».
 const detailsAt=footer.indexOf('<details class="footer-details"'),visible=footer.slice(0,detailsAt),detailsBlock=footer.slice(detailsAt,footer.indexOf('</details>'));
 for(const text of ['Моя коллекция','Всего фильмов','Просмотрено','Оценено','В watchlist','Покрытие прогнозами','без прогноза'])assert.match(visible,new RegExp(text,'i'),text);
-for(const id of ['footer-total','footer-watched','footer-rated','footer-watchlist','footer-missing','footer-local','footer-window','footer-taste','footer-line','footer-badge','status-stale-note'])assert.match(visible,new RegExp('id="'+id+'"'),id);
+for(const id of ['footer-total','footer-watched','footer-rated','footer-watchlist','footer-missing','footer-local','footer-window','footer-taste','footer-line','footer-badge','status-stale-note','footer-asof'])assert.match(visible,new RegExp('id="'+id+'"'),id);
 assert.match(footer,/<details class="footer-details" id="status-details">/,'details are collapsed by default');
 assert.match(footer,/id="status-details-label">Показать детали</);
 for(const id of ['footer-cards','footer-queues','status-health-link'])assert.match(detailsBlock,new RegExp('id="'+id+'"'),id);
@@ -48,6 +48,15 @@ for(const broken of [{},{collection:{state:'unknown',total:5},coverage:{}},{coll
  v=view({index:broken});
  for(const key of ['total','watched','missing','local','window'])assert.equal(v[key],'нет данных',key);
  assert.deepEqual([v.cards.length,v.line,v.finds.length],[0,null,0],'nothing read, nothing claimed');
+}
+// ADR 0315: stored counts carry their Madrid time and marks; without `summary` nothing is added.
+{
+ const asOf=summary=>{const shown=view({index:{...index,summary}});return [shown.asOf,shown.asOfStale];};
+ assert.deepEqual(asOf(undefined),['',false]);
+ assert.deepEqual(asOf({computedAt:null,stale:null,previousProfile:null}),['',false],'an unreadable row has no time');
+ assert.deepEqual(asOf({computedAt:'2026-11-08T12:05:00Z',stale:false,previousProfile:false}),['Цифры на 13:05',false]);
+ assert.deepEqual(asOf({computedAt:'2026-11-07T12:05:00Z',stale:true,previousProfile:null}),['Цифры на вчера 13:05 · устарели',true]);
+ assert.deepEqual(asOf({computedAt:'2026-11-08T12:05:00Z',stale:false,previousProfile:true}),['Цифры на 13:05 · прогнозы по прошлой версии модели вкуса',false]);
 }
 // Problems are named in words, never by code; one broken automation is named, several are listed.
 v=view({index,state:{integrations:{sources:[...healthy.integrations.sources.filter(s=>s.id!=='letterboxd_ratings'),source('letterboxd_ratings',{state:'degraded',code:'ratings_blocked'})]}}});

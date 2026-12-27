@@ -79,7 +79,7 @@ AIR-499 (catalog metadata slice) gates `GET /api/catalog/available` the same way
 
 AIR-499 (footer/export slice) gates `GET /api/enrichment/footer/status` and `GET /api/enrichment/diagnostics/export?group=global` the same way: neither reads `metadata.json` or `titles.json` in any state (AIR-819; under the explicit local stand-in the footer blocks that need the metadata are `unknown` and the export values are `null`); at `open` bounded `catalogMetadataFromD1` / `catalogTitlesFromD1` of ids already named by watchlist, programme, catalog and view-index replace them (cap 20000, typed STOP above it); the marker is captured once and re-read after the last awaited work (footer: after `predictionFreshness`) before a successful answer; `held` / unreadable / generation move are typed `503` without R2 fallback. No writing read is added.
 
-The `index` part of `GET /api/enrichment/footer/status` probes `sqlite_master` for `display_count_summary` and, where it exists, reads one row of it; no write ([stored summary](enrichment.md#compact-footer-read-model)).
+The `index` part of `GET /api/enrichment/footer/status` probes `sqlite_master` for `display_count_summary` and, where it exists, reads one row of it; no write ([stored summary](enrichment.md#compact-footer-read-model)). When that row exists the part answers from it without the Film/Person gate of the AIR-499 paragraph above; the gate applies only to the computation on read.
 
 The `state` part of `GET /api/enrichment/footer/status` also reads `background_pause` with one `SELECT` of at most nine rows ([pause in the footer](enrichment.md#compact-footer-read-model)).
 

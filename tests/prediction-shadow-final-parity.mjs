@@ -307,4 +307,10 @@ console.log('prediction shadow final parity: ok');
 const {runtimeEndToEnd}=await import('./film-prediction-runtime-e2e-lib.mjs');
 const {consumersAfterFlip}=await import('./film-prediction-runtime-consumers-lib.mjs');
 const {tasteProfilePreviewCounts}=await import('./taste-profile-preview-lib.mjs');
+// The start over many Films (on copies, before the run below): bounded D1 round trips and the same inputs.
+const {setwiseStart}=await import('./film-prediction-start-setwise-lib.mjs');
+await setwiseStart({file:world.file,profileHash:PROFILE});
+// A failed start releases what it took (on copies).
+const {failedStart}=await import('./film-prediction-start-failure-lib.mjs');
+await failedStart({file:world.file,profileHash:PROFILE});
 await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:async context=>{await tasteProfilePreviewCounts(context);await consumersAfterFlip(context);}});

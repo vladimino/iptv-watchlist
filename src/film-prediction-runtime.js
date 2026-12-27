@@ -8,6 +8,7 @@ import {membershipProvider,watchedProvider,recoveryProvider,basisProvider,needPr
 import {createInputReader,createCompatibilityProvider,createObservationProvider,availabilitySource} from './film-prediction-runner-providers.js';
 import {createFilmPredictionRunner} from './film-prediction-runner.js';
 import {createFilmPredictionRepository} from './film-prediction-repository.js';
+import {coalescedReads} from './d1-read-coalescer.js';
 import {createServingCutover} from './film-prediction-serving.js';
 import {DISCOVERY_ORDER_EXPR} from './film-discovery-order.js';
 import {assertBatchInput} from './prediction-model-input.js';
@@ -155,12 +156,14 @@ export async function createFilmRuntime(env,{contracts,presentation,rule,verdict
  if(!db||typeof db.prepare!=='function')throw new FilmRuntimeError('d1_binding_required');
  const repository=createFilmPredictionRepository(db),recovery=await canonicalRecoveryProvider(db,{nowMs:now()});
  const context=await selectionContext(db,{profile,target:(await rule()).target,nowMs:now()});
- let built=null;const planner=()=>built??=buildPlanner(db,{context,rule:verdictRule,now});
- const runner=createFilmPredictionRunner({db,repository,contracts,presentation,now,
+  // the read-only work of a start: reads issued together travel as one batch, one instance per request
+ const readDb=coalescedReads(db),reads=Object.freeze({db:readDb,repository:createFilmPredictionRepository(readDb)});
+ let built=null;const planner=()=>built??=buildPlanner(readDb,{context,rule:verdictRule,now});
+ const runner=createFilmPredictionRunner({db,repository,contracts,presentation,now,reads,
   planner:{select:async args=>(await planner()).select(args),inspect:async(...args)=>(await planner()).inspect(...args)},
-  readInputs:createInputReader(db),compat:createCompatibilityProvider({db,repository,rule,recovery}),cutover:createServingCutover(db),
-  observation:createObservationProvider({db,sources:observationSources(db)})});
- return Object.freeze({runner,repository,context});
+  readInputs:createInputReader(readDb),compat:createCompatibilityProvider({db:readDb,repository:reads.repository,rule,recovery}),cutover:createServingCutover(db),
+  observation:createObservationProvider({db,sources:observationSources(readDb)})});
+ return Object.freeze({runner,repository,context,reads});
 }
 
 // The runner and the model view read the immutable D1 record of the active version (AIR-1192: after the owner switch that record is itself the authority). Idempotent: an equal record is a replay.

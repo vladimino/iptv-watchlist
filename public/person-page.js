@@ -361,9 +361,16 @@ const PersonPage=(()=>{
   link?.focus({preventScroll:true});
   return !!link;
  }
+ // The state is shared by all Persons: a role that this one-role Person had to drop stays remembered until the owner changes the role or resets.
+ function remember(change){
+  if(typeof FilterMemory==='undefined')return;
+  const role=!('role' in change)&&model.person&&oneRole(model.person)?readFilters(FilterMemory.recall('person','')).role:'';
+  FilterMemory.save('person',query(role?{...model.filters,role}:model.filters));
+ }
  function setFilters(change){
   model.filters={...model.filters,...change};
   model.context.replace(pageHref(model.personId,model.filters));
+  remember(change);
   paintFilters();
   loadFilms();
  }
@@ -396,7 +403,11 @@ const PersonPage=(()=>{
    bound.add(root);
    root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('error',onImageError,true);
   }
-  const personId=text(context.personId)?context.personId:null,filters=readFilters(context.url.search);
+  const personId=text(context.personId)?context.personId:null;
+  // AIR-1204: one remembered state for every Person page, shown when the address names no filter.
+  const saved=context.navigation==='pop'||personId===null||typeof FilterMemory==='undefined'?'':FilterMemory.recall('person',context.url.search);
+  const filters=readFilters(saved||context.url.search);
+  if(saved&&query(filters))context.replace(pageHref(personId,filters));
   const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(personId,filters)):null;
   model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;

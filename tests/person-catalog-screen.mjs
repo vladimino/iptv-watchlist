@@ -143,6 +143,13 @@ function fakeObserver(){
 }
 
 // ---- 2. the controller ----------------------------------------------------------------------------------------------------------
+{ // AIR-1204: a bare address gets the remembered filters; Back and «К списку» take the address of the list that was left
+ const memory=new Map([['iptv.filters.people','role=actor']]);
+ globalThis.localStorage={getItem:key=>memory.get(key)??null,setItem:(key,value)=>memory.set(key,value),removeItem:key=>memory.delete(key)};
+ globalThis.FilterMemory=new Function(fs.readFileSync('public/filter-memory.js','utf8')+'\nreturn FilterMemory;')();
+ for(const [navigation,path] of [['push','/api/catalog/persons?role=actor'],['load','/api/catalog/persons?role=actor'],['back','/api/catalog/persons'],['pop','/api/catalog/persons']])assert.equal(open('',{navigation}).calls[0].path,path,navigation);
+ delete globalThis.FilterMemory;delete globalThis.localStorage;
+}
 { // loading, the first page, «Показать ещё» with a repeated person, the end of the list
  const app=open();
  assert.equal(app.calls[0].path,'/api/catalog/persons');

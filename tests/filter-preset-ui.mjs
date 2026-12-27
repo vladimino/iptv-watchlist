@@ -117,6 +117,37 @@ const flush=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmedia
  assert.equal(server.calls.length,0,'filters that cannot be read yet are not saved');
 }
 
+// AIR-1203: one floating menu; a click outside or Escape closes it, and a closed menu forgets its question.
+{
+ const listeners={},document={addEventListener(type,run){listeners[type]=run;}};
+ const Scenarios=load(presetServer([{id:'a',name:'A',query:''}]).fetch,'','Scenarios',{document});
+ const root=blockRoot();
+ Scenarios.mount(root,{page:'main',getQuery:()=>'',apply(){},isCurrent:()=>false});
+ await Scenarios.load();
+ const menu=()=>{const summary={focused:0,focus(){this.focused++;}},inside={};return {open:true,summary,inside,contains:node=>node===inside,querySelector:selector=>selector==='summary'?summary:null};};
+ const toggle=details=>root.$('.preset-list').listeners.toggle({target:details});
+ const first=menu(),second=menu();
+ toggle(first);
+ listeners.pointerdown({target:first.inside});
+ assert.equal(first.open,true,'a click inside keeps it');
+ toggle(second);
+ assert.equal(first.open,false,'one menu at a time');
+ listeners.pointerdown({target:{}});
+ assert.equal(second.open,false);
+ const third=menu();
+ toggle(third);
+ let stopped=false;
+ listeners.keydown({key:'Escape',preventDefault(){},stopPropagation(){stopped=true;}});
+ assert.deepEqual([third.open,third.summary.focused,stopped],[false,1,true]);
+ root.list('[data-preset-delete]','a');
+ const asked=menu();
+ toggle(asked);
+ listeners.pointerdown({target:{}});
+ root.$('.preset-list').innerHTML='';
+ await Scenarios.load();
+ assert.doesNotMatch(root.$('.preset-list').innerHTML,/Удалить этот сценарий/);
+}
+
 // A read answered late never restores an older list or ETag, and a conflict never joins a read asked before it.
 {
  const server=presetServer([{id:'a',name:'A',query:''}]),gates=[];

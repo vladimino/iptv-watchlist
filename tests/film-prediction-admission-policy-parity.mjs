@@ -48,7 +48,8 @@ for (const id of ['film:f1', 'film:f2', 'film:f5', 'film:f6', 'film:f8']) assert
 // CANONICAL genre names (TMDB_GENRES, English and Russian, exact spelling), every single name and every pair, with a plain title and no synopsis: where the exact-name SQL (canonicalPolicyRelation) DECIDES, it equals the
 // code on every case; where it does not decide, the code's answer needs the title/alias/synopsis text, and the SQL never calls an excluded Film clear. Music or TV Movie alone is undecided (text), as is a spelling outside the vocabulary.
 {
-  const names = Object.values(TMDB_GENRES).flat();
+  // TMDB ru-RU also names genre 10770 'телевизионный фильм' (AIR-1201); the display dictionary does not carry that spelling.
+  const names = [...Object.values(TMDB_GENRES).flat(), 'телевизионный фильм'];
   const combos = [...names.map(n => [n]), ...names.flatMap(a => names.map(b => [a, b]))];
   const inserts = combos.map((genres, i) => {
     const id = 'film:g' + i;
@@ -66,6 +67,14 @@ for (const id of ['film:f1', 'film:f2', 'film:f5', 'film:f6', 'film:f8']) assert
   assert.ok(decided === combos.length && undecided === 0, `decided ${decided}, undecided ${undecided}: plain ASCII text decides every canonical genre combination`);
   // the 5 Music/TV Movie pairs and singles are undecided without text; the code decides an actual concert only from the text
   assert.equal(policyExcludedPresentedFilm({title: 'Queen Live at Wembley', original: 'Queen Live at Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+}
+
+// A TV-movie concert under the ru-RU name: title and synopsis each prove the recording, so both copies exclude it.
+{
+  const film = {title: 'Hall Live at the Arena', overview: 'A filmed live performance.', genres: ['телевизионный фильм']};
+  sql(file, `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tvru',1,'${film.title}','t'); INSERT INTO film_metadata (film_id,schema_version,synopsis,genres_json,payload_json,updated_at) VALUES ('film:tvru',1,'${film.overview}','${JSON.stringify(film.genres)}','{}','t')`);
+  assert.equal(sql(file, `SELECT policy_class FROM (${canonicalPolicyRelation().sql}) WHERE film_id='film:tvru'`)[0].policy_class, 'concert');
+  assert.equal(policyExcludedPresentedFilm({...film, original: film.title, aliases: []}), true);
 }
 
 // Drift guard: the phrase lists of the provider are the code's own constants.

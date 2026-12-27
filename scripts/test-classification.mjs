@@ -13,6 +13,9 @@ export const FILES={
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },
+ "filter-memory.mjs": {
+  "suite": "core"
+ },
  "display-counts.mjs": {
   "suite": "core"
  },
@@ -1556,6 +1559,9 @@ export const FILES={
  "admin-film-metadata-page.mjs": {
   "suite": "core"
  },
+ "d1-pacing.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-workflow.mjs": {
   "suite": "core"
  },
@@ -2952,6 +2958,12 @@ export const FILES={
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
+ "film-prediction-start-setwise-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-start-failure-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runtime-e2e-lib.mjs": {
   "suite": "core"
  },
@@ -4040,6 +4052,9 @@ export const FILES={
   "suite": "core"
  },
  "removal-ratings.mjs": {
+  "suite": "core"
+ },
+ "epg-description-identity.mjs": {
   "suite": "core"
  },
  "resolution-acceptance.mjs": {

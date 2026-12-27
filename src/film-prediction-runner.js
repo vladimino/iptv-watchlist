@@ -13,7 +13,7 @@
 // refuses while it is not open), the legacy runner's retirement (P12), the owner re-key and import (P8) and the provider deliveries (X1 to X4).
 import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
-import {assertBatchInput,compareBasisProof,persistedBasisOf} from './prediction-model-input.js';
+import {assertBatchInput,compareBasisProof,inOrder,persistedBasisOf} from './prediction-model-input.js';
 import {expectedFromOutcome,fingerprintIdentityOf,versionIdOf} from './film-prediction-repository.js';
 import {saveMutable} from './prediction-d1.js';
 import {dropStageRows,mergeStage,outboxAdmission,outboxKey,readManifest,readOutboxRow,readStage,requireAuxD1,runNotSupersededGuard,writeManifest} from './prediction-aux-d1.js';
@@ -118,7 +118,9 @@ function buildCommit(item,{runId,trigger,generatedAt=item.generatedAt}){
 }
 
 // ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,observation,presentation=null,now=()=>Date.now()}){
+export function createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat,cutover,observation,presentation=null,now=()=>Date.now(),reads=null}){
+ // `reads`: the binding and repository of the read-only per-Film work (the coalescing ones at runtime); every write stays on `db` and `repository`
+ const readDb=reads?.db??db,readRepository=reads?.repository??repository;
  if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw new RunnerError('d1_binding_required');
  for(const method of ['commitVersion','saveRetry','readCurrent','readRetry','readVersion','readGeneration','readVersionPairs','versionPairsCountGuard'])if(!repository||typeof repository[method]!=='function')throw new RunnerError('repository_required');
  if(!planner||typeof planner.select!=='function'||typeof planner.inspect!=='function')throw new RunnerError('planner_required');
@@ -332,7 +334,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   let digest;try{digest=assertBatchInput(record);}catch{return 'input_unavailable';}
   if(digest!==item.inputDigest)return 'stale_input';
   const filmId=item.filmId||record.filmId;
-  if((await compareBasisProof({DB:db},filmId,item.basis,record)).status!=='same')return 'stale_input';
+  if((await compareBasisProof({DB:readDb},filmId,item.basis,record)).status!=='same')return 'stale_input';
   if(!pointer||pointer.state==='redirected'||pointer.state==='unknown_film')return 'stale_owner';
   if(pointer.state==='unknown')return 'unavailable';
   return canonicalJson(expectedFromOutcome(pointer))===canonicalJson(item.expected)?null:'pointer_moved';
@@ -343,10 +345,8 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   if(!held.length)return {transferable:[],transferableStage:[],dropped:[],wrote:false};
   const ids=held.map(item=>item.filmId),inputs=await readInputs(ids),current=await repository.readCurrent(ids);
   const keep=[],drop=[];
-  for(const item of held){
-   const problem=await pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins);
-   (problem?drop:keep).push(problem?{item,problem}:item);
-  }
+  const problems=await inOrder(held,item=>pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins));
+  held.forEach((item,at)=>(problems[at]?drop:keep).push(problems[at]?{item,problem:problems[at]}:item));
   if(drop.length)await dropStageRows(db,authority,drop.map(({item})=>tripleOf(item)),{guard:lease,pre:[gate.aux]});
   return {transferable:keep.map(item=>item.filmId),transferableStage:keep.map(tripleOf),dropped:drop.map(({item,problem})=>({filmId:item.filmId,reason:problem})),wrote:drop.length>0};
  }
@@ -409,36 +409,40 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   // Unknown eligibility alone does not block the batch: those Films are left out and reported, the ready ones run. Any other unknown ending refuses.
   if(!selection||(selection.outcome==='unknown'&&selection.blockedBy!=='eligibility')||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
   const unknownEligibility=selection.blockedBy==='eligibility'?{unknownEligibility:selection.unknownFilms??[]}:{};
-  const ids=selection.ids,inputs=ids.length?await readInputs(ids):new Map(),pointers=ids.length?await repository.readCurrent(ids):{};
+  const ids=selection.ids,[inputs,pointers]=ids.length?await inOrder([()=>readInputs(ids),()=>readRepository.readCurrent(ids)],read=>read()):[new Map(),{}];
   const films=[],skipped=[];
-  for(const filmId of ids){
+  // the Films are judged together; the manifest and the skipped list keep the selection order
+  const judged=await inOrder(ids,async filmId=>{
    const record=inputs.get(filmId),pointer=pointers[filmId];
-   if(!record||record.state!=='ready'||record.stable!==true||record.inputCoherent!==true){skipped.push({filmId,reason:'input_unavailable',state:record?.state??'missing'});continue;}   // not ready: no retry attempt, no failure, no write
-   if(!pointer||pointer.state==='redirected'||pointer.state==='unknown_film'){skipped.push({filmId,reason:'stale_owner',state:pointer?.state??'missing'});continue;}
-   if(pointer.state==='unknown'){skipped.push({filmId,reason:'unavailable',state:'unknown'});continue;}
+   if(!record||record.state!=='ready'||record.stable!==true||record.inputCoherent!==true)return {skip:{filmId,reason:'input_unavailable',state:record?.state??'missing'}};   // not ready: no retry attempt, no failure, no write
+   if(!pointer||pointer.state==='redirected'||pointer.state==='unknown_film')return {skip:{filmId,reason:'stale_owner',state:pointer?.state??'missing'}};
+   if(pointer.state==='unknown')return {skip:{filmId,reason:'unavailable',state:'unknown'}};
    const expected=expectedFromOutcome(pointer);
    // the compatibility verdict is the provider's (ADR 0035 residual): a typed answer or the film is skipped, never silently regenerated; a reuse is proven against the stored generation of THIS film
    let verdict=null;try{verdict=await compat({filmId,pointer,record,context,profile:pins.profile});}catch{verdict=null;}
    let reuse=null;
    if(verdict?.verdict==='reuse'){
-    const generation=text(verdict.eventId)?await repository.readGeneration(filmId,verdict.eventId):null;
+    const generation=text(verdict.eventId)?await readRepository.readGeneration(filmId,verdict.eventId):null;
     // the nominated occurrence must be the film's AUTHORIZED one (the generation the current version is bound to or the pointer's current generation), not any stored occurrence
     const authorized=generation?.state==='present'&&(verdict.eventId===pointer.boundGenerationId||verdict.eventId===pointer.currentGenerationId);
-    if(!(authorized&&expected.state==='present'&&generation.invalidated===false&&generation.row.fingerprint_hash===verdict.hash&&generation.row.schema_version===verdict.schema&&verdict.schema===context.fingerprintSchemaVersion&&/^[0-9a-f]{64}$/.test(verdict.hash||''))){skipped.push({filmId,reason:'reuse_invalid',state:'reuse'});continue;}
+    if(!(authorized&&expected.state==='present'&&generation.invalidated===false&&generation.row.fingerprint_hash===verdict.hash&&generation.row.schema_version===verdict.schema&&verdict.schema===context.fingerprintSchemaVersion&&/^[0-9a-f]{64}$/.test(verdict.hash||'')))return {skip:{filmId,reason:'reuse_invalid',state:'reuse'}};
     let features=null;try{features=JSON.parse(generation.content.features_json);if(features&&generation.row.evidence_json)features={...features,evidence:JSON.parse(generation.row.evidence_json)};}catch{features=null;}   // the separate evidence of the exact occurrence is AUTHORITATIVE over any inline evidence of the content (the accepted P17b contract)
-    if(!features){skipped.push({filmId,reason:'reuse_invalid',state:'content'});continue;}
+    if(!features)return {skip:{filmId,reason:'reuse_invalid',state:'content'}};
     reuse={eventId:verdict.eventId,hash:verdict.hash,schema:verdict.schema,promptVersion:generation.row.prompt_version,confidenceAssessment:contracts.assessPredictionConfidence({...features,fingerprintHash:verdict.hash})};
-   }else if(verdict?.verdict!=='generate'){skipped.push({filmId,reason:'compat_unknown',state:String(verdict?.reason??verdict?.verdict??'no_answer').slice(0,60)});continue;}
-   films.push({filmId,inputDigest:assertBatchInput(record),basis:persistedBasisOf(record),expected,fingerprintMode:reuse?'reuse':'generate',reuse,modelMetadata:record.modelMetadata});
-  }
+   }else if(verdict?.verdict!=='generate')return {skip:{filmId,reason:'compat_unknown',state:String(verdict?.reason??verdict?.verdict??'no_answer').slice(0,60)}};
+   return {film:{filmId,inputDigest:assertBatchInput(record),basis:persistedBasisOf(record),expected,fingerprintMode:reuse?'reuse':'generate',reuse,modelMetadata:record.modelMetadata}};
+  });
+  for(const one of judged)if(one.film)films.push(one.film);else skipped.push(one.skip);
   // the consistency fence: the planner result, the inputs and the pointers were read at different moments; they are re-read once more and must agree with what the manifest pins, and the planner's own predicate must
   // still hold for every selected Film (eligibility, ready input), or nothing is created and the caller retries the start.
   if(films.length){
-   const filmIds=films.map(f=>f.filmId),again=await readInputs(filmIds),pointersAgain=await repository.readCurrent(filmIds),inspected=await planner.inspect(filmIds,context),state=new Map(inspected.map(r=>[r.filmId,r]));
-   for(const f of films){
-    const record=again.get(f.filmId),pointer=pointersAgain[f.filmId],view=state.get(f.filmId);
-    if(await pinProblem({filmId:f.filmId,inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},record,pointer)||!view||view.eligible!==true||view.modelInputReady!==true)return refuse('selection_moved',f.filmId,{status:'blocked',wrote:tally.wrote});
-   }
+   const filmIds=films.map(f=>f.filmId),[again,pointersAgain,inspected]=await inOrder([()=>readInputs(filmIds),()=>readRepository.readCurrent(filmIds),()=>planner.inspect(filmIds,context)],read=>read()),state=new Map(inspected.map(r=>[r.filmId,r]));
+   const moved=await inOrder(films,async f=>{
+    const view=state.get(f.filmId);
+    return Boolean(await pinProblem({filmId:f.filmId,inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},again.get(f.filmId),pointersAgain[f.filmId])||!view||view.eligible!==true||view.modelInputReady!==true);
+   });
+   const first=films[moved.indexOf(true)];
+   if(first)return refuse('selection_moved',first.filmId,{status:'blocked',wrote:tally.wrote});
   }
   {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
   const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});

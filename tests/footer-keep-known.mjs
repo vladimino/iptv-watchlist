@@ -17,6 +17,10 @@ for(const file of ['public/app.js','public/status-footer.js']){
  kept={at:now,data:merged};
  assert.deepEqual(keep(bad,now+HOUR).keptAt,merged.keptAt,file+': the age is that of the read, not of the last copy');
  assert.equal(keep(bad,now+24*HOUR),bad,file+': a day old number is dropped');
+ const summary={computedAt:'2026-11-08T12:05:00Z'},unreadRow={...bad,summary:{computedAt:null}};
+ kept={at:now-HOUR,data:{...good,summary}};
+ assert.equal(keep(unreadRow,now).summary,summary,file+': kept numbers keep their stored time');
+ assert.equal('summary' in keep(bad,now),false,file+': an answer without the field gains none');
  const read={part:'recognition',people:{total:7,queued:2},epgTmdb:{finds:null}},unread={part:'recognition',degraded:['person_counts'],epgTmdb:{finds:null}};
  kept={at:now-HOUR,data:read};
  assert.deepEqual([keep(unread,now).people,keep(unread,now).keptAt],[read.people,{people:now-HOUR}],file+': unread people counts keep the last read ones');

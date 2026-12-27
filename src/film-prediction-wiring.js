@@ -1,8 +1,7 @@
 // AIR-921 (ADR 0245 node P17e). The ONE route seam of the Predictions readers in the Worker bundle, and the construction of every P17 reader behind it.
 //
-// The seam is the only place that answers "which authority serves Predictions now". `DORMANT_SEAM.route` reads nothing and always answers `legacy`: the persisted marker, its atomic flip and the
-// operational GO are P11 (AIR-891), which replaces exactly this seam. Until then every ordinary reader keeps the legacy authority, and the `film_id` branches below are present in the bundle but
-// unreachable: each consumer pins the route before it reads and takes a `film_id` branch only when the pinned route IS `film_id`; an unreadable, invalid or moved route refuses (never a fallback).
+// The seam is the only place that answers "which authority serves Predictions now". `DORMANT_SEAM.route` reads nothing and always answers `legacy`: the Worker bundle names `MARKER_SEAM`, the persisted marker of P11a
+// (AIR-891), in its place. While the marker is absent or `legacy` every ordinary reader keeps the legacy authority, and the `film_id` branches below are not taken: each consumer pins the route before it reads and takes a `film_id` branch only when the pinned route IS `film_id`; an unreadable, invalid or moved route refuses (never a fallback).
 //
 // `createPredictionWiring(seam)` builds, per request environment:
 //   * `predictionRead(db)`  the P17a facade on the P2 repository (read methods only) for the Film aggregate and the history sources;

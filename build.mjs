@@ -11,6 +11,7 @@ for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','st
 assets['/filters.css']={body:fs.readFileSync('public/filters.css','utf8'),type:'text/css'};
 assets['/filters.js']={body:fs.readFileSync('public/filters.js','utf8'),type:'text/javascript'};
 assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type:'text/javascript'};
+assets['/filter-memory.js']={body:fs.readFileSync('public/filter-memory.js','utf8'),type:'text/javascript'};
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
@@ -725,7 +726,9 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
   scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
+ scoped('src/d1-pacing.js','D1Pacing'),
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {createPacer,PACE_STEP_WAIT_MS}=D1Pacing;\n'+
+  'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -737,6 +740,7 @@ writeAtomic('dist/server/index.js',[
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
+  'const {createPacer,raisedPace,timerSleep,PACE_STEP_WAIT_MS}=D1Pacing;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
   'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi}=PersonEnrichmentLane;\n'+
@@ -745,6 +749,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
 scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+  'const {raisedPace,timerSleep}=D1Pacing;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),

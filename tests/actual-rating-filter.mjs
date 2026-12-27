@@ -72,7 +72,7 @@ run('films=sample;enrichment=saved;state.myRating="4"');
 
 // Independent of the other filters and combined with AND; nothing is switched or cleared automatically.
 run('state.myRating="4";state.viewing="rewatch"');assert.deepEqual(ids(),['numeric-string','r40','r45','r50']);
-run('state.viewing="new"');assert.deepEqual(ids(),[],'«Не смотрел» + a rating is the honest empty set');
+run('state.viewing="new"');assert.deepEqual(ids(),[],'«Просмотрено: Нет» + a rating is the honest empty set');
 assert.equal(run('state.viewing'),'new','viewing is not switched by the rating filter');
 run('state.viewing="any";state.minPrediction=4.5');assert.deepEqual(ids(),['r50'],'AND with «Прогноз»: the forecast threshold still reads the forecast');
 run('state.minPrediction=null;state.minProbability=.85');assert.deepEqual(ids(),['r50'],'AND with «Шанс 4.0+»');
@@ -109,8 +109,8 @@ for(const bad of [3,4,'5','3.5',Infinity,NaN]){ctx.bad=bad;assert.throws(()=>run
 assert.equal(run('state.myRating'),null,'a rejected value changes nothing');
 let result=run('applyFilters({myRating:"4"})');assert.equal(result.myRating,'4');assert.deepEqual(Array.from(result.films.map(f=>f.id)).sort(),['numeric-string','r40','r45','r50']);
 result=run('applyFilters({minPrediction:4})');assert.equal(run('state.myRating'),'4','omitted keeps the current value');
-run('applyFilters({viewing:"new"})');assert.equal(run('state.myRating'),null,'«Не смотрел» clears the rating');
-run('applyFilters({myRating:"3"})');assert.equal(run('state.viewing'),'any','a rating clears «Не смотрел»');
+run('applyFilters({viewing:"new"})');assert.equal(run('state.myRating'),null,'«Просмотрено: Нет» clears the rating');
+run('applyFilters({myRating:"3"})');assert.equal(run('state.viewing'),'any','a rating clears «Просмотрено: Нет»');
 result=run('applyFilters({myRating:null,minPrediction:null})');assert.equal(result.myRating,null);assert.equal(result.films.length,all.length);
 assert.match(app,/myRating:\{type:\['string','null'\],enum:\[null,'4','3','low','none'\]/,'the browser tool schema exposes the parameter');
 

@@ -1199,6 +1199,9 @@ export async function walkObservationPages(env,options={}){
 // excluded_nonfilm rows stay out: a screen-rule change without an evidence_key change is a follow-up.
 // A missing decision evidence_key is "same", as in JS. Verified rows are never TMDB-actionable.
 const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key)`;
+// ADR 0316: `descriptionRecheck` of the resolver. It reads only the two rows the selection already joins, so it adds no rows read.
+const DESCRIPTION_RECHECK=`(d.status='needs_verification' AND json_extract(d.payload_json,'$.gateRevision') IS NULL AND IFNULL(json_extract(d.payload_json,'$.reason'),'')=''
+  AND json_extract(d.payload_json,'$.scoring.status')='accepted' AND o.year IS NOT NULL AND o.year<>0 AND length(json_extract(o.payload_json,'$.description'))>=150)`;
 const ACTIONABLE_FROM=`FROM discovery_observation o
 LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key
 WHERE o.source_key='active' AND o.residence='active'
@@ -1210,7 +1213,7 @@ WHERE o.source_key='active' AND o.residence='active'
   OR NOT ${ACTIONABLE_SAME}
   OR (
    IFNULL(d.status,'')<>'excluded_nonfilm'
-   AND (d.terminal_reason IS NULL OR d.terminal_reason='')
+   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK})
    AND (d.retry_at IS NULL OR d.retry_at<=?)
   )
  )`;
@@ -1285,9 +1288,12 @@ export async function selectActionableObservations(env,options={}){
   }
   const shows=await loadPageShows(env,cursor,rows[rows.length-1].observation_key,pageKeySet(rows));
   for(const row of rows){
+   // After the wrap the read has come back to where it started: a key is not selected twice in one chunk.
+   if(wrapped&&startAfter&&row.observation_key>startAfter){complete=true;break;}
    cursor=row.observation_key;
    items.push({candidate:observationFromRow(row,shows.get(row.observation_key)||[]),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null});
   }
+  if(complete)break;
   if(rows.length<take){
    if(wrapped||!startAfter){complete=true;break;}
    cursor='';wrapped=true;

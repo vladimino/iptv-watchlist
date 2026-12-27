@@ -23,6 +23,14 @@
 .f-seg button:hover:not(:disabled){color:var(--text)}
 .f-seg button[aria-pressed=true]{background:var(--f-on);color:var(--lime);font-weight:600}
 .f-seg button:disabled{cursor:default;opacity:.45}
+/* AIR-1203: the label and a short segmented control on one line. */
+div.f-line{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-bottom:16px}
+.f-line>.f-label{flex:none;width:auto;margin:0}
+.f-line>.f-seg{flex:1;width:auto;flex-wrap:nowrap}
+.f-line>.f-seg button{flex:1 1 0;min-width:0;padding:2px}
+.f-line>small{flex:1 0 100%}
+.f-line>small[hidden]{display:none}
+div.f-line.guide-filter{margin-bottom:6px}
 /* Pill: a toggle or a quick value */
 .f-chip,.year-presets button{min-height:30px;border:1px solid var(--f-edge);border-radius:999px;background:transparent;color:var(--text);font:inherit;font-size:13px;line-height:1.2;padding:3px 10px;white-space:nowrap;cursor:pointer}
 .f-chip:hover,.year-presets button:hover{border-color:var(--lime)}

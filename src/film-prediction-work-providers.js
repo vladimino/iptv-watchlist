@@ -1,5 +1,5 @@
-// P11a W1 (ADR 0245 decisions 3, 6 and 7): the DORMANT `membership`, `watched`, `recovery`, `need` and `basis` relations of the P5 planner, by canonical `film.id`. `admission` (AIR-896), `hot` and `start`
-// (AIR-854) have their own modules. No Worker file imports this module; it only builds SELECT text: no write, no stored projection, no R2, no network. Values are written as escaped literals, so `binds` is empty
+// P11a W1 (ADR 0245 decisions 3, 6 and 7): the `membership`, `watched`, `recovery`, `need` and `basis` relations of the P5 planner, by canonical `film.id`. `admission` (AIR-896), `hot` and `start`
+// (AIR-854) have their own modules. src/film-prediction-runtime.js composes them; this module only builds SELECT text: no write, no stored projection, no R2, no network. Values are written as escaped literals, so `binds` is empty
 // (the planner repeats a relation in one statement and D1 allows 100 binds). Every relation gives at most one row per Film. A fact that cannot be proven in SQL is absent or `unknown`, never guessed.
 import {BASIS_VERSION} from './prediction-model-input.js';
 

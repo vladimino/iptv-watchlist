@@ -28,7 +28,7 @@ const ninety=vm.runInContext('state.maxRuntime=90;visibleFilms()',ctx);
 assert.ok(ninety.length<=twoHours.length);
 assert.ok(ninety.every(f=>Number(f.runtime)<=90));
 assert.equal(vm.runInContext('state.maxRuntime=null;visibleFilms().length',ctx),any);
-assert.ok(html.indexOf('id="include-unscheduled"')<html.indexOf('class="viewing-filter"'));
+assert.ok(html.indexOf('id="include-unscheduled"')<html.indexOf('class="viewing-filter f-line"'));
 assert.match(html,/data-year-from="1900" data-year-to="current"[^>]*>Любой/);
 assert.match(html,/data-runtime-max="90"[^>]*>До 90 минут/);
 assert.match(html,/data-runtime-max="120"[^>]*>До 2 часов/);
