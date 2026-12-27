@@ -112,6 +112,9 @@ export const FILES={
  "limb-add-film.mjs": {
   "suite": "core"
  },
+ "limb-epg-pause.mjs": {
+  "suite": "core"
+ },
  "admin-limb-startup.mjs": {
   "suite": "core"
  },
