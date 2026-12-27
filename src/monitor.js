@@ -241,7 +241,7 @@ const Monitor=(()=>{
   // The orphan chain is counted after the progress time actually used, so a carried clock does not re-count starts that an evicted success preceded.
   const orphanStarts=predictionOrphansAfter(predictionRunEvidence({run:latest,recentRuns:runs,now}),lastProgressMs??-Infinity,now);
   const stall=predictionStallAssessment({now,sinceMs:lastProgressMs,eligibleNow:shared.eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:shared.activeRun,activeStartedAtMs:shared.activeStartedAtMs,observedSinceMs:unknownSince?Date.parse(unknownSince):null,orphanStarts});
-  return {present:true,pendingCount:computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
+  return {present:true,pendingCount:computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),progressFresh:lastProgressMs!==null&&!predictionProgressStalled(now-lastProgressMs),unknownSince,
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
    blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });

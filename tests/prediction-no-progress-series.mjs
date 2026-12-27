@@ -269,20 +269,28 @@ function bucket(w){return w.bucket;}
 }
 
 {
- // AIR-596 re-review: a commit lands while the lanes cannot be read; the held tick already reads the new progress from the history. The next readable tick,
- // under 60 minutes after that commit and with no second commit, recovers exactly once (Footer healthy too); history and cooldown are untouched.
+ // ADR 0210 amendment 1: the eligible count is unknown, but a fresh commit newer than the incident's baseline closes the incident once. The stream stays
+ // `delayed` (never healthy), and the next readable tick sends nothing more.
  const w=await openIncident(),q=w.bucket.value(QUEUE);
  const run=await w.start('during',P+3*H-10*MIN);await w.commit(run,P+3*H-5000,{created:1});
  w.bucket.set(QUEUE,{...q,hotPending:undefined,coldPending:undefined});
- let r=await w.tick(P+3*H);assert.equal(r.stream.state,'degraded');assert.equal(r.doc.alerts.issues.predictions_no_progress.metrics.held,'split_unknown');
- assert.equal(r.doc.predictions.progressAt,iso(P+3*H-5000),'the held tick advanced the memo clock');
- assert.equal(r.doc.alerts.issues.predictions_no_progress.metrics.lastProgressAt,iso(P),'the incident baseline is unchanged');
+ let r=await w.tick(P+3*H);assert.equal(r.stream.state,'delayed',JSON.stringify(r.stream));assert.equal(r.doc.alerts.issues.predictions_no_progress,undefined);
+ const recoveries=()=>w.posts.filter(item=>item.kind==='recovery'&&item.key==='predictions_no_progress');
+ assert.equal(recoveries().length,1);assert.equal(recoveries()[0].recoveryReason,undefined);
+ assert.match(recoveries()[0].message,/progress is confirmed again \(last confirmed progress /);
  w.bucket.set(QUEUE,q);
  r=await w.tick(P+3*H+59*MIN);assert.equal(r.stream.state,'healthy',JSON.stringify(r.stream));
- const recoveries=w.posts.filter(item=>item.kind==='recovery'&&item.key==='predictions_no_progress');assert.equal(recoveries.length,1);
- assert.match(recoveries[0].message,/progress is confirmed again \(last confirmed progress /);
- assert.equal(w.posts.filter(item=>item.key==='predictions_no_progress'&&item.kind!=='recovery').length,1,'one alert, no extra reminder');
+ assert.equal(recoveries().length,1);assert.equal(w.posts.filter(item=>item.key==='predictions_no_progress'&&item.kind!=='recovery').length,1,'one alert, no extra reminder');
  assert.equal((await w.footer(P+3*H+59*MIN)).source.state,'healthy');
+}
+{
+ // Unknown eligibility closes only on progress that is both newer than the baseline and inside the limit.
+ const policy=await import('../src/domain/monitor-policy.js'),now=P+6*H;
+ const open={noProgressOpenSince:iso(P+2*H),progressAt:iso(P),openMetrics:{eligible:9,lastProgressAt:iso(P)},openMetricsAt:iso(P+2*H)};
+ const facts=(last,fresh)=>({present:true,pendingCount:null,eligibleNow:null,lastProgressAt:iso(last),progressFresh:fresh,stall:{state:'unknown',reason:'queue_unreadable'}});
+ const closed=policy.evaluatePredictions(facts(now-10*MIN,true),open,now);assert.deepEqual([closed.state,closed.facts.recovery,closed.facts.held,closed.issues.length],['delayed','progress',null,0]);
+ for(const [last,fresh] of [[now-2*H,false],[P,true]]){const held=policy.evaluatePredictions(facts(last,fresh),open,now);assert.deepEqual([held.state,held.facts.held,held.issues.length],['degraded','split_unknown',1]);}
+ const none=policy.evaluatePredictions(facts(now-10*MIN,true),{},now);assert.deepEqual([none.state,none.facts.recovery,none.issues.length],['delayed',null,0],'no incident: visible, no alert');
 }
 
 // ---- 3. Rollout over the persisted production state of 24 Nov 2026 11:00 Madrid: alert history and the open incident are kept, nothing is resent ----

@@ -9,6 +9,8 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
+**Amendment 1:** Proposed 2026-12-27 (below). Not in force and not mergeable until the Product Owner's decision is recorded with its `Approval source`.  
+
 ## Context
 
 On 23 and 24 November 2026 the four Prediction Tasks kept reaching the Worker every 15 minutes, each `batch_start` answered and took a 12-minute lease, and no run ever submitted or completed (AIR-588). The last productive batch ended 23 Nov 21:28:21.539 Madrid (5 created, 2 recalculated). With 3171 hot and 3798 cold films outstanding, the Footer said «выполняется» at 10:50 Madrid and the Monitor sent `predictions_no_progress` only at the ticks that happened to fall between two runs (23:00, 08:00–10:00 Madrid), nothing from 00:00 to 07:00.
@@ -68,3 +70,14 @@ Code only; no data migration, no new persisted field, no flag. Rollback is a rev
 ## Follow-ups
 
 None required by this ADR.
+
+## Amendment 1: confirmed fresh progress closes the incident while the eligible count is unknown
+
+**Status:** Proposed (2026-12-27). **Approval source:** to be recorded.
+
+**Context.** The computed `film_id` queue does not count eligible work while any Film is unclassified. Under decision 4 every such tick holds an open `predictions_no_progress` with `split_unknown`, so the incident opened on 2 December 2026 cannot close although runs create predictions.
+
+**Decision.** This amends decision 4 for one case only. While the incident is open and the eligible count is unknown, a confirmed progress time that is both newer than the incident's baseline and inside the 60-minute limit recovers it, with `recoveryReason` `progress`. The stream stays `delayed`, never `healthy`. An unreadable or absent queue still holds the incident, as does older or already-known progress. Decisions 1 to 3 and the alerting rule for an unknown count without an incident do not change.
+
+**Consequences.** While the eligible count stays unknown, the Monitor cannot open a new incident (decision 2: unknown is `delayed` without an alert). After the closure a new stall is therefore visible in the stream and Admin but sends no message until the count is readable again.
+
