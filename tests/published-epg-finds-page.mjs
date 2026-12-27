@@ -2,14 +2,17 @@
 // never materializes the 96h catalogFilms dump. Offline sqlite stand-in; no Cloudflare.
 import assert from 'node:assert/strict';
 import * as PublishedEpg from '../src/published-epg.js';
+import {findsPageRead} from './finds-page-read.mjs';
 import {canonicalRecoveryProvider} from '../src/film-prediction-runtime.js';
 import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import {d1Standin} from './d1-standin.mjs';
-import {migrated,sql} from './prediction-d1-flow-lib.mjs';
+import {migrated,sql as rawSql} from './prediction-d1-flow-lib.mjs';
+import {attaching,FILM_PERSON_OPEN_SQL} from './attach-shows.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {filmPredictionSql} from './finds-film-id-seed.mjs';
 import {STAGE_A_OPEN_SQL,watchedFactSql,watchedMovieSql} from './stage-a-consumed.mjs';
 
+const sql=attaching(rawSql);
 const hour=3600000,now=Date.now(),from=now-72*hour,to=now+24*hour;
 const G1='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const file=migrated();
@@ -50,14 +53,14 @@ const query=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating
 assert.equal(query.limit,16);
 assert.match(query.sql,/LIMIT \?/);
 assert.match(query.sql,/INDEXED BY published_epg_show_by_generation/);
-assert.match(query.sql,/GROUP BY s\.film_id/);
+assert.match(query.sql,/GROUP BY 'tmdb_'\|\|pe\.value/);
 assert.match(query.sql,/ORDER BY MAX\(p\.predicted_rating\) DESC/);
 assert.doesNotMatch(query.sql,/UNION ALL/);
 assert.match(query.sql,/film_external_id/);
 assert.match(query.sql,/watchlist_film w ON w\.film_id=tmdb\.film_id/);
 assert.doesNotMatch(query.sql,/watchlist_member|watchlist_current/);
 // AIR-946: in the floor page the exclusions correlate on the joined pointer, after the floor, so they are evaluated only for passing shows.
-assert.match(query.sql,/pf\.film_id=p\.film_id/);
+assert.match(query.sql,/pf\.film_id=p\.film_id|pf\.film_id='tmdb_'/);
 assert.ok(query.sql.indexOf('p.predicted_rating>=?')<query.sql.indexOf('p.film_id NOT IN'),'the floor comes before the exclusions');
 assert.match(query.sql,/pf\.film_id=tmdb\.film_id/);
 assert.doesNotMatch(query.sql,/ratings_view/);
@@ -80,15 +83,14 @@ assert.match(plan.stdout,/SEARCH/i,plan.stdout);
 assert.doesNotMatch(plan.stdout,/SCAN (pf|personal_fact)\b/i,plan.stdout);
 
 const env={DB:d1Standin(file)};
-const page=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+const page=await findsPageRead(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.equal(page.tmdbIds.length,16,'D1 returns the page, not every window film');
 assert.deepEqual(page.tmdbIds,Array.from({length:16},(_,i)=>String(1001+i)),'sort is predicted rating descending');
 assert.ok(!page.tmdbIds.includes('3001'),'a watchlist member is not a Find');
 assert.ok(!page.tmdbIds.includes('2001'),'below the Finds floor is not a Find');
 assert.ok(!page.tmdbIds.includes('4001'),'a show outside the 96h window is not a Find');
-assert.ok(page.shows.length>=16,'the follow-up loads shows of the page film_ids only');
+assert.ok(page.tmdbIds.every(id=>page.showsByTmdb.get(id)?.length),'every page Film has its by-film showings');
 const pageFilms=new Set(page.tmdbIds.map(id=>'tmdb_'+id));
-assert.ok(page.shows.every(row=>pageFilms.has(String(row.film_id))),'follow-up shows are the page film_ids');
 
 // AIR-1051: «Особо жду» cuts the shows before the LIMIT, so a find ranked below the first page is still found.
 const wanted=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16,showFilmIds:['tmdb_1030']});
@@ -160,7 +162,7 @@ assert.match(filmIdQuery.sql,/film_prediction_version/);
 assert.match(filmIdQuery.sql,/personal_fact/);
 assert.match(filmIdQuery.sql,/film_external_id/);
 assert.match(filmIdQuery.sql,/watchlist_film/);
-assert.match(filmIdQuery.sql,/GROUP BY s\.film_id/);
+assert.match(filmIdQuery.sql,/GROUP BY 'tmdb_'\|\|/);
 assert.match(filmIdQuery.sql,/LIMIT \?/);
 assert.equal(filmIdQuery.params.at(-1),16);
 
@@ -301,8 +303,7 @@ assert.equal(scalePage.tmdbIds.length,16);
  const byId=await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id'});
  assert.equal(legacy.tmdbIds.length,16);
  assert.deepEqual(byId.tmdbIds,legacy.tmdbIds,'film_id selects and orders the best 16 Films, as legacy does');
- assert.deepEqual(byId.shows,legacy.shows);
- // Bounded D1 cost: one set-based statement whose prediction reads are indexed seeks per window show.
+  // Bounded D1 cost: one set-based statement whose prediction reads are indexed seeks per window show.
  const built=PublishedEpg.findsPageQuery({...input,predictionAuthority:'film_id'});
  const planned=sqliteSync([parityFile],{input:'EXPLAIN QUERY PLAN '+bind(built.sql,built.params)+';\n',encoding:'utf8'});
  assert.equal(planned.status,0,planned.stderr);
@@ -310,7 +311,7 @@ assert.equal(scalePage.tmdbIds.length,16);
  assert.doesNotMatch(planned.stdout,/SCAN (pe|p|v)\b/,planned.stdout);
  const statements=[];
  await PublishedEpg.readFindsPage({DB:d1Standin(parityFile,{onQuery:async text=>{statements.push(text);}})},{...input,predictionAuthority:'film_id'});
- assert.equal(statements.filter(text=>/published_epg_show/.test(text)).length,1,'the page and its shows stay one statement');
+ assert.equal(statements.filter(text=>/published_epg_show/.test(text)).length,1,'the page stays one statement');
  // Materially stale versions leave before the LIMIT: the page stays full with the next best Films, at the cost of one bound list in the same statement.
  const staleVersions=legacy.tmdbIds.slice(0,8).map(tmdb=>'film:tmdb:'+tmdb+'|'+Number(tmdb).toString(16).padStart(64,'0'));
  const full=await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id',limit:80});
@@ -346,6 +347,25 @@ for(const statement of ["DELETE FROM personal_stage","UPDATE personal_stage SET 
  const closedFile=migrated();
  sql(closedFile,STAGE_A_OPEN_SQL);seedPublished(closedFile);sql(closedFile,statement+" WHERE stage='A'");
  await assert.rejects(()=>PublishedEpg.readFindsPage({DB:d1Standin(closedFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16}),error=>error.code==='published_epg_unavailable',statement);
+}
+
+// AIR-1155: a show row is offered through its `film.id`, never through its storage key.
+{
+ const idFile=migrated();
+ rawSql(idFile,STAGE_A_OPEN_SQL);
+ rawSql(idFile,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(G1)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
+ rawSql(idFile,`UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(G1)},generation=1,watchlist_generation=1`);
+ rawSql(idFile,FILM_PERSON_OPEN_SQL.slice(0,-1));
+ rawSql(idFile,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:survivor',1,'2026-01-01T00:00:00.000Z'),('film:bare',1,'2026-01-01T00:00:00.000Z');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:survivor','tmdb','501',1,0);
+INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:merged','film:survivor','2026-01-01T00:00:00.000Z')`);
+ const row=(key,offset,canonical,tmdb)=>`(${q(G1)},${q(key)},'c-one',${now-offset*hour},${now-offset*hour+hour},'One','discovery','slot',${canonical?q(canonical):'NULL'},${tmdb?q(tmdb):'NULL'})`;
+ // The merged record's row, a row nobody attached (old readers offered it by its key) and a row whose reference is not a trusted claim of its Film.
+ rawSql(idFile,'INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason,canonical_film_id,source_tmdb) VALUES '+[row('tmdb_500',3,'film:merged','501'),row('tmdb_502',5,null,null),row('tmdb_503',7,'film:bare','503')].join(','));
+ rawSql(idFile,'INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json,predicted_rating) VALUES '+['tmdb_500','tmdb_501','tmdb_502','tmdb_503'].map(id=>pointer(id,4.5,display(4.5))).join(','));
+ const read=await findsPageRead({DB:d1Standin(idFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+ assert.deepEqual(read.tmdbIds,['501'],'the merged row is offered under the survivor; unattached and unclaimed rows are not offered');
+ assert.equal(read.showsByTmdb.get('501')?.length,1);
 }
 
 console.log('published-epg-finds-page ok');

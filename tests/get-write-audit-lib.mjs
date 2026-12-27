@@ -7,6 +7,7 @@
 //   background `waitUntil` calls; dispatches `DiscoveryContinuation` fetches; workflows `create()` calls on the three Workflow bindings
 // Nothing here calls Cloudflare, TMDB or production. A scenario is a pair (database file, R2 snapshot) built once and copied for every request, so one probe
 // never sees what the previous one wrote and a repeat of the same GET is a separate, equal probe.
+import {ATTACH_SHOWS_SQL,FILM_PERSON_OPEN_SQL} from './attach-shows.mjs';
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -126,7 +127,8 @@ function r2Published(map){
 
 let scenarioCount=0;
 // AIR-770: `{hold:true}` builds the historical chain with the on-hold Watchlist handoff/ack and repair files (tests of those dormant features only).
-export async function buildScenario(name,{hold=false}={}){
+// AIR-1155: `{byFilm:true}` serves the Film/Person authority and attaches the show rows to their Films, which Finds and the coverage counts need to answer.
+export async function buildScenario(name,{hold=false,byFilm=false}={}){
  const spec=SCENARIOS[name];if(!spec)throw new Error('unknown scenario '+name);
  const dir=path.join(root,'s'+(scenarioCount++));fs.mkdirSync(dir);
  const dbFile=path.join(dir,'template.sqlite'),snapshot=new Map();
@@ -147,6 +149,7 @@ export async function buildScenario(name,{hold=false}={}){
   await publishInto(db,scratch,{mirrors:spec.d1.mirrors==='current'?'current':'none'});
   // What publishing wrote to the scratch bucket is the R2 side of a healthy D1 authority; the other scenarios start without it.
   if(spec.d1.mirrors==='current')for(const [key,item] of scratch.objects)snapshot.set(key,item);
+  if(byFilm)db.sql(FILM_PERSON_OPEN_SQL+ATTACH_SHOWS_SQL);
   if(spec.d1.held)db.sql("UPDATE published_epg_authority SET cutover='held' WHERE id=1");
  }
  for(const [key,value] of seeded)snapshot.set(key,{text:JSON.stringify(value),customMetadata:{}});

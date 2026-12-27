@@ -552,7 +552,7 @@ function findsTitleSuppressor({keys,rule,catalog,metadata,watchlist,programme}){
   return owners?.size===1&&owners.has(tmdbId)&&!linked.has(tmdbId)&&(!relaxed||aliasFar(key,tmdbId,film.year));
  };
 }
-// ADR 0142 decisions 11 and 13: under an authoritative D1 published run, Finds and the film page take the showings of a Film EXCLUSIVELY from the completed programme read (member
+// ADR 0142 decisions 11 and 13 (Finds and coverage left this index for the by-`film.id` read, AIR-1155; the Prediction queue still uses it): under an authoritative D1 published run it takes the showings of a Film EXCLUSIVELY from the completed programme read (member
 // `films` and non-member `catalogFilms`, matched by TMDB id). An absent Film is zero showings; the shows of the admission payload are never a second source, even for the pinned
 // run. Outside D1 (R2 authority) the record's own shows stay as before.
 function completedShowsByTmdb(programme){
@@ -568,13 +568,14 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null,query=null}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,showsByTmdb=null,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null,query=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
  const letterboxdFor=catalogLetterboxdUrls({metadata,watchlist,programme,catalog}),hiddenIdentities=new Set();
  const pageCatalog={},pending=[];
- const completed=completedOnly&&programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map();
+ // AIR-1155: under the D1 published run the showings are the by-`film.id` read of the pinned run (`AvailabilityReader.readShowsByTmdb`), never the completed programme's storage keys.
+ const completed=completedOnly&&programme?.runId===programmeRunId&&showsByTmdb?showsByTmdb:new Map();
  for(const record of Object.values(catalog||{})){
   const film=withCompletedShows(record,completed,programmeRunId,completedOnly);
   if(!film||!film.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
@@ -1028,7 +1029,7 @@ async function catalogAvailableRoute(env,request,options={}){
  const query=availablePageQuery(request);
  if(options.pageLimit)query.pageLimit=options.pageLimit;
  const wbox={};
- let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
+ let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,showsByTmdb=null,findsStage='catalog';const routeObservation={legacy:null};
  try{
   // The pin is inside this try: `epgPublication` → `currentGeneration` → `readAuthority` throws `published_epg_unavailable` before any document read.
   publication=await epgPublication(env);
@@ -1085,22 +1086,33 @@ async function catalogAvailableRoute(env,request,options={}){
    }
    try{
     if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
-    const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
-    if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
+    const input=findsPageInput(publication,query,now,predictionScope),only=predictionScope?PublishedEpg.findsCandidateRows(input):null;
+    // AIR-1155: the page statement runs in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay mark
+    // written between the two picks is read once more.
+    let showings,page;
+    for(let attempt=0;attempt<2;attempt++){
+     page=await PublishedEpg.readFindsPage(env,input,{execute:async(sql,params)=>{
+      showings=await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:pinnedRunId,only,also:{sql,params}});
+      if(showings.status!=='ok')throw showings.cause||Object.assign(new Error(showings.reason),{code:'published_epg_unavailable'});
+      return showings.also;
+     }});
+     if((showings.carry??null)===(page.carryRunId??null))break;
+    }
+    if(options.observe)options.observe.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
-    programme=PublishedEpg.completeProgramme(programme,page.shows);
+    showsByTmdb=showings.showsByTmdb;
    }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
-  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly,now,query.channels,pageTmdbIds);
+  const projection=availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds);
   const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
   catalog=pageTmdbIds&&!pageTmdbIds.length?{}:await catalogRead();
   if(pageTmdbIds&&!pageTmdbIds.length){
    try{await watchlistStill(env,wbox);}catch(error){const refused=watchlistRouteFault(error);if(refused)return refused;throw error;}
    return json(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now));
   }
-  const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  const airing=completedOnly?showsByTmdb||new Map():null;
   findsStage='metadata';
   logFindsStage(findsStage,'start');
   const read=await findsCatalogMetadata(env,catalog,programme,watchlist,index,airing);
@@ -1143,7 +1155,7 @@ async function catalogAvailableRoute(env,request,options={}){
    if(routed.state==='ok')personalExcluded=routed.excluded;
   }catch{return json({error:'The catalog is not readable right now',reason:'personal_unavailable'},503);}
  }
- const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,showsByTmdb,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
  if(predictionScope){
   // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
@@ -1250,7 +1262,7 @@ async function presentAvailableTitles(env,answer){
  return {gate,refusal:null};
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
-// page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
+// page's Films read by `film.id` (`AvailabilityReader.readShowsByTmdb`, AIR-1155), otherwise from the record's own `shows`. On that D1 path the
 // catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated or a
 // recorded Personal fact as a relational Personal lookup plus indexed lid EXISTS, Finds floor, genre/actor/director, period/lastChance lifecycle
 // over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot,
@@ -1272,18 +1284,6 @@ function availableOnChannel(show,channels){
  if(!channels||!channels.size)return true;
  const name=typeof show?.channel==='string'?show.channel:'';
  return !!name&&(channels.has(name)||channels.has(name.trim()));
-}
-function availableWindowTmdbIds(programme,now,channels){
- const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,ids=[],seen=new Set();
- for(const entry of programme?.catalogFilms||[]){
-  if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;
-  const shows=entry.shows.filter(show=>Number(show.start)>from&&Number(show.start)<to&&availableOnChannel(show,channels));
-  if(!shows.length)continue;
-  const text=String(entry.tmdbId);
-  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
-  seen.add(text);ids.push(text);
- }
- return ids;
 }
 function availableCreditHit(people,wanted){
  if(!wanted.length)return true;
@@ -1443,9 +1443,9 @@ function presentAvailablePage(answer,query,now){
  for(const film of films)for(const channelId of new Set((film.shows||[]).map(show=>show.channelId))){const show=film.shows.find(item=>item.channelId===channelId),entry=channels.get(channelId)||{channelId,channel:show?.channel,films:0};entry.films++;channels.set(channelId,entry);}
  return {...answer,total:films.length,films,channels:[...channels.values()].sort((a,b)=>String(a.channelId).localeCompare(String(b.channelId),'en'))};
 }
-function availableCatalogProjection(programme,programmeRunId,completedOnly,now=Date.now(),channels=null,pageTmdbIds=null){
- const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
- const wideTmdbIds=completed?(pageTmdbIds||availableWindowTmdbIds(programme,now,channels)):null;
+function availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds=null){
+ const completed=completedOnly?(showsByTmdb||new Map()):null;
+ const wideTmdbIds=completed?(pageTmdbIds||[...completed.keys()]):null;
  return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:false}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;

@@ -7,6 +7,7 @@
 //  3. the footer's projected blocks equal the same functions run on the whole documents, and the footer writes nothing;
 //  4. (non-functional) the production-sized reproduction answers within a bounded heap and CPU, several requests at once (scripts/footer-memory-profile.mjs).
 import {catalogReaderScope,CATALOG_READER_PREAMBLE} from './support/catalog-reader-scope.mjs';
+import * as AvailabilityReader from '../src/availability-reader.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,7 +53,7 @@ seed+=ext('film:tmdb:'+tmdbOf(13),'tmdb',tmdbOf(14),0,0);
 seed+='COMMIT;\n'+OPEN;
 sqlite(file,seed);seed=null;
 
-const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
+const ctx=vm.createContext({AvailabilityReader,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
 // ADR 0311: the removal condition of the readers, as the build inlines it.
 vm.runInContext(fs.readFileSync('src/film-removal-sql.js','utf8').replace(/^export\s+/gm,''),ctx);
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
@@ -136,7 +137,7 @@ const freshness=await ctx.predictionFreshness({},profile);
 for(const completedOnly of [false,true]){
  const at=Date.now();
  const expected=legacyCoverage(programme,catalog,index,profile,at,freshness,completedOnly);
- assert.deepEqual({...ctx.canonicalCoverageSummary(programme,catalog,index,profile,at,freshness,completedOnly)},expected,'coverage, completedOnly='+completedOnly);
+ assert.deepEqual({...ctx.canonicalCoverageSummary(programme,catalog,index,profile,at,freshness,completedOnly,false,null,completedOnly?ctx.completedShowsByTmdb(programme):null)},expected,'coverage, completedOnly='+completedOnly);
  assert.ok(expected.windowFilmsTotal>0&&expected.cacheOffWindowTotal>0&&expected.currentPredictionsTotal>0,'the fixture reaches every coverage branch');
 }
 
@@ -254,8 +255,12 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
   async delete(key){writes.push('delete:'+key);throw new Error('no R2 delete');},async list(){return {objects:[],truncated:false};},
  };
  const PublishedEpgModule=await import('../src/published-epg.js');
+ const {ATTACH_SHOWS_SQL}=await import('./attach-shows.mjs');
  assert.equal((await PublishedEpgModule.publishGeneration({DB:d1Standin(file2),BUCKET:bucket2},{programmeRunId:G1,phase:'published',expectedProgrammeRunId:null,programme,watchlist},{now})).pointed,true);
- const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
+ sqlite(file2,ATTACH_SHOWS_SQL);
+ // Member rows are keyed by Letterboxd id: the publisher writes their typed reference and `canonical_film_id` with the row.
+ sqlite(file2,[...programme.films,...(programme.catalogFilms||[]),...Object.values(catalog)].filter(film=>film.tmdbId).map(film=>`UPDATE published_epg_show SET source_tmdb=${q(film.tmdbId)},canonical_film_id=(SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=${q(film.tmdbId)} AND trusted=1 AND conflicting=0) WHERE film_id=${q(film.id)} AND canonical_film_id IS NULL;`).join('\n'));
+ const world=vm.createContext({AvailabilityReader,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(catalogReaderScope(world),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);vm.runInContext(scopedEpgPriority(),world);loadDiscoveryAuthority(script=>vm.runInContext(script,world));
@@ -283,7 +288,7 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  const whole2={report:fullReport,catalog:fullCatalog,watchlist:fullWatchlist,index:factIndex,metadata:fullMetadata};
  assert.deepEqual(got.body.collection,{...vm.runInContext('footerCollection',world)(whole2)},'collection, production authorities');
  
- const coverage2=vm.runInContext('canonicalCoverageSummary',world)(fullReport,fullCatalog,fullIndex,profile2,Date.now(),freshness2,true);
+ const coverage2=vm.runInContext('canonicalCoverageSummary',world)(fullReport,fullCatalog,fullIndex,profile2,Date.now(),freshness2,true,false,null,(await AvailabilityReader.readShowsByTmdb({DB:d1Standin(file2)},{nowMs:Date.now(),programmeRunId:G1})).showsByTmdb);
  for(const [key,value] of Object.entries(coverage2))assert.equal(got.body.coverage[key],value,'coverage.'+key+', completed-only rule');
  assert.ok(got.body.collection.rated>0&&got.body.coverage.currentPredictionsTotal>0&&got.body.coverage.windowFilmsTotal>0,'the fixture reaches the ratings, the forecasts and the window');
  // An authority that moves between the footer's read and its overlay: the index is unknown, never counted from a copy with the facts dropped.

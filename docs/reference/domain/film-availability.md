@@ -127,13 +127,24 @@ The Admin `pin` and its content digest were removed with the snapshot. The consu
 | `PublishedEpg.memberTmdbOwners` and its cache | Retired (AIR-858); `tests/film-search-s10-retirement.mjs` fails if it returns | Its trust rule stays in `memberSourceRefs`, which the publisher uses for typed source references |
 | Admin snapshot decoding of shows | Retired (E5e) | |
 | `PublishedEpg.isMember` | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if it returns | It had no caller |
-| `completedShowsByTmdb` / `withCompletedShows` | Live | Finds, the Prediction queue, the footer and coverage reads still use them; Finds and coverage are AIR-1155 |
+| `completedShowsByTmdb` | Live | Only the Prediction queue still uses it (AIR-1154). Finds and coverage moved to the `film.id` read in AIR-1155; `tests/availability-reader.mjs` fails if they return. `withCompletedShows` stays as the record overlay, fed by that read |
 | Show decoding in the Prediction queue (`src/enrichment.js`) | Live | The `film.id` relations (E5b) are dormant; the decoding goes in AIR-1154, after the cutover (AIR-891) |
 | Show reads of Discovery's Hot rows (`nextHotRows`) | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if they return | `hot` in `nextHotPredictions` is now the Prediction queue's hot lane, so it is `true` on every row. Before, it was recomputed from the admission payload's shows and could be `false`, or `null` for a Film that could not be composed |
 | `sealedMemberTmdb` as a binding input | Retired (AIR-861); `tests/availability-source-refs.mjs` fails if it returns | A Film is assignable only by the shared resolver over its typed references; the sealed programme document and the admission record are no longer a Film test |
 | `scripts/availability-parity.mjs` and its test | Kept | It compares the live legacy answers with the `film.id` read; it goes with the last of them |
-| `discovery_admission` show fields | Live | Under the D1 published run Finds and the film page already take showings from the completed programme only, but the in-process R2 form and the Prediction queue's non-authoritative path still read a record's own `shows`, and no typed `film.id` replacement has switched those readers (AIR-1154, AIR-1155) |
+| `discovery_admission` show fields | Live | Under the D1 published run Finds and the film page already take showings from the completed programme only, but the in-process R2 form and the Prediction queue's non-authoritative path still read a record's own `shows`, and no typed `film.id` replacement has switched those readers (AIR-1154) |
 | v1 tables `film_show`, `film_generation`, `film_epg_last_airing` | Not traced by this step | The tables are still named by `src/epg-repository.js`, `src/generation-stage.js` and `src/canonical-mutations.js` |
+
+## Finds and coverage by `film.id` (AIR-1155)
+
+ADR 0248 decision 14. `readShowsByTmdb(env, {nowMs, programmeRunId, only, also})` in `src/availability-reader.js` is the «Программа» form of the window read over `[now − 72 h, now + 24 h)` (effective rows of ADR 0267, resolver verdict per row), answered as a map from each surviving Film's authorised TMDB movie ids to its accepted showings.
+
+- **Finds** selects page candidates by the Film of each row and passes the page statement as `also`, so the page and its showings are one D1 batch, one snapshot. ADR 0267 words this guarantee as one statement; the batch keeps the guarantee, not that wording. `only` narrows the showings to Films that pass the Finds floor.
+- **Coverage** (footer, Event snapshot, MCP queue diagnostics) reads the whole window. A refusal makes the coverage unknown, never zero.
+- A `partial` read is still used: rows it refuses are not offered. Rows that ended more than 72 hours ago no longer count towards coverage.
+- Both now need the Film/Person authority served (`open`); Finds answers `503` otherwise.
+
+Parity before the switch: [evidence note](../../evidence/finds-coverage-by-film-parity-air-1155.md).
 
 Permanent, never part of this retirement: the programme view composer, the publisher's own sealed reads and mirror repair.
 

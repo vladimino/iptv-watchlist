@@ -117,7 +117,12 @@ const programme={runId:G1,updatedAt:new Date(now).toISOString(),films:[],catalog
 const watchlist={updatedAt:new Date(now).toISOString(),films:[]};
 const PublishedEpg={
  async currentGeneration(){return {programmeRunId:G1,phase:'published',fence:'fence',generation:1};},
- async readDocumentAt(_env,_run,name){return name==='programme'?programme:watchlist;}
+ async readDocumentAt(_env,_run,name){return name==='programme'?programme:watchlist;},
+ // The page path (AIR-1155): the page is every shown Film, and its showings come from the by-`film.id` reader, stubbed with the same showings.
+ async readFindsPage(_env,_input,{execute}){await execute('',[]);return {tmdbIds:programmeFilms.map(film=>String(film.tmdbId)),carryRunId:null};},
+ async readSealedDocumentAt(){return watchlist;},
+ findsCandidateRows(){return {sql:'',params:[]};},
+ async completeProgramme(_env,value){return value;},
 };
 const priorMode={value:false};
 const DiscoveryAuthority={
@@ -130,7 +135,8 @@ const DiscoveryAuthority={
   return Authority.routeRead(env,key,next);
  }
 };
-const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg});
+const AvailabilityReader={async readShowsByTmdb(){return {status:'ok',carry:null,also:[],showsByTmdb:new Map(programmeFilms.map(film=>[String(film.tmdbId),film.shows]))};}};
+const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg,AvailabilityReader});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 if(bounded){vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),context);vm.runInContext(catalogReaderScope(context),context);}
@@ -193,7 +199,7 @@ records.set('metadata.json',{});
 const indexEntries=Object.fromEntries(shown.map(n=>['tmdb_'+n,current()]));
 if(conflict)indexEntries[AIRING_LID]=current();
 records.set(enrichmentKey+'view-index.json',indexEntries);
-if(bounded)context.PredictionViewRead={async select(){return {async read(keys){const index=records.get(enrichmentKey+'view-index.json')||{};const byKey={};for(const key of keys){const filmId=conflict&&(key===AIRING_LID||key==='tmdb_'+CLAIM_TMDB)?'film:legacy-air':'film:'+key;byKey[key]=index[key]?{state:'present',filmId,entry:index[key]}:{state:'absent',filmId};}return {byKey};},async recovery(){return {ready:true,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false};},async still(){}};}};
+if(bounded)context.PredictionViewRead={async select(){return {async staleVersions(){return [];},async read(keys){const index=records.get(enrichmentKey+'view-index.json')||{};const byKey={};for(const key of keys){const filmId=conflict&&(key===AIRING_LID||key==='tmdb_'+CLAIM_TMDB)?'film:legacy-air':'film:'+key;byKey[key]=index[key]?{state:'present',filmId,entry:index[key]}:{state:'absent',filmId};}return {byKey};},async recovery(){return {ready:true,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false};},async still(){}};}};
 const env={BUCKET:bucket,DB:db};
 
 async function call(prior){

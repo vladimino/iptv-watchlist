@@ -238,7 +238,7 @@ assert.equal(sha(),after,'the reads left the database byte for byte unchanged');
 // ---- finds_search: the Finds page of the same route, over the read audit's D1 scenario ----
 {
  NOW=RealDate.now();
- const scenario=await buildScenario('d1');
+ const scenario=await buildScenario('d1',{byFilm:true});
  d1Standin(scenario.dbFile).sql(STAGE_A_OPEN_SQL);
  const bucket=new MemoryBucket();
  for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});

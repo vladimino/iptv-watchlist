@@ -27,7 +27,7 @@ const clone=value=>structuredClone(value);
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
 assert.equal(built.status,0,built.stderr);
 const copy=path.join(root,'bundle.mjs');
-fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,readRefusalCauseClass,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
+fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,readRefusalCauseClass,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,completedShowsByTmdb,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
 const quiet=console.log;console.log=()=>{};
 const {__air586:B,default:worker}=await import(pathToFileURL(copy).href);
 console.log=quiet;
@@ -94,8 +94,8 @@ const freshness={indexed:(item,film)=>!!item?.prediction&&(film?.genres||[]).inc
 }
 // 1c. Finds, completed-only (D1 published run) and record shows, with and without the title exclusion (both rule tags)
 for(const completedOnly of [true,false])for(const exclusion of [{state:'unavailable',keys:null},{state:'applied',rule:'strict_original_exact_year',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])},{state:'applied',rule:'strict_original_exact_year_v2',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])}]){
- const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,now:NOW,titleExclusion:exclusion,freshness,watchedMarkEnabled:true});
- const projection=B.availableCatalogProjection(programme,RUN,completedOnly);
+ const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,showsByTmdb:completedOnly?B.completedShowsByTmdb(programme):null,now:NOW,titleExclusion:exclusion,freshness,watchedMarkEnabled:true});
+ const projection=B.availableCatalogProjection(completedOnly?B.completedShowsByTmdb(programme):null,completedOnly);
  const kept=B.projectCatalogObject(clone(catalog),projection);
  assert.equal(Object.keys(kept).length,Object.keys(catalog).length,'every film stays for the identity bridge and the title exclusion');
  assert.ok(Object.values(kept).some(film=>!Object.hasOwn(film,'synopsis')),'a film that cannot be offered is kept as its skeleton');
@@ -107,7 +107,7 @@ for(const completedOnly of [true,false])for(const exclusion of [{state:'unavaila
 // A programme of another run gives no completed shows: nothing airs, every film is a skeleton, and the answer is still the same (nothing offered).
 {
  const other={...clone(programme),runId:'another'};
- const kept=B.projectCatalogObject(clone(catalog),B.availableCatalogProjection(other,RUN,true));
+ const kept=B.projectCatalogObject(clone(catalog),B.availableCatalogProjection(null,true));
  assert.ok(Object.values(kept).every(film=>!Object.hasOwn(film,'shows')));
  const input=films=>({catalog:films,programme:clone(other),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly:true,now:NOW,titleExclusion:{state:'unavailable',keys:null},freshness});
  assert.deepEqual(plain(B.catalogAvailable(input(kept))),plain(B.catalogAvailable(input(clone(catalog)))));

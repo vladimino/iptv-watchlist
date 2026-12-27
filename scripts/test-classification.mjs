@@ -1186,6 +1186,15 @@ export const FILES={
  "stage-a-consumed.mjs": {
   "suite": "core"
  },
+ "attach-shows.mjs": {
+  "suite": "core"
+ },
+ "finds-page-read.mjs": {
+  "suite": "core"
+ },
+ "finds-parity.mjs": {
+  "suite": "core"
+ },
  "finds-film-id-seed.mjs": {
   "suite": "core"
  },
