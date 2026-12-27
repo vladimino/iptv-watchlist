@@ -195,7 +195,7 @@ const titleReadGate=env=>typeof CanonicalCatalogReader==='undefined'?null:Canoni
 // Producer Workflow is the writer; these sync steps must not refresh the frozen mirrors. The lock is re-read at the write, after any
 // localization await, so a flip to open mid-step (historically prepared→open) cannot land a canonical R2 put.
 async function frozenCanonicalMirrorsLocked(env){
- if(METADATA_SYNC_RETIRED)return true;
+ if(typeof METADATA_SYNC_RETIRED!=='undefined'&&METADATA_SYNC_RETIRED)return true; // tests load this function alone
  if(typeof CanonicalCatalogReader==='undefined')return false;
  try{
   if(typeof CanonicalCatalogReader.canonicalMirrorsWritable==='function')return !(await CanonicalCatalogReader.canonicalMirrorsWritable(env));
