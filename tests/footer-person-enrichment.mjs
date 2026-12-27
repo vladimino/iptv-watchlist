@@ -48,6 +48,7 @@ function setup(file,{onQuery=null}={}){
  const statements=[];
  vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority')+'\n'+scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),ctx);
  vm.runInContext(scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),ctx);
+ vm.runInContext(scoped('src/domain/monitor-policy.js','MonitorPolicy'),ctx);
  ctx.fetch=async()=>new Response('',{status:200});
  const env=baseEnv(bucket,{DB:file?d1Standin(file,{onQuery:async text=>{statements.push(text);if(onQuery)await onQuery(text);},onBatch:async()=>{throw new Error('the footer GET must not batch-write');}}):undefined});
  const footer=async()=>{const before=bucket.log.length;const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);const body=plain(await response.json());
@@ -91,9 +92,9 @@ const CASES=[
  ['active between runs: due work, last progress 45 min ago',{rows:due(4),ticks:[{ageMs:45*MIN,person:T(-45*MIN)}]},'waiting','person_between_runs','active'],
  ['bootstrapping with recent progress',{bootstrap:'running',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'running','person_bootstrapping','bootstrapping'],
  ['paused shared control',{control:'paused',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'waiting','person_paused','paused'],
- ['stale: due work for 3 h, no Person progress for 3 h',{rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]},'degraded','person_stale','stale'],
+ ['stale: due work for 3 h, no Person progress for 3 h',{rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]},'waiting','person_stale','stale'],
  ['stuck: due work for 8 h, no Person progress for 8 h',{rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:8*H,person:T(-8*H)}]},'degraded','person_stuck','stuck'],
- ['failing: only backed-off units after failures',{rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)},{part:'portrait',source:'wikidata',status:'due',failures:1,retry:T(10*MIN)}],ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'degraded','person_failing','failing'],
+ ['failing: only backed-off units after failures',{rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)},{part:'portrait',source:'wikidata',status:'due',failures:1,retry:T(10*MIN)}],ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'waiting','person_failing','failing'],
  ['unknown: work waiting 9 h and no tick carries Person progress',{rows:due(4,{due:T(-9*H)}),ticks:[{ageMs:5*MIN}]},'unknown','person_progress_unread','unknown'],
  ['unknown: no tick at all and old work',{rows:due(4,{due:T(-9*H)})},'unknown','person_progress_unread','unknown'],
 ];
@@ -198,6 +199,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.equal(t.statements.filter(text=>/SELECT part,COUNT\(\*\) n/.test(text)).length,1);assert.equal(t.statements.filter(text=>/FROM catalog_enrichment_scope WHERE scope='person'/.test(text)).length,2,'the scope row: the short-circuit probe, then the model read');}
 
 // ---- 7. wording samples, compact vs detailed
+// stuck is a stop (the Monitor raises an issue), stale and a few failed rows are waits
 {const body={generatedAt:iso(T0),integrations:{aggregate:'attention',attentionCount:1,failedCount:0,sources:[
  {id:'person_enrichment',role:'capability',state:'degraded',code:'person_stale',lastSuccessAt:T(-3*H),lastFailureAt:null,status:'stale',names:{backlog:12000,failing:null,complete:null},portraits:{backlog:null,failing:0,present:null},lowerBound:true,inboxPending:3,nextRetryAt:null,oldestDueAt:T(-3*H),bootstrap:'done',progressAt:T(-3*H)}]}};
  assert.equal(row(body),'нет прогресса по людям больше 2 ч','live work-row backlogs are not mixed with the Person counts');
@@ -213,7 +215,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 
 // the row is a SEPARATE row, beside the resolver and the Producer, in the programme page markup
 // Person enrichment reads inside the «Метаданные» card of the programme page.
-assert.match(app,/key:'metadata',name:'Метаданные',ids:\['catalog_enrichment','person_enrichment','metadata'\]/);
+assert.match(app,/key:'metadata',name:'Метаданные',ids:\['catalog_enrichment','person_enrichment'\]/);
 // the Worker bundle really contains the module the footer path calls (same entry as the Monitor PR), not only the unit-test import
 const buildSource=fs.readFileSync('build.mjs','utf8');
 assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','PersonEnrichmentStatus','const \{database\}=FilmPersonAuthority;'\)/,'build.mjs bundles PersonEnrichmentStatus');

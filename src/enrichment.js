@@ -2581,18 +2581,15 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  // Nothing is proven: a live run younger than the limit is working (one overlap or a start is not an outage).
  if(liveYoung&&stall.state!=='unknown')return integrationEntry('predictions','capability','running','running',null,null);
  if(!latest&&!lastSuccessAt)return integrationEntry('predictions','capability','unknown','no_data',null,null);
- if(!latest)return integrationEntry('predictions','capability',fresh(lastSuccessAt),freshCode(lastSuccessAt),lastSuccessAt,null);
- let consecutiveInterrupts=0;
- for(const fact of facts){if(isInterrupt(fact))consecutiveInterrupts++;else break;}
+ if(!latest)return integrationEntry('predictions','capability',eligibleNow===0?'healthy':fresh(lastSuccessAt),eligibleNow===0?'ok':freshCode(lastSuccessAt),lastSuccessAt,null);
  if(hardUnresolved)return integrationEntry('predictions','capability','degraded','prediction_blocked',lastSuccessAt,hardFailureAt);
- if(consecutiveInterrupts>=2&&workLeft)return integrationEntry('predictions','capability','degraded','prediction_runs_interrupted',lastSuccessAt,lastFailureAt);
  if(workLeft&&!lastSuccessAt){
   if(facts.filter(fact=>isInterrupt(fact)).length>=2)return integrationEntry('predictions','capability','degraded','prediction_no_recent_progress',null,lastFailureAt);
   return integrationEntry('predictions','capability','unknown','no_data',null,lastFailureAt);
  }
  // AIR-556: item failures of a completed batch (parse, validation, retry) are expected and live in lastRun.failed and the item diagnostics. They are not pipeline health:
- // health comes from confirmed progress (60 minutes), a hard stop, or repeated interruptions, never from a failure count alone.
- if(lastSuccessAt)return integrationEntry('predictions','capability',fresh(lastSuccessAt),freshCode(lastSuccessAt),lastSuccessAt,isInterrupt(latest)||isFailedOnly(latest)?lastFailureAt:null);
+ // health comes from confirmed progress (60 minutes) or a hard stop, never from a failure count or interrupted runs alone. A proven empty queue is not a stale success.
+ if(lastSuccessAt)return integrationEntry('predictions','capability',eligibleNow===0?'healthy':fresh(lastSuccessAt),eligibleNow===0?'ok':freshCode(lastSuccessAt),lastSuccessAt,isInterrupt(latest)||isFailedOnly(latest)?lastFailureAt:null);
  return integrationEntry('predictions','capability','unknown','no_data',null,lastFailureAt);
 }
 // AIR-593. The canonical Producer («Обогащение каталога»): the Monitor's own verdict (MonitorPolicy.evaluateCanonicalProducer) over the facts of the shared
@@ -2616,10 +2613,13 @@ function producerIntegration(view){
  const mapped={current:['healthy','producer_current'],partial:['waiting','producer_partial'],waiting:[passing?'running':'waiting',facts?.label?(passing?'producer_running':'producer_waiting'):'producer_no_publication'],
   lagging:[passing?'running':'waiting','producer_lagging'],stalled:['degraded','producer_stalled'],repair_exhausted:['degraded','producer_repair_exhausted'],repair_stalled:['degraded','producer_repair_stalled'],failed:['failed','producer_failed'],blocked:['failed','producer_blocked'],
   held_by_delivery:['degraded','producer_held'],unconfirmed:['unknown','producer_unconfirmed'],coverage_unknown:['unknown','producer_coverage_unknown'],unreadable:['unknown','producer_unreadable']}[status]||['unknown','producer_unreadable'];
+ // A recoverable stop resumes by itself: it is a wait until the Producer's own no-progress window has passed. A proof-gated stop waits for an identity decision.
+ const since=Date.parse(facts?.sinceAt||'');
+ const resumes=status==='failed'&&!(stopCode==='producer_identity_unresolved'&&chain?.proofGated===true)&&Number.isFinite(since)&&view.now-since<=MonitorPolicy.THRESHOLDS.producerNoProgressMs;
  const readable=status!=='unreadable'&&status!=='held_by_delivery';
  const lastSuccessAt=status==='current'?integrationTime(run?.completedAt):null;
  const reason=readable?reasonOf():null;
- return {...integrationEntry('canonical_producer','capability',mapped[0],mapped[1],lastSuccessAt,null),status,
+ return {...integrationEntry('canonical_producer','capability',resumes?'waiting':mapped[0],mapped[1],lastSuccessAt,null),status,
   generation:readable&&Number.isInteger(facts?.generation)?facts.generation:null,publishedAt:readable?integrationTime(facts?.publishedAt):null,
   progressAt:readable?integrationTime(facts?.progressAt):null,processed:readable?count(run?.processed):null,unitCount:readable?count(run?.unitCount):null,failedUnits:readable?count(run?.failed):null,
   clockState:facts&&!facts.error&&typeof facts.clockState==='string'?facts.clockState:null,
@@ -2643,6 +2643,7 @@ function producerIntegration(view){
 //   failing              degraded / person_failing            only backed-off units after failures
 //   unknown              unknown  / person_progress_unread | person_unreadable   never green; the reason is typed
 // `failed` (red) is reserved for hard stops, as for the other rows. A count is a whole number or null (shown as «нет данных», never 0). The cursor, run ids and the raw reason code never leave this function.
+// The footer shows person_stale as calm, and person_failing / person_stuck as a warning only when the Monitor's Person policy raises an issue (ADR 0302 amendment 2); the map is the base state.
 const PERSON_STATE_MAP={not_activated:['off','person_not_activated'],disabled:['off','person_disabled'],paused:['waiting','person_paused'],bootstrapping:['running','person_bootstrapping'],active:['waiting','person_between_runs'],idle:['healthy','person_idle'],stale:['degraded','person_stale'],stuck:['degraded','person_stuck'],failing:['degraded','person_failing']};
 function personIntegration(view,now=Date.now()){
  const status=view?.status&&typeof view.status==='object'?view.status:null;
@@ -2657,6 +2658,8 @@ function personIntegration(view,now=Date.now()){
  if(status.state==='unknown'||!mapped)return entry('unknown',status.reasonCode==='progress_unread'?'person_progress_unread':'person_unreadable',{status:'unknown'});
  // The numbers of an off state carry no meaning (no scope, or a switch): they are null there, as the model already returns them.
  const progressAt=time(view.tickProgressAt);
+ // Whether due, stale or failing work is a stop is the Monitor's judgement (ADR 0211 Addendum 1): without an issue the row is a wait.
+ if(mapped[0]==='degraded'&&typeof MonitorPolicy!=='undefined'&&!MonitorPolicy.evaluatePersonEnrichment(status,now,{personProgressAt:view.tickProgressAt??null,personClosedAt:view.tickClosedAt??null}).issues.length)mapped=['waiting',mapped[1]];
  return entry(mapped[0],mapped[1],{status:status.state,progressAt,
   names:{backlog:count(status.names?.backlog),failing:count(status.names?.failing),complete:count(status.names?.complete)},
   portraits:{backlog:count(status.portraits?.backlog),failing:count(status.portraits?.failing),present:count(status.portraits?.presentPersons)},
@@ -2669,7 +2672,7 @@ async function footerPersonView(env,nowMs){
  const now=new Date(nowMs).toISOString();
  let inputs={sharedLane:null,tickProgressAt:null};
  try{inputs=await CatalogEnrichmentStore.readPersonStatusInputs(env,{now});}catch{/* the lane stays unread: typed unknown below, never healthy */}
- return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,tickClosedAt:inputs.tickClosedAt??null,deep:false}),tickProgressAt:inputs.tickProgressAt};
+ return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,tickClosedAt:inputs.tickClosedAt??null,deep:false}),tickProgressAt:inputs.tickProgressAt,tickClosedAt:inputs.tickClosedAt??null};
 }
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
 // stored on its D1 control row, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by
@@ -2680,7 +2683,15 @@ async function footerProducerView(env,readMonitorState,now){
  const stored=state.doc?.canonicalProducer&&typeof state.doc.canonicalProducer==='object'?state.doc.canonicalProducer:null;
  const facts=await Monitor.canonicalProducerFacts(env,now,stored,{readOnly:true,previousReadable:state.readable});
  if(facts===null)return undefined;
- return {facts,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
+ return {facts,now,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
+}
+// Owner rule of 27 Dec 2026 (ADR 0302 amendment 2): the footer warns only when an automation has stopped and cannot progress by itself. A failed attempt
+// that the next scheduled start or retry repeats is a wait while the last success is inside the staleness limit; past it the same failure is shown.
+// Watchlist and Ratings run four times a day (Letterboxd Sync slots), so their failed attempts are shown after 12 hours without a success (owner decision of 27 Dec 2026).
+const LETTERBOXD_RETRY_MS=12*3600000;
+function integrationRetried(entry,now,windowMs=INTEGRATION_STALE_MS){
+ const at=Date.parse(entry.lastSuccessAt||'');
+ return ['failed','degraded'].includes(entry.state)&&Number.isFinite(at)&&now-at<=windowMs?{...entry,state:'waiting'}:entry;
 }
 function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null,queueNotRead=false}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
@@ -2695,13 +2706,13 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
    const ok=attempt==='committed'||attempt==='no_change';
    if(attempt&&!ok&&attemptAt&&(!success||Date.parse(attemptAt)>Date.parse(success))){
     const code=attempt==='rate_limited'?(reason==='upstream_cooldown'?'watchlist_cooldown':reason==='http_429'?'watchlist_http_429':'watchlist_rate_limited'):attempt==='unavailable'?(reason==='challenge'?'watchlist_challenge':'watchlist_unavailable'):attempt==='incomplete'?'watchlist_incomplete':'watchlist_failed';
-    return integrationEntry('letterboxd_watchlist','source',attempt==='rate_limited'||attempt==='incomplete'?'degraded':'failed',code,success,attemptAt);
+    return integrationRetried(integrationEntry('letterboxd_watchlist','source',attempt==='rate_limited'||attempt==='incomplete'?'degraded':'failed',code,success,attemptAt),now,LETTERBOXD_RETRY_MS);
    }
    if(!success)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);
    return integrationEntry('letterboxd_watchlist','source',fresh(success),freshCode(success),success,null);
   }
-  if(watchlistFailure&&(!watchlistSuccess||Date.parse(watchlistFailure)>Date.parse(watchlistSuccess)))return integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',watchlistSuccess,watchlistFailure);
-  if(sync?.error&&/watchlist/i.test(sync.error))return integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',integrationTime(report?.watchlistUpdatedAt)||watchlistSuccess,integrationTime(sync.updatedAt));
+  if(watchlistFailure&&(!watchlistSuccess||Date.parse(watchlistFailure)>Date.parse(watchlistSuccess)))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',watchlistSuccess,watchlistFailure),now,LETTERBOXD_RETRY_MS);
+  if(sync?.error&&/watchlist/i.test(sync.error))return integrationRetried(integrationEntry('letterboxd_watchlist','source','failed','watchlist_failed',integrationTime(report?.watchlistUpdatedAt)||watchlistSuccess,integrationTime(sync.updatedAt)),now,LETTERBOXD_RETRY_MS);
   if(sync?.stage==='complete'&&!sync.error)return integrationEntry('letterboxd_watchlist','source',fresh(sync.updatedAt),freshCode(sync.updatedAt),integrationTime(sync.updatedAt),null);
   if(sync&&['metadata','epg'].includes(sync.stage)&&!sync.error){const elapsed=age(sync.updatedAt);return elapsed!=null&&elapsed<15*60000?integrationEntry('letterboxd_watchlist','source','running','running',watchlistSuccess,null):integrationEntry('letterboxd_watchlist','source','degraded','watchlist_stuck',watchlistSuccess,integrationTime(sync.updatedAt));}
   if(sync?.error){const prior=integrationTime(report?.watchlistUpdatedAt);if(!prior)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);return integrationEntry('letterboxd_watchlist','source',fresh(prior),freshCode(prior),prior,null);}
@@ -2722,10 +2733,15 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
   if(ratingsUnread||ratingsBlocked?.storage==='unavailable')return entry('unknown','ratings_unreadable',null,null,{pipeline:'blocked',storage:ratingsBlocked?.storage||'unavailable'});
   if(ratingsBlocked?.storage==='held')return entry('degraded','ratings_held',null,null,{pipeline:'blocked',storage:'held'});
   if(ratingsBlocked)return entry('degraded','ratings_storage_unsupported',null,null,{pipeline:'blocked',storage:ratingsBlocked.storage});
-  if(ratingsRun)return ratingsRun.state==='ok'?entry(fresh(ratingsRun.lastSuccessAt),freshCode(ratingsRun.lastSuccessAt),ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'}):entry(ratingsRun.state,ratingsRun.code,ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'});
+  if(ratingsRun){
+   if(ratingsRun.state==='ok')return entry(fresh(ratingsRun.lastSuccessAt),freshCode(ratingsRun.lastSuccessAt),ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'});
+   const run=entry(ratingsRun.state,ratingsRun.code,ratingsRun.lastSuccessAt,ratingsRun.lastFailureAt,{pipeline:'separate'});
+   // `ratings_pending` is an isolated or abandoned run: it needs the owner, so it is never a wait.
+   return ratingsRun.code==='ratings_pending'?run:integrationRetried(run,now,LETTERBOXD_RETRY_MS);
+  }
   if(ratingPending&&(!latestRating||latestRating.ok&&(!pendingSince||Date.parse(latestRating.at)<=Date.parse(pendingSince))))return entry('degraded','ratings_pending',ratingSuccess,ratingFailureAt,{pendingSince});
   if(!latestRating)return entry('unknown','no_data',null,null);
-  if(!latestRating.ok)return entry(latestRating.code==='ratings_failed'?'failed':'degraded',latestRating.code,ratingSuccess,ratingFailureAt);
+  if(!latestRating.ok)return integrationRetried(entry(latestRating.code==='ratings_failed'?'failed':'degraded',latestRating.code,ratingSuccess,ratingFailureAt),now,LETTERBOXD_RETRY_MS);
   return entry(fresh(ratingSuccess),freshCode(ratingSuccess),ratingSuccess,ratingFailureAt);
  })();
  const epgPublication=epgPublicationState(sync,report),epgSuccess=epgPublication.publishedAt,epgAttempt=epgPublication.attempt;
@@ -2758,7 +2774,7 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
   const later=(a,b)=>[a,b].filter(Boolean).sort((x,y)=>Date.parse(x)-Date.parse(y)).at(-1)||null;
   const success=later(priorResolverSuccess,checkpoint&&!skewed(checkpointMs)?checkpoint:null);
   const entry=(state,code,extra={})=>({...integrationEntry('resolver','source',state,code,success,null),lastBatchAt:batchSameGeneration&&batchAt&&!skewed(batchMs)?batchAt:null,...extra});
-  if(continuation?.retryAt&&Date.parse(continuation.retryAt)>now)return integrationEntry('resolver','source','degraded','resolver_backoff',success,checkpoint);
+  if(continuation?.retryAt&&Date.parse(continuation.retryAt)>now)return integrationRetried(integrationEntry('resolver','source','degraded','resolver_backoff',success,checkpoint),now);
   if(skewed(checkpointMs)||skewed(batchMs))return entry('unknown','no_data');
   if(continuation?.remainingChunks>0)return resolverProgress();
   const epgSettled=['complete','recovered'].includes(epgAttempt.outcome),exhausted=continuation?.remainingChunks===0;
@@ -2785,7 +2801,7 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
   if(q.state==='failed')return resolverEntry('failed','resolver_failed',priorResolverSuccess,integrationTime(continuation?.at));
   if(q.state==='blocked')return q.reason==='missing_secret'?resolverEntry('degraded','resolver_unconfigured',priorResolverSuccess,null):resolverEntry('failed','resolver_failed',priorResolverSuccess,integrationTime(continuation?.at));
   if(q.state==='backlog'){
-   if(q.reason==='backoff')return resolverEntry('degraded','resolver_backoff',priorResolverSuccess,integrationTime(continuation?.at));
+   if(q.reason==='backoff')return integrationRetried(resolverEntry('degraded','resolver_backoff',priorResolverSuccess,integrationTime(continuation?.at)),now);
    if(q.reason==='chunk_budget')return {...chunkBudgetRecognition(),queueState:q.state,queueReason:q.reason};
    return {...resolverProgress(),queueState:q.state,queueReason:q.reason};
   }
@@ -2793,14 +2809,12 @@ function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled
   return resolverEntry('unknown','resolver_unconfirmed',priorResolverSuccess,null);
  })();
  const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock,slices,queueNotRead});
- const films=report?.watchlistCount||report?.films?.length||0,missing=(report?.stats?.metadataMissing||0)+(report?.stats?.titleMissing||0)+(report?.stats?.titleProvisional||0);
  const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),...(person===undefined?[]:[personIntegration(person,now)]),...(enrichment?[enrichment]:[]),predictions];
- if(films>=10&&missing/films>=.2)sources.push(integrationEntry('metadata','source','degraded','metadata_attention',null,null));
  const failed=sources.filter(item=>item.state==='failed').length,attention=sources.filter(item=>!['healthy','off','running','waiting'].includes(item.state)).length;
  return {aggregate:failed?'failed':attention?'attention':'healthy',attentionCount:attention,failedCount:failed,sources};
 }
 // AIR-1157 (ADR 0303, ADR 0302 decision 3): which pause holds each footer source. `enrichment` has no row of its own: only «stop all» holds it. A source
-// that is not listed (`metadata`, derived from the published programme) is not a process and is never marked.
+// that is not listed is not a process and is never marked.
 const FOOTER_PAUSE_PROCESS=Object.freeze({letterboxd_watchlist:'letterboxd',letterboxd_ratings:'letterboxd',epg:'epg',resolver:'discovery',canonical_producer:'producer',person_enrichment:'people',catalog_enrichment:'enrichment',predictions:'predictions'});
 // The footer rows under the owner's pause. `read` is the answer of BackgroundPause.readBackgroundPause, or null when the read failed or timed out. A held row that
 // was calm is `off`/`background_paused`; a failed, degraded, stale or unknown row keeps its state and code and is also marked `paused`, so a pause never hides
@@ -3073,8 +3087,7 @@ function catalogEnrichmentIntegration(facts,monitorOn){
  if(facts.state!=='active')return entry('off','enrichment_off',facts.finishedAt);
  if(!monitorOn)return entry('unknown','no_data',facts.finishedAt);
  if(facts.incidents>0)return entry('degraded','enrichment_attention',facts.finishedAt);
- // A run that ended for anything but a normal yield or the publication hold is named, never read as working.
- if(facts.tickState==='stopped'&&!['yield','held'].includes(facts.tickStop))return entry('waiting','enrichment_stopped',facts.finishedAt);
+ // One run that ended early is not a stop: the next start takes the work, and a lane that stops advancing opens the Monitor incident above.
  if(facts.tickState==='started')return entry('running','running',facts.finishedAt);
  return entry(facts.tickState?'healthy':'unknown',facts.tickState?'ok':'no_data',facts.finishedAt);
 }

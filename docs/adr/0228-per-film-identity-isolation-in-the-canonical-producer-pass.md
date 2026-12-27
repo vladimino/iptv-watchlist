@@ -9,6 +9,8 @@
 **Superseded by:** None (qualifies in part [ADR 0141](0141-producer-workflow-chain-protocol.md), [ADR 0128](0128-epg-canonical-producer-durable-execution.md), [ADR 0137](0137-left-plan-settlement-from-sealed-newer-input.md) and the reading of [ADR 0208](0208-canonical-producer-outcome-events.md); see Decision 12). **Qualified by [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md)** (Accepted 2026-12-20, AIR-978): isolation, quarantine and same-generation repair-lite are implemented on the delivered Stage 0 reader floor without Stage M, migration 0060 or `repaired` Events; [AIR-711](https://trello.com/c/f4Q3DTBX) stays Приостановлено.
 **Amended by ADR 0269:** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted** 2026-12-21, option C + C-gap; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290)) drops `film_credits` from the required children of decisions 9 and 11 at D8b retirement, leaving `film_facts` and person units. Coverage (decision 6) is unchanged. Current runtime does not require the credits child (`EPG_FILM_CREDITS_RETIRED=true`). This record stays **Accepted**.
 
+**Amended by ADR 0302 amendment 2:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md#amendment-2-2026-12-27-the-footer-warns-only-when-an-automation-has-stopped) (2026-12-27): footer state of a lagging Producer or open coverage.  
+
 ## Context
 
 Confirmed on `main` (2026-11-28):

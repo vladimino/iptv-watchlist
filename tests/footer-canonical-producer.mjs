@@ -105,7 +105,7 @@ async function agree(t,now,expected){
  for(let step=0;step<=4;step++){w.run=run(w,{n_applied:50*(step+1),updated_at:at(T0+step*H)});await agree(t,T0+step*H+5*MIN,step<2?'waiting':'lagging');}
  const r=await agree(t,T0+4*H+10*MIN,'lagging');
  assert.deepEqual([r.source.state,r.source.code],['running','producer_lagging']);
- assert.equal(r.line,'отстаёт от программы · очередь: 150');
+ assert.equal(r.line,'очередь: 150','a Producer that keeps moving is no warning');
 }
 
 // 5. Stalled: no durable progress for more than 2 h. Attention in the row and in the compact aggregate, with the last proven progress.
@@ -119,17 +119,20 @@ async function agree(t,now,expected){
  assert.match(r.aggregate,/Каталог/,'the status line shows attention');
 }
 
-// 6. Failed after partial work: a recoverable stop. An error in the row and «есть сбой» in the collapsed footer, the reason in Russian by class,
+// 6. Failed after partial work: a recoverable stop resumes by itself, so it is a wait inside the no-progress window and an error past it, the reason in Russian by class,
 //    the progress kept, the failed units and the next automatic attempt.
 {
  const t=setup(),w=t.world;
  w.run=run(w,{pass_state:'stopped',stopped_by:'producer_transport',n_applied:150,n_noop:10,n_failed:3,updated_at:at(T0+40*MIN)});
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_transport',recovery_class:'transient',next_attempt_at:at(T0+2*H)});
  const r=await agree(t,T0+H,'failed');
- assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.processed,r.source.failedUnits,r.source.nextAttemptAt],['failed','producer_failed','transient',160,3,at(T0+2*H)]);
- assert.equal(r.line,'остановлено, будет повтор · очередь: 240');
- assert.match(r.aggregate,/Каталог/,'the status line shows the error');assert.equal(view(r.body).line.level,'fail');
- assert.equal(r.body.integrations.aggregate,'failed');
+ assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.processed,r.source.failedUnits,r.source.nextAttemptAt],['waiting','producer_failed','transient',160,3,at(T0+2*H)]);
+ assert.notEqual(view(r.body).line.level,'fail');
+ const late=await agree(t,T0+4*H,'failed');
+ assert.deepEqual([late.source.state,late.source.code],['failed','producer_failed']);
+ assert.equal(late.line,'остановлено, будет повтор · очередь: 240');
+ assert.match(late.aggregate,/Каталог/,'the status line shows the error');assert.equal(view(late.body).line.level,'fail');
+ assert.equal(late.body.integrations.aggregate,'failed');
  assert.doesNotMatch(r.line+shown(r.source),RAW,'the raw stop code is not shown');
 }
 

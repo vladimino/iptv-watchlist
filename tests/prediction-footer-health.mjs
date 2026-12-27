@@ -93,9 +93,8 @@ assert.equal(sourceOf(thrice,'predictions').code,'prediction_no_recent_progress'
 assert.equal(sourceOf(thrice,'predictions').lastSuccessAt,'2026-11-16T12:34:00.000Z');
 records.delete(diagKey('run-1404','2026-11-16T13:04:00Z'));
 const twice=await footer();
-assert.equal(sourceOf(twice,'predictions').code,'prediction_runs_interrupted');
-assert.notEqual(sourceOf(twice,'predictions').code,'prediction_blocked');
-assert.equal(twice.integrations.aggregate,'attention');
+// Interrupted runs soon after progress are no stop: the 60-minute rule and the orphan chain judge stoppage.
+assert.deepEqual([sourceOf(twice,'predictions').state,sourceOf(twice,'predictions').code],['healthy','ok']);
 assert.equal(twice.lastRun.status,'blocked');
 
 clearRuns();
@@ -317,7 +316,7 @@ const setNow=value=>{now=Date.parse(value);};
  setNow('2026-11-16T09:46:00Z');
  const young=await entryOf();assert.equal(young.state,'unknown');assert.equal(young.code,'no_data');
  setNow('2026-11-16T10:35:00Z');assert.equal((await entryOf()).code,'prediction_no_recent_progress');
- // Systemic stops keep degrading, whatever else the batch did, and repeated interruptions keep degrading.
+ // Systemic stops keep degrading, whatever else the batch did, and repeated interruptions soon after progress do not.
  for(const reason of ['api_error','quota','model_unavailable','storage_error','format_error_storm']){
   clearRuns();bigQueue(500);
   putRun({runId:'run-before-'+reason,status:'complete',reason:'eligible_queue_empty',startedAt:'2026-11-16T09:10:00Z',endedAt:'2026-11-16T09:20:00Z',added:3});
@@ -326,8 +325,9 @@ const setNow=value=>{now=Date.parse(value);};
   const stop=await entryOf();assert.equal(stop.state,'degraded',reason);assert.equal(stop.code,'prediction_blocked',reason);
  }
  clearRuns();bigQueue(500);
+ putRun({runId:'run-i0',status:'complete',reason:'eligible_queue_empty',startedAt:'2026-11-16T09:10:00Z',endedAt:'2026-11-16T09:15:00Z',added:3});
  putRun({runId:'run-i1',status:'partial',reason:'external_termination',startedAt:'2026-11-16T09:20:00Z',endedAt:'2026-11-16T09:21:00Z',added:0});
  putRun({runId:'run-i2',status:'partial',reason:'external_termination',startedAt:'2026-11-16T09:30:00Z',endedAt:'2026-11-16T09:31:00Z',added:0,latest:true});
- assert.equal((await entryOf()).code,'prediction_runs_interrupted','repeated interruptions keep their degradation');
+ assert.notEqual((await entryOf()).state,'degraded','two interrupted runs with recent progress are not a stop');
  now=savedNow;
 }

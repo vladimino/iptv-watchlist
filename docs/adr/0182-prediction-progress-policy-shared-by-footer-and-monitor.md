@@ -9,6 +9,8 @@
 **Superseded by:** In part [ADR 0210](0210-prediction-no-progress-verdict-survives-live-runs.md) (Accepted 2026-11-24, [owner decision](https://trello.com/c/t9Tx7Yy0#comment-6b059ad7fc48bbdfb1ab2391)): decision 5 (a live run before any verdict) and the moved processed counter of decision 3; the other decisions stay in force  
 **Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
+**Amended by ADR 0302 amendment 2:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md#amendment-2-2026-12-27-the-footer-warns-only-when-an-automation-has-stopped) (2026-12-27): footer attention without a proven stall or hard stop.  
+
 ## Context
 
 Four external ChatGPT Scheduled Tasks run Predictions (nominally :00/:15/:30/:45 Europe/Madrid, about +-7 minutes of scheduler drift). The Worker does not own their registry and sees a Task only when its request reaches the Worker. On 20 November 2026 the Footer showed «работает · успех 04:54» at 09:46 while about 3740 films were eligible and no batch had run for 4 h 52 min. Two causes were confirmed in `main`:
