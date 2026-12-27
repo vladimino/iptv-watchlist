@@ -203,3 +203,7 @@ flowchart LR
 ## Auxiliary prediction state in D1: failures and visibility (ADR 0194; dormant)
 
 With the marker at `d1` an unavailable authority answers `502 {"error":"prediction_aux_unavailable"}` on the runner routes and writes nothing; a part of the manifest that fails its digest answers `manifest_unavailable`; a stale lease, gate token or marker generation fails the batch whole (`prediction_aux_cas`); a held stage that would pass its count or aggregate byte cap is refused (`prediction_aux_budget`). The event outbox status (`eventOutboxStatus`) reports pending, quarantined, the oldest pending time, the active skipped count with its cap (256) and the count of cap refusals; a cap refusal never changes the refused request's answer. Quarantined rows keep their payload and never take a drain slot. Offline measurement and limits: [evidence](../evidence/prediction/air-553-aux-state-d1-dormant-offline-2026-11-22.md).
+
+## Prediction queue readers (AIR-892)
+
+The MCP queue tools no longer read the legacy queue document: `prediction_pending` and `prediction_queue_overview` answer from the computed `film_id` reader, and on the `legacy` route report the queue as `not_recorded`. Other legacy-route readers (footer, queue status, pipeline status, monitor, Admin health and limb inventory, per-Film diagnostics) are not retired yet.

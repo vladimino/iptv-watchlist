@@ -1292,7 +1292,9 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 .pc-bar{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:12px 0;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 .admin-removed progress{width:100%;height:10px;accent-color:#d9f279;margin:8px 0}
 .pc-batch{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 16px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}
-@media(max-width:800px){.pc-bar .pc-button,.pc-batch .pc-button,.admin-removed .pc-actions .pc-button{width:100%}}
+/* The controls of the removal screens are as compact as those of «Процессы». */
+.admin-removed .pc-button{height:auto;min-height:40px;padding:0 14px;border-radius:8px;font-weight:600;font-size:14px}
+@media(max-width:800px){.admin-removed .pc-button{min-height:44px}}
 /* «Другой»: two steps, the programme always beside the films (and pinned to the top on a phone). */
 .gd:has(.wz-top){max-width:1120px}.gd:has(.wz-top) .gd-all{display:none}
 .wz-top{display:flex;align-items:center;gap:18px;min-height:36px;color:var(--muted);font-size:14px}
@@ -1302,6 +1304,9 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 .wz-steps i{display:grid;place-items:center;width:20px;height:20px;border:1px solid #5b6652;border-radius:50%;font-style:normal;font-size:11px}
 .wz-steps .is-on{color:var(--text);font-weight:650}.wz-steps .is-on i{background:var(--lime);border-color:var(--lime);color:#17200f}
 .wz-count{margin-left:auto;white-space:nowrap}.wz-count b{color:var(--text)}
+/* The EPG-priority pause, said before anything is pressed: one quiet line, not the orange scope plate. */
+.gd-pause{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 14px;margin:0 0 14px;padding:4px 14px;border:1px solid var(--blue);border-radius:9px;color:var(--blue);font-size:14px;line-height:1.35}
+.gd-pause span{min-width:0;flex:1 1 220px;padding:7px 0}.gd-pause .pc-link{min-height:40px;flex:none;color:var(--blue)}
 .wz-scope,.wz-mscope{background:#f2b155;color:#221603;overflow-wrap:anywhere}
 .wz-scope{margin:8px 0 18px;padding:14px 20px;border-radius:12px;font-size:25px;line-height:1.25;letter-spacing:-.5px}
 .wz-scope strong,.wz-mscope strong{display:block}

@@ -25,10 +25,14 @@ await probe.jwt();
 const adminJwt=await probe.token();
 
 const now=Date.now();
-const item=(key,title)=>({key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[95],shows:[{channelId:'c1',channel:'Первый',start:now+3*3600000,end:now+5*3600000}],seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000});
-const names=['Туман','Берег','Остров','Маяк','Лес','Река'];
-const items=names.map(name=>item(name.toLowerCase()+'|2001',name));
-const [fog,shore,island,beacon,wood,river]=items.map(row=>row.key);
+// One channel per observation, except where the test does not care: a slot holds one Film.
+const item=(key,title,channelId)=>({key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[95],shows:[{channelId,channel:'Первый',start:now+3*3600000,end:now+5*3600000}],seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000});
+const names=['Туман','Берег','Остров','Маяк','Лес','Река','Поле','Фильм 900'];
+const items=names.map(name=>item(name.toLowerCase()+'|2001',name,['Поле','Фильм 900'].includes(name)?name:'c1'));
+// A second record of the same title, for a group of two.
+items.push({...item('фильм 900|2002','Фильм 900','second'),year:2002});
+const namesake='фильм 900|2002';
+const [fog,shore,island,beacon,wood,river,field,hill]=items.map(row=>row.key);
 const authorityEnv={...env,discoveryLease:null};
 const lease=await Authority.acquireLease(authorityEnv,{programmeRunId:RUN});
 authorityEnv.discoveryLease=lease.lease;
@@ -99,6 +103,9 @@ const added=await execute(asked);
 assert.equal(added.body.receipt?.state,'applied',JSON.stringify(added.body));
 assert.deepEqual([added.body.receipt.filmAdded,admitted('500'),Boolean(filmOf('500'))],[true,1,true]);
 const afterAdd=films();
+// AIR-1187: the showings are attached by the answer itself, with no Discovery chunk.
+const attached=key=>count(`SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='${RUN}' AND basis='discovery' AND match_reason='${key}'`);
+assert.equal(attached(fog),1);
 assert.equal(tmdb.filter(id=>id==='500').length,2,'one read at confirm, one at execute');
 const replay=await execute(asked);
 assert.deepEqual([replay.body.replayed,replay.body.receipt.filmAdded,films()],[true,true,afterAdd]);
@@ -106,9 +113,11 @@ assert.deepEqual([replay.body.replayed,replay.body.receipt.filmAdded,films()],[t
 // Undo: removal waits for the revoke; then the added film goes to «Убранные», and cannot be assigned while it is there.
 const requestId=asked.body.confirmation.idempotencyKey;
 assert.equal((await removeAdded(fog,requestId)).body.refusal,'not_revoked');
+assert.equal(attached(fog),1);
 assert.equal((await removeAdded(shore,requestId)).body.refusal,'not_added');
 assert.equal((await post('added-film-remove',{key:fog,requestId},'film_removal')).status,403);
 await undo(fog,requestId);
+assert.equal(attached(fog),0,"«Отменить» removes the attached showings");
 assert.equal(removed('500'),0);
 const gone=await removeAdded(fog,requestId);
 assert.equal(gone.body.result,'removed',JSON.stringify(gone.body));
@@ -182,4 +191,43 @@ assert.equal(later.done.body.receipt.filmAdded,false);
 await undo(island,later.requestId);
 assert.equal((await removeAdded(island,later.requestId)).body.refusal,'not_added');
 assert.equal(removed('950'),0);
+
+// AIR-1187: a failure to attach never fails or undoes the answer, and repeating the same confirmation attaches, once.
+sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEGIN SELECT RAISE(ABORT,'fault'); END;");
+const unattached=await pick(field,'900');
+assert.equal(attached(field),0);
+sqlite(file,'DROP TRIGGER attach_fault');
+// Another confirmation under the same key reads the receipt and writes nothing.
+const altered={...unattached.confirmed.body.confirmation,confirmedAt:new Date(Date.parse(unattached.confirmed.body.confirmation.confirmedAt)+1).toISOString()};
+assert.equal((await post('identity-correct',{confirmation:altered})).body.replayed,true);
+assert.equal(attached(field),0);
+for(let turn=0;turn<2;turn++){
+ assert.equal((await execute(unattached.confirmed)).body.replayed,true);
+ assert.equal(attached(field),1);
+}
+assert.equal(count(`SELECT COUNT(*) AS n FROM discovery_decision WHERE observation_key='${field}' AND status='verified' AND tmdb_id='900'`),1);
+// The group answer attaches through the same owner write.
+const group=await call('/api/admin/discovery-recovery/group-preview?tmdbId=900');
+const grouped=await post('group-confirm',{tmdbId:'900',pin:group.body.pin,keys:[hill,namesake],idempotencyKey:'add-film-group-0001',basis:'Группа',accepted:true});
+assert.equal(grouped.status,200,JSON.stringify(grouped.body));
+sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEGIN SELECT RAISE(ABORT,'fault'); END;");
+// The run stops after the first key; the resume applies the second and only then attaches the first.
+sqlite(file,"CREATE TRIGGER group_stop BEFORE UPDATE ON discovery_intent WHEN NEW.idempotency_key LIKE 'add-film-group-0001%2' AND NEW.state='running' BEGIN SELECT RAISE(ABORT,'fault'); END;");
+const run=()=>post('group-execute',{confirmation:grouped.body.confirmation});
+const outcomes=answer=>answer.body.outcomes.map(o=>o.reason??o.outcome);
+const both=()=>attached(hill)+attached(namesake);
+const partial=await run();
+assert.deepEqual(outcomes(partial),['applied','unknown'],JSON.stringify(partial.body));
+assert.equal(both(),0);
+sqlite(file,'DROP TRIGGER attach_fault');sqlite(file,'DROP TRIGGER group_stop');
+const resumed=await run();
+assert.deepEqual(outcomes(resumed),['applied','applied'],JSON.stringify(resumed.body));
+assert.equal(both(),2);
+assert.equal((await run()).body.replayed,true);
+assert.equal(both(),2);
+// Revoke removes only its own observation's rows, and a repeat of the revoked confirmation attaches nothing.
+await undo(field,unattached.requestId);
+assert.deepEqual([attached(field),both()],[0,2]);
+await execute(unattached.confirmed);
+assert.equal(attached(field),0);
 console.log('limb-add-film: ok');

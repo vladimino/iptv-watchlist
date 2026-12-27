@@ -1198,7 +1198,17 @@ export async function walkObservationPages(env,options={}){
 // Mirrors resolutionActionability except the title non-film screen (JavaScript only). Same-evidence
 // excluded_nonfilm rows stay out: a screen-rule change without an evidence_key change is a follow-up.
 // A missing decision evidence_key is "same", as in JS. Verified rows are never TMDB-actionable.
-const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key)`;
+// The retry and terminal rules compare `observedEvidence` of the resolver: the key without its last segment, the airing list. The observation's prefix is located
+// forward, in linear time: the title ends where `normalized_title` does (it may hold separators), then the year and the durations end at the next two. The decision
+// has the same evidence when it starts with that prefix and holds no further separator. A stored exclusion is still reopened by the exact key: that is not a retry rule.
+const TITLE_END=`(length(IFNULL(o.normalized_title,''))+1)`;
+const YEAR_END=`(${TITLE_END}+instr(substr(o.evidence_key,${TITLE_END}+1),'|'))`;
+const PREFIX_END=`(${YEAR_END}+instr(substr(o.evidence_key,${YEAR_END}+1),'|'))`;
+export const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key OR (${YEAR_END}>${TITLE_END} AND ${PREFIX_END}>${YEAR_END}
+  AND substr(d.evidence_key,1,${PREFIX_END})=substr(o.evidence_key,1,${PREFIX_END}) AND instr(substr(d.evidence_key,${PREFIX_END}+1),'|')=0))`;
+// `terminalRecheckDue` of the resolver: a given-up row is selected again 30 days (less the half day of pass grace) after its last check. Bound: that instant.
+export const TERMINAL_RECHECK_MS=30*86400000-12*3600000;
+const TERMINAL_DUE=`json_extract(d.payload_json,'$.checkedAt')<=?`;
 // ADR 0316: `descriptionRecheck` of the resolver. It reads only the two rows the selection already joins, so it adds no rows read.
 const DESCRIPTION_RECHECK=`(d.status='needs_verification' AND json_extract(d.payload_json,'$.gateRevision') IS NULL AND IFNULL(json_extract(d.payload_json,'$.reason'),'')=''
   AND json_extract(d.payload_json,'$.scoring.status')='accepted' AND o.year IS NOT NULL AND o.year<>0 AND length(json_extract(o.payload_json,'$.description'))>=150)`;
@@ -1210,10 +1220,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND IFNULL(d.status,'')<>'verified'
  AND (
   d.observation_key IS NULL
-  OR NOT ${ACTIONABLE_SAME}
+  OR (d.status='excluded_nonfilm' AND d.evidence_key IS NOT NULL AND d.evidence_key IS NOT o.evidence_key)
+  OR (IFNULL(d.status,'')<>'excluded_nonfilm' AND NOT ${ACTIONABLE_SAME})
   OR (
    IFNULL(d.status,'')<>'excluded_nonfilm'
-   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK})
+   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK} OR ${TERMINAL_DUE})
    AND (d.retry_at IS NULL OR d.retry_at<=?)
   )
  )`;
@@ -1232,11 +1243,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND o.seen_in_latest=1
  AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND s.start_ms>=? AND s.start_ms<?)
  AND IFNULL(d.status,'')<>'verified'
- AND ${ACTIONABLE_SAME}
  AND IFNULL(d.status,'')<>'excluded_nonfilm'
  AND (d.terminal_reason IS NULL OR d.terminal_reason='')
  AND d.retry_at IS NOT NULL AND d.retry_at>?
- AND json_extract(d.payload_json,'$.deferReason')='wall_budget'`;
+ AND json_extract(d.payload_json,'$.deferReason')='wall_budget'
+ AND ${ACTIONABLE_SAME}`;
 export const WAITING_RETRY_SQL='SELECT COUNT(*) AS n, MIN(d.retry_at) AS next_retry '+WAITING_RETRY_FROM;
 export const TOUCH_PAGE_SQL='SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json '+TOUCH_FROM+' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?';
 // ADR 0301: unresolved active rows whose title may match the series rule, whatever their retry or window state. SQL only narrows
@@ -1267,8 +1278,9 @@ export async function selectActionableObservations(env,options={}){
  const startAfter=typeof options.after==='string'?options.after:'';
  const db=database(env);
  const windowParams=[from,to,nowIso];
+ const actionableParams=[from,to,new Date(now-TERMINAL_RECHECK_MS).toISOString(),nowIso];
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'count'});
- const counted=await one(db,ACTIONABLE_COUNT_SQL,windowParams);
+ const counted=await one(db,ACTIONABLE_COUNT_SQL,actionableParams);
  const remaining=Number(counted?.n||0);
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'waiting_retry'});
  const waitingRow=await one(db,WAITING_RETRY_SQL,windowParams);
@@ -1280,7 +1292,7 @@ export async function selectActionableObservations(env,options={}){
   if(options.shouldStop&&options.shouldStop())break;
   if(options.beforeQuery)await options.beforeQuery({query:queries,after:cursor});
   const take=pageSize-items.length;
-  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...windowParams,cursor,take]);
+  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...actionableParams,cursor,take]);
   queries++;
   if(!rows.length){
    if(!cursor||wrapped){complete=true;break;}
@@ -1674,14 +1686,34 @@ export function keepFirstFailure(secondary,first){
  return secondary;
 }
 export const DECISION_DELTA_CAP=64;
+// The Limb says up front why an answer would be refused now (ADR 0135 pause, or a Discovery writer on the queue). One JSON value of single rows, carried by the
+// caller's own statement: the pause is judged by the same `discoveryAdmission` the writers use, and the rest is the evidence of `discoveryQueueState` (src/discovery.js,
+// the footer's classification), which the caller applies. It decides nothing and writes nothing.
+const jsonRow=table=>"(SELECT CASE WHEN json_valid(payload_json) THEN json(payload_json) END FROM "+table+" WHERE id=1)";
+const pauseReadable=gate=>gate.priorityTable===true&&(gate.certColumn===true||gate.certColumn===false);
+const liveSql=gate=>"json_object('status',"+jsonRow('discovery_status')+",'continuation',"+jsonRow('discovery_continuation')+",'workflow',"+jsonRow('discovery_workflow')
+ +",'lease',(SELECT json_object('id',lease_id,'expiresAt',expires_at"+(gate.priorityTable?",'holderKind',holder_kind":'')+") FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL)"
+ +(pauseReadable(gate)?",'row',(SELECT json_object('state',state,'owedDayKey',owed_day_key,'overrideDayKey',override_day_key) FROM discovery_epg_priority WHERE id=1),'published',(SELECT json_object('publishedDayKey',e.madrid_run_key,'publishedProgrammeRunId',e.programme_run_id,'handoffProgrammeRunId',a.published_programme_run_id"+(gate.certColumn===true?",'finalizedRunId',e.finalized_run_id":'')+") FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1)":'')+")";
+function liveFacts(json,gate,now=nowMs()){
+ const {status,continuation,workflow,lease,row,published}=JSON.parse(json);
+ const paused=pauseReadable(gate)&&discoveryAdmission({tablePresent:true,certRequired:gate.certColumn===true,action:'acquire',role:null,nowMs:now,row,...(published||{}),requestedProgrammeRunId:published?.handoffProgrammeRunId??null}).reason==='epg_priority';
+ return {paused,evidence:{authority:{state:gate.transfer==='loading'?'loading':'ready'},published:gate.publishedProgrammeRunId,records:{status,continuation,workflow,lease},unavailable:[],pause:null}};
+}
+// For a read that has no statement of its own to carry the facts: one point read behind the gate the caller's request already takes.
+export async function readLiveFacts(env,taken=null){
+ const gate=taken||await readAuthority(env);
+ if(!gate.ready)return null;
+ return liveFacts((await one(database(env),'SELECT '+liveSql(gate)+' AS live_json')).live_json,gate);
+}
 // The stored decision of one active observation, for the owner's «Это фильм» (ADR 0301). One indexed read. The Limb card also asks,
 // in the same statement, for the names of the channels that show it, the most airings first, from its own show rows by the primary key.
 export const ACTIVE_CHANNELS_SQL="(SELECT json_group_array(channel) FROM (SELECT channel FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel<>'' GROUP BY channel ORDER BY COUNT(*) DESC, channel))";
-export async function readActiveDecision(env,key,{channels=false}={}){
- assertOpen(await readAuthority(env));
- const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash"+(channels?", "+ACTIVE_CHANNELS_SQL+" AS channels_json":"")+" FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",channels?[key,key]:[key]);
+export async function readActiveDecision(env,key,{channels=false,live=false}={}){
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash"+(channels?", "+ACTIVE_CHANNELS_SQL+" AS channels_json":"")+(live?", "+liveSql(gate)+" AS live_json":"")+" FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",channels?[key,key]:[key]);
  if(!row)return null;
- return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{})};
+ return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{}),...(live?{live:liveFacts(row.live_json,gate)}:{})};
 }
 // The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
 // statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).
@@ -1696,7 +1728,7 @@ export async function readStuckWindow(env,{after='',limit}){
   if(row.residence!=='active'||!row.decision_json)continue;
   items.push({key:row.observation_key,observation:JSON.parse(row.payload_json),decision:JSON.parse(row.decision_json)});
  }
- return {handled:true,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
+ return {handled:true,gate,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
 }
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
@@ -3088,13 +3120,38 @@ export async function markIntentRunning(env,spec){
  ]);
  return {running:true};
 }
+// AIR-1187 (ADR 0142 amendment): an owner assign attaches the observation's showings at once, through the same guarded slot writer the chunk uses, under the caller's
+// lease. The decision is already committed: a refusal or a failure here changes nothing about it and the next chunk's replay repairs the rows.
+const carriesAssign=(decision,requestId)=>decision?.status==='verified'&&decision.ownerIdentity?.effect==='assign'&&decision.ownerIdentity.requestId===requestId;
+function logUnattached(requestId,reason){console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId,reason}));}
+export async function attachOwnerAssign(env,key,decision,requestId,lease){
+ if(!carriesAssign(decision,requestId))return;
+ try{
+  const result=await assignObservationSlots(env,{observationKey:key,expectedFilmId:decision.filmId},{lease});
+  if(!result.outcomes.assigned&&!result.outcomes.present)logUnattached(requestId,result.reason||Object.keys(result.outcomes).find(name=>result.outcomes[name])||'no_slot');
+ }catch(error){logUnattached(requestId,error?.code||'failed');}
+}
+// A repeated confirmation (receipt or replay path): the decision to attach for, or null when it no longer carries this request or no slot of the observation is
+// without a row. One keyed read, so a finished replay takes no lease and writes nothing.
+const UNATTACHED_SQL="SELECT d.payload_json FROM discovery_decision d JOIN discovery_observation o ON o.source_key='active' AND o.observation_key=d.observation_key JOIN published_epg_authority a ON a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=o.programme_run_id WHERE d.observation_key=? AND o.residence='active' AND o.seen_in_latest=1 AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=a.programme_run_id AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms))";
+export async function unattachedOwnerAssign(env,key,requestId){
+ try{
+  const row=await one(database(env),UNATTACHED_SQL,[key]);
+  const decision=row?JSON.parse(row.payload_json):null;
+  return carriesAssign(decision,requestId)?decision:null;
+ }catch{return null;}
+}
 export async function ownerDecision(env,spec){
  const gate=await readAuthority(env);
  assertOpen(gate);
  const existing=await readIntent(env,spec.idempotencyKey);
  if(!existing.handled)throw failed('discovery_not_authoritative');
  if(!existing.intent)return {outcome:'missing'};
- if(existing.intent.receipt)return {outcome:'replay',receipt:existing.intent.receipt};
+ if(existing.intent.receipt){
+  const lease=spec.lease||leaseOf(env);
+  if(lease)await attachOwnerAssign(env,existing.intent.observationKey,await unattachedOwnerAssign(env,existing.intent.observationKey,spec.idempotencyKey),spec.idempotencyKey,lease);
+  return {outcome:'replay',receipt:existing.intent.receipt};
+ }
  if(existing.intent.state==='running')return {outcome:'unknown'};
  const storedExpires=existing.intent.expiresAt;
  if(storedExpires!=null){if(storedExpires<=nowMs())return {outcome:'expired'};}
@@ -3144,6 +3201,7 @@ export async function ownerDecision(env,spec){
  catch{return {outcome:'unknown'};}
  try{await commitOwnerWrite(env,bound,previous);}
  catch{return {outcome:'unknown'};}
+ await attachOwnerAssign(env,key,spec.next,spec.idempotencyKey,lease);
  const after=await readIntent(env,spec.idempotencyKey);
  return {outcome:'written',receipt:after.intent?.receipt||spec.receipt||null};
 }

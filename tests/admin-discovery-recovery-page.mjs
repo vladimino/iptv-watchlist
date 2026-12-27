@@ -477,7 +477,7 @@ assert.equal(assignedDecision.identitySource, 'owner');
 assert.equal(assignedDecision.tmdbId, '11');
 assert.equal(assignedDecision.status, 'verified');
 assert.match(identityPanel.innerHTML, /Решение по этому наблюдению записано/);
-assert.match(identityPanel.innerHTML, /Показы каталога обновятся следующим обычным чанком/);
+assert.match(identityPanel.innerHTML, /прикрепляются сразу вместе с решением/);
 assert.equal(JSON.parse(await (await memory.get('epg/discovery-resolution.json')).text())[OTHER].status, 'no_confident_match');
 assert.equal(tmdbCalls, 0, 'the page correction calls no one');
 

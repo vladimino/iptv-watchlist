@@ -13,7 +13,7 @@
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CANONICAL_CAST_HOLDERS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastCredits,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
@@ -859,8 +859,8 @@ const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,lande
 // TITLE_READ_CHUNK). The R2 cache is keyed by roleId; D1 stores person.id as person:<roleId>. Missing optional names are
 // omitted, not a read error.
 const CAST_CAP=200;
-// AIR-993: one D1 round trip per batch, so the batch size is what GET /api/programme pays for in sequential round trips.
-const CAST_BATCH=32;
+// Films of one set-based credit batch. The batches run one after another, so other D1 requests can run between them.
+export const CAST_FILMS_CHUNK=100;
 const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
 const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};
@@ -980,14 +980,15 @@ export async function catalogEmbeddedCast(env,films){
  const projected=new Map();
  const seenHolder=new Map();
  const filmProof=new Map([...identityIds].map(id=>[id,hop.get(id)||null]));
- for(let at=0;at<readable.length;at+=CAST_BATCH){
-  const chunk=readable.slice(at,at+CAST_BATCH);
-  let answers;
-  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
+ for(let at=0;at<readable.length;at+=CAST_FILMS_CHUNK){
+  const chunk=readable.slice(at,at+CAST_FILMS_CHUNK);
+  let rows,holders;
+  try{const ids=JSON.stringify(chunk);[rows,holders]=await readBatch(db,[[CANONICAL_CAST_ROWS_SQL,[ids],'many'],[CANONICAL_CAST_HOLDERS_SQL,[ids],'many']]);}
   catch(error){throw failed('canonical_read_unavailable',error);}
-  chunk.forEach((id,index)=>{
-   if(answers[index].some(item=>Number(item.rank)<0))throw failed('canonical_read_unavailable');// the statement's mode guard row: the marker left 'canonical' after the opening proof
-   const view=projectCastRows(answers[index]);
+  if(rows.some(row=>Number(row.guard)===1))throw failed('canonical_read_unavailable');// the statement's mode guard row: the marker left 'canonical' after the opening proof
+  const credits=canonicalCastCredits(rows,new Map(holders.map(row=>[row.person_id,row])),CAST_CAP+1);
+  for(const id of chunk){
+   const view=projectCastRows(credits.get(id)||[]);
    for(const holder of view.holders){
     const prior=seenHolder.get(holder.id);
     if(prior&&(prior.revision!==holder.revision||prior.name!==holder.name))throw failed('canonical_read_unavailable');
@@ -995,7 +996,7 @@ export async function catalogEmbeddedCast(env,films){
    }
    delete view.holders;
    projected.set(id,view);
-  });
+  }
  }
  if(seenHolder.size){
   let againRevisions;
