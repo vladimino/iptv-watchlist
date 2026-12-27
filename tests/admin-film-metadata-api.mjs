@@ -102,6 +102,20 @@ const fieldRow=(file,name,id=ID)=>rows(file,`SELECT * FROM film_metadata_field W
 const meta=(file,id=ID)=>rows(file,`SELECT * FROM film_metadata WHERE film_id='${id}'`)[0];
 const writes=file=>({commands:commands(file).length,history:history(file).length,fields:rows(file,'SELECT COUNT(*) AS n FROM film_metadata_field')[0].n,revision:rows(file,'SELECT SUM(revision) AS n FROM canonical_revision')[0].n});
 
+// ---- ADR 0311: a removed Film's metadata is not found and takes no edit; another Film's is served ----
+{
+ const {file,env}=await world();
+ exec(file,"CREATE TABLE IF NOT EXISTS film_removed (film_id TEXT)");
+ const table=rows(file,"SELECT type FROM sqlite_master WHERE name='film_removed'")[0].type;
+ exec(file,table==='view'?`INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-1','${ID}','remove',NULL,'site','${T}')`:`INSERT INTO film_removed VALUES ('${ID}')`);
+ const before=JSON.stringify(writes(file));
+ assert.equal((await call(env,{method:'GET'})).status,404);
+ const edit=await post(env,{action:'set',field:'year',value:1999});
+ assert.deepEqual([edit.status,edit.body.error],[404,'not_found'],JSON.stringify(edit.body));
+ assert.equal(JSON.stringify(writes(file)),before,'nothing written');
+ assert.equal((await call(env,{id:OTHER,method:'GET'})).status,200);
+}
+
 // ---- 1. the gates run before anything is read or written ----
 {
  const {file,env}=await world();

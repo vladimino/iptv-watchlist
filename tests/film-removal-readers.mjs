@@ -16,6 +16,10 @@ import {listRemovedFilms} from '../src/film-removal.js';
 import {MEMBERS_WITH_REMOVAL_SQL} from '../src/watchlist-d1.js';
 import {LISTED_SQL} from '../src/letterboxd-archive-job.js';
 import {factViewOfKeys,overlayFactView} from '../src/ratings-d1.js';
+import {SCOPE_FILMS_SQL} from '../src/admin-name-dead-end.js';
+import {POSTER_READ_STATEMENTS} from '../src/canonical-poster-read.js';
+import {ANCHOR_WHERE} from '../src/catalog-enrichment-store.js';
+import {readLetterboxdCheck} from '../src/film-letterboxd-check.js';
 import {personsSql} from '../src/person-enrichment-priority.js';
 
 // A bare column would bind to the view's own `film_id` and read every Film as removed.
@@ -72,6 +76,15 @@ INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,up
 const overlaid=async()=>[await factViewOfKeys(env,{},['tmdb_11','tmdb_12']),await overlayFactView(env,{})].map(view=>[view.tmdb_11?.actualRating,view.tmdb_12?.actualRating]);
 assert.deepEqual(await overlaid(),[[undefined,3],[undefined,3]],'the overlays count no fact of a removed Film');
 
+// Admin name dead ends, posters, Catalog Enrichment selection and the Letterboxd check.
+assert.deepEqual((await many(env.DB,SCOPE_FILMS_SQL,['','',10])).map(row=>row.film_id),['film:kept']);
+const posters=async()=>(await many(env.DB,POSTER_READ_STATEMENTS.FILM_SQL,['["film:gone","film:kept"]'])).map(row=>row.id).sort();
+assert.deepEqual(await posters(),['film:kept']);
+sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,held) VALUES ('film:gone','film','*',0,'active','check_anchors','${T}','${T}',0),('film:kept','film','*',0,'active','check_anchors','${T}','${T}',0)`);
+const anchors=async()=>(await many(env.DB,'SELECT s.film_id AS film_id FROM catalog_enrichment_state s WHERE '+ANCHOR_WHERE+' ORDER BY s.film_id')).map(row=>row.film_id);
+assert.deepEqual(await anchors(),['film:kept'],'a removed Film justifies no selection; its state row stays');
+assert.deepEqual(await readLetterboxdCheck(env,'film:gone'),{state:'none'});
+
 // Before migration 0113 the same readers answer as before.
 sql(file,'DROP TRIGGER film_catalog_removal_decision_remove; DROP TRIGGER film_catalog_removal_decision_restore; DROP VIEW film_removed');
 assert.deepEqual((await many(env.DB,live)).map(row=>row.id),['film:gone','film:kept']);
@@ -86,4 +99,7 @@ assert.deepEqual((await many(env.DB,MEMBERS_WITH_REMOVAL_SQL)).map(row=>Number(r
 assert.deepEqual((await many(env.DB,LISTED_SQL,['j','j'])).map(row=>row.reason),['identity_contested']);
 assert.equal((await many(env.DB,personsSql(true),['["film:gone","film:kept"]'])).length,2);
 assert.deepEqual(await overlaid(),[[4,3],[4,3]]);
+assert.equal((await many(env.DB,SCOPE_FILMS_SQL,['','',10])).length,2);
+assert.deepEqual(await posters(),['film:gone','film:kept']);
+assert.equal((await anchors()).length,2);
 console.log('film-removal-readers: ok');

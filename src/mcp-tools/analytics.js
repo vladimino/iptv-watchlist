@@ -144,7 +144,7 @@ function grouped(rows,{groupBy,metrics,having,sort,limit}){
 // ---- dataset prediction_outcomes ------------------------------------------------------------------------------------------------------------------------------------------------
 // One row per first dated viewing of a Film that has a rating and a prediction generated strictly before that day began in Madrid.
 const STAGE_B_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='B'";
-const VIEWINGS_SQL='SELECT film_id,watched_date,viewings,rating_at_entry,rewatch,rewatch_rows FROM personal_viewing ORDER BY film_id,watched_date,viewing_key';
+const VIEWINGS_SQL=()=>'SELECT film_id,watched_date,viewings,rating_at_entry,rewatch,rewatch_rows FROM personal_viewing WHERE '+FilmRemoval.notRemoved('personal_viewing.film_id')+' ORDER BY film_id,watched_date,viewing_key';
 // ADR 0311: a removed Film is left out of the datasets; its facts stay stored.
 const RATINGS_SQL=()=>"SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL AND "+FilmRemoval.notRemoved('personal_fact.film_id');
 const liveFilms=sql=>'SELECT w.film_id AS film_id FROM ('+sql+') w WHERE '+FilmRemoval.notRemoved('w.film_id');
@@ -180,7 +180,7 @@ async function loadPredictionOutcomes(env,run){
  const [headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
  if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
 
- const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
+ const viewings=grouping(await run(VIEWINGS_SQL()),'film_id');
  const rated=(await run(RATINGS_SQL())).map(row=>row.film_id);
  const ids=JSON.stringify([...viewings.keys()]);
  const keys=new Map();
@@ -312,7 +312,7 @@ const loadFilms=(env,run,query)=>loadTaste(env,run,query,async()=>{
 const loadViewings=(env,run,query)=>loadTaste(env,run,query,async()=>{
  if(!stageOpen((await run(STAGE_B_SQL))[0]))return {refused:'personal_unavailable'};
  const rows=[];
- for(const item of await run(VIEWINGS_SQL)){
+ for(const item of await run(VIEWINGS_SQL())){
   const date=item.watched_date??null;
   const row={film_id:item.film_id,fields:{filmId:item.film_id,watchedDate:date,watchedMonth:date&&date.slice(0,7),watchedYear:date&&Number(date.slice(0,4)),
    ratingAtEntry:item.rating_at_entry===null?null:Number(item.rating_at_entry),rewatch:item.rewatch==='unknown'?null:item.rewatch}};
@@ -446,7 +446,7 @@ const loadWatchlistAdds=(env,run,query)=>loadTaste(env,run,query,async(_,authori
  if(!episodes)return {refused:'events_unavailable'};
  const members=new Set((await run(liveFilms(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL))).map(row=>row.film_id));
  const watched=new Set((await run(liveFilms(PersonFilmFacts.WATCHED_FILM_IDS_SQL))).map(row=>row.film_id));
- const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
+ const viewings=grouping(await run(VIEWINGS_SQL()),'film_id');
  const diary=(await run(DIARY_SQL))[0]??null;
  const rows=[];
  for(const [id,list] of episodes.films)list.forEach((episode,index)=>{
