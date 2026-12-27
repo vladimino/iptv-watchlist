@@ -27,7 +27,7 @@ On a failed or unclear answer, read back before anything else. Do not retry blin
 
 ## Read back
 
-A session other than the applying one reads `SELECT version FROM schema_contract WHERE id=1` (115) and the table definition, and records them with the time. After the next hourly tick, `SELECT count_group,computed_at,profile_version,counts_json FROM display_count_summary` shows the `catalogue` row and the log has a `display_counts` line with `written: true`. A `written: false` line names why; the footer keeps computing on read until a row exists.
+A session other than the applying one reads `SELECT version FROM schema_contract WHERE id=1` (115) and the table definition, and records them with the time. After the next hourly tick, `SELECT count_group,computed_at,profile_version,counts_json FROM display_count_summary` shows the `catalogue` and `queue` rows and the log has a `display_counts` line with `written: true` for each. A `written: false` line names why; a group's readers keep computing on read until its row exists. The same tick's Monitor run must not log `prediction_census` with `caller: "monitorInputs"` beside `caller: "summary"`.
 
 ## Rollback
 

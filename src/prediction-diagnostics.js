@@ -214,7 +214,8 @@ async function predictionDiagnosticComputedOverview(env,options){
    legacy:()=>predictionDiagnosticLegacySnapshot(env,null,options),
    filmId:async()=>{
     const snap=await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true});
-    return {...snap,queue:null,queueStatus:'computed',computed:await reader.counts()};
+    const summary=typeof queueSummaryForStatus==='function'?await queueSummaryForStatus(env):null;
+    return {...snap,queue:null,queueStatus:'computed',computed:summary?reader.summaryCounts(summary.view,summary):await reader.counts()};
    },
   });
  }catch(error){
@@ -488,17 +489,20 @@ function predictionQueueOverviewComputed(snapshot,now){
  if(!counts)return {...predictionQueueOverview({...snapshot,queue:null,queueStatus:'unavailable'},now),cause:snapshot.overviewCause||'queue_unavailable',state:'unavailable'};
  const unclassified=counts.unclassified||0,eligible=counts.eligibleNow,deferred=counts.deferredByRetry||0,exhausted=counts.retryExhausted||0,recovery=counts.recoveryWaiting||0;
  let state,cause;
- if(unclassified>0){state='unknown';cause='frontier_unknown';}
+ // ADR 0315: a stored row that may not be served is unknown, never drained; `summary` and `computedAt` say which numbers these are.
+ const marks=counts.summary?{computedAt:counts.computedAt,approximate:true,summary:counts.summary}:{};
+ if(counts.summary&&counts.unclassified===null){state='unknown';cause=counts.summary.computedAt===null?'summary_unreadable':counts.summary.stale?'summary_stale':'summary_other_profile';}
+ else if(unclassified>0){state='unknown';cause='frontier_unknown';}
  else if(eligible>0){state='eligible';cause='ready';}
  else if(deferred>0){state='temporarily_ineligible';cause='retry_backoff';}
  else if(exhausted>0){state='temporarily_ineligible';cause='prediction_retry_exhausted';}
  else if(recovery>0){state='temporarily_ineligible';cause='recovery_waiting';}
  else {state='drained';cause='drained';}
- const reasons=unclassified>0?['frontier_unknown']:[];
+ const reasons=counts.summary&&counts.unclassified===null?[cause]:unclassified>0?['frontier_unknown']:[];
  return {
-  atomic:false,state,cause,
+  atomic:false,state,cause,...marks,
   snapshot:{refreshedAt:null,programmeRunId:counts.programmeRunId??null,profileVersion:counts.profileVersion??snapshot.profile?.version??null,consistent:reasons.length===0,partial:reasons.length>0,reasons,sources:predictionDiagnosticSources(snapshot),fingerprint:predictionDiagnosticFingerprintSummary(snapshot)},
-  pending:{total:eligible===null?null:eligible+deferred,hot:counts.hotRemaining,cold:counts.coldRemaining,eligibleNow:eligible,deferredByRetry:deferred,retryExhausted:exhausted,nextRetryAt:counts.nextRetryAt??null,recoveryWaiting:recovery},
+  pending:{total:eligible===null?null:eligible+deferred,...(counts.summary?{provenEligible:counts.provenEligible,unclassified:counts.unclassified}:{}),hot:counts.hotRemaining,cold:counts.coldRemaining,eligibleNow:eligible,deferredByRetry:counts.summary?counts.deferredByRetry:deferred,retryExhausted:counts.summary?counts.retryExhausted:exhausted,nextRetryAt:counts.nextRetryAt??null,recoveryWaiting:counts.summary?counts.recoveryWaiting:recovery},
   frontier:counts.frontier,coverage:predictionDiagnosticCoverage(snapshot,now),
  };
 }

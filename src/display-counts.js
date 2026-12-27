@@ -27,25 +27,42 @@ export async function displayCountsInstalled(env){
  }catch{return false;}
 }
 
-const validCounts=counts=>!!counts&&typeof counts==='object'&&CATALOGUE_COUNTS.every(name=>Number.isInteger(counts[name])&&counts[name]>=0);
+// The queue group (ADR 0315 decision 1): the census of one hourly tick. Only counts and clocks; `eligible` and the ages are derived at read time.
+export const QUEUE_LANE_COUNTS=['exact','unclassified','unknownAge','possibly'];
+export const QUEUE_COUNTS=['deferred','exhausted','held','recoveryWaiting'];
+const isCount=value=>Number.isInteger(value)&&value>=0;
+const validCatalogue=counts=>!!counts&&typeof counts==='object'&&CATALOGUE_COUNTS.every(name=>isCount(counts[name]));
+const validLane=lane=>!!lane&&typeof lane==='object'&&QUEUE_LANE_COUNTS.every(name=>isCount(lane[name]))&&(lane.oldestReadySinceMs===null||Number.isInteger(lane.oldestReadySinceMs));
+const validQueue=counts=>!!counts&&typeof counts==='object'&&validLane(counts.hot)&&validLane(counts.cold)&&QUEUE_COUNTS.every(name=>isCount(counts[name]))&&(counts.nextRetryAt===null||Number.isFinite(Date.parse(counts.nextRetryAt)));
 
 // {state:'absent'} no table, {state:'empty'} no row yet, {state:'unreadable'} a row that cannot be trusted (unknown, never zero), or {state:'ok',computedAt,profileVersion,counts,stale}.
-export async function readCatalogueCounts(env,now=Date.now()){
+async function readGroup(env,group,valid,now){
  if(!(await displayCountsInstalled(env)))return {state:'absent'};
  try{
-  const result=await env.DB.prepare("SELECT computed_at,profile_version,counts_json FROM display_count_summary WHERE count_group='catalogue'").all();
+  const result=await env.DB.prepare(`SELECT computed_at,profile_version,counts_json FROM display_count_summary WHERE count_group='${group}'`).all();
   if(!result||result.success===false||!Array.isArray(result.results))return {state:'unreadable'};
   const row=result.results[0];
   if(!row)return {state:'empty'};
   const counts=JSON.parse(row.counts_json),at=Date.parse(row.computed_at);
-  if(!validCounts(counts)||!Number.isFinite(at))return {state:'unreadable'};
+  if(!valid(counts)||!Number.isFinite(at))return {state:'unreadable'};
   return {state:'ok',computedAt:row.computed_at,profileVersion:row.profile_version??null,counts,stale:now-at>DISPLAY_COUNTS_STALE_FACTOR*DISPLAY_COUNTS_MAX_AGE_MS};
  }catch{return {state:'unreadable'};}
 }
+export async function readCatalogueCounts(env,now=Date.now()){return readGroup(env,'catalogue',validCatalogue,now);}
+export async function readQueueCounts(env,now=Date.now()){return readGroup(env,'queue',validQueue,now);}
 
 // Replaces the group as a whole; incomplete counts are refused and keep the previous row. A slower, older computation never overwrites a newer one.
+async function writeGroup(env,group,counts,computedAt,profileVersion){
+ await env.DB.prepare(`INSERT INTO display_count_summary (count_group,computed_at,profile_version,counts_json) VALUES ('${group}',?,?,?) ON CONFLICT(count_group) DO UPDATE SET computed_at=excluded.computed_at,profile_version=excluded.profile_version,counts_json=excluded.counts_json WHERE excluded.computed_at>=display_count_summary.computed_at`)
+  .bind(computedAt,Number.isInteger(profileVersion)?profileVersion:null,JSON.stringify(counts)).run();
+}
+const pick=(source,names)=>Object.fromEntries(names.map(name=>[name,source[name]]));
 export async function writeCatalogueCounts(env,{counts,computedAt,profileVersion=null}){
- if(!validCounts(counts))throw new Error('display_counts_incomplete');
- await env.DB.prepare("INSERT INTO display_count_summary (count_group,computed_at,profile_version,counts_json) VALUES ('catalogue',?,?,?) ON CONFLICT(count_group) DO UPDATE SET computed_at=excluded.computed_at,profile_version=excluded.profile_version,counts_json=excluded.counts_json WHERE excluded.computed_at>=display_count_summary.computed_at")
-  .bind(computedAt,Number.isInteger(profileVersion)?profileVersion:null,JSON.stringify(Object.fromEntries(CATALOGUE_COUNTS.map(name=>[name,counts[name]])))).run();
+ if(!validCatalogue(counts))throw new Error('display_counts_incomplete');
+ await writeGroup(env,'catalogue',pick(counts,CATALOGUE_COUNTS),computedAt,profileVersion);
+}
+export async function writeQueueCounts(env,{counts,computedAt,profileVersion=null}){
+ if(!validQueue(counts))throw new Error('display_counts_incomplete');
+ const lane=side=>pick(side,[...QUEUE_LANE_COUNTS,'oldestReadySinceMs']);
+ await writeGroup(env,'queue',{hot:lane(counts.hot),cold:lane(counts.cold),...pick(counts,QUEUE_COUNTS),nextRetryAt:counts.nextRetryAt},computedAt,profileVersion);
 }

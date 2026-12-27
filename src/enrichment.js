@@ -2127,6 +2127,46 @@ async function readFilmsById(env,report,ids,known=undefined,prebuilt=null){
  }
  return found;
 }
+// ADR 0315. The stored `queue` row as the status readers see it. Null while there is no table or no row: the census on read answers then, as before.
+// A status answer is served only from a row that is not stale and proven to be of the current Taste Profile; the footer (`display`) serves any readable row with its marks.
+async function queueSummaryView(env){
+ if(typeof DisplayCounts==='undefined')return null;
+ const stored=await DisplayCounts.readQueueCounts(env);
+ return stored.state==='absent'||stored.state==='empty'?null:stored;
+}
+function queueSummaryMarked(view,profile){
+ const previousProfile=Number.isInteger(profile?.version)&&Number.isInteger(view.profileVersion)?profile.version!==view.profileVersion:null;
+ return {...view,previousProfile};
+}
+async function queueSummaryForStatus(env){
+ const stored=await queueSummaryView(env);
+ if(!stored)return null;
+ const view=queueSummaryMarked(stored,await Promise.resolve().then(()=>loadJSON(env,profileKey)).catch(()=>null));
+ return {view,serve:view.state==='ok'&&view.stale===false&&view.previousProfile===false};
+}
+async function summaryOrCensusStatus(env,reader){
+ const summary=await queueSummaryForStatus(env);
+ if(!summary)return {...await reader.status(),...scheduledRunFields()};
+ return {...reader.summaryStatus(summary.view,summary),fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,...scheduledRunFields()};
+}
+// ADR 0315 decision 5: the census of the hourly tick, run once, stored as the `queue` row and handed to the Monitor. `after` waits for the tick's other D1 work first.
+// Null (no table, the legacy route, a failed census) leaves the Monitor to read the census itself. A failed write keeps the previous row; the fresh result still returns.
+async function refreshQueueCounts(env,{after=null}={}){
+ if(typeof DisplayCounts==='undefined'||typeof PredictionComputedDiagnostics==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return null;
+ if(after)await after();
+ const startedAt=Date.now(),report=result=>console.log(JSON.stringify({event:'display_counts',group:'queue',...result,ms:Date.now()-startedAt}));
+ const code=error=>String(error?.code||error?.message||'error').slice(0,80);
+ let census=null;
+ try{
+  const reader=PredictionComputedDiagnostics.readerFor(env);
+  if(!reader){report({written:false,reason:'reader_unavailable'});return null;}
+  census=await reader.operation({legacy:async()=>null,filmId:()=>reader.census()});
+ }catch(error){report({written:false,reason:'failed',error:code(error)});return null;}
+ if(!census){report({written:false,reason:'legacy_route'});return null;}
+ try{await DisplayCounts.writeQueueCounts(env,census);report({written:true});}
+ catch(error){report({written:false,reason:'write_failed',error:code(error)});}
+ return census.inputs;
+}
 // AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.
 async function queueStatus(env){
  if(typeof PredictionComputedDiagnostics==='undefined')return queueStatusView(await loadJSON(env,predictionQueueKey));
@@ -2134,7 +2174,7 @@ async function queueStatus(env){
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  const status=await reader.operation({
   legacy:async()=>queueStatusView(await loadJSON(env,predictionQueueKey)),
-  filmId:async()=>({...await reader.status(),...scheduledRunFields()}),
+  filmId:async()=>summaryOrCensusStatus(env,reader),
  });
  return status;
 }
@@ -2145,7 +2185,7 @@ async function pipelineQueueRead(env,pinned){
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  return reader.operation({
   legacy:async()=>{const persisted=await loadJSON(pinned,predictionQueueKey);return {queue:queueStatusView(persisted),nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};},
-  filmId:async()=>{const queue={...await reader.status(),...scheduledRunFields()},page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
+  filmId:async()=>{const queue=await summaryOrCensusStatus(env,reader),page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
  });
 }
 async function footerQueueLoad(env){
@@ -2156,7 +2196,8 @@ async function footerQueueLoad(env){
   return await reader.operation({
    legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
    // The computed queue census reads about a million rows per call and, asked for by every open tab, overloaded D1 (503 across the site). The public footer never computes it: its queue counts stay null and predictions health comes from the run history.
-   filmId:async()=>({computed:true,refused:'queue_census_not_computed',status:null,slices:null}),
+   // ADR 0315: the stored counts are for display only (`summary`); the verdicts keep their inputs, so `refused`, `status` and `slices` do not change.
+   filmId:async()=>{const view=await queueSummaryView(env);return {computed:true,refused:'queue_census_not_computed',status:null,slices:null,...(view?{view,summary:reader.summarySlices(view,{serve:view.state==='ok'})}:{})};},
   });
  }catch(error){
   if(error?.name==='ComputedDiagnosticsError')return {computed:true,refused:error.code,status:null,slices:null};
@@ -3174,6 +3215,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
+ const shown=queueLoad?.summary??null,shownMarks=shown?queueSummaryMarked(queueLoad.view,profile):null;
  const live=run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>Date.now(),summary=run?footerCompute(degraded,'run',()=>runSummary(run),null):null;
  const runStatus=!run?'idle':live?'running':run.status==='running'?'blocked':run.status==='partial'?'blocked':run.status==='complete'?'completed':run.status||'idle';
  const rawReason=run?.stopReason||run?.reason,reason=['queue_empty','eligible_queue_empty','retry_backoff'].includes(rawReason)?rawReason:safePredictionReason(rawReason);
@@ -3182,7 +3224,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:shown?shown.hotPending:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:shown?shown.coldPending:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:(shown??slices).outstanding,eligibleNow:(shown??slices).eligibleNow,deferredByRetry:(shown??slices).deferredByRetry,retryExhausted:(shown??slices).retryExhausted,nextRetryAt:(shown??slices).nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null,...(shown?{summary:{computedAt:shownMarks.computedAt??null,stale:shownMarks.stale??null,profileVersion:shownMarks.profileVersion??null,previousProfile:shownMarks.previousProfile}}:{})},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
  if(stateRead&&answer.integrations)answer.integrations=footerPausedIntegrations(answer.integrations,pause);
  // AIR-1152: the planned starts ride in their own field of the `state` part.
  if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});answer.schedule=footerPausedSchedule(answer.schedule,pause,answer.integrations?.sources);stages.schedule=Date.now()-started;}
