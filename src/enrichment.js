@@ -2288,17 +2288,17 @@ function footerCollection({report,catalog,watchlist,index,metadata}){
 // "New and interesting": a verified catalog movie outside the watchlist that the owner has neither watched nor rated, with a prediction that is current for the
 // current profile and fingerprint and passes the same floor as «Находки» (rating 4.0+, chance of 4+ at least 70%, effective confidence not low). The two ranges
 // do not overlap: 4.0 to 4.4 and 4.5 and above. The show window is not applied: this counts the collection, not the airing now.
-// AIR-519: under the completed-only rule a film's showings are those of the completed programme for its TMDB id (withCompletedShows), so whether it airs
-// in the window is decided from that list directly. The film is not copied with its showings (that copied the whole catalogue on every footer read); the
-// answer is the one the overlaid copy gave: the copy kept every field but `shows`, and filmIsHot reads only `shows` of a film that has the array.
+// AIR-519 / AIR-1155: under the completed-only rule a film's showings are the by-`film.id` read for its TMDB id (`coverageShowings`), so whether it airs in the window is decided from that list
+// directly; the film is not copied with its showings (that copied the whole catalogue on every footer read).
 // `movieKeys` (the `film_id` route): a group is one TMDB movie and its facts are the Film's. A record id that no claim names (a Letterboxd slug the Film does not hold) has no entry of its own, so the movie key
 // `tmdb_<n>` is asked too; without it that Film counted as not predicted.
-function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false,movieKeys=false,tally=null){
+function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),freshness=strictFreshness(profile),completedOnly=false,movieKeys=false,tally=null,showsByTmdb=null){
+ // AIR-1155: under the completed-only rule the showings are the by-`film.id` read; without that read the coverage is unknown (null), never counted as nothing airing.
+ if(completedOnly&&!showsByTmdb)return null;
  const groups=new Map();
- const completed=completedOnly&&typeof withCompletedShows==='function'&&typeof completedShowsByTmdb==='function'?completedShowsByTmdb(report):null;
  const hot=film=>{
-  if(!completedOnly||typeof withCompletedShows!=='function'||completed==null||!film||typeof film!=='object')return filmIsHot(film,now);
-  return filmIsHot({shows:film.tmdbId==null?[]:completed.get(String(film.tmdbId))||[]},now);
+  if(!completedOnly||!film||typeof film!=='object')return filmIsHot(film,now);
+  return filmIsHot({shows:film.tmdbId==null?[]:showsByTmdb.get(String(film.tmdbId))||[]},now);
  };
  const add=film=>{
   const tmdbId=String(film?.tmdbId||'').trim();if(!tmdbId)return;
@@ -2321,6 +2321,13 @@ function canonicalCoverageSummary(report,catalog,index,profile,now=Date.now(),fr
  }
  return {confirmedFilmsTotal:groups.size,currentPredictionsTotal,windowFilmsTotal,windowCurrentPredictions,cacheOffWindowTotal,pendingOffWindowTotal};
 }
+// The showings the coverage counts use: the whole window read by `film.id`, for the pinned D1 run. A read that cannot answer throws its typed reason, so the caller reports the coverage as unknown.
+async function coverageShowings(env,now){
+ const read=typeof AvailabilityReader==='undefined'?{status:'unavailable',reason:'availability_reader_absent'}:await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:env?.epgPin?.programmeRunId??null});
+ // Its own code, so that a refusal degrades the coverage block alone and never the whole footer.
+ if(read.status!=='ok')throw Object.assign(new Error(read.reason),{code:'coverage_showings_unavailable'});
+ return read.showsByTmdb;
+}
 function coveragePercent(current,total){if(!total)return 100;if(current===total)return 100;const tenths=Math.round(current/total*1000);return tenths>=1000?99.9:tenths/10;}
 function predictionBatchesProcessed(run){return Math.max(0,(run.batchCount||1)-1)+(run.selectedIds?.length&&run.selectedIds.every(id=>run.results?.[id])?1:0);}
 // Read-only slices of the stored queue: outstanding work, the part the runner would take now and the part a retry
@@ -2340,7 +2347,10 @@ async function predictionEventSnapshot(env,queue,batchSize=null,inputs=null){
  const safe=async(key,options)=>{try{return await loadJSON(pinned,key,options);}catch{unreadable.add(key);return null;}},given=inputs?.report&&inputs.profile&&inputs.index!==undefined&&inputs.catalog!==undefined,[profile,index,report,catalog,persistedQueue]=await Promise.all([given?inputs.profile:safe(profileKey),given?inputs.index:safe(ENRICHMENT_KEY+'view-index.json'),given?inputs.report:safe('programme.json'),given?inputs.catalog:safe('epg/discovered-films.json',{project:queueFilmProjection}),queue===undefined||queue===null?safe(predictionQueueKey):queue]);
  // AIR-431. A source that could not be read (a held or failing catalog) makes the coverage unknown: it is never computed from a missing catalog
  // and reported as a drop. The run, the queue slices and the delta (predictionGain null) do not depend on it.
- const coverage=unreadable.has('epg/discovered-films.json')||unreadable.has('programme.json')||unreadable.has(ENRICHMENT_KEY+'view-index.json')?null:canonicalCoverageSummary(report,catalog,index,profile,Date.now(),await predictionFreshness(env,profile),pinned?.epgPin?.authority==='d1');
+ const completedOnly=pinned?.epgPin?.authority==='d1',now=Date.now();
+ let showings=null;
+ if(completedOnly){try{showings=await coverageShowings(pinned,now);}catch{unreadable.add('showings');}}
+ const coverage=unreadable.has('showings')||unreadable.has('epg/discovered-films.json')||unreadable.has('programme.json')||unreadable.has(ENRICHMENT_KEY+'view-index.json')?null:canonicalCoverageSummary(report,catalog,index,profile,now,await predictionFreshness(env,profile),completedOnly,false,null,showings);
  return {coverage:coverage?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal)}:null,queue:predictionQueueSlices(persistedQueue),...(Number.isInteger(batchSize)&&batchSize>0?{currentBatchSize:batchSize}:{})};
 }
 function predictionEventDelta(run,summary,snapshot){const current=snapshot?.coverage?.currentPredictionsTotal,start=run.coverageStartCurrentPredictions;return {added:summary.added,updated:summary.updated,failed:summary.failed,predictionGain:Number.isInteger(current)&&Number.isInteger(start)?current-start:null};}
@@ -2954,7 +2964,7 @@ function footerCatalogProjection(catalog,keepShows){
  for(const [id,film] of Object.entries(catalog))out[id]=footerFilmProjection(film,keepShows);
  return out;
 }
-// The programme: its counters and stats, member films with their showings and non-member showings (completedShowsByTmdb). Titles, people and posters are not read.
+// The programme: its counters and stats, member films with their showings and non-member showings. Titles, people and posters are not read.
 function footerProgrammeProjection(report){
  if(!footerPlainObject(report))return report;
  const out={...report};
@@ -3221,9 +3231,10 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  // An absent view index or taste profile is not a measured 0 current predictions either: without them the coverage is unknown.
  if(indexRead&&!footerPlainObject(index)&&!degraded.includes('index'))degraded.push('index_missing');
  if((stateRead||indexRead)&&!footerPlainObject(profile)&&!degraded.includes('profile'))degraded.push('profile_missing');
- const coverageReadable=indexRead&&!['programme','catalog','index','profile','freshness','programme_missing','catalog_missing','index_missing','profile_missing'].some(name=>degraded.includes(name))&&!!freshness;
+ const showings=indexRead&&completedOnly?await guard('showings',()=>coverageShowings(pinned,Date.now())):null;
+ const coverageReadable=indexRead&&!['programme','catalog','index','profile','freshness','showings','programme_missing','catalog_missing','index_missing','profile_missing'].some(name=>degraded.includes(name))&&!!freshness;
  const unknownCoverage={confirmedFilmsTotal:null,currentPredictionsTotal:null,windowFilmsTotal:null,windowCurrentPredictions:null,cacheOffWindowTotal:null,pendingOffWindowTotal:null};
- const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly,canonicalIndex,compute?.tally),null)||unknownCoverage:unknownCoverage;
+ const coverage=coverageReadable?footerCompute(degraded,'coverage',()=>canonicalCoverageSummary(report,catalog,index,profile,Date.now(),freshness,completedOnly,canonicalIndex,compute?.tally,showings),null)||unknownCoverage:unknownCoverage;
  const coverageKnown=coverage!==unknownCoverage;
  if(compute)compute.tally.profileVersion=profile?.version??null;
  const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;

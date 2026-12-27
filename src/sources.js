@@ -605,7 +605,7 @@ async function localizePeople(films,cache,mode,coordination=null){
 }
 function peopleCatalog(films){const collect=key=>[...new Map(films.flatMap(f=>f[key]||[]).map(p=>[p.id,p])).values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'));return {directors:collect('directors'),actors:collect('actors')};}
 async function localizeByLetterboxd(films,cache,coordination=null){
- const missing=[...new Map(films.flatMap(f=>[...(f.directors||[]),...(f.actors||[])]).filter(p=>!cache[p.id]).map(p=>[p.id,p])).values()];
+ const missing=[...new Map(films.flatMap(f=>[...(f.directors||[]),...(f.actors||[])]).filter(p=>!p.holder&&!cache[p.id]).map(p=>[p.id,p])).values()];
  for(let offset=0;offset<missing.length;offset+=80){
   const batch=missing.slice(offset,offset+80);const slugs=[...new Set(batch.map(p=>p.id.split('/')[1]).filter(s=>/^[a-z0-9-]+$/.test(s)))];if(!slugs.length)continue;
   const query=`SELECT ?slug ?ru WHERE { VALUES ?slug { ${slugs.map(s=>JSON.stringify(s)).join(' ')} } ?person (wdt:P6119|wdt:P12383) ?slug; rdfs:label ?ru. FILTER(LANG(?ru)="ru") }`;
@@ -724,7 +724,7 @@ function applyOwnerPersonAliases(person,store){if(!person||ownerReviewedPerson(s
 function overlayOwnerPersonNames(data,store){if(!ownerPersonNameMap(store))return data;const visit=person=>{applyOwnerReviewedPerson(person,store);applyOwnerPersonAliases(person,store);};for(const film of data?.films||[])for(const person of [...(film.directors||[]),...(film.actors||[])])visit(person);for(const key of ['actors','directors'])for(const person of data?.people?.[key]||[])visit(person);for(const key of ['actors','directors'])data?.people?.[key]?.sort((a,b)=>(a.name||'').localeCompare(b.name||'','ru'));return data;}
 function presentLocalized(data,titles,reviews=null){applyOwnerReviewedTitles(data,reviews);for(const film of data?.films||[]){const cached=titles?.[film.id];if(!reviewedTitle(film)&&cached)applyCachedTitleDomain(film,cached);}reviewedPeople(data,'on');return overlayOwnerPersonNames(data,reviews);}
 // The EPG commit's write localization of the in-memory watchlist: the same domain rule, always.
-function applyEpgLocalization(films,people){for(const film of films){for(const person of [...(film.directors||[]),...(film.actors||[])]){if(people[person.id])applyCachedPersonName(person,people[person.id],'on');}applyReviewedTitle(film,'on');}return films;}
+function applyEpgLocalization(films,people){for(const film of films){for(const person of [...(film.directors||[]),...(film.actors||[])]){if(!person.holder&&people[person.id])applyCachedPersonName(person,people[person.id],'on');}if(!film.canonicalTitle)applyReviewedTitle(film,'on');}return films;}
 
 // Newly added films use an exact TMDB film identifier; reviewed titles always win.
 async function localizeFilmTitles(films,cache,mode,coordination=null){

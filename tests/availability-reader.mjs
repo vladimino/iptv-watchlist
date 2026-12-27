@@ -382,7 +382,10 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  // the reader holds no write SQL, the Worker reaches it only as the dependency of the Film search (AIR-856), legacy consumers unchanged
  const source=fs.readFileSync('src/availability-reader.js','utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM|REPLACE INTO)\b/.test(source),'the reader is read-only');
- assert.deepEqual(fs.readFileSync('src/worker.js','utf8').match(/AvailabilityReader\.\w+/g),['AvailabilityReader.openAvailabilityWindow'],'the Worker reaches the reader only for the Film search dependency');
+ assert.deepEqual(fs.readFileSync('src/worker.js','utf8').match(/AvailabilityReader\.\w+/g),['AvailabilityReader.readShowsByTmdb','AvailabilityReader.readShowsByTmdb','AvailabilityReader.readShowsByTmdb','AvailabilityReader.openAvailabilityWindow'],'the Worker reaches the reader for the Finds read (one call, two mentions in comments) and the Film search dependency');
+ // AIR-1155 exit proof: the Finds route and the coverage counts take showings from this reader, never from the completed programme's storage keys (the queue still does, AIR-1154).
+ const body=(file,name)=>{const text=fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'');const start=text.indexOf('function '+name+'(');assert.ok(start>=0,name);return text.slice(start,text.indexOf('\n}\n',start));};
+ for(const [file,name] of [['src/worker.js','catalogAvailableRoute'],['src/worker.js','catalogAvailable'],['src/enrichment.js','canonicalCoverageSummary'],['src/enrichment.js','predictionEventSnapshot'],['src/enrichment.js','footerStatus']])assert.doesNotMatch(body(file,name),/completedShowsByTmdb/,name);
  assert.ok(!fs.readFileSync('src/film-aggregate.js','utf8').includes('availability-reader'),'the legacy aggregate bridge is untouched');
 }
 console.log('availability-reader: all sections passed');

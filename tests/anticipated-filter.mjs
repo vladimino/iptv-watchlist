@@ -87,9 +87,9 @@ assert.equal(normalizePresetQuery('anticipated=yes'),'');
 
 // The Finds page is cut to the subscribed shows BEFORE its LIMIT; no filter means no extra clause.
 const base={programmeRunId:'r',from:1,to:2,now:1,minRating:4,minProbability:.7,limit:16};
-assert.doesNotMatch(findsPageQuery(base).sql,/s\.film_id IN/);
+assert.doesNotMatch(findsPageQuery(base).sql,/IN \(SELECT value FROM json_each/);
 const cut=findsPageQuery({...base,showFilmIds:['tmdb_1']});
-assert.match(cut.sql,/s\.film_id IN \(SELECT value FROM json_each\(\?\)\)[\s\S]*LIMIT \?/);
+assert.match(cut.sql,/pe\.value\s*END\)? IN \(SELECT value FROM json_each\(\?\)\)[\s\S]*LIMIT \?|pe\.value IN \(SELECT value FROM json_each\(\?\)\)[\s\S]*LIMIT \?/);
 assert.ok(cut.params.includes('["tmdb_1"]'));
-assert.match(findsPageQuery({...base,showFilmIds:[]}).sql,/s\.film_id IN/,'an empty list is an empty page, not no filter');
+assert.match(findsPageQuery({...base,showFilmIds:[]}).sql,/IN \(SELECT value FROM json_each/,'an empty list is an empty page, not no filter');
 console.log('anticipated-filter: ok');

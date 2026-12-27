@@ -7,7 +7,7 @@ import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 // AIR-1051: the route branch of GET /api/catalog/available?anticipated=1 on the production bundle: the subscribed shows reach the page statement before its LIMIT,
 // an empty list cuts the page to nothing, and an unread list is a typed 503, never an unfiltered page.
 const bundle=await loadBundle();
-const scenario=await buildScenario('d1');
+const scenario=await buildScenario('d1',{byFilm:true});
 d1Standin(scenario.dbFile).sql(STAGE_A_OPEN_SQL);
 const bucket=new MemoryBucket();
 for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});
@@ -18,9 +18,9 @@ async function call(path){
  const prepare=db.prepare.bind(db);
  db.prepare=text=>{
   const statement=prepare(text);
-  if(!/published_epg_show_by_generation/.test(text))return statement;
+  if(!/published_epg_show_by_generation/.test(text)||!/ AS k1,/.test(text))return statement;
   const bind=statement.bind.bind(statement);
-  statement.bind=(...values)=>{pages.push({cut:/s\.film_id IN \(SELECT value FROM json_each\(\?\)\)/.test(text),values});return bind(...values);};
+  statement.bind=(...values)=>{pages.push({cut:/pe\.value(?:\))? IN \(SELECT value FROM json_each\(\?\)\)/.test(text),values});return bind(...values);};
   return statement;
  };
  const response=await bundle.worker.fetch(new Request(SITE+path),{DB:db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});

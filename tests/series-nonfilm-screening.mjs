@@ -77,7 +77,7 @@ const admin=fs.readFileSync('src/admin/discovery-recovery.js','utf8');
 vm.runInContext(fs.readFileSync('src/discovery.js','utf8'),context);
 Object.assign(context,{DiscoveryAuthority:Authority,env,Response,Request,
  json:body=>({status:200,body}),adminError:(error,status)=>({status,body:{error}}),drRefused:(refusal,status,extra)=>({status,body:{refusal,...extra}}),
- drKey:key=>key,drBody:request=>request.json(),acquireDiscoveryLease:async()=>lease,releaseDiscoveryLease:async()=>{}});
+ drKey:key=>key,drBody:request=>request.json(),acquireDiscoveryLease:async()=>lease,acquireOwnerDiscoveryLease:async()=>lease,releaseDiscoveryLease:async()=>{}});
 vm.runInContext(admin.slice(admin.indexOf('async function ifRead'),admin.indexOf('async function adminDiscoveryReconsiderRoute')),context);
 const post=async body=>{
  const url=new URL('https://site.test/api/admin/discovery-recovery/is-film');

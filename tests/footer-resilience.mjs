@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import * as AvailabilityReader from '../src/availability-reader.js';
+import {FILM_PERSON_OPEN_SQL} from './attach-shows.mjs';
 import assert from 'node:assert/strict';
 import {nonFunctional} from './suite-gate.mjs';
 import {webcrypto} from 'node:crypto';
@@ -32,10 +34,11 @@ async function published(db){
  const film={id:'lid-w',tmdbId:'42',title:'Watch',original:'Watch',year:2020,genres:[],actors:[],directors:[],shows:[]};
  const r=await PublishedEpgModule.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:G,phase:'published',expectedProgrammeRunId:null,programme:{runId:G,updatedAt:new Date(now).toISOString(),watchlistCount:1,films:[film]},watchlist:{updatedAt:new Date(now).toISOString(),films:[film]}},{now});
  assert.equal(r.pointed,true,'a real D1-published generation');
+ db.sql(FILM_PERSON_OPEN_SQL);
 }
 const logs=[];
 function worldFor({d1=true}={}){
- const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
+ const world=vm.createContext({AvailabilityReader,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
   console:{error:(...args)=>logs.push(args.join(' ')),log(){},warn(){}},fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);
  if(d1){vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);vm.runInContext(scopedEpgPriority(),world);loadDiscoveryAuthority(script=>vm.runInContext(script,world));}
@@ -70,10 +73,10 @@ for(const mirrors of ['missing','stale']){
  assert.equal(r.status,200,mirrors+' mirrors: '+JSON.stringify(r.body));
  for(const key of LEGACY)assert.ok(Object.hasOwn(r.body,key),'legacy field kept: '+key);
  assert.deepEqual(writes,[],mirrors+' mirrors: no R2 put or delete in a GET (no repairMirrors, not twice in parallel)');
- assert.equal(db.calls.batches,before.batches+1,'one D1 batch: the Discovery records snapshot');assert.ok(db.calls.statements-before.statements<=8,'the snapshot is bounded');
+ assert.equal(db.calls.batches,before.batches+2,'two D1 batches: the Discovery records snapshot and the by-film showings of the coverage (AIR-1155)');assert.ok(db.calls.statements-before.statements<=24,'both snapshots are bounded');
  assert.ok(seen.length>0&&seen.every(text=>/^\s*(SELECT|PRAGMA|WITH)\b/i.test(text)),'only reads reached D1: '+seen.filter(text=>!/^\s*(SELECT|PRAGMA|WITH)\b/i.test(text)).join(' | '));
  assert.deepEqual(fetches,[],'no provider request');
- assert.equal(Object.hasOwn(r.body,'degraded'),false,'a healthy footer names no degraded source');
+ assert.equal(r.body.degraded,undefined,"a healthy footer names no degraded source "+JSON.stringify(r.body.degraded));
  assert.equal(r.body.watchlist.films,1,'the programme and the watchlist are read from the D1 generation');
 }
 

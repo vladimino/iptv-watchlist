@@ -76,6 +76,10 @@ export function readyFilms(file){
 
 async function scenario({file,tool,env,worker,jwt,site}){
  readyFilms(file);
+ // AIR-946: only the calls that judge compatibility read the recovery facts (one pass over every predicted Film)
+ let material=0;const prepare=env.DB.prepare.bind(env.DB);
+ env.DB.prepare=text=>{if(text.includes('CROSS JOIN film_metadata_field f'))material++;return prepare(text);};
+ const reads=async(name,args)=>{material=0;await tool(name,args);return material;};
  // rows the legacy runner held before the cutover: stored-id keys, the legacy body, and a body size measured over the body only (smaller than the row)
  const legacyRow=n=>{const body={filmId:'tmdb_'+n,prediction:{predictedRating:3}},row={...body,itemDigest:'legacy-digest-'+n,origin:{runId:'legacy-run'},stagedAt:'2026-12-20T10:00:00.000Z'};return [row.filmId,row.itemDigest,JSON.stringify(body).length,JSON.stringify(row)];};
  for(const [at,n] of [51671,51672].entries()){const [id,digest,bytes,json]=legacyRow(n);sql(file,`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('${id}',${at},'${digest}','legacy-run','2026-12-20T10:00:00.000Z',${bytes},'${json}')`);}
@@ -84,7 +88,9 @@ async function scenario({file,tool,env,worker,jwt,site}){
  const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
  assert.deepEqual(dry.data.unknownEligibility,['film--8'],dry.text);
  assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
+ material=0;
  const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
+ assert.ok(material>0,'a start loads the recovery facts');
  assert.equal(start.isError,false,start.text);
  const {runId,lease:{epoch},films}=start.data,versions=()=>sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,before=versions();
  assert.equal(start.data.status,'running');
@@ -100,10 +106,14 @@ async function scenario({file,tool,env,worker,jwt,site}){
  assert.equal((await tool('prediction_batch_start',{trigger:'manual',dryRun:true,pin:{filmIds:['film--1']}})).data.code,'pin_not_served');
  assert.equal((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'})).data.film.filmId,'film--1');
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).data.status,'running');
+ assert.equal(await reads('prediction_heartbeat',{runId,taskId:'task00'}),0,'a heartbeat loads no recovery facts');
+ assert.equal(await reads('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'}),0,'a manifest part loads no recovery facts');
  const prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
  const assessment={assessmentVersion:1,ratingBasis:'Premise, execution and payoff of this film.',probability4PlusBasis:'Fit is moderate given mixed payoff.',tasteSignals:[],risks:[],uncertainties:[],research:{status:'not_attempted'},sources:[{kind:'model_knowledge',ref:'model_knowledge',usedFor:'taste match'}],conflicts:[],model:{status:'unavailable'}};
  const items=[{filmId:'film--1',prediction,assessment}];
+ material=0;
  const submitted=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',items});
+ assert.ok(material>0,'a submit still loads the recovery facts');
  assert.equal(submitted.isError,false,submitted.text);
  assert.equal(versions(),before+1,submitted.text);
  assert.equal(submitted.data.results[0].filmId,'film--1');
@@ -117,7 +127,9 @@ async function scenario({file,tool,env,worker,jwt,site}){
  assert.equal(dried.isError,false,dried.text);
  assert.deepEqual(dried.data.results.map(r=>[r.filmId,r.status,r.liveInput]),[['film--2','would_write','same'],['film--9','validation_failure','same'],['film--1','already_current','not_eligible'],['film--404','not_in_manifest','not_eligible']],dried.text);
  assert.deepEqual(rows(),state,'a dry run writes nothing');
+ material=0;
  const held=await tool('prediction_batch_hold',{runId,epoch,taskId:'task00',items:[{filmId:'film--2',prediction,assessment}]});
+ assert.equal(material,0,'a hold loads no recovery facts');
  assert.equal(held.isError,false,held.text);
  assert.deepEqual((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'hold'})).data.filmIds,['film--2']);
  const used=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',useHeld:true});
@@ -128,7 +140,9 @@ async function scenario({file,tool,env,worker,jwt,site}){
  const fingerprint={fingerprintSchemaVersion:start.data.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(document.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
  const full=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',items:[{filmId:'film--9',fingerprint,prediction}]});
  assert.equal(versions(),before+3,full.text);
+ material=0;
  const completed=await tool('prediction_complete',{runId,taskId:'task00'});
+ assert.equal(material,0,'a completion loads no recovery facts');
  assert.equal(completed.isError,false,completed.text);
  await assertTerminalEvent({file,runId});
  await assertFilmLink({env,worker,jwt,site});

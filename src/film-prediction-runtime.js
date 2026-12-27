@@ -154,15 +154,22 @@ export function observationSources(db){
 export async function createFilmRuntime(env,{contracts,presentation,rule,verdictRule,profile,now=()=>Date.now()}){
  const db=env?.DB;
  if(!db||typeof db.prepare!=='function')throw new FilmRuntimeError('d1_binding_required');
- const repository=createFilmPredictionRepository(db),recovery=await canonicalRecoveryProvider(db,{nowMs:now()});
+ const repository=createFilmPredictionRepository(db),openedAt=now();
+ // AIR-946: the recovery facts cost a pass over every predicted Film (MATERIAL_SQL) and only the compatibility verdict of `start` and `submit` reads them, so manifest, heartbeat, hold, complete and the dry run of a submit do not load them.
+ // They are loaded BEFORE the runner method, never inside the verdict: an unreadable recovery fails the call as before instead of reading as an unknown verdict.
+ let facts=null;
+ const loadRecovery=async()=>facts??=await canonicalRecoveryProvider(db,{nowMs:openedAt});
+ const recovery={deniesFingerprint:args=>facts.deniesFingerprint(args)};
  const context=await selectionContext(db,{profile,target:(await rule()).target,nowMs:now()});
   // the read-only work of a start: reads issued together travel as one batch, one instance per request
  const readDb=coalescedReads(db),reads=Object.freeze({db:readDb,repository:createFilmPredictionRepository(readDb)});
  let built=null;const planner=()=>built??=buildPlanner(readDb,{context,rule:verdictRule,now});
- const runner=createFilmPredictionRunner({db,repository,contracts,presentation,now,reads,
+ const inner=createFilmPredictionRunner({db,repository,contracts,presentation,now,reads,
   planner:{select:async args=>(await planner()).select(args),inspect:async(...args)=>(await planner()).inspect(...args)},
   readInputs:createInputReader(readDb),compat:createCompatibilityProvider({db:readDb,repository:reads.repository,rule,recovery}),cutover:createServingCutover(db),
   observation:createObservationProvider({db,sources:observationSources(readDb)})});
+ const withRecovery=method=>async args=>{await loadRecovery();return method(args);};
+ const runner=Object.freeze({...inner,start:withRecovery(inner.start),submit:withRecovery(inner.submit)});
  return Object.freeze({runner,repository,context,reads});
 }
 

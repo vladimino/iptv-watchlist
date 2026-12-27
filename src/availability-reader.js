@@ -1,4 +1,4 @@
-// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, the whole-window read (`readAvailabilityWindow`, which has its own header below; the next paragraphs describe the by-film read). Consumers: the Person catalog, through `src/person-film-facts.js`: the by-film read for the marks of a page, the window read for the programme filter; and, DORMANT, the availability filter and sort of the canonical Film search (`openAvailabilityWindow`, AIR-856), over the window read.
+// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, the whole-window read (`readAvailabilityWindow`, which has its own header below; the next paragraphs describe the by-film read). Consumers: the Person catalog, through `src/person-film-facts.js`: the by-film read for the marks of a page, the window read for the programme filter; and, DORMANT, the availability filter and sort of the canonical Film search (`openAvailabilityWindow`, AIR-856), over the window read. Finds and the coverage counts read it through `readShowsByTmdb` (AIR-1155).
 // Every other surface still uses the legacy bridges
 // (the FilmAggregate storage-id bridge, the Worker TMDB map). It only reads D1: no write, no repair, no R2, no network.
 //
@@ -361,7 +361,7 @@ export async function readGuideWindow(env,options={}){
  return readAvailabilityWindow(env,{...options,futureMs:GUIDE_WINDOW_FUTURE_MS,guide:true});
 }
 export const AVAILABILITY_WINDOW_STATEMENTS=IDENTITY_GATE_STATEMENTS+3+IDENTITY_SET_STATEMENTS;
-export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget,futureMs,guide=false}={}){
+export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget,futureMs,guide=false,only=null,also=null}={}){
  const asOf=asOfMs??nowMs;
  if(!Number.isFinite(asOf))return {status:'invalid',http:400,reason:'invalid_now',films:[],incompleteFilms:[]};
  const {fromMs,toMs}=availabilityWindowRange(asOf,{futureMs});
@@ -372,15 +372,18 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  let gate,answers;
  try{gate=await readAuthority(env);}catch(error){return refuse(error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
  if(gate.state!=='open')return refuse(gate.state==='held'?'film_person_held':'film_person_unavailable');
- const range=[fromMs,toMs];
+ // AIR-1155 (the «Программа» form only): `only` narrows the rows ({sql, params} appended to their predicate over `s`), `also` is one more statement of the same batch, so the same snapshot.
+ const range=[fromMs,toMs],narrow=guide&&only?only.sql:'',scope=narrow?[...range,...only.params]:range;
  try{
   answers=await readBatch(db,[
    [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
-   [guide?GUIDE_ROWS_SQL:ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
+   [guide?GUIDE_ROWS_SQL.replace(' LIMIT ?',narrow+' LIMIT ?'):ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...scope,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
-   ...identitySetSpecs(guide?GUIDE_STORED:WINDOW_STORED,range,rowMax),
+   ...identitySetSpecs(guide?GUIDE_STORED+narrow:WINDOW_STORED,scope,rowMax),
+   ...(also?[[also.sql,also.params,'many']]:[]),
   ]);
- }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable');}
+ }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable',{cause:error});}
+ const alsoRows=also?answers.pop():null;
  const [head,rows,runUnattached,...identityAnswers]=answers,marker=markerOf(head);
  if(guide&&marker&&marker.mode==='d1'&&marker.cutover==='open'&&!marker.programmeRunId)return refuse('no_published_generation',{marker});
  if(!markerUsable(marker))return refuse('published_marker_invalid',{marker});
@@ -392,7 +395,7 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  const runtimes=new Map(films.map(row=>[row.film,row.runtime])),targets=new Map(redirects.map(row=>[row.source,row.target]));
  const sources=new Map();
  for(const row of redirects)sources.set(row.target,[...(sources.get(row.target)||[]),row.source]);
- const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map();let unattached=false;
+ const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map(),movies=new Map();let unattached=false;
  const groupOf=filmId=>{if(!groups.has(filmId))groups.set(filmId,{storedFilmIds:new Set(),shows:[],reasons:new Set()});return groups.get(filmId);};
  for(const row of rows){
   if(row.stored===null){unattached=true;continue;}
@@ -402,7 +405,10 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
    if(verdict.verdict==='unavailable')return refuse(verdict.reason,{marker});
    verdicts.set(row.stored,verdict);
    if(!verdict.filmId)refused.set(row.stored,['stale_binding',verdict.reason||'identity_'+verdict.verdict]);
-   else for(const scheme of ['letterboxd_lid','tmdb_movie'])for(const value of verdict.authorized[scheme])owners.set(scheme+':'+value,verdict.filmId);
+   else{
+    movies.set(verdict.filmId,verdict.authorized.tmdb_movie.map(String));
+    for(const scheme of ['letterboxd_lid','tmdb_movie'])for(const value of verdict.authorized[scheme])owners.set(scheme+':'+value,verdict.filmId);
+   }
   }
   if(!verdict.filmId)continue;
   const group=groupOf(verdict.filmId);
@@ -430,7 +436,26 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
   return {filmId,storedFilmIds:[...group.storedFilmIds].sort(),coverage:partial?AVAILABILITY_COVERAGE_INCOMPLETE:AVAILABILITY_COVERAGE_KNOWN_ONLY,reasons:[...group.reasons],partial,availability:filmAvailability(group.shows,asOf,{runtimeMinutes}),runtimeMinutes};
  });
  const shows=guide?guideShows(groups):null,shown=guide?new Set(shows.map(show=>show.filmId)):null;
- return {status:reasons.length?'partial':'ok',http:200,marker,asOf,window:{fromMs,toMs},reasons,...(guide?{epoch:epochOf(marker,head),shows}:{}),films:(guide?read.filter(film=>shown.has(film.filmId)):read).sort(byValueThenId),incompleteFilms:[...refused].map(([filmId,why])=>({filmId,reasons:why})),statements:budget.used,caps:{rowMax}};
+ return {status:reasons.length?'partial':'ok',http:200,marker,asOf,window:{fromMs,toMs},reasons,...(guide?{epoch:epochOf(marker,head),shows,tmdbIds:movies,carry:head.carry??null}:{}),...(also?{also:alsoRows}:{}),films:(guide?read.filter(film=>shown.has(film.filmId)):read).sort(byValueThenId),incompleteFilms:[...refused].map(([filmId,why])=>({filmId,reasons:why})),statements:budget.used,caps:{rowMax}};
+}
+
+// ---- Showings by movie id for Finds and the coverage counts (AIR-1155, decision 14) ----
+// The shows of the product window `[now - 72 h, now + 24 h)` read by `film.id` (the window read above, ADR 0267 carry included) and listed under each authorized TMDB movie id of the survivor, the key
+// of a catalog record. Only accepted rows are listed, so a `partial` window is still a list of known shows. `only` narrows the rows and `also` adds a statement to the same batch (see the window read);
+// Finds passes its floor as `only` and its page as `also`, so the page and its showings come from one snapshot (ADR 0267).
+// -> {status:'ok', showsByTmdb: Map tmdb -> [{channelId,channel,start,end,epgTitle:null,basis,matchReason}], carry, also} or {status:'unavailable', reason, cause}. `programmeRunId`, when given, must still be the pinned run.
+export async function readShowsByTmdb(env,{nowMs,programmeRunId=null,only=null,also=null}={}){
+ const showsByTmdb=new Map();
+ const read=await readAvailabilityWindow(env,{nowMs,guide:true,futureMs:AVAILABILITY_SOON_MS,only,also});
+ if(read.status!=='ok'&&read.status!=='partial')return {status:'unavailable',reason:read.reason,cause:read.cause};
+ if(programmeRunId&&read.marker.programmeRunId!==programmeRunId)return {status:'unavailable',reason:'generation_moved'};
+ for(const show of read.shows){
+  for(const tmdb of read.tmdbIds.get(show.filmId)||[]){
+   if(!showsByTmdb.has(tmdb))showsByTmdb.set(tmdb,[]);
+   showsByTmdb.get(tmdb).push({channelId:show.channelId,channel:show.channel,start:show.startMs,end:show.endMs,epgTitle:null,basis:show.basis,matchReason:show.matchReason});
+  }
+ }
+ return {status:'ok',showsByTmdb,carry:read.carry,also:read.also};
 }
 
 // ---- The availability filter and sort of a list (AIR-856, decision 10): the window read, one per request ----

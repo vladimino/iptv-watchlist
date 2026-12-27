@@ -1375,8 +1375,9 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
 // AIR-697. The canonical facts of the Watchlist members an EPG run scans with, set-wise by `film.id` (set statements per chunk of TITLE_READ_CHUNK ids, never one per member).
 // Identity is the verified bridge's rule: one trusted, non-conflicting owner of the Letterboxd id that is no redirect source; its one movie claim, unshared and not retired. A conflicting claim
 // is `blocked`; a member with no proven Film has no entry. `title` is the display localization; the other search titles are the caller's read (this identity module reads no alias). Cast is not read: the read routes overlay it.
-// -> Map lid -> {blocked:true}|{filmId,tmdbId,tv,title,original,year,runtime,synopsis,poster,genres}
+// -> Map lid -> {blocked:true}|{filmId,tmdbId,tmdbTv,title,original,year,runtime,synopsis,poster,genres}
 const MEMBER_EXT_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','tmdb_tv','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
+const MEMBER_TV_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme='tmdb_tv' AND value IN (SELECT value FROM json_each(?))";
 const MEMBER_REDIRECT_SQL='SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
 const MEMBER_FACTS_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.runtime AS runtime,m.synopsis AS synopsis,m.poster AS poster,m.genres_json AS genres_json,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))`;
 export async function catalogWatchlistFactsFromD1(env,lids,gate){
@@ -1404,17 +1405,24 @@ export async function catalogWatchlistFactsFromD1(env,lids,gate){
   const claims=group(await read(MEMBER_EXT_SQL,filmIds));
   const movies=[...new Set([...claims.values()].flat().filter(row=>row.scheme==='tmdb').map(row=>String(row.value)))];
   const movieRows=await read(EXT_VALUE_SQL,movies);
+  const series=await read(MEMBER_TV_SQL,[...new Set([...claims.values()].flat().filter(row=>row.scheme==='tmdb_tv').map(row=>String(row.value)))]);
   const retired=new Set((await read(RETIRED_MOVIES_SQL,movies)).map(row=>String(row.movie_id)));
   const facts=group(await read(MEMBER_FACTS_SQL,filmIds));
   const text=value=>typeof value==='string'&&value?value:null,integer=value=>Number.isInteger(value)?value:null;
   for(const [lid,filmId] of proven){
    const row=facts.get(filmId)?.[0],own=claims.get(filmId)||[];
    if(!row)continue;
-   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own,'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
+   // A movie id the owner retired, left as an untrusted row beside the Film's trusted TV claim, is history, not a conflicting identity: the Film is read as the TV Film it is, with no movie id.
+   const hasSeries=own.some(item=>item.scheme==='tmdb_tv'&&Number(item.trusted)===1&&Number(item.conflicting)===0);
+   const dead=item=>hasSeries&&item.scheme==='tmdb'&&Number(item.trusted)!==1&&Number(item.conflicting)===0&&retired.has(String(item.value));
+   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own.filter(item=>!dead(item)),'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
    if(lidLocal.conflict||local.conflict||movie.conflict){out.set(lid,{blocked:true});continue;}
+   const tmdbId=movie.value!=null&&!retired.has(movie.value)?movie.value:null;
+   // The TV id of a Film with no movie id: its one trusted `tmdb_tv` claim, unshared. It is never written into the movie id.
+   const tvLocal=identityClaim(own,'tmdb_tv'),tmdbTv=tmdbId==null&&tvLocal.value!=null&&!identityClaim(series,'tmdb_tv',tvLocal.value).conflict?tvLocal.value:null;
    let genres=[];
    try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{genres=[];}
-   out.set(lid,{filmId,title:text(row.title),tmdbId:movie.value!=null&&!retired.has(movie.value)?movie.value:null,tv:own.some(item=>item.scheme==='tmdb_tv'),
+   out.set(lid,{filmId,title:text(row.title),tmdbId,tmdbTv,
     original:text(row.original_title),year:integer(row.year),runtime:integer(row.runtime),synopsis:text(row.synopsis),poster:text(row.poster),genres});
   }
  }catch(error){throw failed('canonical_read_unavailable',error);}

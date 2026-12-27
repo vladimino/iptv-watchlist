@@ -552,7 +552,7 @@ function findsTitleSuppressor({keys,rule,catalog,metadata,watchlist,programme}){
   return owners?.size===1&&owners.has(tmdbId)&&!linked.has(tmdbId)&&(!relaxed||aliasFar(key,tmdbId,film.year));
  };
 }
-// ADR 0142 decisions 11 and 13: under an authoritative D1 published run, Finds and the film page take the showings of a Film EXCLUSIVELY from the completed programme read (member
+// ADR 0142 decisions 11 and 13 (Finds and coverage left this index for the by-`film.id` read, AIR-1155; the Prediction queue still uses it): under an authoritative D1 published run it takes the showings of a Film EXCLUSIVELY from the completed programme read (member
 // `films` and non-member `catalogFilms`, matched by TMDB id). An absent Film is zero showings; the shows of the admission payload are never a second source, even for the pinned
 // run. Outside D1 (R2 authority) the record's own shows stay as before.
 function completedShowsByTmdb(programme){
@@ -568,13 +568,14 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null,query=null}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,showsByTmdb=null,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null,query=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
  const letterboxdFor=catalogLetterboxdUrls({metadata,watchlist,programme,catalog}),hiddenIdentities=new Set();
  const pageCatalog={},pending=[];
- const completed=completedOnly&&programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map();
+ // AIR-1155: under the D1 published run the showings are the by-`film.id` read of the pinned run (`AvailabilityReader.readShowsByTmdb`), never the completed programme's storage keys.
+ const completed=completedOnly&&programme?.runId===programmeRunId&&showsByTmdb?showsByTmdb:new Map();
  for(const record of Object.values(catalog||{})){
   const film=withCompletedShows(record,completed,programmeRunId,completedOnly);
   if(!film||!film.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
@@ -1028,7 +1029,7 @@ async function catalogAvailableRoute(env,request,options={}){
  const query=availablePageQuery(request);
  if(options.pageLimit)query.pageLimit=options.pageLimit;
  const wbox={};
- let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
+ let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,showsByTmdb=null,findsStage='catalog';const routeObservation={legacy:null};
  try{
   // The pin is inside this try: `epgPublication` → `currentGeneration` → `readAuthority` throws `published_epg_unavailable` before any document read.
   publication=await epgPublication(env);
@@ -1085,22 +1086,33 @@ async function catalogAvailableRoute(env,request,options={}){
    }
    try{
     if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
-    const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
-    if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
+    const input=findsPageInput(publication,query,now,predictionScope),only=predictionScope?PublishedEpg.findsCandidateRows(input):null;
+    // AIR-1155: the page statement runs in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay mark
+    // written between the two picks is read once more.
+    let showings,page;
+    for(let attempt=0;attempt<2;attempt++){
+     page=await PublishedEpg.readFindsPage(env,input,{execute:async(sql,params)=>{
+      showings=await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:pinnedRunId,only,also:{sql,params}});
+      if(showings.status!=='ok')throw showings.cause||Object.assign(new Error(showings.reason),{code:'published_epg_unavailable'});
+      return showings.also;
+     }});
+     if((showings.carry??null)===(page.carryRunId??null))break;
+    }
+    if(options.observe)options.observe.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
-    programme=PublishedEpg.completeProgramme(programme,page.shows);
+    showsByTmdb=showings.showsByTmdb;
    }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
-  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly,now,query.channels,pageTmdbIds);
+  const projection=availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds);
   const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
   catalog=pageTmdbIds&&!pageTmdbIds.length?{}:await catalogRead();
   if(pageTmdbIds&&!pageTmdbIds.length){
    try{await watchlistStill(env,wbox);}catch(error){const refused=watchlistRouteFault(error);if(refused)return refused;throw error;}
    return json(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now));
   }
-  const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  const airing=completedOnly?showsByTmdb||new Map():null;
   findsStage='metadata';
   logFindsStage(findsStage,'start');
   const read=await findsCatalogMetadata(env,catalog,programme,watchlist,index,airing);
@@ -1143,7 +1155,7 @@ async function catalogAvailableRoute(env,request,options={}){
    if(routed.state==='ok')personalExcluded=routed.excluded;
   }catch{return json({error:'The catalog is not readable right now',reason:'personal_unavailable'},503);}
  }
- const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,showsByTmdb,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
  if(predictionScope){
   // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
@@ -1250,7 +1262,7 @@ async function presentAvailableTitles(env,answer){
  return {gate,refusal:null};
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
-// page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
+// page's Films read by `film.id` (`AvailabilityReader.readShowsByTmdb`, AIR-1155), otherwise from the record's own `shows`. On that D1 path the
 // catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated or a
 // recorded Personal fact as a relational Personal lookup plus indexed lid EXISTS, Finds floor, genre/actor/director, period/lastChance lifecycle
 // over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot,
@@ -1272,18 +1284,6 @@ function availableOnChannel(show,channels){
  if(!channels||!channels.size)return true;
  const name=typeof show?.channel==='string'?show.channel:'';
  return !!name&&(channels.has(name)||channels.has(name.trim()));
-}
-function availableWindowTmdbIds(programme,now,channels){
- const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,ids=[],seen=new Set();
- for(const entry of programme?.catalogFilms||[]){
-  if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;
-  const shows=entry.shows.filter(show=>Number(show.start)>from&&Number(show.start)<to&&availableOnChannel(show,channels));
-  if(!shows.length)continue;
-  const text=String(entry.tmdbId);
-  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
-  seen.add(text);ids.push(text);
- }
- return ids;
 }
 function availableCreditHit(people,wanted){
  if(!wanted.length)return true;
@@ -1443,9 +1443,9 @@ function presentAvailablePage(answer,query,now){
  for(const film of films)for(const channelId of new Set((film.shows||[]).map(show=>show.channelId))){const show=film.shows.find(item=>item.channelId===channelId),entry=channels.get(channelId)||{channelId,channel:show?.channel,films:0};entry.films++;channels.set(channelId,entry);}
  return {...answer,total:films.length,films,channels:[...channels.values()].sort((a,b)=>String(a.channelId).localeCompare(String(b.channelId),'en'))};
 }
-function availableCatalogProjection(programme,programmeRunId,completedOnly,now=Date.now(),channels=null,pageTmdbIds=null){
- const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
- const wideTmdbIds=completed?(pageTmdbIds||availableWindowTmdbIds(programme,now,channels)):null;
+function availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds=null){
+ const completed=completedOnly?(showsByTmdb||new Map()):null;
+ const wideTmdbIds=completed?(pageTmdbIds||[...completed.keys()]):null;
  return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:false}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
@@ -2267,27 +2267,75 @@ async function watchlistQueueMembership(env,source){
  const doc=await composeWatchlistRead(env,legacy,source,null);
  return doc===legacy?null:{films:doc.films};
 }
-// AIR-697: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it, and `metadata_cache` has no writer for a new member. The scan needs ids and titles, so they come from canonical
-// D1 by `film.id`; the cache record only fills what canonical does not have, and its alternative titles stay search keys. Cast is never invented here: the read routes overlay canonical cast.
-function epgMemberRecord(member,film,facts,titles=[]){
- if(!facts||facts.blocked){
-  // A conflicting identity is not repaired from the cache. A member nothing describes is still searched by its own Watchlist title.
-  const {tmdbId,...rest}=film,out=facts?rest:film;
-  return out.aliases||out.original?out:{...out,original:member.title,aliases:[member.title]};
+// ADR 0244: the Film behind each Watchlist Letterboxd id, set-wise from canonical D1. No entry = no proven Film; `{blocked:true}` = a conflicting claim; a retired movie id is not an identity (`tmdbId:null`).
+// A held or unreadable marker throws; only the explicit local stand-in answers nothing.
+async function watchlistMemberFacts(env,lids){
+ if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogWatchlistFactsFromD1!=='function')return new Map();
+ const gate=await CanonicalCatalogReader.catalogReaderGate(env);
+ return gate.mode==='d1'?CanonicalCatalogReader.catalogWatchlistFactsFromD1(env,lids,gate):new Map();
+}
+// The canonical Russian-first display title of those Films -> Map filmId -> {value,tier}. A Film with an owner conflict or no title has no entry.
+async function watchlistDisplayTitles(env,facts){
+ const ids=[...new Set([...facts.values()].map(item=>item.filmId).filter(Boolean))],out=new Map();
+ if(typeof CanonicalReadModel==='undefined')return out;
+ for(let at=0;at<ids.length;at+=80){
+  const {titles}=await canonicalDisplayTitles(env,ids.slice(at,at+80));
+  for(const [id,title] of titles)if(title?.tier!=='owner_conflict'&&title?.value)out.set(id,title);
  }
- const out={...film};
- for(const key of ['original','year','runtime','synopsis','poster'])if(facts[key]!=null)out[key]=facts[key];
- if(facts.genres.length)out.genres=facts.genres;
- if(facts.tmdbId!=null)out.tmdbId=facts.tmdbId;else if(facts.tv)delete out.tmdbId;
- out.aliases=[...new Set([member.title,...(film.aliases||[]),out.original,facts.title,...titles].filter(Boolean))];
  return out;
 }
-async function epgMemberRecords(env,members,films){
- if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogWatchlistFactsFromD1!=='function')return films;
- const gate=await CanonicalCatalogReader.catalogReaderGate(env);
- const facts=gate.mode==='d1'?await CanonicalCatalogReader.catalogWatchlistFactsFromD1(env,members.map(member=>member.id),gate):new Map();
- const titles=await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean));
- return films.map((film,index)=>{const found=facts.get(String(members[index].id));return epgMemberRecord(members[index],film,found,titles.get(found?.filmId));});
+// AIR-697 / ADR 0244: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it. Identity (`tmdbId`, `tmdbTv`, `tmdbLink`) and the display title come from canonical D1 by `film.id`; the other facts
+// are canonical first, and the frozen `metadata_cache` record fills only what canonical does not have, because `programme.json` readers (prediction input, the scan's year and runtime) use them.
+// The cache is never an identity: its ids and links are dropped, as is a `rating` (only confirmed facts put a rating on a film). Its alternative titles stay search keys until canonical aliases hold them.
+const EPG_CACHE_NOT_FACTS=['id','tmdbId','tmdbTv','tmdbLink','canonicalIdentity','url','rating','ratingObservedAt','aliases','shows'];
+function epgMemberRecord(member,cached,facts,display,titles=[]){
+ const searched=[...(cached?.aliases||[]),cached?.original,cached?.titleRu];
+ const keys=(...values)=>[...new Set([member.title,...searched,...values].filter(value=>typeof value==='string'&&value))];
+ const out={...Object.fromEntries(Object.entries(cached||{}).filter(([key,value])=>!EPG_CACHE_NOT_FACTS.includes(key)&&value!=null)),...member};
+ // A conflicting identity gets no identity and no canonical fact. A member nothing describes is still searched by its own Watchlist title.
+ if(!facts||facts.blocked){out.original||=member.title;out.aliases=keys();return out;}
+ out.original=facts.original??out.original??member.title;
+ for(const key of ['year','runtime','synopsis','poster'])if(facts[key]!=null)out[key]=facts[key];
+ if(facts.genres.length)out.genres=facts.genres;
+ const link=facts.tmdbId!=null?{type:'movie',id:facts.tmdbId}:facts.tmdbTv!=null?{type:'tv',id:facts.tmdbTv}:null;
+ if(link){
+  if(link.type==='movie')out.tmdbId=link.id;else out.tmdbTv=link.id;
+  out.tmdbLink={status:'resolved',link};
+ }
+ if(display){
+  for(const key of ['titleRu','titleStatus','titleSources','titleAuthority'])delete out[key];
+  out.title=display.value;out.canonicalTitle=true;
+  if(/[а-яё]/i.test(display.value))out.titleRu=display.value;
+  if(display.tier==='owner'){out.titleAuthority='owner';out.titleStatus='reviewed';}
+ }
+ out.aliases=keys(out.original,facts.title,display?.value,...titles);
+ return out;
+}
+// The canonical credits replace the cached ones role by role, actors cut to the programme record's limit (the prediction manifest carries these records). A canonical role with fewer people than the cached list
+// is partial knowledge and keeps the cached one. A cast the reader refuses (a revision moved mid-read) keeps every cached list: credits never fail the run start.
+async function epgMemberCredits(env,films){
+ if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
+ let cast=null;
+ try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films));}
+ catch(error){console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:error?.code||'unclassified'}));}
+ if(!cast)return;
+ const limit=FilmPersonAuthority.PROGRAMME_ACTOR_LIMIT;
+ for(const film of films){
+  const next=cast.get(String(film.id));
+  for(const role of ['directors','actors']){
+   const known=role==='actors'?next?.actors?.slice(0,limit):next?.directors,held=film[role]?.length||0;
+   if(known?.length&&known.length>=(role==='actors'?Math.min(held,limit):held)){film[role]=known;film.peopleVersion=1;}
+  }
+ }
+}
+async function epgMemberRecords(env,members){
+ const lids=members.map(member=>member.id);
+ const cached=await MetadataCache.loadMetadataRecords(env,lids),facts=await watchlistMemberFacts(env,lids);
+ const display=await watchlistDisplayTitles(env,facts);
+ const titles=facts.size?await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean)):new Map();
+ const films=members.map(member=>{const found=facts.get(String(member.id));return epgMemberRecord(member,cached[member.id],found,display.get(found?.filmId),titles.get(found?.filmId));});
+ if(facts.size)await epgMemberCredits(env,films);
+ return films;
 }
 async function beginSync(env){
  // ADR 0185: every attempt has an id and a start time taken before the fetch; the ingest status is ordered by them, not by when an attempt finishes.
@@ -2313,9 +2361,12 @@ async function beginSync(env){
  if(films.size!==total)throw new Error(`Incomplete watchlist: ${films.size}/${total}`);
  const verify=parseWatchlist(await getHTML(sources.watchlist,letterboxdScope));if(verify.total!==total||verify.films.some((f,i)=>f.id!==[...films.values()][i]?.id))throw new Error('Watchlist changed during synchronization; retry');
  }
+ const members=[...films.values()],now=Date.now();
+ // ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page, and only it needs the cache records and their clocks. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ let all,pending=[];
+ if(snapshotPin)all=await epgMemberRecords(env,members);
  // AIR-820: the retired path reads the cache by member key; `loadMetadataWorkingSet` may rewrite the mirror object.
- const cache=METADATA_SYNC_RETIRED?await MetadataCache.loadMetadataRecords(env,[...films.keys()]):(await MetadataCache.loadMetadataWorkingSet(env)).records;const now=Date.now();const members=[...films.values()],merged=members.map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));const all=snapshotPin?await epgMemberRecords(env,members,merged):merged;// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
- const pending=snapshotPin||METADATA_SYNC_RETIRED?[]:all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);
+ else{const records=METADATA_SYNC_RETIRED?await MetadataCache.loadMetadataRecords(env,members.map(f=>f.id)):(await MetadataCache.loadMetadataWorkingSet(env)).records;all=members.map(f=>MetadataCache.mergeWatchlistFilm(f,records[f.id]));if(!METADATA_SYNC_RETIRED)pending=all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);}
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
  const carried=!gate.active&&current?{...(current.removalRefs?{removalRefs:current.removalRefs}:{}),...(current.removalLookups?{removalLookups:current.removalLookups}:{})}:{};
@@ -3775,7 +3826,7 @@ async function epgSync(env,run){
  // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
  let titles=freeze?{}:await loadJSON(env,'titles.json')||{};
  const wikidata=upstreamCoordinator(env,'epg-localization');
- try{await localizeFilmTitles(run.watchlist,titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
+ try{await localizeFilmTitles(run.watchlist.filter(film=>!film.canonicalTitle),titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
  titles=null;
  let people=freeze?{}:await loadJSON(env,'people.json')||{};
  try{await localizeByLetterboxd(run.watchlist,people,wikidata);await saveCanonicalMirror(env,'people.json',people);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
@@ -3801,7 +3852,7 @@ async function epgSync(env,run){
  const films=run.watchlist.map(f=>withAvailability({...f,...byId.get(String(f.id)),shows:byId.get(String(f.id))?.shows||[]}));
  const countShows=[...byId.values()].reduce((n,f)=>n+f.shows.length,0),channels=result.coverage.length,futureFullChannels=result.coverage.filter(c=>c.max>=now+24*3600000).length;const weekChannels=result.coverage.filter(c=>c.max>=now+EPG_RETAIN_FUTURE_MS-24*3600000).length;
  const discoveryHolder={discovery:result.discovery};result.films=null;result.coverage=null;result.discovery=null;
- const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
+ const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!f.tmdbLink:!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!(f.directors?.length||f.actors?.length):f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>run.watchlistSnapshot?!!(f.directors?.length||f.actors?.length):f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
  byId.clear();epgBoundary(run.runId,'epg_report_build','exit',{elapsedMs:Date.now()-preSealStarted,items:films.length,count:countShows});
  const nextWatchlist={updatedAt:report.updatedAt,films:run.watchlist};
  const gate=await ratingsGate(env);
@@ -3826,9 +3877,17 @@ async function epgSync(env,run){
 // AIR-570 (ADR 0186): the phase ports of the dormant Letterboxd Sync Workflow, assembled from the modules already in this scope. Nothing here runs unless the Letterboxd mode row says `cloudflare`
 // (the owner's switch refuses that without a proven handover). A port a deployment cannot supply stays absent and fails closed.
 async function letterboxdTmdbOf(env,lids){
- const records=await MetadataCache.loadMetadataRecords(env,lids),map=new Map();
- for(const lid of lids){const id=records[lid]?.tmdbId;map.set(lid,id==null?null:String(id));}
- return map;
+ const facts=await watchlistMemberFacts(env,lids);
+ return new Map(lids.map(lid=>[lid,facts.get(lid)?.tmdbId??null]));
+}
+async function describeWatchlistChanges(e,{added,removed}){
+ // ADR 0244: the labels of a Watchlist Event are the canonical identity and display title; a member with no proven Film keeps the snapshot's own title and year.
+ let facts=new Map(),titles=new Map();
+ try{facts=await watchlistMemberFacts(e,[...added,...removed].map(film=>film.id));titles=await watchlistDisplayTitles(e,facts);}catch{/* the snapshot's labels stand */}
+ // `titleAuthority:'owner'` makes `eventFilm` take this title ahead of the static reviewed dictionary.
+ const known=film=>{const found=facts.get(String(film.id)),title=titles.get(found?.filmId)?.value;return {id:film.id,title:title||film.title,year:film.year??found?.year??undefined,...(title?{titleAuthority:'owner'}:{}),...(found?.tmdbId?{tmdb:found.tmdbId}:{})};};
+ const rated=await storedRemovalRatings(e,{type:'watchlist',removed:removed.map(film=>eventRemovedFilm(known(film)))}).catch(()=>null);
+ return {added:added.map(film=>eventFilm(known(film))),removed:rated?.event?.removed||removed.map(film=>eventRemovedFilm(known(film)))};
 }
 // The EVIDENCE the owner's mode switch needs before the Letterboxd writer is admitted (O5): read from the live state, never asserted. Ratings is closed (its own mode is neither `cloudflare` nor
 // `switching`) and drained (no step lease live, no instance live), the legacy Ratings start/step gate (`externalGate`) answers `external_writer_fenced` (that happens while the Letterboxd mode is
@@ -3916,13 +3975,7 @@ function letterboxdPorts(env){
  const admissionStatus=LetterboxdSyncAdmission.admissionStatusStep({repository:WatchlistD1});
  const repository=LetterboxdSyncRepository.watchlistRepository(WatchlistD1,{epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],scanGuard:epoch=>[LetterboxdSync.SCAN_GUARD_SQL,[epoch]],effectWriters:effects,admitNew,admissionStatus,reconcileMembership});
  const fenceGuard=epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]];
- const describeFilms=async(e,{added,removed})=>{
-  const records=await MetadataCache.loadMetadataRecords(e,[...added,...removed].map(film=>film.id)).catch(()=>({}));
-  const known=film=>({...film,...(records[film.id]||{}),id:film.id,title:film.title||records[film.id]?.title,year:film.year??records[film.id]?.year});
-  const rated=await storedRemovalRatings(e,{type:'watchlist',removed:removed.map(film=>eventRemovedFilm(known(film)))}).catch(()=>null);
-  return {added:added.map(film=>eventFilm(known(film))),removed:rated?.event?.removed||removed.map(film=>eventRemovedFilm(known(film)))};
- };
- return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeFilms})};
+ return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeWatchlistChanges})};
 }
 // AIR-982: the owner-only operator of the derived Person search index (MCP tool person_search_index_operator). Nothing calls it but the owner's tool call.
 async function handlePersonSearchIndexOperatorTool(env,args){

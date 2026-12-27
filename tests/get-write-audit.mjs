@@ -42,7 +42,7 @@ let mirrorProbes=0;
 const noMirrorRead=(label,result)=>{mirrorProbes++;const found=result.r2Reads.filter(item=>MIRROR_KEYS.includes(item.slice(item.indexOf(':')+1)));if(found.length)failures.push(label+' reads a former R2 mirror: '+found.join(', '));};
 const scenarios={};
 for(const name of names){
- const scenario=scenarios[name]=await buildScenario(name);
+ const scenario=scenarios[name]=await buildScenario(name,{byFilm:true});
  for(const route of readRoutes)for(const method of ['GET','HEAD']){
   const result=await probe.run(scenario,[route,{method}]);
   const found=effectsOf(result);
