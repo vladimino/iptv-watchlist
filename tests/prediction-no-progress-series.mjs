@@ -289,8 +289,25 @@ function bucket(w){return w.bucket;}
  const open={noProgressOpenSince:iso(P+2*H),progressAt:iso(P),openMetrics:{eligible:9,lastProgressAt:iso(P)},openMetricsAt:iso(P+2*H)};
  const facts=(last,fresh)=>({present:true,pendingCount:null,eligibleNow:null,lastProgressAt:iso(last),progressFresh:fresh,stall:{state:'unknown',reason:'queue_unreadable'}});
  const closed=policy.evaluatePredictions(facts(now-10*MIN,true),open,now);assert.deepEqual([closed.state,closed.facts.recovery,closed.facts.held,closed.issues.length],['delayed','progress',null,0]);
- for(const [last,fresh] of [[now-2*H,false],[P,true]]){const held=policy.evaluatePredictions(facts(last,fresh),open,now);assert.deepEqual([held.state,held.facts.held,held.issues.length],['degraded','split_unknown',1]);}
- const none=policy.evaluatePredictions(facts(now-10*MIN,true),{},now);assert.deepEqual([none.state,none.facts.recovery,none.issues.length],['delayed',null,0],'no incident: visible, no alert');
+ const held=policy.evaluatePredictions(facts(P,true),open,now);assert.deepEqual([held.state,held.facts.held,held.issues.length],['degraded','split_unknown',1]);
+ const none=policy.evaluatePredictions(facts(now-10*MIN,true),{},now);assert.deepEqual([none.state,none.facts.recovery,none.issues.length],['delayed',null,0],'fresh progress, no incident: visible, no alert');
+ const silent=policy.evaluatePredictions({...facts(now-2*H,false),silentMs:2*H},{},now);
+ assert.deepEqual([silent.state,silent.facts.held,silent.issues[0].key,silent.issues[0].metrics.eligibleUnknown,silent.issues[0].metrics.idleMs],['degraded',null,'predictions_no_progress',true,2*H]);
+ const stays=policy.evaluatePredictions({...facts(now-2*H,false),silentMs:2*H},open,now);assert.deepEqual([stays.state,stays.facts.held],['degraded','split_unknown'],'an open incident is held, not re-measured');
+ const zero=policy.evaluatePredictions({...facts(now-2*H,false),pendingCount:0,silentMs:null},{},now);assert.deepEqual([zero.state,zero.issues.length],['healthy',0],'proven zero eligible work never alerts');
+}
+{
+ // ADR 0210 amendment 1 through the real Monitor: an unknown eligible count alerts once at the 60-minute limit, not before, does not reopen right after the
+ // recovery, and alerts again only after another full silent hour.
+ const w=await openIncident(),q=w.bucket.value(QUEUE);
+ const run=await w.start('fresh',P+3*H-10*MIN);await w.commit(run,P+3*H,{created:1});
+ w.bucket.set(QUEUE,{...q,hotPending:undefined,coldPending:undefined});
+ const mine=()=>w.posts.filter(item=>item.key==='predictions_no_progress');
+ await w.tick(P+3*H+MIN);assert.equal(mine().at(-1).kind,'recovery');
+ const sent=mine().length;
+ for(const at of [P+3*H+2*MIN,P+4*H-1]){const r=await w.tick(at);assert.equal(r.stream.state,'delayed',JSON.stringify(r.stream));assert.equal(mine().length,sent);}
+ const r=await w.tick(P+4*H);assert.equal(r.stream.state,'degraded',JSON.stringify(r.stream));assert.equal(mine().length,sent+1);assert.equal(mine().at(-1).kind,'alert');
+ assert.equal(r.doc.alerts.issues.predictions_no_progress.metrics.eligibleUnknown,true);
 }
 
 // ---- 3. Rollout over the persisted production state of 24 Nov 2026 11:00 Madrid: alert history and the open incident are kept, nothing is resent ----

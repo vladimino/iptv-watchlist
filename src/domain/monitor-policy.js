@@ -287,8 +287,9 @@ function evaluateLetterboxdNow(model, now) {
 // incident is open, a tick that cannot read or decide the verdict keeps it open with the last measured metrics under their original time and a typed `held`
 // reason; it recovers only on a progress time newer than the one its last proven stalled observation measured, or on proven zero eligible work, and `facts.recovery` names which. When only the
 // eligible count is unknown (unclassified Films), such a newer progress time that is also inside the no-progress limit (`facts.progressFresh`) recovers it too, and the stream stays `delayed`
-// (ADR 0210 amendment 1, Proposed). Without an
-// open incident an undecidable tick is `delayed` (visible, never healthy, never an alert by itself; ADR 0182 decision 4).
+// (ADR 0210 amendment 1). The same amendment adds a time-only verdict for an unknown eligible count: when the silence has reached the shared no-progress limit
+// (`facts.silentMs`, set by the runtime only then, measured from the last confirmed progress, else from `unknownSince`), a new `predictions_no_progress` is raised (an
+// already open one is held as before). Without that, an undecidable tick with no open incident is `delayed` (visible, never healthy, never an alert by itself; ADR 0182 decision 4).
 const HELD_WHY = {queue_unreadable: 'the prediction queue could not be read', queue_absent: 'the prediction queue is absent', split_unknown: 'the eligible work cannot be read',
   progress_unknown: 'no progress time is known', progress_unconfirmed: 'no new confirmed progress since the previous check'};
 const predictionHold = (openSince, held, previous) => {
@@ -322,7 +323,11 @@ export function evaluatePredictions(facts, previous, now) {
   const baseline = measured ? time(measured.lastProgressAt) : prior;
   const newer = last !== null && (baseline === null || last > baseline);
   if (eligible === null) {
-    if (openSince !== null && facts.progressFresh === true && newer) { state = 'delayed'; recovery = 'progress'; }
+    if (openSince === null && Number.isFinite(facts.silentMs)) {
+      state = 'degraded';
+      issues.push(issue('predictions_no_progress', 'degraded', 'predictions', 'The eligible prediction count is unknown and there is no confirmed progress for ' + hours(facts.silentMs) + ' hours' + (last === null ? ' (no earlier progress is known)' : ' (last confirmed progress ' + new Date(last).toISOString() + ')') + why,
+        metrics({eligibleUnknown: true, pending, idleMs: facts.silentMs, lastProgressAt: iso(last), activeRun: stall.activeRun === true || facts.activeRun === true ? true : null, quota: facts.blockedReason === 'quota' ? true : null})));
+    } else if (openSince !== null && facts.progressFresh === true && newer) { state = 'delayed'; recovery = 'progress'; }
     else held = 'split_unknown';
   }
   else if (eligible === 0) { if (stall.state === 'waiting') { state = 'waiting'; recovery = 'retry_wait'; } else recovery = 'no_eligible_work'; }

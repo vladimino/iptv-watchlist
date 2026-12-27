@@ -96,6 +96,7 @@ function stats(key, m) {
   if (key === 'predictions_no_progress') {
     // AIR-596: a held incident (the verdict cannot be read or confirmed now) shows why, never the last counts as if they were current.
     if (HELD[m.held]) { out.push('Сейчас: ' + HELD[m.held], 'Инцидент остаётся открытым'); return out; }
+    if (m.eligibleUnknown === true) out.push('Число доступных неизвестно');
     add('Доступно', number(m.eligible)); add('В очереди', number(m.pending));
     add('Запусков без фильма (за 2 ч)', number(m.orphanStarts));
     if (m.activeRun === true) out.push('Lease держит запуск, это не прогресс');
