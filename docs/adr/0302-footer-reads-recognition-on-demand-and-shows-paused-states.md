@@ -47,7 +47,7 @@ Reverting the code restores the previous footer. No migration, flag or data writ
 
 ## Amendment 2 (2026-12-27): the footer warns only when an automation has stopped
 
-**Status:** Accepted, 2026-12-27. **Approval source:** APPROVAL_URL. Owner rule: «Он только должен сигнализировать про проблемы, если автоматизация остановилась, и прогресс дальнейший невозможен. Мне не надо знать про какой-то один фильм не прошел идентификацию.»
+**Status:** Accepted, 2026-12-27. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2439#issuecomment-8124224000. Owner rule: «Он только должен сигнализировать про проблемы, если автоматизация остановилась, и прогресс дальнейший невозможен. Мне не надо знать про какой-то один фильм не прошел идентификацию.»
 
 1. **Rule.** A footer row asks for attention only when its automation has stopped and cannot progress by itself, or when that cannot be established: an unreadable or unconfirmed status is still never green. Particular items and data-quality shares raise nothing; their numbers stay on the cards, in the details, Admin and Limb.
 2. **No data-quality source.** The programme-derived `metadata` source is removed.
