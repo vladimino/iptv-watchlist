@@ -560,3 +560,15 @@ for (const paused of [true, false]) {
 }
 console.log('admin-limb-garden pause: ok');
 
+
+// A film TMDB names no length for says so beside the other marks; a real mismatch keeps its own words; an unread detail claims nothing.
+for (const [runtime, said, differs] of [[0, true, false], [120, false, true], [null, false, false]]) {
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('1', 'Дом', 2013, runtime)])}});
+  const check = () => assert.deepEqual([/В TMDB не указана длительность/.test(page.html()), /Не сходится длина|Длина расходится|≠ длина/.test(page.html())], [said, differs], String(runtime));
+  check();
+  await page.click('data-act', 'other');
+  assert.equal(/В TMDB не указана длительность/.test(page.html()), said);
+  await page.click('data-choose', '1');
+  check();
+}
+console.log('admin-limb-garden runtime: ok');

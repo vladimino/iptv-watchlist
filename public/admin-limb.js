@@ -128,6 +128,7 @@ async function gardenRecheck() {
 }
 const gardenName = row => [row.title, row.year].filter(Boolean).join(', ');
 const gardenFold = text => String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const GARDEN_NO_RUNTIME = 'В TMDB не указана длительность';
 function gardenCountry(code) {
   try { return new Intl.DisplayNames(['ru'], {type: 'region'}).of(code) || code; } catch { return code; }
 }
@@ -273,7 +274,7 @@ const gardenButton = (action, text, main) => `<button type="button" class="pc-bu
 const gardenPickButton = (film, main, text = 'Это он', style = 'pc-button') => `<button type="button" class="${style}${main ? ' is-main' : ''}" data-pick="${gardenEscape(film.tmdbId)}"${gardenState('pick', film.tmdbId)}>${gardenLabel('pick', film.tmdbId, text)}</button>`;
 const gardenChosen = film => gardenIs('pick', film.tmdbId) ? ' is-chosen' : '';
 function gardenGrid(films) {
-  return `<div class="gd-grid">${films.map(film => `<div class="gd-pick${gardenChosen(film)}">${gardenPoster(film)}<b>${gardenEscape(film.title)}</b><small>${gardenEscape([film.year, film.runtime ? film.runtime + ' мин' : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · '))}</small><small>${gardenEscape(film.directors.join(', '))}</small>${film.overview ? `<p>${gardenEscape(film.overview)}</p>` : ''}${gardenTmdb(film)}${film.refusal === 'film_absent' ? '<small>Нет в каталоге: добавлю</small>' : ''}${gardenPickable(film) ? gardenPickButton(film, gardenDescribed(film, gd.card.programme)) : `<em>${gardenRefusal(film)}</em>`}</div>`).join('')}</div>`;
+  return `<div class="gd-grid">${films.map(film => `<div class="gd-pick${gardenChosen(film)}">${gardenPoster(film)}<b>${gardenEscape(film.title)}</b><small>${gardenEscape([film.year, film.runtime ? film.runtime + ' мин' : film.runtime === 0 ? GARDEN_NO_RUNTIME : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · '))}</small><small>${gardenEscape(film.directors.join(', '))}</small>${film.overview ? `<p>${gardenEscape(film.overview)}</p>` : ''}${gardenTmdb(film)}${film.refusal === 'film_absent' ? '<small>Нет в каталоге: добавлю</small>' : ''}${gardenPickable(film) ? gardenPickButton(film, gardenDescribed(film, gd.card.programme)) : `<em>${gardenRefusal(film)}</em>`}</div>`).join('')}</div>`;
 }
 // One answer covers every programme under this title and year: say so when that may be more than one film.
 function gardenShared() {
@@ -293,7 +294,7 @@ function gardenFilm(film, choose) {
   const p = gd.card.programme;
   const match = gardenMatch(film, p, gd.card.row);
   const mark = (value, agrees) => `<b${agrees === null ? '' : ` class="${agrees ? 'is-ok' : 'is-no'}"`}>${gardenEscape(value)}</b>`;
-  const numbers = [film.year ? mark(film.year, match.year) : null, film.runtime ? mark(film.runtime + ' мин', match.runtime) : null, gardenEscape(film.countries.map(gardenCountry).join(', '))].filter(Boolean).join(' · ');
+  const numbers = [film.year ? mark(film.year, match.year) : null, film.runtime ? mark(film.runtime + ' мин', match.runtime) : film.runtime === 0 ? mark(GARDEN_NO_RUNTIME, false) : null, gardenEscape(film.countries.map(gardenCountry).join(', '))].filter(Boolean).join(' · ');
   const directors = film.directors.join(', '), cast = film.cast.join(', ');
   const side = choose ? `<div class="wz-side">${film.refusal === 'film_absent' ? '<em>добавится в каталог</em>' : ''}<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">TMDB ↗</a>${gardenPickable(film) ? `<button type="button" class="wz-btn" data-choose="${gardenEscape(film.tmdbId)}"${gd.busy ? ' disabled' : ''}>Выбрать</button>` : `<em>${gardenRefusal(film)}</em>`}</div>` : '';
   return `<article class="wz-film">${gardenPoster(film)}<div class="wz-info"><h3>${gardenEscape(film.title)}${film.original && film.original !== film.title ? `<small>${gardenEscape(film.original)}</small>` : ''}</h3><p class="wz-num">${numbers}</p>${directors ? `<p class="wz-who">реж. ${gardenEscape(directors)}</p>` : ''}${cast ? `<p class="wz-who wz-cast">${gardenEscape(cast)}</p>` : ''}</div>${side}${film.overview ? `<p class="wz-ov">${gardenEscape(film.overview)}</p>` : ''}</article>`;
@@ -393,7 +394,7 @@ function gardenCardHtml() {
         : card.row.follow ? ''
         : card.row.group === 'held' ? 'Платформа нашла этот фильм, но сама подтвердить не решилась.' : 'Платформа сама не решилась: проверь, тот ли это фильм.';
   const chips = [['title', 'название'], ['year', 'год'], ['runtime', 'длина']].filter(([field]) => match[field] !== null && (field !== 'title' || !formatOnly))
-    .map(([field, label]) => `<i class="${match[field] ? '' : 'is-no'}">${match[field] ? '✓' : '≠'} ${label}</i>`).join('') + (gardenDescribed(best, p) ? '<i>✓ описание</i>' : '');
+    .map(([field, label]) => `<i class="${match[field] ? '' : 'is-no'}">${match[field] ? '✓' : '≠'} ${label}</i>`).join('') + (best.runtime === 0 ? `<i class="is-no">${GARDEN_NO_RUNTIME}</i>` : '') + (gardenDescribed(best, p) ? '<i>✓ описание</i>' : '');
   const people = best.directors.join(', ');
   const blocked = !best.refusal ? '' : best.refusal === 'film_absent'
     ? gardenBox('Этого фильма ещё нет в каталоге', 'Если это он, добавлю его. «Отменить» уберёт обратно.')
