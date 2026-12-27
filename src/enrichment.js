@@ -4863,9 +4863,10 @@ async function filmBatchWrite(env,body,requestId,kind){
   if(!out.ok&&!out.results)return filmRefusalAnswer(out,{runId:body.runId,epoch:body.epoch});
   // held Films the start took over (`manifest.drain`) were never asked of the Task: they are not its pending work
   const run=await runner.readRun(body.runId),taken=new Set((manifest.drain||[]).map(film=>film.filmId)),pending=manifest.selectedIds.filter(id=>!taken.has(id)&&!run?.results?.[id]&&!run?.failures?.[id]);
+  const stopped=run?.systemicStopReason||null;
   // the hold contract of ADR 0157 and the installed Task prompt: `status: held` and the Films of this request that are held
-  if(kind==='hold'&&out.ok){const filmIds=out.results.filter(r=>r.status==='held').map(r=>filmWireId(r.filmId));return json({status:'held',runId:body.runId,epoch:body.epoch,manifestHash:manifest.manifestHash,filmIds,counts:{held:filmIds.length},results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false});}
-  return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false},out.ok?200:409);
+  if(kind==='hold'&&out.ok){const filmIds=out.results.filter(r=>r.status==='held').map(r=>filmWireId(r.filmId));return json({status:'held',runId:body.runId,epoch:body.epoch,manifestHash:manifest.manifestHash,filmIds,counts:{held:filmIds.length},results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:!!stopped,...(stopped?{stopReason:stopped}:{})});}
+  return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:!!stopped,...(stopped?{stopReason:stopped}:{})},out.ok?200:409);
  });
 }
 async function filmHeartbeat(env,body){
