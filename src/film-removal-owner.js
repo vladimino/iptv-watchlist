@@ -4,7 +4,7 @@ import {assertWritable,database,failed,many,one,readWriterGate} from './film-per
 import {fenced} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {ACTIVE_ANTICIPATION_SQL} from './film-anticipation.js';
-import {displayTitles} from './canonical-read-model.js';
+import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {listRemovedFilms} from './film-removal.js';
 
@@ -27,13 +27,23 @@ const CONDITIONS=Object.freeze({
  anticipated:'EXISTS (SELECT 1 FROM ('+ACTIVE_ANTICIPATION_SQL+') x WHERE x.film_id=?)',
  sync:"EXISTS (SELECT 1 FROM watchlist_membership_handoff h WHERE h.state='pending' AND h.lid IN ("+CLAIMS('letterboxd')+"))",
  import:"EXISTS (SELECT 1 FROM letterboxd_import_job j JOIN letterboxd_import_film f ON f.job_id=j.id WHERE j.state IN ('running','paused') AND f.state='pending' AND (f.film_id=? OR f.code IN ("+CLAIMS('letterboxd')+")))"
-  +" OR EXISTS (SELECT 1 FROM personal_import_intent n JOIN personal_import_chunk_item i ON i.archive_sha256=n.archive_sha256 AND i.chunk_no=n.chunk_no"
+  +" OR EXISTS (SELECT 1 FROM personal_import_intent n CROSS JOIN personal_import_chunk_item i ON i.archive_sha256=n.archive_sha256 AND i.chunk_no=n.chunk_no"
   +" WHERE NOT EXISTS (SELECT 1 FROM personal_import_receipt r WHERE r.archive_sha256=n.archive_sha256 AND r.chunk_no=n.chunk_no) AND i.state<>'conflict' AND (i.film_id=? OR i.lid IN ("+CLAIMS('letterboxd')+") OR i.tmdb IN ("+CLAIMS('tmdb')+")))",
 });
 export const REMOVAL_REFUSAL_SQL='SELECT '+Object.entries(CONDITIONS).map(([name,sql])=>'('+sql+') AS "'+name+'"').join(',');
 
 const filmParams=(sql,filmId)=>Array(sql.split('?').length-1).fill(filmId);
 const checkId=filmId=>{if(!FILM_ID.test(String(filmId)))throw failed('film_person_invalid');return String(filmId);};
+
+// `displayTitles` refuses more than its maximum of ids in one call. A chunk that cannot be read leaves only its own Films with their original titles.
+async function titlesOf(env,ids){
+ const titles=new Map();
+ for(let at=0;at<ids.length;at+=CANONICAL_READ_MAX_IDS){
+  try{for(const [id,value] of (await displayTitles(env,ids.slice(at,at+CANONICAL_READ_MAX_IDS))).titles)titles.set(id,value);}
+  catch{/* the original titles are shown */}
+ }
+ return titles;
+}
 
 // The state of one Film for the card. A pure read. -> {state:'unavailable'|'absent'|'merged'|'live'|'removed', to?, removedAt?}
 export async function readFilmRemovalState(env,filmId){
@@ -123,12 +133,14 @@ export async function removeFilm(env,filmId,{origin='site',requestId=crypto.rand
 }
 
 // -> {result:'restored'} (also when the Film is not removed) | {result:'unavailable'|'absent'|'merged'|'changed'}
-export async function restoreFilm(env,filmId,{origin='site',requestId=crypto.randomUUID(),now=()=>new Date().toISOString()}={}){
+// `bulkOnly` is «Вернуть все»: a removal not marked as coming from the reviewed list is refused. The mark is read on the very decision the restore supersedes.
+export async function restoreFilm(env,filmId,{bulkOnly=false,origin='site',requestId=crypto.randomUUID(),now=()=>new Date().toISOString()}={}){
  const state=await readFilmRemovalState(env,filmId);
  if(state.state==='live')return {result:'restored'};
  if(state.state!=='removed')return {result:state.state,...(state.to?{to:state.to}:{})};
  const db=database(env),removal=await one(db,ACTIVE_REMOVAL_SQL,[filmId]);
  if(!removal)return {result:'restored'};
+ if(bulkOnly&&!await one(db,'SELECT 1 AS x FROM film_catalog_removal_decision WHERE seq=? AND request_id GLOB ?',[removal.seq,BULK_REQUEST_PREFIX+'*']))return {result:'refused',reasons:['not_bulk']};
  try{await write(env,filmId,{kind:'restore',supersedes:Number(removal.seq),origin,requestId,at:now(),guards:[]});}
  catch(error){
   if(await recorded(db,requestId,filmId,'restore'))return {result:'restored'};
@@ -139,13 +151,80 @@ export async function restoreFilm(env,filmId,{origin='site',requestId=crypto.ran
  return {result:'restored'};
 }
 
+// ADR 0311, amendment of 27 December 2026: the owner removes the recordings retired by ADR 0172 from a reviewed list. `tmdbIds` is that code list, passed by the route.
+// A candidate is a live Film that holds a listed TMDB id and no current admission of it. Every read is by key: the ids drive the joins, and no decision history is read.
+const CANDIDATE_FROM=" FROM json_each(?) l CROSS JOIN film_external_id e ON e.scheme='tmdb' AND e.value=l.value AND e.trusted=1 AND e.conflicting=0";
+const NOT_ADMITTED="NOT EXISTS (SELECT 1 FROM discovery_admission a WHERE a.media_kind='movie' AND a.tmdb_id=e.value AND a.state='current')";
+export const POLICY_CANDIDATES_SQL="SELECT f.id AS filmId,e.value AS tmdbId,f.original_title AS originalTitle,m.year AS year,m.genres_json AS genres,"
+ +"EXISTS (SELECT 1 FROM film_catalog_removal_decision d WHERE d.film_id=f.id AND d.kind='restore') AS returned"
+ +CANDIDATE_FROM+" CROSS JOIN film f ON f.id=e.film_id LEFT JOIN film_metadata m ON m.film_id=f.id"
+ +" WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND NOT EXISTS (SELECT 1 FROM film_removed rm WHERE rm.film_id=f.id) AND "+NOT_ADMITTED;
+// The refusal conditions of decision 9 for all candidates in one statement: the same texts, with the Film id of the candidate row instead of a bound one.
+// `import` is the exception: its text walks the pending import rows and the open import intents, so for a list it would walk them once per candidate. Here each is read once, and the Films they name are matched as one set.
+// The removal itself still asserts the per-Film text above. Both `?` take the candidate ids.
+const IMPORTING="WITH job AS MATERIALIZED (SELECT f.film_id,f.code FROM letterboxd_import_job j JOIN letterboxd_import_film f ON f.job_id=j.id WHERE j.state IN ('running','paused') AND f.state='pending'),"
+ +" intent AS MATERIALIZED (SELECT i.film_id,i.lid,i.tmdb FROM personal_import_intent n CROSS JOIN personal_import_chunk_item i ON i.archive_sha256=n.archive_sha256 AND i.chunk_no=n.chunk_no"
+ +" WHERE NOT EXISTS (SELECT 1 FROM personal_import_receipt r WHERE r.archive_sha256=n.archive_sha256 AND r.chunk_no=n.chunk_no) AND i.state<>'conflict'),"
+ +" importing AS MATERIALIZED (SELECT film_id FROM job WHERE film_id IS NOT NULL UNION SELECT film_id FROM intent WHERE film_id IS NOT NULL"
+ +" UNION SELECT c.film_id FROM json_each(?) b CROSS JOIN film_external_id c ON c.film_id=b.value"
+ +" WHERE (c.scheme='letterboxd' AND (c.value IN (SELECT code FROM job) OR c.value IN (SELECT lid FROM intent))) OR (c.scheme='tmdb' AND c.value IN (SELECT tmdb FROM intent))) ";
+const listCondition=(name,sql)=>name==='import'?'bulk.film_id IN (SELECT film_id FROM importing)':sql.replaceAll('?','bulk.film_id');
+export const POLICY_REFUSALS_SQL=IMPORTING+'SELECT bulk.film_id AS filmId,'+Object.entries(CONDITIONS).map(([name,sql])=>'('+listCondition(name,sql)+') AS "'+name+'"').join(',')
+ +",(SELECT p.value FROM personal_fact p WHERE p.film_id=bulk.film_id AND p.kind='rating' AND p.value IS NOT NULL) AS ratingValue"
+ +' FROM (SELECT value AS film_id FROM json_each(?)) AS bulk';
+
+// -> {result:'ready', items:[{filmId,tmdbId,title,year,genres,returned}], blocked:[{..., reasons, rating}]} | {result:'unavailable'}. A pure read.
+export async function readPolicyRemovalList(env,tmdbIds){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ let rows;
+ try{rows=await many(db,POLICY_CANDIDATES_SQL,[JSON.stringify(tmdbIds)]);}
+ catch(error){
+  if(/no such table: (main\.)?(film_removed|film_catalog_removal_decision)\b/.test(String(error?.message)+' '+String(error?.cause?.message)))return {result:'unavailable'};
+  throw error;
+ }
+ if(!rows.length)return {result:'ready',items:[],blocked:[]};
+ const filmIds=rows.map(row=>row.filmId);
+ let refused=new Map();
+ try{refused=new Map((await many(db,POLICY_REFUSALS_SQL,[JSON.stringify(filmIds),JSON.stringify(filmIds)])).map(row=>[row.filmId,row]));}
+ catch{/* a fact that cannot be read refuses the removal (decision 9): every candidate is shown as unreadable */}
+ const titles=await titlesOf(env,filmIds);
+ const items=[],blocked=[];
+ for(const row of rows){
+  const film={filmId:row.filmId,tmdbId:String(row.tmdbId),title:titles.get(row.filmId)?.value||row.originalTitle||'без названия',year:row.year??null,genres:genreNames(row.genres),returned:Boolean(row.returned)};
+  const facts=refused.get(row.filmId);
+  const reasons=!facts||Number(facts.unreadable)!==0?['unreadable']:Object.keys(CONDITIONS).filter(name=>Number(facts[name])!==0);
+  if(reasons.length)blocked.push({...film,reasons,rating:facts?.ratingValue==null?null:Number(facts.ratingValue)});
+  else items.push(film);
+ }
+ const byTitle=(a,b)=>a.title.localeCompare(b.title,'ru');
+ return {result:'ready',items:items.sort(byTitle),blocked:blocked.sort(byTitle)};
+}
+function genreNames(json){
+ try{return JSON.parse(json||'[]').map(item=>typeof item==='string'?item:item?.name).filter(name=>typeof name==='string'&&name);}catch{return [];}
+}
+
+// One Film of that list: still a candidate now, then `removeFilm` with all its refusals. `batch` marks the decision for «Вернуть все».
+export const BULK_REQUEST_PREFIX='bulk-policy:';
+const BATCH=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export async function removeListedFilm(env,filmId,batch,tmdbIds){
+ const id=checkId(filmId),db=database(env);
+ if(!BATCH.test(String(batch)))throw failed('film_person_invalid');
+ if(!db)throw failed('film_person_unavailable');
+ const claim=await one(db,"SELECT "+NOT_ADMITTED+" AS free FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))",[id,JSON.stringify(tmdbIds)]);
+ if(!claim)return {result:'refused',reasons:['not_listed']};
+ if(!Number(claim.free))return {result:'refused',reasons:['admitted']};
+ return removeFilm(env,id,{requestId:BULK_REQUEST_PREFIX+batch+':'+id});
+}
+
 // «Убранные»: the list of src/film-removal.js with the titles and the TMDB id the screen shows.
 export async function readRemovedList(env){
  const items=await listRemovedFilms(env);
  if(!items.length)return {items};
- let titles=new Map();
- try{titles=(await displayTitles(env,items.map(item=>item.filmId))).titles;}catch{/* the original titles are shown */}
+ const titles=await titlesOf(env,items.map(item=>item.filmId));
  const claims=await many(database(env),"SELECT film_id,value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?))",[JSON.stringify(items.map(item=>item.filmId))]);
  const tmdb=new Map(claims.map(row=>[row.film_id,String(row.value)]));
- return {items:items.map(item=>({...item,title:titles.get(item.filmId)?.value||item.originalTitle||'без названия',tmdbId:tmdb.get(item.filmId)??null}))};
+ // The active removals that came from the reviewed list: each is read by the key of its decision.
+ const bulk=new Set((await many(database(env),"SELECT rm.film_id AS filmId FROM film_removed rm CROSS JOIN film_catalog_removal_decision d ON d.seq=rm.seq WHERE d.request_id GLOB ?",[BULK_REQUEST_PREFIX+'*'])).map(row=>row.filmId));
+ return {items:items.map(item=>({...item,bulk:bulk.has(item.filmId),title:titles.get(item.filmId)?.value||item.originalTitle||'без названия',tmdbId:tmdb.get(item.filmId)??null}))};
 }

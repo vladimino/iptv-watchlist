@@ -70,7 +70,7 @@ function adminState() {
     id: url.searchParams.get('id') ?? '',
     sort: url.searchParams.get('sort') === 'alphabetical' ? 'alphabetical' : '',
     // «Убранные» (AIR-1195): a screen of «Фильмы» with no search and no card.
-    ...(view === 'films' && url.searchParams.get('removed') === '1' && !url.searchParams.get('q') && !url.searchParams.get('id') ? {removed: true} : {}),
+    ...(view === 'films' && ['1', 'policy'].includes(url.searchParams.get('removed')) && !url.searchParams.get('q') && !url.searchParams.get('id') ? {removed: url.searchParams.get('removed') === '1' ? true : 'policy'} : {}),
   };
 }
 
@@ -82,7 +82,7 @@ function adminUrl(state) {
   if (same && state.q) params.set('q', state.q);
   if (same && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
   if (state.id) params.set('id', state.id);
-  if (state.removed && section === 'films' && !state.id && !state.q) params.set('removed', '1');
+  if (state.removed && section === 'films' && !state.id && !state.q) params.set('removed', state.removed === 'policy' ? 'policy' : '1');
   const path = '/admin/' + section;
   const query = params.toString();
   // The programme page this admin was opened from stays reachable: its target is part of every admin URL (AIR-380).
