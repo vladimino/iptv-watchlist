@@ -26,7 +26,6 @@ const ENTRYPOINTS={
  'admin.html':PageTitle.admin('Фильмы'),'admin-overview.html':PageTitle.admin('Панель управления'),
  'admin-actions.html':PageTitle.admin('Ручные операции'),
  'admin-channels.html':PageTitle.admin('Каналы'),
- 'admin-identity-group.html':PageTitle.admin('Группа совпадений'),
  'admin-identity-revoke.html':PageTitle.admin('Отзыв коррекции'),
  'admin-letterboxd.html':PageTitle.admin('Архив Letterboxd'),
  'admin-limb.html':PageTitle.admin('Лимб'),'admin-limbo.html':PageTitle.admin('Лимб'),

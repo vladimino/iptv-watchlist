@@ -108,7 +108,7 @@ Lane order is `film`, `epg_observation`, `watchlist_admission`, `letterboxd_rate
 
 ## Consumers
 
-There is no owner page for this read: AIR-1208 removed `/admin/identity` with its script and navigation tab. The route is unchanged. It is read by the MCP `identity_work` read of the site publication and by the group page `/admin/identity/group`, which takes `type=epg_observation`, `limit=10` as a bounded and partial worklist ([ADR 0181](../../adr/0181-owner-confirmed-group-assign-of-selected-observations.md)). The older queues stay on `/admin/limb/all`, with the revoke of old assignments.
+There is no owner page for this read: AIR-1208 removed `/admin/identity` with its script and navigation tab. The route is unchanged. It is read by the MCP `identity_work` read of `/mcp/site`; it has no browser consumer. The older queues stay on `/admin/limb/all`, with the revoke of old assignments.
 
 ## Registry
 

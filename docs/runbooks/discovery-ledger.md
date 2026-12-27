@@ -118,13 +118,13 @@ A production write of one decision; agents do not run it. [ADR 0178](../adr/0178
 
 A production write of up to 10 decisions; agents do not run it. [ADR 0181](../adr/0181-owner-confirmed-group-assign-of-selected-observations.md). No migration is needed (schema 27).
 
-1. Open `/admin/identity/group` (or the contextual link from the Limb identity section). You do not need a TMDB id: pick an EPG record from the bounded worklist, or search the catalogue by title, then press «Показать группу для этого фильма» on a Film that shows a trusted TMDB id. If you started from a worklist record, the page says whether that exact record is among the candidates, blocked (with the reason) or absent from the partial list; an absent record is not replaced by a similar one: choose another film or resolve that record on its own in «Лимб». Typing a numeric id is an optional path. Everything up to confirmation is a read and nothing is selected for you.
-2. Read the partial candidate list: counts, `more`, `dropped`, and each row's before/after. Tick only the keys you have checked, write the basis, tick the box.
-3. «Подготовить» shows the exact selected set with versions. «Подтвердить» issues all children at once; «Выполнить» writes them one by one.
-4. Read the per-key receipts. `applied` is written; `conflict`, `refused`, `skipped`, `expired` and `not_attempted` wrote nothing for that key; `unknown` stops the run: read the receipt again, never resubmit blindly.
-5. While a group is unfinished the page refuses a new confirmation, also after a reload. A receipt that is not proven is shown as unproven, never as success. The page keeps the group handle until every key is applied or you press «Забыть эту группу». If the answer is lost, partial or unknown (timeout, network, reload), press «Проверить результат записи»: it only reads the stored group. A group that was written but not executed offers the original scope to continue; one that was never stored says so and nothing was written. Never submit a different selection under the same expectation.
-6. A partial result is valid. Replay finishes only children without a receipt and never adds keys.
-7. Do not start a chunk from this page. **Undo is per key** through the revoke page; code rollback does not revert D1 rows.
+The owner has no page for a group: after «Это он» the Limb asks about similar records one at a time, each an ordinary single assignment (AIR-1209). The group write remains only as the MCP action `discovery_identity_group_assign` ([admin actions](../reference/api/admin-actions.md#group-assignment-discovery_identity_group_assign1)).
+
+1. Preview the movie by TMDB id and read the partial candidate list: counts, `more`, `dropped`, and each row's before/after. Select only the keys you have checked and give the basis.
+2. Confirm the exact set (all children are issued at once), then run it: keys are written one by one.
+3. Read the per-key receipts. `applied` is written; `conflict`, `refused`, `skipped`, `expired` and `not_attempted` wrote nothing for that key; `unknown` stops the run: read the receipt again, never resubmit blindly.
+4. A partial result is valid. Replay finishes only children without a receipt and never adds keys.
+5. Do not start a chunk for this. **Undo is per key** through the revoke page; code rollback does not revert D1 rows.
 
 ## Historical reconstruction of Discovery evidence (family (b), E3b, dormant)
 

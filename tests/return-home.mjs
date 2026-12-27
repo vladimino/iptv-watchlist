@@ -95,7 +95,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
 
 // 6. Markup: every page, public and admin, carries the one site header of src/site-header.html; admin pages have no return button of their own.
 {
-  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limb.html': 'limb', 'public/admin-limbo.html': 'limbo', 'public/admin-identity-group.html': 'group', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
+  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limb.html': 'limb', 'public/admin-limbo.html': 'limbo', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
   const index = readPage('public/index.html');
   const navOf = html => html.match(/<nav class="main-nav"[\s\S]*?<\/nav>/)[0];
   assert.deepEqual(fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name)).map(name => 'public/' + name).sort(), Object.keys(pages).sort(), 'every admin page is checked');
