@@ -13,7 +13,6 @@ import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enr
 import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
 import {nativeKeyOf,readPersonSchema} from './canonical-person-key.js';
-import {nativeSiblingOf} from './canonical-person-shadow.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
 
@@ -81,7 +80,9 @@ async function runUnit(env,spec){
 // writer (safe, but a lost pass), so they share a LANE and run one after another. One read for the whole chunk. -> waves of at most `width` ids, one per lane, in lane order
 async function personWaves(env,ids,width){
  if(width<2||ids.length<2)return ids.map(id=>[id]);
- const records=[...new Set(ids.flatMap(id=>[id,nativeSiblingOf(id)].filter(Boolean)))],keys=ids.map(nativeKeyOf).filter(item=>item?.scheme==='tmdb_person').map(item=>item.value);
+ // the two role records of one native identity (ADR 0242), by the leaf's own key of an id; the writer hook stays with the writers
+ const roleRecords=id=>{const key=nativeKeyOf(id);return key?['actor','director'].map(role=>'person:'+(key.scheme==='tmdb_person'?'tmdb_':'')+role+'/'+key.value):[id];};
+ const records=[...new Set(ids.flatMap(roleRecords))],keys=ids.map(nativeKeyOf).filter(item=>item?.scheme==='tmdb_person').map(item=>item.value);
  let rows;
  try{rows=await many(db(env),"SELECT record_id,person_id,NULL AS claim FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) UNION ALL SELECT NULL,person_id,value FROM person_key_claim WHERE scheme='tmdb_person' AND value IN (SELECT value FROM json_each(?))",[JSON.stringify(records),JSON.stringify(keys)]);}
  catch(error){
@@ -92,7 +93,7 @@ async function personWaves(env,ids,width){
  const lanes=new Map();
  for(const id of ids){
   const native=nativeKeyOf(id);
-  const lane=held.get(id)??held.get(nativeSiblingOf(id))??(native?.scheme==='tmdb_person'?claimed.get(String(native.value)):undefined)??(native?native.scheme+'/'+native.value:id);
+  const lane=held.get(id)??roleRecords(id).map(record=>held.get(record)).find(holder=>holder!==undefined)??(native?.scheme==='tmdb_person'?claimed.get(String(native.value)):undefined)??(native?native.scheme+'/'+native.value:id);
   if(!lanes.has(lane))lanes.set(lane,[]);
   lanes.get(lane).push(id);
  }
