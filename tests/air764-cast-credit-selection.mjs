@@ -10,8 +10,8 @@ import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
-import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
+import {CANONICAL_CAST_HOLDERS_SQL, CANONICAL_CAST_ROWS_SQL, CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, canonicalCastCredits, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
+import {catalogEmbeddedCast, projectCastRows} from '../src/canonical-catalog-reader.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
 const FILM = 'film:tmdb:400';
@@ -60,6 +60,39 @@ assert.ok(select(file, CANONICAL_CREDIT_SELECTION_SQL, 1).some(row => Number(row
 const many = Array.from({length: 200 * CREDIT_RAW_FACTOR + CREDIT_RAW_FACTOR}, (_, i) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${H}','${H}','actor','tmdb',${100 + i},NULL,NULL,'${AT}');`).join('');
 exec(file, many);
 assert.deepEqual(consumed(select(file, CANONICAL_CREDIT_SELECTION_SQL, 201)), consumed(select(file, CREDIT_SELECTION_SQL, 201)), 'hundreds of contributions of one holder: same rows and partial flag');
+
+// The set-based cast read (catalogEmbeddedCast) selects what the per-Film statement selects, for every Film of one id list: same holders in the same order, same partial flag,
+// names and revisions, hence the same projection. OTHER shares holders with FILM in another order and roles, NONE has no credit, ABSENT is not a Film.
+const OTHER = 'film:tmdb:401', NONE = 'film:tmdb:402', ABSENT = 'film:tmdb:403';
+function setEquivalence(file, limits, label) {
+  const ids = [OTHER, FILM, NONE, ABSENT], list = q(JSON.stringify(ids));
+  const rows = sql(file, CANONICAL_CAST_ROWS_SQL.replace('json_each(?)', `json_each(${list})`));
+  const holders = new Map(sql(file, CANONICAL_CAST_HOLDERS_SQL.replace('json_each(?)', `json_each(${list})`)).map(row => [row.person_id, row]));
+  assert.ok(rows.every(row => Number(row.guard) === 0), label + ': canonical mode has no guard row');
+  for (const limit of limits) {
+    const set = canonicalCastCredits(rows, holders, limit);
+    for (const id of ids) {
+      const single = sql(file, `SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${id}',${limit},'${id}',${limit}`)}) c`);
+      const got = set.get(id) || [];
+      // the order between the two roles is irrelevant (projectCastRows reads each role on its own); within a role it is exact
+      const shape = list => ['director', 'actor'].flatMap(role => list.filter(row => row.role === role)).map(row => [row.role, row.person_id, row.role_id, Number(row.probe_full), row.holder_revision, row.name_facts, row.original]);
+      assert.deepEqual(shape(got), shape(single), `${label}, limit ${limit}, ${id}: same selected rows`);
+      assert.deepEqual(projectCastRows(got), projectCastRows(single), `${label}, limit ${limit}, ${id}: same projection`);
+    }
+  }
+}
+exec(file, `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${OTHER}',1,'tmdb:401','Other','${AT}'),('${NONE}',1,'tmdb:402','None','${AT}');
+INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${OTHER}','${S}','${S}','director','legacy',0,NULL,NULL,'${AT}'),('${OTHER}','${S}','${S}','actor','tmdb',0,NULL,NULL,'${AT}'),('${OTHER}','${H}','${H}','actor','tmdb',1,NULL,NULL,'${AT}'),('${OTHER}','${M}','${H}','actor','legacy',7,NULL,NULL,'${AT}'),('${OTHER}','${B}','${B}','actor','letterboxd',0,NULL,NULL,'${AT}');`);
+setEquivalence(file, [1, 2, 3, 10, 201], 'two sources, shared holders');
+// a full legacy probe hides the other sources; a full other probe only marks the role partial
+const extra = (film, record, source, from, count) => exec(file, Array.from({length: count}, (_, i) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${film}','${record}','${record}','actor','${source}',${from + i},NULL,NULL,'${AT}');`).join(''));
+extra(OTHER, S, 'legacy', 100, CREDIT_RAW_FACTOR);
+setEquivalence(file, [1, 2], 'full legacy probe');
+extra(OTHER, B, 'tmdb', 200, CREDIT_RAW_FACTOR * 3);
+setEquivalence(file, [1, 2, 3, 201], 'full other probe');
+mode(file, 'legacy');
+assert.deepEqual(sql(file, CANONICAL_CAST_ROWS_SQL.replace('json_each(?)', `json_each(${q(JSON.stringify([FILM, OTHER]))})`)).map(row => Number(row.guard)), [1], 'legacy: exactly the guard row');
+mode(file, 'canonical');
 
 // the generator option: name facts and original appear once over the union, not once per role arm
 const facts = PERSON_NAME_FACTS_SQL('u.person_id'), original = PERSON_ORIGINAL_SQL('u.person_id');

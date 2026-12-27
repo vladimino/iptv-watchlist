@@ -222,7 +222,7 @@ function paintEmbeddedCast(films,cast){
  }
 }
 // AIR-993. `catalogFilms` of GET /api/programme can hold thousands of catalog Films and the page reads none of them: the credits are read for `films` only.
-// The canonical cast is one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
+// The canonical cast was one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
 // In canonical mode a catalog entry therefore carries no cast at all, never the stored legacy one.
 function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
 async function applyEmbeddedCast(env,data){
