@@ -9,6 +9,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as E from '../src/catalog-enrichment-episode-d1.js';
+import {countingEnv} from '../src/catalog-enrichment-drain.js';
 import * as W from '../src/catalog-enrichment-workflow.js';
 
 const T0=Date.parse('2026-12-06T10:00:00.000Z');
@@ -512,6 +513,9 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual(await at(T0+HOUR+60000),[1,1],'inside the settle window nothing is remembered');
  assert.deepEqual(await at(T0+HOUR+E.HOURLY_SETTLE_MS),[1,0]);
  assert.deepEqual(await at(T0+HOUR+30*60000),[0,0],'the same hour is not aggregated again');
+ // the Workflow path wraps the binding anew on every invocation: the memo is keyed on the binding behind the wrapper
+ const wrapped=async()=>{aggregates=0;await E.closeHourlyEpisodeProgress(countingEnv(env).env,{nowMs:T0+HOUR+31*60000});return aggregates;};
+ assert.deepEqual([await wrapped(),await wrapped()],[0,0],'a fresh wrapper does not aggregate again');
  tick(file,3,{counts:{units:2,steps:1,errors:0,failedStatements:0},end:T0+HOUR+40*60000});
  setRun(file,3);
  assert.deepEqual(await at(T0+2*HOUR+5*60000),[1,1],'the next hour reads and publishes the completed one');

@@ -518,7 +518,8 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
  }catch{return {...stats,skipped:'unavailable'};}
  const cap=Math.max(1,Math.min(EPISODE_DELIVERY_MAX,Number(limit)||EPISODE_DELIVERY_MAX));
  const seenKey=currentHour+'|'+rows.map(row=>row.lower_gen+':'+row.closed_through).join(',');
- if(hourlyDone.get(env.DB)===seenKey)return stats;
+ const memoKey=env.DB?.[Symbol.for('iptv.d1.binding')]??env.DB;
+ if(hourlyDone.get(memoKey)===seenKey)return stats;
  let truncated=false;
  for(const row of rows){
   if(stats.taken>=cap)return stats;
@@ -578,6 +579,6 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    if(ok)stats.delivered++;else stats.failed++;
   }
  }
- if(!truncated&&!stats.failed&&nowMs-Date.parse(hourStartOf(currentHour))>=HOURLY_SETTLE_MS)hourlyDone.set(env.DB,seenKey);
+ if(!truncated&&!stats.failed&&nowMs-Date.parse(hourStartOf(currentHour))>=HOURLY_SETTLE_MS)hourlyDone.set(memoKey,seenKey);
  return stats;
 }
