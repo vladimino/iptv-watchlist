@@ -24,7 +24,7 @@ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
-const T='2026-11-26T10:00:00.000Z';
+const T='2026-11-26T10:11:00.000Z'; // after the census window (minutes 08-11), which the ticking clock below does not reach
 let tick=0;
 const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
 let n=0;
@@ -328,6 +328,25 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  sqlite(w.file,stage('again','loading',base+50_000));
  assert.equal((await D.epgPublicationWindow(live.env,base)).evidence,'epg_stage');
  assert.deepEqual(live.seen.map(sql=>sql.includes('published_epg_stage')?'stage':'lease'),['stage'],'a live stage does not also read the lease');
+}
+// The census window (UTC minutes 08:00-10:59 of every hour): the same hold from the clock alone, with its own evidence, until the end of the window.
+{
+ const w=world(3);
+ const hour=Date.parse('2026-11-26T11:00:00.000Z'),minute=m=>hour+m*60000;
+ const seen=[],counted={DB:d1Standin(w.file,{rewrite:sql=>{seen.push(sql);return sql;}})};
+ assert.equal(await D.epgPublicationWindow(counted,minute(8)-1),null,'07:59.999 is before the window');
+ for(const at of [minute(8),minute(9),minute(11)-1,minute(8)+23*3600000])assert.equal((await D.epgPublicationWindow(counted,at))?.evidence,'census_window');
+ assert.deepEqual(await D.epgPublicationWindow(counted,minute(9)),{until:minute(11),evidence:'census_window'},'the end is known: no short recheck');
+ assert.equal(await D.epgPublicationWindow(counted,minute(11)),null,'11:00 is after the window');
+ assert.equal(seen.filter(sql=>!/published_epg_stage|discovery_lease/.test(sql)).length,0);assert.equal(seen.length,4,'only the two instants outside the window read the publication (two probes each)');
+ const up=upstream();
+ let at=minute(9);
+ const inWindow=()=>new Date(at++).toISOString();
+ const held=await D.drain(w.env,{runId:'run-census-1',clock:inWindow,tools:{},fetchImpl:up});
+ assert.equal(held.stop,'yield');assert.equal(held.reason,'census_window');assert.equal(held.wakeAt,new Date(minute(11)).toISOString(),'one park to the end of the window');
+ assert.equal(rows(w.file,'SELECT COUNT(*) AS n FROM canonical_write_receipt')[0].n,0,'no canonical write in the window');
+ at=minute(11);
+ assert.equal((await D.drain(w.env,{runId:'run-census-2',clock:inWindow,tools:{},fetchImpl:up})).stop,'idle');assert.equal(metaCount(w.file),3,'the held work completes after the window');
 }
 // Same local database, 2,000 finished stages plus two live claims. Nightly only: the core suite does not require a planner cost.
 await nonFunctional('epg-publication-window',async()=>{

@@ -67,7 +67,9 @@ const provider=()=>{const calls=[];const impl=async url=>{url=String(url);calls.
   if((m=/movie\/(\d+)/.exec(url)))return res(movie(Number(m[1])));
   return res({results:{bindings:[]}});};
  impl.calls=calls;impl.persons=()=>calls.map(url=>/\/3\/person\/(\d+)/.exec(url)?.[1]).filter(Boolean);return impl;};
-const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,budget:STEP,...over});
+// the ticking clock runs through the census window of the publication hold (minutes 08-11), which this file does not test: no hold unless a case injects one
+const noHold=async()=>null;
+const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,shouldYield:noHold,budget:STEP,...over});
 const exec=(w,text)=>{const r=sqlite(w.file,text);assert.equal(r.status,0,r.stderr);};
 const one=(w,text)=>rows(w.file,text)[0].n;
 const STEP={statements:2500,sliceMs:1e9}; // the test clock moves per reading: the statement budget bounds a slice

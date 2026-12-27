@@ -2,7 +2,7 @@
 // `not_active` before any request. One call is ONE RUN (the body of a Workflow instance): it owns the `projection_run` lease, consumes the runnable signals of the inbox (guarded, exactly once), picks due Films live-first
 // with a background share measured in COMMITTED units (about one in eight), processes each Film through the producer step, and stops only for a REASON:
 //   idle       no runnable work and nothing deferred;     parked    every remaining item is deferred: `wakeAt` is the earliest due time;
-//   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the EPG publication window (injected predicate).
+//   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the publication hold: an EPG publication or the census window.
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createPacer,PACE_STEP_WAIT_MS} from './d1-pacing.js';
@@ -488,9 +488,18 @@ export async function repairPending(env){
 // The `held` cutover marker of the published EPG authority is NOT a hold: it is an owner-gated authority state with no publisher and no heartbeat, so it could hold enrichment forever; the authority fences of the canonical writers still
 // apply to every write. A stage whose claim expired (a stalled publisher), a published stage, a Discovery-held lease, no row and an unreadable row are NOT a hold: a failed or stalled EPG never holds enrichment and no timeout is
 // invented. The hold ends the moment that state changes, so the caller re-checks on a SHORT interval (EPG_RECHECK_MS) instead of waiting for a lease expiry. -> {until: ms, evidence} or null.
+// The same hold covers the CENSUS WINDOW: UTC minutes 08:00-10:59 of every hour, when the hourly tick (cron `8 * * * *`) runs its prediction queue census, about a million rows read, which D1 could not serve beside the drains
+// (production, 2026-12-27: 5 census failures in 11 ticks). Clock only: no read and no state. Its end is known, so `until` is that end and not a recheck interval. `CENSUS_WINDOW` moves with that cron.
+export const CENSUS_WINDOW=Object.freeze({fromMs:8*60000,toMs:11*60000});
+function censusWindow(nowMs){
+ const into=nowMs%3600000;
+ return into>=CENSUS_WINDOW.fromMs&&into<CENSUS_WINDOW.toMs?{until:nowMs-into+CENSUS_WINDOW.toMs,evidence:'census_window'}:null;
+}
 export const EPG_RECHECK_MS=15000;
 export const HOLD_CACHE_MS=5000;
 export async function epgPublicationWindow(env,nowMs){
+ const census=censusWindow(nowMs);
+ if(census)return census;
  const handle=database(env);
  const probe=async(sql,params=[])=>{try{return await one(handle,sql,params);}catch{return null;}};
  const stage=await probe("SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>?",[nowMs]);
