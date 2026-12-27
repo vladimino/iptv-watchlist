@@ -134,7 +134,10 @@ function dashboardBuild(facts,env,now){
  const personState=stream('person_enrichment');
  const posters=value('posters'),posterState=!posters?'n':posters.state==='healthy_idle'||posters.state==='waiting'?'g':posters.state==='overdue'||posters.state==='stalled'?'y':posters.state==='failed'?'r':'n';
  // Never run or unread is unknown; a late pass is yellow, however late.
- const notifiedAt=value('notifications')?.at??null,notificationState=dashboardAge(notifiedAt,now,DASHBOARD_NOTIFICATIONS_LATE_MS,Infinity);
+ // A resume (its own or «stop all») starts the lateness anew: the hours under a pause are not the pass's delay.
+ const notifiedAt=value('notifications')?.at??null;
+ const resumedAt=['notifications','all'].map(key=>facts.pause?.value?.rows?.[key]).map(row=>row?.paused===false?Date.parse(row.changedAt):NaN).filter(Number.isFinite);
+ const notificationState=dashboardAge(notifiedAt&&new Date(Math.max(Date.parse(notifiedAt),...resumedAt)).toISOString(),now,DASHBOARD_NOTIFICATIONS_LATE_MS,Infinity);
  const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionVerdict=dashboardReadable(value('clocks'),stream('predictions'));
  const idleMs=predictionAt?now-Date.parse(predictionAt):null;
  // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».

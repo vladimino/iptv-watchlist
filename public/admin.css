@@ -202,6 +202,7 @@
 .td .pr-row{grid-template-columns:18px minmax(0,1fr) 86px;grid-template-areas:"dot name main" ". more more";column-gap:8px;padding:0 6px 0 12px}
 .td .pr-row>.c1,.td .pr-row>.c2,.td .pr-row>.c3{display:none}
 .td-t b{font-size:15px}
+.td .pr-row.td-id>.c3{display:flex;grid-area:main;white-space:normal;line-height:1.2;text-align:center}.td .pr-row.td-id>.c4{display:none}
 .td-more{padding-right:6px}.td-links .narrow{display:inline-flex}.td-links a,.td-links button{min-height:44px}
 .td .pr-group{padding:6px 6px 6px 12px}.td .pr-group .pr-b{min-width:0;height:44px;flex-direction:row;gap:7px;font-size:13px;width:auto;padding:0 12px}
 .td-ch li{grid-template-columns:minmax(0,1fr) 92px;padding:6px 0}.td-ch li span{grid-column:1/-1}.td-ch select{height:44px}.td-ch .pr-b{height:44px}

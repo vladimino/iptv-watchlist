@@ -73,12 +73,12 @@ function overviewRunButton(key,state,cls){
  return overviewButton(cls+' c4',`data-run="${key}"`,'run','Запустить сейчас',{short:'Запустить',aria:'Запустить сейчас: '+overviewRunName(key,state),busy:state.busy});
 }
 const OVERVIEW_DOT={bad:['is-bad','не работает'],warn:['is-warn','нужно внимание'],hold:['is-hold','на паузе']};
-function overviewRow(state,{id,dot='warn',name,sub='',c1='',c2='',c3='',c4='',more='',links=[]}){
+function overviewRow(state,{id,dot='warn',kind='',name,sub='',c1='',c2='',c3='',c4='',more='',links=[]}){
  const [cls,label]=OVERVIEW_DOT[dot],open=state.open.has(id),domId='td-'+id.replace(/[^\w-]/g,'_'),inside=links.filter(Boolean).join('');
  const title=`<b>${overviewEscape(name)}</b>${sub?`<small>${overviewEscape(sub)}</small>`:''}`;
  const head=more||inside?`<button type="button" class="td-t" data-more="${overviewEscape(id)}" aria-expanded="${open}" aria-controls="${domId}">${title}</button>`:`<div class="td-t still">${title}</div>`;
  const body=more||inside?`<div class="td-more" id="${domId}"${open?'':' hidden'}>${more}${inside?`<div class="td-links">${inside}</div>`:''}</div>`:'';
- return `<li class="pr-row ${cls}"><span class="pr-dot ${dot}" role="img" aria-label="${label}"></span>${head}${c1}${c2}${c3}${c4}${body}</li>`;
+ return `<li class="pr-row ${cls}${kind}"><span class="pr-dot ${dot}" role="img" aria-label="${label}"></span>${head}${c1}${c2}${c3}${c4}${body}</li>`;
 }
 function overviewChannelList(state){
  const list=state.channels;
@@ -93,10 +93,15 @@ function overviewPredictionsRow(item,state,rows){
  const now=state.data.checkedAt,count=item.days??item.hours,words=item.days?['день','дня','дней']:['час','часа','часов'];
  const bad=item.state==='r'&&!item.recovered,success=item.lastSuccessAt?overviewWhen(item.lastSuccessAt,now):'';
  const title=item.recovered?'Прогнозы: тревога ещё не снята':item.state==='y'?'Прогнозы задерживаются':count?`${item.title} ${count} ${overviewPlural(count,...words)}`:item.title;
- let run='';
+ let run='',earlier='';
  if(item.runAt){
-  const at=overviewWhen(item.runAt,now),when=/^\d\d:\d\d$/.test(at)?'в '+at:at,later=!item.lastSuccessAt||Date.parse(item.runAt)-Date.parse(item.lastSuccessAt)>300000;
-  if(later)run=item.runEnd==='прошёл'?`Запуск ${when} прошёл, новых прогнозов нет`:`Запуск ${when} ${item.runEnd}${item.reason?': '+item.reason:''}`;
+  const at=overviewWhen(item.runAt,now),when=/^\d\d:\d\d$/.test(at)?'в '+at:at,gap=item.lastSuccessAt?Date.parse(item.runAt)-Date.parse(item.lastSuccessAt):Infinity;
+  // A passed run explains a stall only when it is clearly later than the success. A broken-off run is always said; one clearly older than the success, in the opened row.
+  if(item.runEnd==='прошёл'){if(gap>300000)run=`Запуск ${when} прошёл, новых прогнозов нет`;}
+  else{
+   const text=`Запуск ${when} ${item.runEnd}${item.reason?': '+item.reason:''}`;
+   if(gap<-300000)earlier=text+', успешный расчёт был позже';else run=text;
+  }
  }
  const since=success?'Новых прогнозов нет с '+success:(item.problems||[]).join('. ');
  const recovered=success?'Расчёт снова прошёл '+(/^\d/.test(success)&&success.length===5?'в ':'')+success:'Недавно был успешный расчёт';
@@ -105,6 +110,7 @@ function overviewPredictionsRow(item,state,rows){
   c1:overviewAnchor('hist c1',runs,'','Запуски',{aria:'Запуски прогнозов'}),c2:toggle.cell,
   c4:overviewAnchor((bad?'next ':'')+'c4',OVERVIEW_CHATGPT,'out','Открыть ChatGPT',{short:'ChatGPT'}),
   more:(run&&success&&!item.recovered?`<p><em>Последний расчёт:</em> ${success}</p>`:'')
+   +(earlier?`<p>${overviewEscape(earlier)}</p>`:'')
    +overviewTodo(item.recovered?'ничего: монитор проверит в течение часа.':'проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
   links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
 }
@@ -163,13 +169,13 @@ function overviewFilmReason(film){
 function overviewFilmRow(film,index,state){
  const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film),missing=!!overviewMissingTmdb(film),last=overviewFilmLast(film);
  const now=state.data?.checkedAt??new Date().toISOString();
- return overviewRow(state,{id:'film-'+film.filmId,name,sub:overviewFilmReason(film),
+ return overviewRow(state,{id:'film-'+film.filmId,kind:missing?' td-id':'',name,sub:overviewFilmReason(film),
   c1:overviewAnchor('hist c1',href,'','Открыть',{aria:'Открыть фильм: '+name}),
   c2:missing?overviewAnchor('c2',href+'#remove','','Убрать',{aria:'Убрать из каталога: '+name}):'',
   c3:missing?overviewAnchor('next c3',href+'#tmdb','','Другой TMDB ID'):'',
   c4:overviewButton('c4',`data-retry-film="${index}"`,'run','Повторить',{aria:'Повторить: '+name,busy:state.busy}),
   more:(last?`<p><em>Последняя отметка:</em> ${overviewWhen(last,now)}</p>`:'')+(missing?overviewTodo('укажи другой TMDB ID или убери фильм из каталога.'):''),
-  links:[...(missing?[overviewMoreLink(href+'#tmdb','Другой TMDB ID',true),overviewMoreLink(href+'#remove','Убрать из каталога',true)]:[]),overviewMoreLink(href,'Открыть фильм',true)]});
+  links:[...(missing?[`<button type="button" class="narrow" data-retry-film="${index}"${overviewAria('Повторить: '+name)}${state.busy?' disabled':''}>Повторить</button>`,overviewMoreLink(href+'#remove','Убрать из каталога',true)]:[]),overviewMoreLink(href,'Открыть фильм',true)]});
 }
 const overviewGroup=(title,action='')=>`<div class="pr-group"><span>${title}</span>${action}</div>`;
 function overviewFilmsGroup(state){

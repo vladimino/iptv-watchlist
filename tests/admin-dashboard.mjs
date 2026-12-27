@@ -191,6 +191,13 @@ assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
 assert.match(todo, /href="\/events\?type=catalog_enrichment"[^>]*>.*?Обновление метаданных:<\/b> 1\+ ошибка/);
 assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
+// A run that broke off within minutes of the last success keeps its reason; an older one moves into the opened row.
+{
+  const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:['+JSON.stringify(one)+']}})');
+  const base = {kind: 'predictions', state: 'r', title: 'Прогнозы не считаются', days: 1, lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота ChatGPT', problems: []};
+  assert.match(stall({...base, runAt: '2026-11-26T08:02:00Z'}), /<small>Запуск [^<]*оборвался: кончилась квота ChatGPT<\/small>/);
+  assert.match(stall({...base, runAt: '2026-11-26T07:00:00Z'}), /<small>Новых прогнозов нет с [^<]*<\/small>[\s\S]*оборвался: кончилась квота ChatGPT, успешный расчёт был позже/);
+}
 // «Повторить» per Film (AIR-1185). Unread is said and is never «nothing to sort».
 assert.match(todo, /Не прочитано: [^.]*фильмы, которые перестали обновляться/);
 assert.doesNotMatch(run('overviewTodoHtml({...overviewState,data:{...overviewState.data,todo:[],unread:[],processes:[]},fresh:null})'), /Разбирать нечего/);
@@ -280,6 +287,8 @@ const compact = run('overviewTodoHtml({...overviewState,attention:{...films,film
 for (const expected of [/TMDB не находит запись 5 · 5 неудач<\/small>/, /class="pr-b hist c1" href="\/admin\/films\?id=film%3Aa"/, /class="pr-b c2" href="[^"]*#remove"/, /class="pr-b next c3" href="[^"]*#tmdb"/, /class="pr-b c4" data-retry-film="0"/, /<a class="narrow" href="[^"]*#remove"[^>]*>Убрать из каталога/, /data-more="channels" aria-expanded="false"/, /1 фильм не обновляется/]) assert.match(compact, expected);
 assert.match(run('overviewState.open.add("channels");overviewTodoHtml(overviewState)'), /data-more="channels" aria-expanded="true"/);
 run('overviewState.open.clear()');
+assert.match(compact, /pr-row is-warn td-id">[\s\S]*<button type="button" class="narrow" data-retry-film="0"[^>]*>Повторить/);
+assert.doesNotMatch(compact, /class="narrow" href="[^"]*#tmdb"/);
 // The notification centre is judged by its last completed pass: fresh, late (never red), and unknown when never run or unread.
 {
   const centre = extra => byId(context.__build(facts({monitor: healthy, ...extra}), {MONITOR: 'on'}, now)).notifications;
@@ -287,6 +296,10 @@ run('overviewState.open.clear()');
   assert.deepEqual([centre({notifications: ok({at: at(1)})}).state, centre({notifications: ok({at: at(1)})}).lastAt], ['g', at(1)]);
   assert.deepEqual([4, 100].map(hours => centre({notifications: ok({at: at(hours)})}).state), ['y', 'y']);
   assert.deepEqual([centre({notifications: ok(null)}).state, centre({}).state, centre({}).lastAt], ['n', 'n', null]);
+  // Just resumed: the hours under the pause are not lateness. Hours after the resume with no pass they are.
+  const resumed = (key, hours) => centre({notifications: ok({at: at(30)}), pause: ok({available: true, rows: {[key]: {paused: false, changedAt: at(hours)}}})}).state;
+  assert.deepEqual([resumed('notifications', 1), resumed('all', 1), resumed('notifications', 5)], ['g', 'g', 'y']);
+  assert.equal(centre({notifications: ok(null), pause: ok({available: true, rows: {all: {paused: false, changedAt: at(1)}}})}).state, 'n');
   assert.equal(centre({notifications: ok({at: at(9)}), pause: pauseRows('notifications')}).value, 'на паузе');
   const rows = context.__build(facts({monitor: healthy, notifications: ok({at: at(9)})}), {MONITOR: 'on'}, now).todo.filter(row => row.id === 'notifications');
   assert.deepEqual([rows.length, rows[0].state, rows[0].title], [1, 'y', 'Центр уведомлений: нужно внимание']);
