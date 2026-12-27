@@ -2311,14 +2311,21 @@ function epgMemberRecord(member,cached,facts,display,titles=[]){
  out.aliases=keys(out.original,facts.title,display?.value,...titles);
  return out;
 }
-// The canonical credits replace the cached ones role by role; a role canonical does not know keeps the cached list.
+// The canonical credits replace the cached ones role by role, actors cut to the programme record's limit (the prediction manifest carries these records). A canonical role with fewer people than the cached list
+// is partial knowledge and keeps the cached one. A cast the reader refuses (a revision moved mid-read) keeps every cached list: credits never fail the run start.
 async function epgMemberCredits(env,films){
  if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
- const {cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films);
+ let cast=null;
+ try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films));}
+ catch(error){console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:error?.code||'unclassified'}));}
  if(!cast)return;
+ const limit=FilmPersonAuthority.PROGRAMME_ACTOR_LIMIT;
  for(const film of films){
   const next=cast.get(String(film.id));
-  for(const role of ['directors','actors'])if(next?.[role]?.length){film[role]=next[role];film.peopleVersion=1;}
+  for(const role of ['directors','actors']){
+   const known=role==='actors'?next?.actors?.slice(0,limit):next?.directors,held=film[role]?.length||0;
+   if(known?.length&&known.length>=(role==='actors'?Math.min(held,limit):held)){film[role]=known;film.peopleVersion=1;}
+  }
  }
 }
 async function epgMemberRecords(env,members){
