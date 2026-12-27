@@ -1198,7 +1198,13 @@ export async function walkObservationPages(env,options={}){
 // Mirrors resolutionActionability except the title non-film screen (JavaScript only). Same-evidence
 // excluded_nonfilm rows stay out: a screen-rule change without an evidence_key change is a follow-up.
 // A missing decision evidence_key is "same", as in JS. Verified rows are never TMDB-actionable.
-const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key)`;
+// The retry and terminal rules compare `observedEvidence` of the resolver: the key without its last segment, the airing list (rtrim by every other character stops
+// at the last separator). A stored exclusion is still reopened by the exact key: that is not a retry rule.
+const OBSERVED=column=>`CASE WHEN instr(${column},'|')=0 THEN ${column} ELSE rtrim(${column},replace(${column},'|','')) END`;
+const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR ${OBSERVED('d.evidence_key')}=${OBSERVED('o.evidence_key')})`;
+// `terminalRecheckDue` of the resolver: a given-up row is selected again 30 days (less the half day of pass grace) after its last check. Bound: that instant.
+export const TERMINAL_RECHECK_MS=30*86400000-12*3600000;
+const TERMINAL_DUE=`json_extract(d.payload_json,'$.checkedAt')<=?`;
 // ADR 0316: `descriptionRecheck` of the resolver. It reads only the two rows the selection already joins, so it adds no rows read.
 const DESCRIPTION_RECHECK=`(d.status='needs_verification' AND json_extract(d.payload_json,'$.gateRevision') IS NULL AND IFNULL(json_extract(d.payload_json,'$.reason'),'')=''
   AND json_extract(d.payload_json,'$.scoring.status')='accepted' AND o.year IS NOT NULL AND o.year<>0 AND length(json_extract(o.payload_json,'$.description'))>=150)`;
@@ -1210,10 +1216,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND IFNULL(d.status,'')<>'verified'
  AND (
   d.observation_key IS NULL
-  OR NOT ${ACTIONABLE_SAME}
+  OR (d.status='excluded_nonfilm' AND d.evidence_key IS NOT NULL AND d.evidence_key IS NOT o.evidence_key)
+  OR (IFNULL(d.status,'')<>'excluded_nonfilm' AND NOT ${ACTIONABLE_SAME})
   OR (
    IFNULL(d.status,'')<>'excluded_nonfilm'
-   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK})
+   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK} OR ${TERMINAL_DUE})
    AND (d.retry_at IS NULL OR d.retry_at<=?)
   )
  )`;
@@ -1267,8 +1274,9 @@ export async function selectActionableObservations(env,options={}){
  const startAfter=typeof options.after==='string'?options.after:'';
  const db=database(env);
  const windowParams=[from,to,nowIso];
+ const actionableParams=[from,to,new Date(now-TERMINAL_RECHECK_MS).toISOString(),nowIso];
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'count'});
- const counted=await one(db,ACTIONABLE_COUNT_SQL,windowParams);
+ const counted=await one(db,ACTIONABLE_COUNT_SQL,actionableParams);
  const remaining=Number(counted?.n||0);
  if(options.beforeQuery)await options.beforeQuery({query:0,after:startAfter,phase:'waiting_retry'});
  const waitingRow=await one(db,WAITING_RETRY_SQL,windowParams);
@@ -1280,7 +1288,7 @@ export async function selectActionableObservations(env,options={}){
   if(options.shouldStop&&options.shouldStop())break;
   if(options.beforeQuery)await options.beforeQuery({query:queries,after:cursor});
   const take=pageSize-items.length;
-  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...windowParams,cursor,take]);
+  const rows=await many(db,ACTIONABLE_PAGE_SQL,[...actionableParams,cursor,take]);
   queries++;
   if(!rows.length){
    if(!cursor||wrapped){complete=true;break;}

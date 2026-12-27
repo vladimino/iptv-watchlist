@@ -57,7 +57,14 @@ These results do not create a canonical film:
 | Published generation changes before the catalog, programme, or decision write | `programme_changed` and no decision |
 | Score is not accepted | the AIR-48 status already mapped from that score |
 
-A failed detail uses the same attempt cap and evidence key as an uncertain match. The same evidence waits and then stops. A changed title, year, duration, or broadcast can be fetched again. A `verified` row is not selected again. A search hit, a high score, `trusted: true`, and another observation's `verified` decision do not pass the gate.
+A failed detail uses the same attempt cap and evidence key as an uncertain match. The same evidence waits and then stops. A `verified` row is not selected again.
+
+The retry and stop rules compare the evidence key without its last segment, the airing list ([ADR 0007, amendment of 27 December 2026](../../adr/0007-persistent-discovery-evidence.md#amendment-2026-12-27-airing-times-are-not-retry-evidence)): a shifted or added broadcast is not fetched again. A changed title, year or set of durations is. The stored key and the write fences stay exact, so a decision stored with an older airing list is honoured as it is.
+
+- The waits after attempts 1 to 4 stay 1, 2, 4 and 7 daily passes: the row is due on the 1st, 2nd, 4th or 7th following daily pass. The stored `retryAt` is that many days less 12 hours, because a pass reaches a row at a different hour each day.
+- A given-up row (`terminalReason`) is checked again on the 30th following daily pass (30 days less 12 hours after its `checkedAt`). A check that does not verify it leaves it given up for another 30 days, without a new five-attempt cycle. A final TMDB refusal (400, 404, 410, 422), an admission refusal and a gate refusal close the re-check the same way; a transport error, 429 or 5xx leaves it due. A given-up row without a readable `checkedAt` stays held; every resolver write of a give-up stamps it.
+- The re-check does not apply to verified rows or to `excluded_nonfilm`, including the owner's «Не фильм». An owner rejection clears the give-up; a rejected TMDB id stays rejected at any later check.
+- A given-up row stays counted as given up (`terminalNoMatch`) while its re-check is due, and it never keeps a generation open on its retry time. A search hit, a high score, `trusted: true`, and another observation's `verified` decision do not pass the gate.
 
 Historically a `shadow` mode let the legacy resolver write while the scored gate only produced a comparison preview (`agree_verified`, `legacy_only`, `scored_only`, `detail_not_compared`, `different_id`). Those measurements are in the [scored resolver evidence](../../evidence/scored-resolver/README.md); the comparison fields no longer exist and the preview carries scored outcomes only.
 
