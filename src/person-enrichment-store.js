@@ -210,8 +210,8 @@ export async function claimMetrics(env,{now}){
  const reply=await db(env).prepare("INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json WHERE COALESCE(CASE WHEN json_valid(projection_run.summary_json) THEN json_extract(projection_run.summary_json,'$.claimedAt') END,'')<=? RETURNING projection").bind(METRICS_PROJECTION,JSON.stringify({claimedAt:now}),before).all();
  return reply?.results?.length===1;
 }
-// AIR-1003: where the Workers AI page walk stands, `{ordinary}`: `after` (a person id, or null = the head), `asked` (the pass from the head has asked the model) and `restUntil` (no new pass
-// before it, set when a whole pass asked nothing). Without it every slice restarted at the head. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no
+// AIR-1003: where the Workers AI page walk stands, `{ordinary}`: `after` (a person id, or null = the head) and `restUntil` (no new pass
+// before it, set when a pass reaches the end of the list). Without it every slice restarted at the head. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no
 // migration is needed. Older code never reads it. A missing or unreadable body is the head.
 export const AI_CURSOR_PROJECTION='person_enrichment_ai_cursor';
 export const AI_REST_MS=3600000;
@@ -220,7 +220,7 @@ export async function readAiCursor(env){
  let stored=null;
  try{stored=JSON.parse(row?.summary_json??'null');}catch{stored=null;}
  const text=value=>typeof value==='string'&&value?value:null;
- const walk=value=>({after:text(value?.after),asked:value?.asked===true,restUntil:text(value?.restUntil)});
+ const walk=value=>({after:text(value?.after),restUntil:text(value?.restUntil)});
  return {ordinary:walk(stored?.ordinary)};
 }
 export async function writeAiCursor(env,cursor){

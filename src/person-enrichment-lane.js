@@ -73,7 +73,7 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
 }
 // `ids`: the same selection over these Persons only (ADR 0287 priority).
 // A Person with a sufficient external name is left out in SQL (the producer would refuse them every time, `sufficient_name`). The predicate is deliberately no wider than the shared name policy: a Russian, value-bound,
-// verified TMDB or Wikidata source row of a member record. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer. `until` bounds the wrapped part of one walk.
+// verified TMDB or Wikidata source row of a member record. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer.
 const proofText=path=>`json_type(l.provenance_json,'${path}')='text' AND trim(json_extract(l.provenance_json,'${path}'))<>''`;
 const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localization_source l ON l.person_id=r.record_id WHERE r.person_id=p.person_id AND l.source IN ('tmdb','wikidata')
   AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))
@@ -82,11 +82,11 @@ const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localiz
 // A name refused before the stronger model was introduced (owner decision 2026-12-25) is selected once more; `stepAi` marks the row `strong` with the answer, which closes this door. No reset write and no migration.
 const NOT_YET_STRONG=`(a.status='complete_with_gaps' AND COALESCE(a.reason,'') IN ('model_null','model_exhausted') AND COALESCE(a.gaps_json,'') NOT LIKE '%"strong"%')`;
 // One page reads at most `AI_WINDOW` Persons by id, matched or not: almost every historical Person still has a due lookup, so an unbounded page read them all to find `limit` matches. `next` is the last Person of a full
-// page, else the end of the window; null only at the end of the list (or of `until`). `ids` is bounded by itself.
+// page, else the end of the window; null only at the end of the list. `ids` is bounded by itself.
 export const AI_WINDOW=1000;
-export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null,window=AI_WINDOW}){
+export async function aiPage(env,{now,after=null,limit=AI_PAGE,ids=null,window=AI_WINDOW}){
  const edge=ids?null:(await many(database(env),'SELECT id FROM person WHERE id>? ORDER BY id LIMIT 1 OFFSET ?',[after??'',window-1]))[0]?.id??null;
- const bounded=edge!==null&&(until===null||edge<until),upper=bounded?edge:until;
+ const bounded=edge!==null,upper=edge;
  const only=ids?' AND p.person_id IN (SELECT value FROM json_each(?))':'';
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${upper===null?'':' AND p.person_id<=?'}
   AND NOT ${NAMED_SQL}

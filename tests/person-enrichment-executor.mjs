@@ -249,7 +249,7 @@ async function unanswered(){
  const w=await starved({history:8});
  const now=manual(),mute=model(()=>true);
  const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`);
- for(let step=0;step<8&&count(`source='ai' AND status='due' AND person_id IN (${LIST})`)<3;step++)await run(w,nameless,{personAi:mute,clock:now});
+ for(let step=0;step<8&&count(`source='ai' AND status='due' AND person_id IN (${LIST})`)<3;step++){await run(w,nameless,{personAi:mute,clock:now});now.add(PStore.AI_REST_MS);}
  assert.equal(count(`source='ai' AND status='due' AND person_id IN (${LIST})`),3);
  return {w,now,count};
 }
@@ -270,6 +270,26 @@ async function unanswered(){
  assert.equal(calls,2,JSON.stringify(result.counts));
  assert.equal(result.counts.personErrors,4,JSON.stringify(result.counts));
  assert.ok(result.counts.personUnits>0,'the lane went on: '+JSON.stringify(result.counts));
+}
+// AIR-946: a completed pass rests also when it asked the model or its last page ran beside due history units; no page is read again within the hour
+{
+ const w=await starved({history:8}),now=manual(),answer=model();
+ let pages=0;const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=text=>{if(text.includes('ORDER BY p.person_id LIMIT ?')&&!text.includes('json_each'))pages++;return prepare(text);};
+ const walk=()=>JSON.parse(rows(w.file,"SELECT summary_json FROM projection_run WHERE projection='person_enrichment_ai_cursor'")[0].summary_json).ordinary;
+ await run(w,nameless,{personAi:answer,clock:now});
+ assert.equal(pages,1,'the pass is one page, taken once');assert.equal(walk().after,null);assert.ok(walk().restUntil>now());
+ pages=0;await run(w,nameless,{personAi:answer,clock:now});
+ assert.equal(pages,0,'resting');
+ now.add(PStore.AI_REST_MS);await run(w,nameless,{personAi:answer,clock:now});
+ assert.ok(pages>=1,'the next pass after the rest');assert.ok(walk().restUntil>now(),'and it rests again');
+}
+// AIR-946: the page taken beside due history units rests the walk too when it reaches the end of the list
+{
+ const w=await starved({history:3}),now=manual();
+ await run(w,provider(),{personAi:model(),clock:now,budget:{statements:2500,sliceMs:1e9}});
+ const cursor=JSON.parse(rows(w.file,"SELECT summary_json FROM projection_run WHERE projection='person_enrichment_ai_cursor'")[0].summary_json).ordinary;
+ assert.equal(cursor.after,null);assert.ok(cursor.restUntil!==null);
 }
 // 19. One row whose input always throws does not disable AI for the others: due retries and never-attempted Persons are still named
 {

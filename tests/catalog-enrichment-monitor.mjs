@@ -259,12 +259,12 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   // one Person named by the model, reopened by a change, whose own lookup then fails for good: its AI row waits untried, and nothing else is left
   {const w=await seed([700]);
    const model=async(name,body)=>({response:JSON.stringify([...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>({id:m[1],ru:'Сон Кан',confidence:'high'}))),usage:{prompt_tokens:20,completion_tokens:5}});
-   await run(w,0,model,false);
-   const [text,params]=emitStatement({kind:'person_changed',subject:'person:tmdb_actor/700',cause:'person_membership',at:new Date(T0+HOUR).toISOString()});await w.env.DB.prepare(text).bind(...params).run();
+   await run(w,0,model,false);await run(w,1.5,model,false); // the first, short pass ended beside the lookups; the walk asks after its rest
+   const [text,params]=emitStatement({kind:'person_changed',subject:'person:tmdb_actor/700',cause:'person_membership',at:new Date(T0+1.75*HOUR).toISOString()});await w.env.DB.prepare(text).bind(...params).run();
    for(let h=2;h<=26;h++){await run(w,h,model,true);const p=await person(w,h);assert.deepEqual(p.alerts,[],'one failing Person with a waiting AI row at '+h+' h: '+p.status.state+'/'+p.status.reasonCode);}
    const p=await person(w,26);assert.deepEqual([p.status.names.ai,p.status.names.backlog+p.status.portraits.backlog-p.status.names.failing-p.status.portraits.failing],[1,1],'the waiting row is the AI one');}
   // AI rows of Persons that no longer need the model are closed without a call, and the tick dates it
-  {const w=await seed([701,702,703]);await run(w,0,async()=>({response:'not json',usage:{prompt_tokens:1,completion_tokens:1}}),false);
+  {const w=await seed([701,702,703]),broken=async()=>({response:'not json',usage:{prompt_tokens:1,completion_tokens:1}});await run(w,0,broken,false);await run(w,1.5,broken,false);
    sql(w.file,"UPDATE person_enrichment_state SET cohort='new' WHERE part='person'");
    await run(w,9,async()=>{throw new Error('the model must not be called');},false);
    assert.equal(rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND status='not_applicable'")[0].n,3);
