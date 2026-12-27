@@ -375,6 +375,12 @@ function journalHead(revision,writer,events,nowIso){
  const commitId='p18:recovery:'+revision;
  return {commitId,statements:[writerGuardStatement(true),commitHeadStatement({commitId,stream:'recovery',generation:revision,writer,committedAt:nowIso,events})]};
 }
+// ADR 0245: a batch of the old key scheme must not land after the serving marker moved to `film_id` (its intents would name the retired authority). Added only where the marker table exists.
+const LEGACY_SCHEME_SQL="UPDATE prediction_domain_cas SET ok=CASE WHEN EXISTS (SELECT 1 FROM prediction_serving WHERE id=1 AND key_scheme='film_id') THEN 0 ELSE 1 END WHERE id=1";
+async function servingInstalled(db){
+ try{await one(db,'SELECT 1 FROM prediction_serving WHERE id=1');return true;}
+ catch(error){if(missingTable(error))return false;throw error;}
+}
 // Review P1.4: while inactive these writers emit only the closure guard — no prior-intent reads, no event
 // construction. The read tolerates an absent control table (the in-batch guard then fails the batch closed, as
 // before); activation is one-way, so a stale inactive observation can only skip journaling for a batch ENABLE
@@ -423,6 +429,7 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
   ...head.statements,
   ['UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1 AND revision=? AND '+OPEN_SQL,[plan.revision]],
   [FENCE_SQL,[]],
+  ...(!canonicalKeys&&await servingInstalled(db)?[[LEGACY_SCHEME_SQL,[]]]:[]),
   ['INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES (?,?,?,?,?,?,\'active\',?,?)',[plan.cohortId,plan.idempotencyKey,plan.scopeHash,plan.requestDigest,plan.mode,plan.films.length,now,expires]],
  ];
  for(const entry of plan.films){

@@ -68,10 +68,20 @@ export function workerFingerprintRule(){
 // owning domain supplies its own token (`async({context,profile}) -> string`). Every source is required and a missing, empty or failing one refuses the whole observation: an unobserved relation is never "unmoved".
 export const PROVIDER_SOURCES=Object.freeze(['admission','availability','membership','watched','need']);
 const REVISION_SQL='SELECT revision FROM prediction_recovery_revision WHERE id=1';
+// The recovery state of named Films: their active intents that had not expired at `since` (the manifest's start, so a later expiry alone changes nothing). One statement over the active-intent index.
+const INTENTS_SQL="SELECT i.canonical_film_id AS film_id, i.cohort_id AS cohort_id, i.mode AS mode, i.prediction_token AS token FROM prediction_recovery_intent i JOIN prediction_recovery_cohort c ON c.cohort_id=i.cohort_id AND c.state='active' WHERE i.canonical_film_id IN (SELECT value FROM json_each(?)) AND i.state='active' AND i.expires_at>? ORDER BY i.canonical_film_id, i.cohort_id";
 export function createObservationProvider({db,sources}){
  database(db);
  for(const name of PROVIDER_SOURCES)if(typeof sources?.[name]!=='function')throw new RunnerProviderError('source_required',name);
  return Object.freeze({
+  // {filmId: digest} for the Films that have such an intent; a Film without one is absent.
+  async recoveryStates(filmIds,since){
+   if(!filmIds.length)return {};
+   const out=await db.prepare(INTENTS_SQL).bind(JSON.stringify(filmIds),since).all();
+   if(!out||out.success===false||!Array.isArray(out.results))throw new RunnerProviderError('recovery_intents_unreadable');
+   const by={};for(const row of out.results)(by[row.film_id]??=[]).push([row.cohort_id,row.mode,row.token]);
+   return Object.fromEntries(Object.entries(by).map(([id,rows])=>[id,sha256Hex(canonicalJson(rows))]));
+  },
   async read(pins){
    const row=await db.prepare(REVISION_SQL).first();
    if(!Number.isInteger(row?.revision))throw new RunnerProviderError('recovery_revision_unreadable');

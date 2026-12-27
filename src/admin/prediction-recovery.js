@@ -72,7 +72,7 @@ async function adminPredictionRecoveryRoute(request,env,url){
   filmId,now:nowMs,diagnostic,snapshotReasons:diagnostic.snapshot.reasons,
   sources:{film:snapshot.films?.[addressedId]?.status==='unavailable'?'unavailable':'recorded',queue:computed?'recorded':snapshot.queueStatus,profile:snapshot.profileStatus},
   catalogMember:computed?computed.found===true:snapshot.filmsById.has(filmId)?true:catalogRead?false:null,
-  queueActivityAt:computed?recoveryActivity({lastCheckAt:runValue?.finishedAt??runValue?.startedAt}):recoveryActivity(snapshot.queue),
+  queueActivityAt:computed?recoveryActivity({lastCheckAt:runValue?.completedAt??runValue?.createdAt}):recoveryActivity(snapshot.queue),
   nominalNextRunAt:scheduledRunFields().nextScheduledRunAt,
   runner:{lease:lease.status,leaseRunId:lease.value?.runId??null,leaseExpiresAt:lease.value?.expiresAt??null,run:run.status,runId:runValue?.runId??null,selectedIds:Array.isArray(runValue?.selectedIds)?runValue.selectedIds.map(same):null,resultIds:runValue?.results&&typeof runValue.results==='object'&&!Array.isArray(runValue.results)?Object.keys(runValue.results).map(same):null},
  });

@@ -51,6 +51,7 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.deepEqual([exhausted.assessment.cause,exhausted.snapshot.queue.status,exhausted.assessment.nextExpected.kind],['retry_exhausted','computed','owner_investigation'],JSON.stringify(exhausted));
   const current=await assess('film--1');
   assert.equal(current.assessment.cause,'prediction_current',JSON.stringify(current));
+  assert.ok(!current.assessment.evidence.missing.includes('queue_activity'),'the latest film_id run dates the activity');
 
   const body={films:['film--1','tmdb_9'],mode:'prediction_only',ttlHours:72,idempotencyKey:KEY};
   body.scopeHash=(await preview(body.films.join(','))).scopeHash;
@@ -80,5 +81,93 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.equal((await intentApi('cancel',{cohortId:next.data.receipt.cohortId})).data.status,'cancelled');
   assert.equal(byId(await preview('film--1'))['film--1'].outcome,'eligible');
  }});
+ await duringLiveRun({file,profileHash});
+ await fiftyFilms({file,profileHash});
  console.log('film prediction recovery at film_id: ok');
+}
+
+// The Admin routes and the batch runner over one scenario world.
+function helpers({file,tool,env,worker,jwt,site}){
+ const intentApi=async(action,body,target=env)=>{
+  const waiting=[],response=await worker.fetch(new Request(site+'/api/admin/prediction-recovery-intent/'+action,{method:body?'POST':'GET',headers:{'Cf-Access-Jwt-Assertion':jwt,...(body?{Origin:site,'Content-Type':'application/json','X-IPTV-Admin-Action':'prediction_recovery_intent'}:{})},...(body?{body:JSON.stringify(body)}:{})}),target,{waitUntil:p=>waiting.push(p)});
+  const data=await response.json();await Promise.allSettled(waiting);
+  return {status:response.status,data};
+ };
+ const confirm=async(films,key,target)=>{
+  const seen=await intentApi('preview?films='+films.join(',')+'&mode=prediction_only',null,target);assert.equal(seen.status,200,JSON.stringify(seen.data));
+  return {seen:seen.data,done:await intentApi('confirm',{films,mode:'prediction_only',ttlHours:72,idempotencyKey:key,scopeHash:seen.data.scopeHash},target)};
+ };
+ const start=async taskId=>{const r=await tool('prediction_batch_start',{taskId,trigger:'scheduled',capacity:{remainingPercent:100}});assert.equal(r.isError,false,r.text);return r.data;};
+ const items=async(run,filmIds)=>{
+  const schema=(await tool('enrichment_schema',{})).data;
+  const fingerprint={fingerprintSchemaVersion:run.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(schema.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
+  return run.films.filter(f=>filmIds.includes(f.filmId)).map(f=>({filmId:f.filmId,prediction,...(f.plan==='prediction_only'?{}:{fingerprint})}));
+ };
+ const send=async(name,taskId,run,filmIds)=>tool('prediction_batch_'+name,{runId:run.runId,epoch:run.lease.epoch,taskId,items:await items(run,filmIds)});
+ const written=(out,filmIds)=>{assert.equal(out.isError,false,out.text);assert.deepEqual(out.data.results.map(r=>[r.filmId,['created','updated','recalculated'].includes(r.status)]).sort(),filmIds.map(id=>[id,true]).sort(),out.text);};
+ const complete=async(taskId,run)=>{const done=await tool('prediction_complete',{runId:run.runId,taskId});assert.equal(done.isError,false,done.text);};
+ return {intentApi,confirm,start,send,written,complete};
+}
+
+// ADR 0165: the owner confirms and cancels during a live run. Only a change to a manifest Film the run has not settled refuses its hold and submit.
+async function duringLiveRun({file,profileHash}){
+ const copy=file+'.live';fs.copyFileSync(file,copy);
+ await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async context=>{
+  readyFilms(copy);
+  const {intentApi,confirm,start,send,written,complete}=helpers(context);
+  const first=await start('task00');
+  written(await send('submit','task00',first,['film--1','film--2','film--9']),['film--1','film--2','film--9']);
+  await complete('task00',first);
+  assert.equal((await confirm(['film--1','film--2'],'live-key-00000001')).done.status,201);
+  const run=await start('task15');
+  assert.deepEqual(run.films.map(f=>f.filmId).sort(),['film--1','film--2']);
+  // a confirmation of a Film outside the manifest, then its cancellation: hold, submit and the replay of the start go on
+  const outside=await confirm(['film--9'],'live-key-00000002');assert.equal(outside.done.status,201,JSON.stringify(outside.done.data));
+  assert.equal((await start('task15')).runId,run.runId);
+  const held=await send('hold','task15',run,['film--2']);assert.equal(held.isError,false,held.text);
+  written(await send('submit','task15',run,['film--1']),['film--1']);
+  assert.equal((await intentApi('cancel',{cohortId:outside.done.data.receipt.cohortId})).data.status,'cancelled');
+  // a new intent for the Film this run has already settled changes nothing for it either
+  assert.equal((await confirm(['film--1'],'live-key-00000003')).done.status,201);
+  const used=await context.tool('prediction_batch_submit',{runId:run.runId,epoch:run.lease.epoch,taskId:'task15',useHeld:true});
+  written(used,['film--2']);
+  await complete('task15',run);
+  // the intent of an unsettled manifest Film is cancelled during the run: the run's results for it are refused
+  const next=await start('task30');assert.deepEqual(next.films.map(f=>f.filmId),['film--1']);
+  const cohort=sql(copy,"SELECT cohort_id FROM prediction_recovery_intent WHERE canonical_film_id='film:1' AND state='active'")[0].cohort_id;
+  assert.equal((await intentApi('cancel',{cohortId:cohort})).data.status,'cancelled');
+  for(const name of ['hold','submit']){const out=await send(name,'task30',next,['film--1']);assert.match(out.text,/observation_moved/,name+': '+out.text);}
+  assert.equal(sql(copy,"SELECT COUNT(*) n FROM film_prediction_lineage WHERE film_id='film:9'")[0].n,0);
+  await complete('task30',next);
+  // and a confirmation for an unsettled manifest Film refuses too (it may add a fingerprint denial the manifest never saw)
+  assert.equal((await confirm(['film--2'],'live-key-00000004')).done.status,201);
+  const last=await start('task45');assert.ok(last.films.some(f=>f.filmId==='film--2'),JSON.stringify(last.films));
+  assert.equal((await intentApi('cancel',{cohortId:sql(copy,"SELECT cohort_id FROM prediction_recovery_intent WHERE canonical_film_id='film:2' AND state='active'")[0].cohort_id})).data.status,'cancelled');
+  assert.equal((await confirm(['film--2'],'live-key-00000005')).done.status,201);
+  assert.match((await send('submit','task45',last,['film--2'])).text,/observation_moved/);
+ }});
+}
+
+// The 50-film request in stored spellings stays inside D1's 1,000 queries per invocation.
+async function fiftyFilms({file,profileHash}){
+ const copy=file+'.fifty';fs.copyFileSync(file,copy);
+ await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async context=>{
+  readyFilms(copy);
+  const numbers=Array.from({length:50},(_,i)=>101+i),at="'2026-12-15T10:00:00.000Z'";
+  sql(copy,numbers.map(n=>`INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:${n}',1,'Film ${n}',${at});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:${n}','tmdb','${n}',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:${n}',1,2020,100,'A film.','["Drama"]','{}',${at})`).join(';'));
+  const {confirm,start,send,complete}=helpers(context);
+  const run=await start('task00'),ids=run.films.map(f=>f.filmId);
+  for(let i=0;i<ids.length;i+=10){const out=await send('submit','task00',run,ids.slice(i,i+10));assert.equal(out.isError,false,out.text);}
+  await complete('task00',run);
+  let queries=0;
+  const counted=statement=>({statement:statement.statement,params:statement.params,text:statement.text,first:()=>(queries++,statement.first()),all:()=>(queries++,statement.all()),run:()=>(queries++,statement.run())});
+  const db=context.env.DB,env={...context.env,DB:{prepare(text){const plain=db.prepare(text);return {bind:(...args)=>counted(plain.bind(...args)),first:()=>(queries++,plain.first()),all:()=>(queries++,plain.all()),run:()=>(queries++,plain.run())};},batch(list){queries+=list.length;return db.batch(list);}}};
+  const films=numbers.map(n=>'tmdb_'+n),used={};
+  queries=0;const seen=await helpers(context).intentApi('preview?films='+films.join(',')+'&mode=prediction_only',null,env);used.preview=queries;
+  assert.equal(seen.data.counts.eligible,50,JSON.stringify(seen.data.counts));
+  queries=0;const done=await helpers(context).intentApi('confirm',{films,mode:'prediction_only',ttlHours:72,idempotencyKey:'fifty-key-00000001',scopeHash:seen.data.scopeHash},env);used.confirm=queries;
+  assert.equal(done.status,201,JSON.stringify(done.data));
+  console.log('recovery 50-film statements',JSON.stringify(used));
+  assert.ok(used.preview<=100&&used.confirm<=500,JSON.stringify(used));
+ }});
 }

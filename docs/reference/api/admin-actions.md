@@ -419,6 +419,8 @@ The queue object has several writers: the prediction runner's routes, and rebuil
 - A requested id is one canonical Film: a stored spelling (`tmdb_<n>`, a Letterboxd id) through the trusted identity bridge, or the runner's `film--…` wire id. Two spellings of one Film answer `conflict/duplicate_film`. Claims of the Film that are untrusted, conflicting or second answer `identity_conflict`.
 - Admission, lane and current-ness come from the planner's inspection that selection uses. `not_admitted` is a Film outside that admitted set.
 - The denied tokens are the current relational version (`generatedAt|boundFingerprintHash|tasteProfileHash`) and current fingerprint generation; the intent is owned and settled by `canonical_film_id`, and `film_id` keeps the requested spelling.
+- Confirm and cancel are allowed during a live run: its results are refused (`observation_moved`) only if the intents of a Film in its manifest that it has not yet settled changed.
+- The 50-Film preview and confirm stay inside D1's 1,000 queries per invocation (identity and state are read set-wise).
 - There is no queue: `queue.status` is `computed`, the next batch start takes the Film into its recovery slots, and confirm answers `effect: "selected_by_batch_start"`.
 - `retry_exhausted` is still refused: the intent never resets the budget, and no other writer does.
 - The [prediction recovery read](admin.md#prediction-recovery-get-apiadminprediction-recovery) takes its queue facts from the computed diagnostics (`snapshot.queue.status: "computed"`) and reports an exhausted budget as cause `retry_exhausted`.

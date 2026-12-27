@@ -49,7 +49,7 @@ async function predictionRecoveryIntentPreview(env,request){
  try{
   return await reader.operation({
    legacy:()=>predictionRecoveryIntentPreviewLegacy(env,request,true),
-   filmId:async(pin,addressed)=>predictionRecoveryIntentPreviewFilmId(readEnv,request,await Promise.all(request.films.map(id=>addressed(id.startsWith('film--')?id.replaceAll('--',':'):id)))),
+   filmId:async(pin,addressed,addressedAll)=>predictionRecoveryIntentPreviewFilmId(readEnv,request,await addressedAll(request.films.map(id=>id.startsWith('film--')?id.replaceAll('--',':'):id))),
   });
  }catch(error){
   if(['FilmStateError','FilmRuntimeError','ComputedDiagnosticsError','SelectionError'].includes(error?.name))return predictionRecoveryIntentPreviewRefused(request,error.code);

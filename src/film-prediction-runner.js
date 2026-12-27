@@ -357,11 +357,21 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   let seen=null;try{seen=await observation.read({context,profile});}catch{return null;}
   return seen&&REVISION.test(seen.recoveryRevision||'')&&REVISION.test(seen.providerRevision||'')?{recoveryRevision:seen.recoveryRevision,providerRevision:seen.providerRevision}:null;
  }
-// the decision facts of the manifest are compared with the live observation before any hold or submit: a moved recovery or provider state means the selection and the verdicts the manifest pinned are no longer the ones in force
- async function observationMoved(manifest){
-  const seen=await readObservation({...manifest.contract,profileHash:manifest.profile?.hash,profileVersion:manifest.profile?.version},manifest.profile);
+// the decision facts of the manifest are compared with the live observation before any hold or submit: a moved recovery or provider state means the selection and the verdicts the manifest pinned are no longer the ones in force.
+// The recovery revision is global, and the owner may confirm or cancel during a live run (ADR 0165): a moved revision refuses only when the recovery state of a manifest Film this run has not settled differs from the pinned one.
+// Without per-Film states (no such provider method, or none pinned) every move refuses.
+ const manifestFilmIds=manifest=>[...(manifest.films||[]),...(manifest.drain||[])].map(f=>f.filmId);
+ async function recoveryMoved(manifest,run){
+  if(typeof observation.recoveryStates!=='function'||!manifest.recoveryStates)return true;
+  const ids=manifestFilmIds(manifest).filter(id=>!run?.results?.[id]&&!run?.failures?.[id]);
+  const live=await observation.recoveryStates(ids,manifest.startedAt);
+  return ids.some(id=>(live[id]??null)!==(manifest.recoveryStates[id]??null));
+ }
+ async function observationMoved(manifest,run,current=null){
+  const seen=current??await readObservation({...manifest.contract,profileHash:manifest.profile?.hash,profileVersion:manifest.profile?.version},manifest.profile);
   if(!seen)return 'unavailable';
-  return seen.recoveryRevision!==manifest.recoveryRevision?'recovery':seen.providerRevision!==manifest.providerRevision?'provider':null;
+  if(seen.recoveryRevision!==manifest.recoveryRevision){try{if(await recoveryMoved(manifest,run))return 'recovery';}catch{return 'unavailable';}}
+  return seen.providerRevision!==manifest.providerRevision?'provider':null;
  }
  const TASK=/^[A-Za-z0-9_.:-]{1,64}$/;
  // the invocation is the typed identity of the Scheduled Task call that starts the run: its task label, the hash of its arguments, its part (index of total) and the declared readiness; at most 2048 bytes
@@ -388,7 +398,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const obs0=await readObservation(context,pins.profile);
   if(!obs0)return refuse('observation_unavailable','opening',{status:'blocked',wrote:tally.wrote});
   // an adopted or replayed manifest is accepted only for the SAME invocation: profile, contract, lease epoch and cutover generation must equal what this call pins, never blindly re-created under current arguments
-  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':manifest.size!==size?'size':(manifest.trigger??'manual')!==trigger?'trigger':canonicalJson(manifest.invocation??null)!==canonicalJson(invocation)?'invocation':manifest.recoveryRevision!==obs0.recoveryRevision||manifest.providerRevision!==obs0.providerRevision?'observation':null;
+  const pinConflict=manifest=>manifest.profile?.hash!==pins.profile.hash||manifest.profile?.version!==pins.profile.version?'profile':canonicalJson(manifest.contract&&{fingerprintSchemaVersion:manifest.contract.fingerprintSchemaVersion,fingerprintPromptVersion:manifest.contract.fingerprintPromptVersion,predictionPromptVersion:manifest.contract.predictionPromptVersion})!==canonicalJson(pins.context)?'contract':manifest.lease?.epoch!==(held?held.epoch:null)?'epoch':manifest.cutoverGeneration!==cut.generation?'cutover':manifest.size!==size?'size':(manifest.trigger??'manual')!==trigger?'trigger':canonicalJson(manifest.invocation??null)!==canonicalJson(invocation)?'invocation':null;
   let adopted=null;
   if(!dryRun){
    const existing=await readRun(runId);
@@ -397,13 +407,13 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
     if(existing.cutoverGeneration!==cut.generation)return refuse('authority_moved',String(cut.generation));
     const manifest=await readManifest(db,runId);
     if(!manifest)return refuse('run_exists_without_manifest',runId);
-    const conflict=pinConflict(manifest)||(manifestPinProblem(existing,manifest)&&'run_pin');
+    const conflict=pinConflict(manifest)||(await observationMoved(manifest,existing,obs0)&&'observation')||(manifestPinProblem(existing,manifest)&&'run_pin');
     return conflict?refuse('manifest_conflict',conflict):{ok:true,status:'started',replay:true,manifest,wrote:false};
    }
    await recoverPredecessor({runId,lease:held,authority,control,tally,gate});
    adopted=await readManifest(db,runId);                                                   // a start that crashed between its manifest and its run record: the stored manifest is the pin
   }
-  if(adopted){const conflict=pinConflict(adopted);if(conflict)return refuse('manifest_conflict',conflict,{wrote:tally.wrote});return await createRun({runId,manifest:adopted,held,trigger,cut,tally,replay:true,gate});}
+  if(adopted){const conflict=pinConflict(adopted)||(await observationMoved(adopted,null,obs0)&&'observation');if(conflict)return refuse('manifest_conflict',conflict,{wrote:tally.wrote});return await createRun({runId,manifest:adopted,held,trigger,cut,tally,replay:true,gate});}
   const stage=dryRun?{kept:[],transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
   // a drop is an auxiliary write: with the change journal on it moves the auxiliary generation, so every later write of this start is fenced on the generation read again (the drop is not this start's conflict)
   if(stage.wrote){tally.wrote=true;authority=await requireAuxD1(db,env);}
@@ -446,14 +456,16 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const first=films[moved.indexOf(true)];
    if(first)return refuse('selection_moved',first.filmId,{status:'blocked',wrote:tally.wrote});
   }
+  let pinnedStates=null;
+  const kept=stage.kept.filter(item=>!films.some(f=>f.filmId===item.filmId));
+  if(typeof observation.recoveryStates==='function'){try{pinnedStates=await observation.recoveryStates([...films,...kept].map(f=>f.filmId),iso(startedAtMs));}catch{return refuse('observation_unavailable','recovery',{status:'blocked',wrote:tally.wrote});}}
   {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
   // The valid held results of dead runs (every pin re-proven above): the planner leaves a staged Film out of the selection, so this run takes them as its own to commit from the stage (`useHeld`), without a new
   // generation. They join `selectedIds` but not `films`: nothing about them is asked of the model. A Film the planner no longer finds eligible or ready stays held.
-  const kept=stage.kept.filter(item=>!films.some(f=>f.filmId===item.filmId));
   const standing=new Map((kept.length?await planner.inspect(kept.map(item=>item.filmId),context):[]).map(r=>[r.filmId,r]));
   const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true;}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
-  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
-  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
+  const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)]),...(pinnedStates?{recoveryStates:pinnedStates}:{})});
+  const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,...(pinnedStates?{recoveryStates:pinnedStates}:{}),lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,...unknownEligibility,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
    drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:[...drain,...films].map(f=>f.filmId),drain,skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
@@ -508,7 +520,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const manifest=await readManifest(db,runId);
   if(!manifest)return refuse('run_not_found','manifest');
   if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
-  {const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
+  {const moved=await observationMoved(manifest,run);if(moved)return refuse('observation_moved',moved);}
   const results=[],stageItems=[],seenIds=new Set();
   for(const submitted of items){
    try{
@@ -559,7 +571,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(!manifest)return refuse('run_not_found','manifest');
   if(manifestPinProblem(run,manifest))return refuse('manifest_conflict','run_pin');
   const terminal=TERMINAL.has(run.status);
-  if(!terminal){const moved=await observationMoved(manifest);if(moved)return refuse('observation_moved',moved);}
+  if(!terminal){const moved=await observationMoved(manifest,run);if(moved)return refuse('observation_moved',moved);}
   const results={},work=[],failures={},pendingFailures=[];
   if(useHeld){
    if(terminal)return refuse('run_finished',run.status);

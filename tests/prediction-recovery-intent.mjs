@@ -528,6 +528,15 @@ for(const [label,change] of [
  assert.deepEqual(sql(w.file,'SELECT * FROM prediction_recovery_cohort'),[],label+': no cohort');assert.deepEqual(intents(w),[],label+': no intent');assert.equal(revision(w),0,label+': no revision');
 }
 
+// 2j. ADR 0245: the serving marker moves to `film_id` after the server's last preview of the old scheme: the batch rolls back whole.
+{
+ const w=await scoredWorld(4);
+ const p=await w.admin('preview?films=tmdb_1');assert.equal(p.data.counts.eligible,1);
+ w.hooks.write=statements=>{if(statements.some(s=>/INSERT INTO prediction_recovery_cohort/.test(s.text))){w.hooks.write=null;sql(w.file,"DROP TRIGGER prediction_serving_flip_fenced;UPDATE prediction_serving SET key_scheme='film_id', generation=generation+1 WHERE id=1");}};
+ const r=await w.admin('confirm',{method:'POST',body:{films:['tmdb_1'],mode:'prediction_only',ttlHours:72,scopeHash:p.data.scopeHash,idempotencyKey:key(31)}});
+ assert.equal(r.status,409,JSON.stringify(r.data));assert.equal(r.data.refusal,'recovery_cas');assert.deepEqual(intents(w),[]);assert.equal(revision(w),0);
+}
+
 // 3. Source boundaries: the GET routes read through a get-only bucket; the confirm writes only through the intent module.
 {
  const route=fs.readFileSync('src/admin/prediction-recovery-intent.js','utf8');
