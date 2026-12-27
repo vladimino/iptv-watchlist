@@ -318,7 +318,7 @@ async function readFenceState(env){
 // The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
 // of every admission write (`ADMISSION_FENCE_SQL`: authority `d1`/`open`, the programme of the lease, no catalog load in progress). A lease that was lost is the typed `discovery_lease`, a gate that moved is
 // the typed `discovery_fence`, and a Film the caller knows but this read does not return is the caller's `discovery_fence` too, never an absence it may settle. No authority or transfer statement is read apart from that.
-// Why that is the whole fence: every writer of `discovery_admission` (`upsertAdmissions`, `replaceCatalog`, `supersedeAdmissions`, `applyPosters`, `ownerPolicyExclude`) fences on `fence()`, so it must hold
+// Why that is the whole fence: every writer of `discovery_admission` (`upsertAdmissions`, `replaceCatalog`, `supersedeAdmissions`, `ownerPolicyExclude`) fences on `fence()`, so it must hold
 // the one lease row, and a lease id never returns to that row once another holder took it; a chunk whose lease is current at its write has therefore seen no other writer since it took the lease.
 // Each row passes the identity check of the whole-catalog read. `readAdmissionsById` above stays the reader for a caller without a lease; it costs about five statements more.
 export async function readAdmissionRecords(env,ids,context={}){
@@ -2166,56 +2166,6 @@ function admissionGroups(entries,from){
   bytes+=size;
  }
  return {groups,next:at};
-}
-// AIR-515. The one D1 writer of a catalog poster. It sets `poster` inside the current admission payload and nothing else, behind the
-// same lease and generation fence as every Discovery writer (mode d1, cutover open, the generation read, the live lease of this
-// run, a transfer that is not loading, and the published programme the caller started from). A row is touched only while it is still
-// `current`, a movie, the same positive TMDB id and canonical identity, and still without an https poster; anything else is reported
-// per row and never overwritten. `upsertAdmissions` and `replaceCatalog` keep a stored https poster of the same identity, so a later
-// admission cannot erase it. Statuses: `written`, `present` (a poster is already stored), `changed` (absent, superseded or another identity).
-export const POSTER_ROWS_CAP=STATEMENT_CAP-2;
-const POSTER_PRESENT_SQL="json_extract(payload_json,'$.poster') LIKE 'https://%'";
-const POSTER_UPDATE_SQL="UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.poster',?) WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND json_extract(payload_json,'$.tmdbId')=? AND NOT COALESCE("+POSTER_PRESENT_SQL+",0)";
-async function posterStatuses(db,rows){
- const status={},stored=new Map();
- for(let at=0;at<rows.length;at+=BIND_CAP){
-  const slice=rows.slice(at,at+BIND_CAP);
-  for(const row of await many(db,"SELECT film_id, tmdb_id, media_kind, canonical_identity, json_extract(payload_json,'$.poster') AS poster FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',slice.map(item=>item.filmId)))stored.set(row.film_id,row);
- }
- for(const row of rows){
-  const current=stored.get(row.filmId);
-  if(!current||current.media_kind!=='movie'||current.tmdb_id!==row.tmdbId||current.canonical_identity!=='tmdb:'+row.tmdbId)status[row.filmId]='changed';
-  else if(typeof current.poster==='string'&&current.poster.startsWith('https://'))status[row.filmId]=current.poster===row.poster?'written':'present';
-  else status[row.filmId]='open';
- }
- return status;
-}
-export async function applyPosters(env,rows,context={}){
- const lease=context.lease||leaseOf(env);
- if(!lease)throw failed('discovery_lease');
- if(!Array.isArray(rows)||rows.length>POSTER_ROWS_CAP)throw failed('discovery_bounded');
- for(const row of rows){
-  if(!row||typeof row.filmId!=='string'||!/^[1-9]\d{0,11}$/.test(String(row.tmdbId))||typeof row.poster!=='string'||!row.poster.startsWith('https://'))throw failed('discovery_conflict');
- }
- const list=rows.map(row=>({filmId:row.filmId,tmdbId:String(row.tmdbId),poster:row.poster}));
- const gate=await readAuthority(env);
- assertOpen(gate);
- if(context.programmeRunId!==undefined&&(gate.programmeRunId??null)!==(context.programmeRunId??null))throw failed('discovery_fence');
- const db=database(env);
- // Rows already written or no longer eligible are known before the write; only the open ones go into the batch.
- const before=await posterStatuses(db,list);
- const open=list.filter(row=>before[row.filmId]==='open');
- if(!open.length)return {status:Object.fromEntries(list.map(row=>[row.filmId,before[row.filmId]==='written'?'present':before[row.filmId]])),batches:0};
- const statements=[fence(gate,lease,ADMISSION_FENCE_SQL+' AND programme_run_id IS ?',[gate.programmeRunId]),[FENCE_SQL,[]]];
- for(const row of open)statements.push([POSTER_UPDATE_SQL,[row.poster,row.filmId,row.tmdbId,'tmdb:'+row.tmdbId,row.tmdbId]]);
- await commit(db,statements);
- const after=await posterStatuses(db,open);
- const status={};
- for(const row of list){
-  if(before[row.filmId]!=='open')status[row.filmId]=before[row.filmId]==='written'?'present':before[row.filmId];
-  else status[row.filmId]=after[row.filmId]==='written'?'written':after[row.filmId]==='open'?'changed':after[row.filmId];
- }
- return {status,batches:1};
 }
 // AIR-721 (prepared single-target repair, NOT reachable from any route, tool, Workflow or Task: no caller outside tests). The one D1 writer of a Discovery title PROOF onto an existing admission. It sets `titleSource` inside the current admission payload of ONE
 // Film and nothing else, and it moves the row to a NEW generation (the invariant of every proof-changing writer, so the commit-time source fence of the localization unit sees the change). It sits behind the same lease and generation fence as every Discovery writer and

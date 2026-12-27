@@ -15,7 +15,6 @@ import * as S from '../src/catalog-enrichment-store.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
 import * as Events from '../src/canonical-producer-events.js';
-import * as Posters from '../src/catalog-poster-weekly.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import * as PredictionAux from '../src/prediction-aux-d1.js';
 
@@ -203,77 +202,6 @@ const outcome=file=>rows(file,'SELECT id,state,pub_mode,attempts,next_attempt_at
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 console.log('producer ok');
-
-// ---- weekly poster report: W.run admits pub:2 into the R2 checkpoint outbox entry, deliver owes it until the index row reads back ----
-// Only the shared poster core is a stand-in (nothing due); the checkpoint, the outbox, the admission and the delivery are the real module.
-globalThis.catalogPosterRun=async()=>({status:200,payload:{done:true}});
-const NOW=Date.parse('2026-11-30T10:00:00.000Z');
-const POSTER_ID='catalog_posters-2026-11-29-final';
-const checkpoint=()=>objects.get(Posters.CHECKPOINT_KEY)?.body;
-const outboxEntry=()=>checkpoint()?.outbox?.find(entry=>entry.id===POSTER_ID);
-function posterWorld(flag){
- objects.clear();
- const file=world();
- const env={DB:withFaults(d1Standin(file)),BUCKET:bucket};
- if(flag)env.EVENTS_PUBLICATION=flag;
- // AIR-1108: a week with nothing found writes no Event; this section tests delivery, so the week already published its deferred warning and its final is owed.
- objects.set(Posters.CHECKPOINT_KEY,{etag:++etag,body:{schemaVersion:1,runId:'catalog_posters-2026-11-29',weekStart:'2026-11-29T00:00:00.000Z',status:'pending',lastAttemptAt:'2026-11-29T10:00:00.000Z',nextRetryAt:'2026-11-29T11:00:00.000Z',retryAttempts:1,deferredReported:true,outbox:[]}});
- return {file,env};
-}
-{
- const {file,env}=posterWorld('on');
- failPuts=1;
- await Posters.run(env,{now:NOW});
- let entry=outboxEntry();
- assert.equal(entry.pub,undefined,'AIR-799: leftover on freezes no pub on the poster outbox');
- assert.equal(entry.deliveredAt,null,'a failed put is not acknowledged');
- assert.equal(pubObject(POSTER_ID),undefined);assert.equal(legacyObject(POSTER_ID),false);assert.equal(pubRow(file,POSTER_ID),undefined);
- failPuts=0;
- await Posters.run(env,{now:NOW+HOUR});
- entry=outboxEntry();
- assert.notEqual(entry.deliveredAt,null);
- assert.equal(legacyObject(POSTER_ID),true);assert.equal(pubObject(POSTER_ID),undefined);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
- await Posters.run(env,{now:NOW+2*HOUR});
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
-}
-{
- const {file,env}=posterWorld('on');
- lostReplies=1;
- await Posters.run(env,{now:NOW});
- assert.ok(legacyObject(POSTER_ID));assert.equal(pubObject(POSTER_ID),undefined);assert.equal(outboxEntry().deliveredAt,null);
- await Posters.run(env,{now:NOW+HOUR});
- assert.notEqual(outboxEntry().deliveredAt,null);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
-}
-{
- const {file,env}=posterWorld('on');
- cpSkip=1;cpFail=1;
- await Posters.run(env,{now:NOW});
- cpSkip=0;cpFail=0;
- assert.equal(outboxEntry().deliveredAt,null,'the durable checkpoint still owes the entry');
- assert.equal(outboxEntry().pub,undefined);
- assert.equal(legacyObject(POSTER_ID),true);
- env.EVENTS_PUBLICATION='off';
- await Posters.run(env,{now:NOW+HOUR});
- assert.notEqual(outboxEntry().deliveredAt,null);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
-}
-{
- // Flag off when the entry is written, with a real delivery failure: the legacy entry is owed, then the flag goes on and the retry is still legacy.
- const {file,env}=posterWorld('off');
- failPuts=2;
- await Posters.run(env,{now:NOW});
- failPuts=0;
- assert.equal(outboxEntry().pub,undefined);assert.equal(outboxEntry().deliveredAt,null,'a failed legacy delivery stays owed');
- assert.equal(legacyObject(POSTER_ID),false);
- env.EVENTS_PUBLICATION='on';
- await Posters.run(env,{now:NOW+HOUR});
- assert.notEqual(outboxEntry().deliveredAt,null);assert.equal(outboxEntry().pub,undefined);
- assert.equal(legacyObject(POSTER_ID),true);assert.equal(pubObject(POSTER_ID),undefined);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
-}
-console.log('posters ok');
 
 // ---- taste profile: PUT /api/enrichment/profile writes the version record with the mode frozen, ensureTasteProfileEvent owes the event until the index row reads back ----
 // The R2 context has no PredictionD1 (the profile pointer is the R2 object); the D1 context is the deployed D1-owned profile path (ADR 0194).

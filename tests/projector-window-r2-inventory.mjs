@@ -93,10 +93,9 @@ const FILE_SITES={
  'src/admin/film-title-route.js':{r2:1,wrapper:0,dynamic:0},
  'src/mcp-admin-actions.js':{r2:2,wrapper:0,dynamic:1},   // AIR-1089: the confirmation issued by admin_execute (admin/actions/mcp/v1/<idempotencyKey>.json, create-only) and its executedAt mark on the same key; not a projector input
  'src/canonical-producer-events.js':{r2:1,wrapper:0,dynamic:1},   // AIR-594 / ADR 0208: the immutable canonical_producer events (events/items/<reverse-timestamp>-<id>.json, create-only) put by the hourly drain from the D1 outcome rows; not a projector input; the hourly Producer reconcile only
- 'src/catalog-poster-weekly.js':{r2:2,wrapper:0,dynamic:1},   // ADR 0179 (AIR-543): the weekly poster checkpoint (epg/catalog-poster-weekly.json) and the immutable catalog_posters events (events/items/<reverse-timestamp>-<id>.json); neither is a projector input
  'src/letterboxd-sync.js':{r2:1,wrapper:0,dynamic:1},   // ADR 0186: the create-only put of a slot Event (events/items/..., not a projector input)
  'src/discovery-workflow.js':{r2:2,wrapper:0,dynamic:1},   // AIR-798: Worker scheduled close no longer enqueues or drains the Discovery report-fault ledgers; the remaining put is the dormant operator drain of leftover events/discovery-report-faults{,-v2,-v3}.json (not a projector input), hence dynamic
- 'src/discovery.js':{r2:8,wrapper:16,dynamic:3}, // AIR-743: +1 wrapper, saveJSON of epg/discovery-status.json on the receipt-only pass during a stored retry; the same status object, not a projector input
+ 'src/discovery.js':{r2:6,wrapper:16,dynamic:3}, // AIR-743: +1 wrapper, saveJSON of epg/discovery-status.json on the receipt-only pass during a stored retry; the same status object, not a projector input
  // AIR-416: +2 wrapper sites, both mergeStoredJSON(env,EVENT_OUTBOX_KEY,...) (`enrichment/event-outbox.json`, the Predictions writer's index of undelivered run
  // events): not a projector input and not on a Discovery, admin-recovery or publication path.
  // Batch runner v2: +2 wrapper sites and +2 dynamic keys in batch_start, both the same object and key shape the v5 start writes: the create of `enrichment/sources/<runId>.json` (the metadata
@@ -206,10 +205,6 @@ const classes={
  'writeDiscoveryEventLegacy@src/worker.js':'the body of writeDiscoveryEvent inside the C2 in-flight bracket; same classification as writeDiscoveryEvent',
  'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused while held by its own predicate',
  // ADR 0179 (AIR-543). The daily poster cron is reached by name from the Worker's scheduled entry; none of these is a projector input.
- 'catalogPosterApply@src/discovery.js':'poster-only copy write of the owner route and of the weekly sweep (the shared core); takes the resolver lease and re-checks the generation before every write (ADR 0048, ADR 0179)',
- 'catalogPosterNegativesSave@src/discovery.js':'the poster negative index epg/catalog-poster-negatives.json (not a projector input), by compare-and-swap: the route, the weekly sweep and the admission seed, which runs inside the chunk that holds the lease',
- 'writeCheckpoint@src/catalog-poster-weekly.js':'the weekly poster checkpoint epg/catalog-poster-weekly.json (not a projector input), by compare-and-swap; the daily cron entry only',
- 'deliver@src/catalog-poster-weekly.js':'immutable catalog_posters events under events/items/ (not a projector input) and the outbox mark; the daily cron entry only',
  'publishMirror@src/owner-review-d1.js':'owner-review compatibility mirror put after a D1 commit (not a projector input); reached only through the Person owner-decision path of the Catalog Enrichment drain (AIR-756), never from Discovery chunks or publication proper',
  'putEvent@src/letterboxd-sync.js':'immutable slot Events (ratings, watchlist) under events/items/ by a create-only put (not a projector input); reached only from the Letterboxd Sync delivery, never from Discovery or publication (the name is matched, the call graph is not)',
 };

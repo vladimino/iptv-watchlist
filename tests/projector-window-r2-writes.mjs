@@ -36,14 +36,13 @@ const isInput=key=>[...inputs].some(name=>key.includes("'"+name+"'")||key.includ
 
 // Guard patterns: what must stand in the code just before the write. `lease` is the Discovery lease (fenced in D1; taken over by the
 // window), `d1` a D1 compare-and-swap, `none` a write that no projector input depends on.
-const LEASE=/await fence\(\)|renewDiscoveryLease\(env,lease\)|await guard\(\)|catalogPosterGuard/;
+const LEASE=/await fence\(\)|renewDiscoveryLease\(env,lease\)|await guard\(\)/;
 const classes={
  'discovery.js|saveJSON|DISCOVERY_SCORE_PREVIEW_KEY':{count:1,input:false,guard:/if\(fence\)await fence\(\)/},
  'discovery.js|env.BUCKET.put|DISCOVERY_LEASE_KEY':{count:3,input:false,guard:null,note:'the legacy R2 lease record itself; the projector reads it only as its writer-idle gate'},
  "discovery.js|saveJSON|epgGenerationKey(seenRunId,'discovered-films.json')":{count:1,input:true,guard:LEASE,routed:'epg/discovered-films.json'},
  "discovery.js|saveJSON|'epg/discovered-films.json'":{count:1,input:true,guard:LEASE,routed:'epg/discovered-films.json'},
- 'discovery.js|env.BUCKET.put|key':{count:2,input:false,guard:/await guard\(\)|const stop=await guard\(\)|put=/,note:'catalog poster copy (guard before each write) and the observation shard put (immutable segment); neither is read by the projector under D1'},
- 'discovery.js|env.BUCKET.put|CATALOG_POSTER_NEGATIVES_KEY':{count:1,input:false,guard:LEASE},
+ 'discovery.js|env.BUCKET.put|key':{count:1,input:false,guard:/put=/,note:'the observation shard put (immutable segment); not read by the projector under D1'},
  "discovery.js|saveJSON|epgGenerationKey(seenRunId,'programme.json')":{count:1,input:true,guard:/publishedPointer\(env\)|await fence\(\)/,note:'the D1 published programme is the projector input under D1 (PublishedEpg.authoritativeSnapshot); this is the R2 compatibility copy behind a D1 CAS or pointer check'},
  "discovery.js|saveJSON|'programme.json'":{count:1,input:true,guard:LEASE,note:'only without a published D1 pointer'},
  "discovery.js|saveJSON|'epg/discovery-status.json'":{count:6,input:false,guard:null}, // AIR-743: the receipt-only pass during a stored retry writes the same status object

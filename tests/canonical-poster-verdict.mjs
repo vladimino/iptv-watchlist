@@ -1,5 +1,5 @@
 // AIR-961 (ADR 0244 node D8a-pre): offline parity and regression fixtures for the canonical poster verdict (src/canonical-poster-verdict.js).
-// Local only: no Worker, D1, R2, TMDB or Cloudflare access, no production read. The legacy code is the REAL code loaded in a vm (src/discovery.js and src/worker.js, as tests/catalog-posters.mjs does), so a parity row
+// Local only: no Worker, D1, R2, TMDB or Cloudflare access, no production read. The legacy code is the REAL code loaded in a vm (src/worker.js, the Finds fallback), so a parity row
 // compares the shipped parser and verdict, not a copy. The canonical facts are SYNTHETIC rows in the real column shapes: this proves the contract of the verdict, it is not a proof on the real schema or on live data,
 // and it claims no live parity and switches no reader (AIR-816 owns that after D6).
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ import {valueDigest} from '../src/film-metadata-provenance.js';
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('no network in this test');}});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
-const legacy={present:context.catalogPosterPresent,verdict:context.catalogPosterVerdict,parse:context.catalogPosterNegativesParse,posterFor:context.catalogPosters};
+const legacy={posterFor:context.catalogPosters};
 for(const [name,fn] of Object.entries(legacy))assert.equal(typeof fn,'function','the legacy '+name+' is reachable in the vm (the parity anchor)');
 
 const NOW=Date.parse('2026-12-16T12:00:00.000Z'),DAY=24*60*60*1000,iso=ms=>new Date(ms).toISOString();
@@ -100,19 +100,14 @@ assert.equal(P({row:{tier:'owner'}},{row:null}).state,'protected','a known owner
 // The real writer's lock is the same two rules (src/film-metadata-provenance.js `dimLocked`, tier owner): kept in step by this assertion on its source text.
 assert.match(fs.readFileSync('src/film-metadata-provenance.js','utf8'),/dimLocked=!!snapshot\.dimensions\.metadata&&\(snapshot\.dimensions\.metadata\.status==='reviewed'\|\|snapshot\.dimensions\.metadata\.authority==='owner'\)/);
 
-// ---- 3. Negatives: valid and malformed shapes against the REAL legacy parser, then its verdict -----------------------------------------------------------------------------------------------------
-const film={tmdbId:'603'};
+// ---- 3. Negatives: valid and malformed shapes -------------------------------------------------------------------------------------------------------------------------------------------------------
 const held={status:'no_poster_on_tmdb',checkedAt:iso(NOW-DAY),nextCheckAt:iso(NOW+DAY)};
 const expired={status:'no_poster_on_tmdb',checkedAt:iso(NOW-91*DAY),nextCheckAt:iso(NOW-DAY)};
 const boundary={status:'no_poster_on_tmdb',checkedAt:iso(NOW-90*DAY),nextCheckAt:iso(NOW)};
 const mismatch={status:'tmdb_id_mismatch',checkedAt:iso(NOW-DAY)};
-const parsed=entry=>legacy.parse({schemaVersion:1,entries:{'603':entry}});
-for(const [name,entry] of [['held',held],['expired',expired],['exact boundary',boundary],['mismatch',mismatch],['mismatch with a junk nextCheckAt',{...mismatch,nextCheckAt:'junk'}]]){
- const entries=parsed(entry);
- assert.ok(entries,name+': the legacy parser accepts it');
- assert.equal(negativeDisposition({record:entry},NOW).kind,legacy.verdict(film,entries,NOW),name+': same verdict as the legacy parser plus queue verdict');
-}
-assert.equal(negativeDisposition(none,NOW).kind,legacy.verdict(film,{},NOW),'a known no-record equals the legacy empty index');
+for(const [name,entry,kind] of [['held',held,'no_poster_held'],['expired',expired,'actionable'],['exact boundary',boundary,'actionable'],['mismatch',mismatch,'identity_review'],['mismatch with a junk nextCheckAt',{...mismatch,nextCheckAt:'junk'},'identity_review']])
+ assert.equal(negativeDisposition({record:entry},NOW).kind,kind,name);
+assert.equal(negativeDisposition(none,NOW).kind,'actionable','a known no-record is actionable');
 for(const [name,entry] of [
  ['numeric checkedAt',{status:'tmdb_id_mismatch',checkedAt:NOW}],
  ['numeric nextCheckAt',{...held,nextCheckAt:NOW+DAY}],
@@ -126,7 +121,6 @@ for(const [name,entry] of [
  ['no status',{checkedAt:iso(NOW)}],
  ['array entry',[]],['string entry','x'],['number entry',7],
 ]){
- assert.equal(parsed(entry),null,name+': the legacy parser rejects it');
  assert.equal(negativeDisposition({record:entry},NOW).kind,'unreadable',name+': unreadable, never actionable');
 }
 assert.equal(negativeDisposition({record:undefined},NOW).kind,'unreadable','a record key holding undefined is not a successful empty read');
@@ -180,9 +174,9 @@ assert.deepEqual([pinned.state,pinned.proof,pinned.protection.state],['present',
 assert.equal(canonicalPosterVerdict(base(URL1,{dimension:{unavailable:true}})).protection.state,'unknown');
 assert.equal(canonicalPosterVerdict(base(URL1)).protection.state,'unlocked');
 
-// ---- 5. Presence parity with the legacy rule -------------------------------------------------------------------------------------------------------------------------------------------------------------
-for(const value of [URL1,'http://x/y.jpg','/abc.jpg','','  ',null,undefined,42,{},'https://'])assert.equal(displayablePosterUrl(value),legacy.present(value),'displayablePosterUrl agrees with catalogPosterPresent for '+JSON.stringify(value));
-for(const value of [URL1,'http://x/y.jpg','/abc.jpg',null,42])assert.equal(canonicalPosterVerdict(base(value)).state==='present',legacy.present(value),'a stored value is present exactly when the legacy rule says so: '+JSON.stringify(value));
+// ---- 5. Presence: only an https URL is displayable ----------------------------------------------------------------------------------------------------------------------------------------------------
+for(const value of [URL1,'http://x/y.jpg','/abc.jpg','','  ',null,undefined,42,{},'https://'])assert.equal(displayablePosterUrl(value),typeof value==='string'&&value.startsWith('https://'),'displayablePosterUrl for '+JSON.stringify(value));
+for(const value of [URL1,'http://x/y.jpg','/abc.jpg',null,42])assert.equal(canonicalPosterVerdict(base(value)).state==='present',value===URL1,'present only when displayable: '+JSON.stringify(value));
 
 // ---- 6. Intentional divergence from the legacy Finds fallback (no fallback authority) --------------------------------------------------------------------------------------------------------------
 const cache={tt:{id:'tt',tmdbId:'603',poster:'https://cache.example/p.jpg'}};

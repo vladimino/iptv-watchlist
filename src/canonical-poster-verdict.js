@@ -12,7 +12,7 @@
 //  - Protection is the WRITE-time lock of src/film-metadata-provenance.js: a field row with `tier='owner'` (an owner pin; `released` and `automatic` are not locks) OR the metadata dimension row with `status='reviewed'` or `authority='owner'`.
 //
 // Verdict states (never a bare boolean, never a guessed absence):
-//   present   a stored value that the consumers render (`https://`, see `displayablePosterUrl`; this is the display predicate of `storedPoster` / `catalogPosterPresent`, NOT URL validation). `proof` is `bound`
+//   present   a stored value that the consumers render (`https://`, see `displayablePosterUrl`; this is the display predicate of `storedPoster`, NOT URL validation). `proof` is `bound`
 //             (digest equals the stored value), `unproven` (no field row), `mismatch` (a row binds another value) or `unknown` (the row read failed). Display presence is independent of proof and protection.
 //   missing   typed source absence only.
 //   unknown   anything not proved: failed or malformed reads, a raw NULL, a blank, a value that is not displayable, a provenance mismatch, an unresolved identity. Never rendered as missing, never filled from a fallback.
@@ -33,7 +33,7 @@ const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 // The `film` part of `catalog_enrichment_state` accepts only `active` or `identity_disagreement` (migration 0047 CHECK `part <> 'film' OR status IN ('active','identity_disagreement')`); PK (film_id, part, source, slot) = (id, 'film', '*', 0).
 export const FILM_PART_STATUSES=Object.freeze(['active','identity_disagreement']);
 const readable=fact=>plain(fact)&&fact.unavailable!==true;
-// The consumers' display predicate (src/worker.js `storedPoster`, src/discovery.js `catalogPosterPresent`): a string that starts with `https://`. Not URL validation; the legacy predicate is unchanged by this slice.
+// The consumers' display predicate (src/worker.js `storedPoster`): a string that starts with `https://`. Not URL validation; the legacy predicate is unchanged by this slice.
 export const displayablePosterUrl=value=>typeof value==='string'&&value.startsWith('https://');
 
 const result=(state,reason,extra={})=>({state,reason,value:null,proof:null,protection:{state:'unknown',reasons:[]},...extra});
@@ -66,7 +66,7 @@ export function protectionOf(field,dimension){
  return unknown?{state:'unknown',reasons:['protection_unread']}:{state:'unlocked',reasons:[]};
 }
 
-// The legacy negative entry, validated like `catalogPosterNegativesParse` (src/discovery.js): `checkedAt` and `nextCheckAt` are STRINGS that parse as dates (a number is not accepted), `tmdb_id_mismatch` carries `checkedAt`
+// The legacy negative entry, validated as the retired poster writer stored it (ADR 0063): `checkedAt` and `nextCheckAt` are STRINGS that parse as dates (a number is not accepted), `tmdb_id_mismatch` carries `checkedAt`
 // only, `no_poster_on_tmdb` also `nextCheckAt`. Anything else is unreadable. `evidence`: {record:null} (a successful read that found no record) | {record:entry} | {unavailable:true}; every other value, including `undefined`,
 // is missing evidence and is unreadable, never "no record". TTL against the CALLER's clock; no clock is unreadable. No new TTL or cutover decision lives here.
 const dateText=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));

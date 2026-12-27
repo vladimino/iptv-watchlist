@@ -1,7 +1,7 @@
 // AIR-1157 (ADR 0303): the owner's pause of background work. One row per paused process plus the row `all` («Остановить всё фоновое»), table `background_pause` (migration 0110).
 // A check is one read of at most two rows by primary key. No table (0110 not applied) or no database: nothing is held, the Worker behaves as before. A read that FAILS: held
 // (`unreadable`), so no background work starts while the owner's choice is unknown (a running instance: see parkWhileHeld). Monitoring and its alerts never ask.
-export const BACKGROUND_PAUSE_PROCESSES=Object.freeze(['epg','discovery','letterboxd','people','producer','posters','predictions','notifications']);
+export const BACKGROUND_PAUSE_PROCESSES=Object.freeze(['epg','discovery','letterboxd','people','producer','predictions','notifications']);
 export const BACKGROUND_PAUSE_ALL='all';
 export const BACKGROUND_PARK_MS=15*60000;
 export const BACKGROUND_PARK_LIMIT=400;

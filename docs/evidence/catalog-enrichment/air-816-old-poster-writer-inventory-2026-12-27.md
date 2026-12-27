@@ -11,19 +11,19 @@ Scope: the readers and writers left after the [live canonical poster switch](air
 
 ## Writers
 
-| Path | Runs | Writes | Disposition here |
+| Path | Runs | Writes | Disposition |
 | --- | --- | --- | --- |
-| Daily cron `24 3 * * *` and the owner's run-now ([ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md)) -> `src/catalog-poster-weekly.js` | yes (logs above) | checkpoint `epg/catalog-poster-weekly.json`, poster Events, through the core below | kept, owner decision |
-| `POST /api/enrichment/catalog/posters` -> `catalogPosterRun` -> `DiscoveryAuthority.applyPosters` | route deployed; calls unknown | `discovery_admission.poster`, `epg/catalog-poster-negatives.json` | kept, owner decision (ADR 0048) |
-| R2 branch of the same core (`catalogPosterApply`, `catalogPosterObject` sources) | no: the built Worker always has `DiscoveryAuthority` and fails closed without it | none in production | dead; kept, it is the harness of `tests/catalog-posters.mjs` and goes with the route |
-| `catalogPosterSeedNegative` at Discovery admission | on a new admission whose TMDB detail has no poster (not measured) | negatives index | kept while the sweep reads the index |
+| Daily cron `24 3 * * *` and the owner's run-now ([ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md)) -> `src/catalog-poster-weekly.js` | yes (logs above) | checkpoint `epg/catalog-poster-weekly.json`, poster Events, through the core below | removed |
+| `POST /api/enrichment/catalog/posters` -> `catalogPosterRun` -> `DiscoveryAuthority.applyPosters` | route deployed; calls unknown | `discovery_admission.poster`, `epg/catalog-poster-negatives.json` | removed |
+| R2 branch of the same core (`catalogPosterApply`, `catalogPosterObject` sources) | no: the built Worker always has `DiscoveryAuthority` and fails closed without it | none in production | removed with the route and its tests |
+| `catalogPosterSeedNegative` at Discovery admission | on a new admission whose TMDB detail has no poster (not measured) | negatives index | removed |
 
 ## Readers
 
 | Reader | Reads | Why it is still there |
 | --- | --- | --- |
-| The sweep and the route | negatives index, checkpoint | their own control state |
-| Footer source `posters` (`/api/enrichment/footer/status`), the Admin dashboard tile and background page, MCP status component `posters` | checkpoint | they report this writer; removing the writer without them would turn them `overdue` or `lost` |
+| The sweep and the route | negatives index, checkpoint | their own control state; removed |
+| Footer source `posters` (`/api/enrichment/footer/status`), the Admin dashboard tile and background page, MCP status component `posters` | checkpoint | they reported this writer; removed with it |
 | Events-owed census (`poster_outbox`) and the pinned file list of the Events switch operator | checkpoint outbox | Events domain tooling |
 | Unproven programme, Finds and Watchlist slots; the Finds fallback to the Letterboxd metadata cache | stored poster | an unproven slot has no canonical Film to read. Their count was not measured |
 | `film-tmdb-replace` preview | `discovery_admission.poster` | presentation of the stored record |
@@ -31,8 +31,10 @@ Scope: the readers and writers left after the [live canonical poster switch](air
 
 No old reader of the Events outbox exists apart from the writer's own delivery and the census: on the `d1` marker the delivery publishes to D1.
 
-## Why nothing was retired
+## Outcome
 
-[ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) lists the hydration and both R2 objects for retirement, but its amendment of 25 December 2026 records the owner decision that the sweep stays and that the manual route is not affected, and ADR 0307 (26 December) added the owner's run-now for it. Retiring it changes owner-visible surfaces, a Cloudflare cron and Accepted ADRs (0048, 0063, 0179), so it needs a new owner decision.
+[ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) listed the hydration and both R2 objects for retirement, but its amendment of 25 December kept the sweep and the manual route, so the inventory alone removed nothing. On 27 December 2026 the owner chose to retire the writer completely; the dispositions above are in code ([amendment](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)). Both R2 objects are kept. Deployment and the live cron removal are not verified here.
 
-One behaviour has no like-for-like replacement: the sweep asks TMDB again 90 days after a "no poster" answer. Catalog Enrichment has no time-based recheck of a typed-absent poster; it refetches a Film only on a source change signal. For a Film with a proven identity the old recheck already changes nothing visible.
+The accepted loss: the sweep asked TMDB again 90 days after a "no poster" answer. Catalog Enrichment has no time-based recheck of a typed-absent poster; it refetches a Film only on a source change signal. For a Film with a proven identity the old recheck already changed nothing visible.
+
+Read-only checks before the removal: `background_pause` holds no row, `projection_run` holds one finished `owner_run:posters` row (inert), `monitor_incident` holds no `catalog_posters` row.

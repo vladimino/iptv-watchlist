@@ -825,7 +825,6 @@ const EVENT_TYPE_FILTERS=[
  {id:'ratings',label:'Оценки',types:['ratings']},
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
- {id:'catalog_posters',label:'Постеры',types:['catalog_posters']},
  {id:'canonical_producer',label:'Каталог',types:['canonical_producer']},
  {id:'catalog_enrichment',label:'Метаданные',types:['catalog_enrichment']},
 ];
@@ -3675,8 +3674,7 @@ const FOOTER_AUTOMATIONS=[
  {key:'epg',name:'Программа',ids:['epg'],color:'#c3b4ee',icon:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',text:'телепрограмма'},
  {key:'resolver',name:'Находки',ids:['resolver'],color:'#8fd8c4',icon:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',text:'распознаёт передачи, не привязанные к фильмам'},
  {key:'producer',name:'Каталог',ids:['canonical_producer'],color:'#b9c7a8',icon:'<path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/>',text:'переносит программу в карточки фильмов и людей'},
- {key:'metadata',name:'Метаданные',ids:['catalog_enrichment','person_enrichment','metadata'],color:'#a9cfd6',icon:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',text:'дозаполняет фильмы, локализация и портреты'},
- {key:'posters',name:'Постеры',ids:['posters'],color:'#e8a98c',icon:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>',text:'ищет новые постеры'}];
+ {key:'metadata',name:'Метаданные',ids:['catalog_enrichment','person_enrichment','metadata'],color:'#a9cfd6',icon:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',text:'дозаполняет фильмы, локализация и портреты'}];
 const FOOTER_BADGE={ok:['✓','Работает'],warn:['!','Внимание'],fail:['✕','Сбой'],off:['–','Выключено'],open:['…','Не закрыто']};
 const FOOTER_RANK={ok:0,off:1,open:2,warn:3,fail:4};
 // The drain measures the Person backlog about hourly; an older measurement is not shown.
@@ -3728,12 +3726,6 @@ function footerRemainder(key,facts,sources,level,now,last){
   if(open>0)return left('',`не закрыто: ${n(open)}`);
   return left(total===null||done===null||done>total?'':waiting(total-done));}
  if(key==='metadata')return footerPersonTasks(facts,sources,level,now);
- if(key==='posters'){const s=sources.posters,week=s?.lastWeek||{},parts=[];
-  if(count(week.checked)!==null)parts.push(`проверено ${n(week.checked)}`);
-  if(count(week.hydrated)!==null)parts.push(`новых ${n(week.hydrated)}`);
-  const marked=Date.parse(s?.freshnessAt);
-  if(Number.isFinite(marked)&&madridDay(marked)!==(Number.isFinite(last)?madridDay(last):null))parts.push(`отметка ${footerWhen(s.freshnessAt,now)}`);
-  return left(waiting(count(week.pending)),parts.join(' · '));}
  return left('');
 }
 // Everything the footer shows, from the parts read so far. Pure: the DOM is painted from this answer alone.
@@ -3754,7 +3746,7 @@ function footerView(facts,now=Date.now()){
  for(const item of FOOTER_AUTOMATIONS){
   const own=item.ids.map(id=>sources[id]).filter(Boolean);if(!own.length)continue;
   const worst=own.reduce((a,b)=>FOOTER_RANK[footerSourceLevel(b)]>FOOTER_RANK[footerSourceLevel(a)]?b:a),level=footerSourceLevel(worst);
-  const last=own.map(s=>Date.parse(s.lastSuccessAt||(s.id==='posters'?s.freshnessAt:null))).filter(Number.isFinite);
+  const last=own.map(s=>Date.parse(s.lastSuccessAt)).filter(Number.isFinite);
   view.cards.push({...item,level,problem:level==='ok'?'':footerCardProblem(own,worst),paused:level==='off'&&worst.code==='background_paused',last:last.length?footerWhen(new Date(Math.max(...last)).toISOString(),now):null,nextAt:schedule[item.key]||null,next:footerWhen(schedule[item.key],now),...footerRemainder(item.key,facts,sources,level,now,last.length?Math.max(...last):NaN)});
  }
  if(view.cards.length){

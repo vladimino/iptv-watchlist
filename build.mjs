@@ -385,11 +385,6 @@ writeAtomic('dist/server/index.js',[
   'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN,admissionDigestD1}=CanonicalRatedAdmission;\n'+
   'const {admissionClosedError,admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
   'const {identityEvidenceStatus,planIdentityEvidence,readEvidence,recordIdentityEvidenceKeyed}=IdentityEvidence;'),
- scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly'),
- scopedImports('src/catalog-poster-events-d1.js','CatalogPosterEventsD1','const {mapLegacyObject}=EventHistoryImport;\n'+
-  'const {publishEvent,legacyKeyOf}=EventRecordStore;\n'+
-  'const {eventRouteNow}=EventAuthority;\n'+
-  'const {readCheckpoint,writeCheckpoint,OUTBOX_MAX}=CatalogPosterWeekly;'),
  scoped('src/ratings-d1.js','RatingsD1'),
  scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),
  fs.readFileSync('src/letterboxd-facts.js','utf8'),

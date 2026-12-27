@@ -1297,7 +1297,7 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Background pause (migration 0110, applied 25 Dec 2026)
 
-[`migrations/0110_background_pause.sql`](../../../migrations/0110_background_pause.sql) ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)) adds the STRICT table `background_pause`: `process` (primary key: `all`, `epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`), `paused` (0/1), `revision`, `changed_at`, `changed_by`. No row means not paused. The only writer is `POST /api/admin/background` (`src/background-pause.js`); every background start reads at most two rows. An absent table holds nothing; a failed read holds the process. Schema version 110; [apply runbook](../../runbooks/background-pause-0110-apply.md).
+[`migrations/0110_background_pause.sql`](../../../migrations/0110_background_pause.sql) ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)) adds the STRICT table `background_pause`: `process` (primary key: `all`, `epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`; `posters` is still allowed by the constraint but has no process since AIR-816), `paused` (0/1), `revision`, `changed_at`, `changed_by`. No row means not paused. The only writer is `POST /api/admin/background` (`src/background-pause.js`); every background start reads at most two rows. An absent table holds nothing; a failed read holds the process. Schema version 110; [apply runbook](../../runbooks/background-pause-0110-apply.md).
 
 ## Predictions serving marker (migration 0109)
 

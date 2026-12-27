@@ -1899,25 +1899,7 @@ export const FILES={
  "catalog-film.mjs": {
   "suite": "core"
  },
- "catalog-poster-events-d1.mjs": {
-  "suite": "core"
- },
- "catalog-poster-footer.mjs": {
-  "suite": "core"
- },
  "catalog-poster-monitor.mjs": {
-  "suite": "core"
- },
- "catalog-poster-weekly-d1.mjs": {
-  "suite": "core"
- },
- "catalog-poster-weekly.mjs": {
-  "suite": "core"
- },
- "catalog-posters-d1.mjs": {
-  "suite": "core"
- },
- "catalog-posters.mjs": {
   "suite": "core"
  },
  "catalog-watched-d1.mjs": {
@@ -2508,6 +2490,9 @@ export const FILES={
   "suite": "core"
  },
  "events-cursor-reset.mjs": {
+  "suite": "core"
+ },
+ "events-retired-poster-reports.mjs": {
   "suite": "core"
  },
  "events-result-status.mjs": {

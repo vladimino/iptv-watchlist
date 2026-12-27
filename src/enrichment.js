@@ -2593,17 +2593,6 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  if(lastSuccessAt)return integrationEntry('predictions','capability',fresh(lastSuccessAt),freshCode(lastSuccessAt),lastSuccessAt,isInterrupt(latest)||isFailedOnly(latest)?lastFailureAt:null);
  return integrationEntry('predictions','capability','unknown','no_data',null,lastFailureAt);
 }
-// ADR 0179 / AIR-543: the weekly poster source. One projection of the B1 checkpoint (CatalogPosterWeekly.readStatus); absent evidence is never healthy.
-const POSTER_STATE_MAP={healthy_idle:['healthy','poster_idle'],waiting:['waiting','poster_retry_scheduled'],overdue:['degraded','poster_overdue'],stalled:['degraded','poster_stalled'],lost:['degraded','poster_lost'],failed:['failed','poster_failed'],unknown:['unknown','no_data']};
-function posterIntegration(projection){
- const state=projection&&typeof projection==='object'?projection.state:null,mapped=POSTER_STATE_MAP[state];
- if(!mapped)return {...integrationEntry('posters','source','unknown','no_data',null,null),freshnessAt:null,lastWeek:null,nextAttemptAt:null};
- const summary=projection.summary&&typeof projection.summary==='object'?projection.summary:null,count=value=>Number.isInteger(value)&&value>=0?value:null;
- const code=state==='healthy_idle'&&summary?.hydrated>0?'poster_hydrated':mapped[1];
- const completed=projection.lastOutcome?.status==='completed'&&state==='healthy_idle',freshness=integrationTime(projection.freshnessAt);
- const failedAt=state==='failed'?freshness:null;
- return {...integrationEntry('posters','source',mapped[0],code,completed?freshness:null,failedAt),freshnessAt:freshness,lastWeek:summary?{weekStart:projection.lastOutcome?.weekStart??null,checked:count(summary.checked),hydrated:count(summary.hydrated),noPoster:count(summary.noPoster),pending:count(summary.pending)}:null,nextAttemptAt:integrationTime(projection.nextExpectedAt)};
-}
 // AIR-593. The canonical Producer («Обогащение каталога»): the Monitor's own verdict (MonitorPolicy.evaluateCanonicalProducer) over the facts of the shared
 // bounded reader, mapped to the footer vocabulary. `view` is {facts, verdict} or null (the read could not be made). Nothing here decides health on its own:
 // `status` is the Monitor's `facts.status` (or `unreadable`), so the Footer and the Monitor cannot disagree on the same facts. No programme run id, run key,
@@ -2683,7 +2672,7 @@ async function footerPersonView(env,nowMs){
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
 // stored on its D1 control row, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by
 // itself: a missing, stale or unreadable clock cannot renew the no-progress window or restore a first-tick grace (MonitorPolicy.canonicalProducerClock,
-// readOnly). Answers undefined where the Producer, the Monitor or D1 is not part of this Worker (the row is then absent, as for posters).
+// readOnly). Answers undefined where the Producer, the Monitor or D1 is not part of this Worker (the row is then absent).
 async function footerProducerView(env,readMonitorState,now){
  const state=await Promise.resolve().then(readMonitorState).then(doc=>({readable:true,doc}),()=>({readable:false,doc:null}));
  const stored=state.doc?.canonicalProducer&&typeof state.doc.canonicalProducer==='object'?state.doc.canonicalProducer:null;
@@ -2691,7 +2680,7 @@ async function footerProducerView(env,readMonitorState,now){
  if(facts===null)return undefined;
  return {facts,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
 }
-function integrationHealth({posters,producer,person,enrichment=null,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null,queueNotRead=false}){
+function integrationHealth({producer,person,enrichment=null,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null,queueNotRead=false}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const watchlistSuccess=[sync?.stage==='complete'&&!sync.error?integrationTime(sync.updatedAt):null,integrationTime(report?.watchlistUpdatedAt),integrationTime(watchlistIngest?.lastSuccessAt)].filter(Boolean).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
@@ -2804,15 +2793,13 @@ function integrationHealth({posters,producer,person,enrichment=null,sync,ratings
  const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock,slices,queueNotRead});
  const films=report?.watchlistCount||report?.films?.length||0,missing=(report?.stats?.metadataMissing||0)+(report?.stats?.titleMissing||0)+(report?.stats?.titleProvisional||0);
  const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),...(person===undefined?[]:[personIntegration(person,now)]),...(enrichment?[enrichment]:[]),predictions];
- // `posters` is undefined only where the module is not bundled; a failed or timed-out read is null and shows as unknown, never healthy.
- if(posters!==undefined)sources.push(posterIntegration(posters));
  if(films>=10&&missing/films>=.2)sources.push(integrationEntry('metadata','source','degraded','metadata_attention',null,null));
  const failed=sources.filter(item=>item.state==='failed').length,attention=sources.filter(item=>!['healthy','off','running','waiting'].includes(item.state)).length;
  return {aggregate:failed?'failed':attention?'attention':'healthy',attentionCount:attention,failedCount:failed,sources};
 }
 // AIR-1157 (ADR 0303, ADR 0302 decision 3): which pause holds each footer source. `enrichment` has no row of its own: only «stop all» holds it. A source
 // that is not listed (`metadata`, derived from the published programme) is not a process and is never marked.
-const FOOTER_PAUSE_PROCESS=Object.freeze({letterboxd_watchlist:'letterboxd',letterboxd_ratings:'letterboxd',epg:'epg',resolver:'discovery',canonical_producer:'producer',person_enrichment:'people',catalog_enrichment:'enrichment',posters:'posters',predictions:'predictions'});
+const FOOTER_PAUSE_PROCESS=Object.freeze({letterboxd_watchlist:'letterboxd',letterboxd_ratings:'letterboxd',epg:'epg',resolver:'discovery',canonical_producer:'producer',person_enrichment:'people',catalog_enrichment:'enrichment',predictions:'predictions'});
 // The footer rows under the owner's pause. `read` is the answer of BackgroundPause.readBackgroundPause, or null when the read failed or timed out. A held row that
 // was calm is `off`/`background_paused`; a failed, degraded, stale or unknown row keeps its state and code and is also marked `paused`, so a pause never hides
 // that something is broken. A row already off keeps its own reason.
@@ -2834,7 +2821,7 @@ function footerPausedIntegrations(integrations,read){
 // No planned time for a held row: nothing starts it. An unread pause holds every start (ADR 0303), so no time is promised then.
 function footerPausedSchedule(next,read,sources){
  if(read===null)return {};
- const keys={watchlist:'letterboxd_watchlist',ratings:'letterboxd_ratings',epg:'epg',resolver:'resolver',producer:'canonical_producer',posters:'posters',metadata:'catalog_enrichment'};
+ const keys={watchlist:'letterboxd_watchlist',ratings:'letterboxd_ratings',epg:'epg',resolver:'resolver',producer:'canonical_producer',metadata:'catalog_enrichment'};
  const out=Object.fromEntries(Object.entries(next).filter(([key])=>!footerPauseHeld(read,keys[key])));
  // The «Метаданные» card mixes Films and people: with people held, the Films' time would read as the whole card's.
  if((sources||[]).find(source=>source.id==='person_enrichment')?.paused)delete out.metadata;
@@ -3073,7 +3060,6 @@ async function footerSchedule(env,{now,sources,continuation}){
   const minute=Math.floor(now/60000)*60000;
   for(let step=1;step<=60;step++){const at=minute+step*60000;if(FOOTER_ENRICHMENT_MINUTES.includes(new Date(at).getUTCMinutes())){set('metadata',at);break;}}
  }
- set('posters',byId.posters?.nextAttemptAt);
  return next;
 }
 // AIR-1152: the Catalog Enrichment row, from the control row, the latest run and the Monitor's open incidents (its verdict, not a second one). Without the
@@ -3196,8 +3182,6 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  const freshness=!indexRead?null:await guard('freshness',async()=>canonicalIndex?predictionFreshnessWith(await viewScope.recovery(),profile):predictionFreshness(env,profile));
  // The route, identity and recovery observations of the index close before any block is computed from it: movement leaves the index unknown, never counted.
  if(viewScope&&!degraded.includes('index')&&!(await guard('index_still',()=>viewScope.still()))){index=null;degraded.push('index');}
- // The B1 poster checkpoint: one read, no write, no TMDB.
- const posters=!stateRead||typeof CatalogPosterWeekly==='undefined'?undefined:await guard('posters',()=>CatalogPosterWeekly.readStatus(env,{monitorOn:env?.MONITOR==='on',nowMs:Date.now()}));
  // ADR 0272: the two clocks the Monitor stores, one indexed D1 row shared by the Producer (AIR-593) and the predictions (AIR-596); no write. An unreadable
  // state rejects, so both clocks read as unreadable.
  let monitorClockRead=null;
@@ -3254,7 +3238,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:shown?shown.hotPending:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:shown?shown.coldPending:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:(shown??slices).outstanding,eligibleNow:(shown??slices).eligibleNow,deferredByRetry:(shown??slices).deferredByRetry,retryExhausted:(shown??slices).retryExhausted,nextRetryAt:(shown??slices).nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null,...(shown?{summary:{computedAt:shownMarks.computedAt??null,stale:shownMarks.stale??null,profileVersion:shownMarks.profileVersion??null,previousProfile:shownMarks.previousProfile}}:{})},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:shown?shown.hotPending:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:shown?shown.coldPending:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:(shown??slices).outstanding,eligibleNow:(shown??slices).eligibleNow,deferredByRetry:(shown??slices).deferredByRetry,retryExhausted:(shown??slices).retryExhausted,nextRetryAt:(shown??slices).nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null,...(shown?{summary:{computedAt:shownMarks.computedAt??null,stale:shownMarks.stale??null,profileVersion:shownMarks.profileVersion??null,previousProfile:shownMarks.previousProfile}}:{})},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
  if(stateRead&&answer.integrations)answer.integrations=footerPausedIntegrations(answer.integrations,pause);
  // AIR-1152: the planned starts ride in their own field of the `state` part.
  if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});answer.schedule=footerPausedSchedule(answer.schedule,pause,answer.integrations?.sources);stages.schedule=Date.now()-started;}
@@ -5810,7 +5794,6 @@ async function enrichmentRoute(request,env,url,execution){const path=url.pathnam
  if(path==='/api/enrichment/predictions/materialize')return json({error:'gone',detail:'The one-time prediction version materialization is retired. New predictions are written as immutable versions on submit; historical records were materialized and reconciled.'},410);
 if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!isObject(body))return json({error:'Invalid request'},400);}
  if(path==='/api/enrichment/ratings/status'&&request.method==='GET'){const stored=await loadJSON(env,RATINGS_STATUS_KEY),readable=await readableRatings(env);return json({...ratingsStatusView(stored,false),generationId:readable.generationId??stored?.generationId??null,pendingGenerationId:readable.pendingGenerationId});}
- if(path==='/api/enrichment/catalog/posters'&&request.method==='POST')return await catalogPosterHydration(env,body);
  if(path==='/api/enrichment/discovery/reconcile'&&request.method==='POST'){
   // AIR-220 / ADR 0034: these routes rewrite the whole ledger and are not archive-aware yet.
   if(discoveryLedgerMode(env)!=='full'||await discoveryArchivePresent(env))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);

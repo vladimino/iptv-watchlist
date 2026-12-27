@@ -22,10 +22,6 @@ flowchart TD
     writer["Verified decision and<br/>film/catalogue upsert"]
     unresolved["Persist uncertainty / retryAt;<br/>do not create Film"]
     catalogue[("Film catalogue: D1 discovery_admission rows<br/>(current admission payload, poster included)")]
-    owner["Owner-approved maintenance call<br/>through Cloudflare Access"]
-    hydrate["Poster hydration:<br/>actionable verified records,<br/>bounded batch under resolver lease"]
-    posterdetail["TMDB movie detail<br/>by the record's verified id"]
-    negatives[("Remembered TMDB answers<br/>one index by numeric id")]
     obsindex[("Unresolved observation index:<br/>R2 shards while the marker is r2;<br/>D1 rows when the marker is d1 and open")]
     verified[("Verified decisions:<br/>same store as the ledger,<br/>R2 shards or D1 rows")]
     ownerread["Owner page /admin/limbo:<br/>read-only explanation of one observation"]
@@ -54,12 +50,6 @@ flowchart TD
     writer -->|durable outcome replaces fence| ledger
     writer --> catalogue
     unresolved --> ledger
-    owner --> hydrate
-    catalogue -.->|read records with poster null| hydrate
-    negatives -.->|skip unexpired no_poster and every mismatch| hydrate
-    hydrate --> posterdetail
-    posterdetail -->|poster field only; one fenced D1 write, generation and lease checked in the batch| catalogue
-    posterdetail -->|no_poster or id mismatch, same guard and compare-and-swap| negatives
     ledger -.->|each chunk after its checkpoint, fenced| obsindex
     ledger -.->|same chunk, current verified decisions| verified
     obsindex -->|bounded read; ledger and decisions by etag only| ownerread
@@ -70,7 +60,6 @@ flowchart TD
     ledger -.->|read-only prefix-range by film title anchors; per-key D1 proof| similar
     similar -->|MCP only: explicit selection and one confirmation of the exact set| groupassign
     groupassign -->|N fenced per-key owner writes, no all-or-nothing; no TMDB, no chunk| ledger
-    owner -->|Film id| exclude
     reconsider -->|lifts terminal fence of one decision; no TMDB, no chunk| ledger
     identity -->|writes one current decision; no TMDB, no chunk| ledger
     exclude -->|supersede| ledger
@@ -88,7 +77,7 @@ The scorer combines duplicate rows by **TMDB ID** before calculating uniqueness;
 
 The scored gate is the only resolver: the former `SCORED_RESOLUTION` rollout variable is retired from code ([ADR 0036](../adr/0036-scored-resolution-only.md)), and rolling the resolver back is a code revert, not a setting. The resolver does not plan title, year, spelling or numeral variant searches. It searches TMDB when no catalogue Film with the exact title has a year compatible with the observed one (±1, or either year unknown); a same-title Film of another year does not stop the search. A searched hit passes the same gate; a Film the catalog lacks is created only on an exact title, a known year within one and a runtime within max(10 minutes, 12%) ([ADR 0304](../adr/0304-search-tmdb-when-no-catalogue-year-is-compatible.md)). `CANDIDATE_DISCOVERY` is retired and is not read ([ADR 0082](../adr/0082-retire-candidate-discovery.md), Accepted 2026-11-02). The dated [AIR-68 cutover](https://trello.com/c/qbLDc6Ql) enabled scored resolution and did not approve optional variants; those experiments stay historical. A chunk's status still carries `variantCalls`, `variantErrors`, `variantThrottled` and `variantSkipped`, each 0. Each explicit discovery step processes a bounded chunk; no recursive public self-fetch or unbounded TMDB work is implied. See [one-chunk ADR](../adr/0006-one-chunk-discovery.md).
 
-The catalogue upsert above is the only writer that creates or re-identifies catalogue records. The owner-triggered [poster hydration](../reference/api/catalog.md#poster-hydration) ([ADR 0020](../adr/0020-owner-triggered-catalog-poster-hydration.md), [ADR 0048](../adr/0048-permanent-catalog-poster-maintenance-route.md), [ADR 0063](../adr/0063-catalog-poster-negative-index.md)) is a second writer outside this flow, a permanent owner-only maintenance route with no switch of its own: it fills only the `poster` field of already verified records from TMDB detail by the same id, under the same resolver lease, and never creates a record, a decision or an identity. With Discovery on D1 its write is one fenced D1 batch on the `discovery_admission` row (AIR-515) and a later admission keeps a stored poster of the same identity; the former R2 catalogue copies (`epg/discovered-films.json` and the generation copy) are frozen historical data: the built Worker neither reads nor writes them, and an authority that is not `d1`/`open` is a `503`, not a fallback. The same call then records a terminal TMDB refusal (`no_poster_on_tmdb` for 90 days, `tmdb_id_mismatch` for a different valid numeric id until the verified id changes) in one index keyed by the numeric TMDB id. A 200 body with no valid movie id stays retryable and is not stored. The ordinary queue skips those entries. An explicit recheck of one named id is a separate owner-confirmed call and is the only way past a remembered answer before its date. An unreadable index stops the call before the lease and before TMDB. It runs only on an owner-approved call, never on a schedule.
+The catalogue upsert above is the only writer of catalogue records, and it stores the poster TMDB detail carries at admission. The owner-triggered poster hydration route, its weekly retry and the remembered-answers index are retired ([ADR 0244, amendment of 27 December 2026](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)); a Film's displayed poster is the canonical `film_metadata.poster`, filled by Catalog Enrichment.
 
 **Owner recovery of one observation** ([ADR 0061](../adr/0061-discovery-observation-index-and-reconsider.md)):
 

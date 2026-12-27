@@ -418,27 +418,6 @@ URL mood params contain canonical IDs (for example `mood=dark&mood=military`), i
 
 [AIR-47](../../evidence/taxonomy/air-47-taxonomy-audit.md) is the dated audit this mapping implements. It is not the runtime contract.
 
-## Footer source for the weekly poster retry
-
-`integrations.sources` of `GET /api/enrichment/footer/status` has **seven** sources since AIR-593: the five earlier ones, `canonical_producer` ([below](#footer-source-for-the-canonical-producer)) and `posters` (label «Постеры»), which reports the automatic weekly poster retry ([ADR 0179](../../adr/0179-weekly-automatic-catalog-poster-retry.md)). The source is folded into the aggregate **Автоматизация** indicator and the details disclosure; it is not a sixth top-level indicator. Its states are `healthy`, `waiting`, `degraded`, `failed` and `unknown`, with the codes `poster_idle`, `poster_hydrated`, `poster_first_run`, `poster_retry_scheduled`, `poster_overdue`, `poster_stalled`, `poster_lost` and `poster_failed`.
-
-The source is the projection of the weekly checkpoint (`CatalogPosterWeekly.readStatus`), from which the Events Log type `catalog_posters` is delivered too. The Monitor stream of the same name is not this fact any more: since AIR-816 it is the [canonical poster coverage](monitor.md#catalog-poster-stream). States: `healthy` is green (no-poster idle is `poster_idle`, a week that stored a poster is `poster_hydrated`), `waiting` is a scheduled retry (`poster_retry_scheduled`), `delayed` and `degraded`, `lost` and `stalled` are warnings, `failed` is the error state, and an unreadable checkpoint is `unknown`, shown neutral and never green. The line shows the last real weekly outcome, the due, pending and retry state, the checked and hydrated counts and the checkpoint's `freshnessAt`. The read stays one R2 read of `epg/catalog-poster-weekly.json`, public and read-only; admin pages keep footer parity ([UI and read models](../../architecture/ui-and-read-models.md)). The source is part of the documented contract; it is covered by offline tests only and shows nothing real until the weekly cron is activated separately.
-
-There is no first-run grace (ADR 0272): an absent checkpoint is `lost` while `MONITOR=on` and `unknown` while it is off.
-
-**Predicates.** The first true row wins. `now` is the clock of the read, `W` the start of the current week (Sunday 00:00 UTC), `D` the `nextRetryAt` of a pending run. The poster cron fires daily at 03:24 UTC; the sweep starts on the first firing of a new week.
-
-| Order | Domain state | Predicate | Projected status |
-| --- | --- | --- | --- |
-| 1 | `unknown` | checkpoint unreadable, corrupt, wrong `schemaVersion` or incomplete for its status; or the Monitor is off | `degraded` |
-| 1a | `lost` | no checkpoint and `catalogPostersSeenAt` is set | `degraded` |
-| 2 | `failed` | `status=failed`, or `retryAttempts` at the cap of 6, or `rateLimitStreak` of 2 or more | `degraded`, `critical: true` |
-| 3 | `stalled` | the outbox holds 8 undelivered entries, or an undelivered entry is older than 52 h; or `status=running` and `now - lastAttemptAt` is above 2 h; or `status=pending` and `now > D + 26 h` | `degraded` |
-| 4 | `grace` | no checkpoint, no `SeenAt`, and `now` is not later than the first 03:24 UTC after the baseline plus 26 h | `healthy` |
-| 5 | `overdue` | no checkpoint after that grace; or the checkpoint's `weekStart` is older than `W` and `now > W + 03:24 UTC + 26 h` | `delayed`, and `degraded` once 2 h more have passed |
-| 6 | `waiting` | `status=pending` (retry scheduled) or `status=running` (in progress), not stalled | `waiting` |
-| 7 | `healthy_idle` | `status=completed` with a receipt for the current week, or for the previous week before the current week's grace expires; includes zero due films and normal 90-day holds | `healthy` |
-
 ## Footer source for the canonical Producer
 
 AIR-593. `integrations.sources` carries `canonical_producer` (label «Обогащение каталога», between «Распознавание» and «Прогнозы»): the EPG to canonical Film/Person Producer ([ADR 0141](../../adr/0141-producer-workflow-chain-protocol.md)). It is folded into the aggregate **Автоматизация** indicator and the details disclosure; it is not a new top-level indicator. The source is absent only when the running Worker has no Producer module, Monitor or D1 binding (the row is then hidden, as for `posters`).

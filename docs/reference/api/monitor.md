@@ -111,7 +111,7 @@ The Discovery stream reads the small Discovery records once through the shared r
 
 The numbers are facts, not a verdict: a Film that waits for its core metadata is the work of the Catalog Enrichment stream, a settled absence is a normal answer, and unproved Films are shown and escalated in Admin health. The stream is absent only when the reader is not part of the running Worker.
 
-**Retired.** Until AIR-816 the stream judged the weekly retry checkpoint `epg/catalog-poster-weekly.json` ([ADR 0179](../../adr/0179-weekly-automatic-catalog-poster-retry.md)). Its issues `catalog_posters_unknown`, `catalog_posters_lost`, `catalog_posters_failed`, `catalog_posters_stalled` and `catalog_posters_overdue` close without a recovery message, because the new facts say nothing about that writer. The Monitor no longer alerts on the weekly writer; the footer source `posters` and the Events Log still show it. ADR 0272 removed the two poster markers: an absent checkpoint reads `lost` while `MONITOR=on` and `unknown` while it is off.
+**Retired.** Until AIR-816 the stream judged the weekly retry checkpoint `epg/catalog-poster-weekly.json` ([ADR 0179](../../adr/0179-weekly-automatic-catalog-poster-retry.md)). Its issues `catalog_posters_unknown`, `catalog_posters_lost`, `catalog_posters_failed`, `catalog_posters_stalled` and `catalog_posters_overdue` close without a recovery message, because the new facts say nothing about that writer. The weekly writer itself is retired (AIR-816): it has no footer source and writes no new Events.
 
 ## Person Enrichment stream
 

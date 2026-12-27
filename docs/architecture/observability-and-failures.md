@@ -188,11 +188,9 @@ flowchart LR
     mon["Monitor recovery stays on the Monitor"]
 ```
 
-## Catalog posters: coverage and the weekly retry are two facts
+## Catalog poster coverage
 
-**Coverage** is a derived fact of the canonical catalogue: how many Films have a displayable poster, wait for their core metadata, have none at the source, or have no proved reason. `canonicalPosterCoverage` computes it from D1 on every read, stores nothing and answers unknown, never zero, when a fact is unreadable. The MCP `posters` view, Admin health and the Monitor stream `catalog_posters` use it ([classes](../reference/api/admin.md#the-classes)).
-
-**The weekly retry** ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)) records its operational facts in one R2 object, `epg/catalog-poster-weekly.json` (run status, week, retry time, last summary and a bounded outbox of frozen events). Until its retirement only the footer source `posters` and the Events Log type `catalog_posters` derive from it. It writes `discovery_admission.poster`, which no proven Film shows, so its health is not the poster health of the catalogue and the Monitor does not alert on it.
+**Coverage** is a derived fact of the canonical catalogue: how many Films have a displayable poster, wait for their core metadata, have none at the source, or have no proved reason. `canonicalPosterCoverage` computes it from D1 on every read, stores nothing and answers unknown, never zero, when a fact is unreadable. The MCP `posters` view, Admin health and the Monitor stream `catalog_posters` use it ([classes](../reference/api/admin.md#the-classes)). The weekly poster retry that had its own health is retired ([ADR 0244, amendment of 27 December 2026](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)).
 
 ```mermaid
 flowchart LR
@@ -200,12 +198,7 @@ flowchart LR
     cov --> admin["MCP admin_inventory: posters"]
     cov --> health["GET /api/admin/health<br/>posters"]
     cov --> monitor["Monitor stream catalog_posters"]
-    cron["Daily poster cron"] -->|"CAS: result and outbox"| cp[("R2 checkpoint<br/>catalog-poster-weekly.json")]
-    cp -->|"put event, then mark delivered"| events["Events Log<br/>type catalog_posters"]
-    cp -->|"read-only projection"| footer["Footer source posters"]
 ```
-
-The footer states are `unknown`, `lost`, `failed`, `stalled`, `grace`, `overdue`, `waiting` and `healthy_idle`; an absent, unreadable or invalid checkpoint is never healthy. An idle daily firing writes nothing and is deliberately not detectable.
 
 ## Auxiliary prediction state in D1: failures and visibility (ADR 0194; dormant)
 

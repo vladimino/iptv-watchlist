@@ -29,7 +29,7 @@ const source=(id,extra={})=>({id,state:'healthy',code:'ok',lastSuccessAt:'2026-1
 const coverage={confirmedFilmsTotal:2260,currentPredictionsTotal:2257,windowFilmsTotal:1832,windowCurrentPredictions:1829};
 const index={coverage,collection:{state:'ok',total:1234,watched:800,rated:700,watchlist:50},profile:{version:7,updatedAt:'2026-11-05T12:00:00Z'}};
 const ru=value=>value.toLocaleString('ru').replace(/\u00a0/g,' ');
-const ids=['predictions','letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','catalog_enrichment','posters'];
+const ids=['predictions','letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','catalog_enrichment'];
 const healthy={integrations:{sources:ids.map(id=>source(id))},schedule:{epg:'2026-11-08T16:00:00Z',watchlist:'2026-11-08T14:00:00Z'}};
 
 let v=view({index,state:healthy});
@@ -37,7 +37,7 @@ assert.deepEqual([v.total,v.watched,v.rated,v.watchlist,v.missing],[ru(1234),ru(
 assert.equal(v.local,'99,8%','floored, never rounded up to 100%');assert.equal(v.window,'99,8%');
 assert.match(v.localNote,/^2.257 из 2.260$/);assert.equal(v.localMeter,2257/2260*100);
 assert.match(v.taste,/^Модель вкуса v7 · обновлена 5 нояб/);
-assert.deepEqual(v.cards.map(card=>card.name),['Прогнозы','Watchlist','Оценки','Программа','Находки','Каталог','Метаданные','Постеры']);
+assert.deepEqual(v.cards.map(card=>card.name),['Прогнозы','Watchlist','Оценки','Программа','Находки','Каталог','Метаданные']);
 assert.equal(v.line.text,'Всё работает');assert.equal(v.line.extra,'следующее: Watchlist · 15:00','the nearest planned start, Madrid time');
 assert.equal(v.cards[3].next,'17:00');assert.equal(v.cards[0].next,null,'no invented next start');
 // A known zero stays zero; an unknown or non-integer number is «нет данных», never 0 or 100%.
@@ -60,7 +60,7 @@ for(const broken of [{},{collection:{state:'unknown',total:5},coverage:{}},{coll
 }
 // Problems are named in words, never by code; one broken automation is named, several are listed.
 v=view({index,state:{integrations:{sources:[...healthy.integrations.sources.filter(s=>s.id!=='letterboxd_ratings'),source('letterboxd_ratings',{state:'degraded',code:'ratings_blocked'})]}}});
-assert.equal(v.line.text,'Оценки: список оценок временно недоступен');assert.equal(v.line.extra,'остальное работает · 7 из 8');assert.equal(v.line.level,'warn');
+assert.equal(v.line.text,'Оценки: список оценок временно недоступен');assert.equal(v.line.extra,'остальное работает · 6 из 7');assert.equal(v.line.level,'warn');
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'unknown',code:'no_data',lastSuccessAt:null})]}}});
 assert.equal(v.line.level,'fail');assert.equal(v.line.text,'Требуют внимания: Программа, Находки');
 assert.equal(v.cards[1].problem,'нет данных','unknown is not a failure');assert.equal(v.cards[1].last,null);
@@ -117,11 +117,6 @@ for(const [id,extra,level,problem] of [
  assert.deepEqual([card.level,card.problem],[level,problem],extra.code);
  assert.notEqual(card.queue,'пуста');assert.notEqual(v.line.text,'Всё работает');assert.equal(v.line.extra,'остальное работает · 1 из 2');
 }
-v=view({state:{integrations:{sources:[source('posters',{lastWeek:{checked:5,hydrated:2,pending:0},freshnessAt:'2026-11-08T03:24:00Z'})]}}});
-assert.deepEqual([v.cards[0].extra,v.cards[0].queue],['проверено 5 · новых 2','пуста'],'a mark of the same day as the last check is not repeated');
-v=view({state:{integrations:{sources:[source('posters',{lastWeek:{checked:5},freshnessAt:'2026-11-07T03:24:00Z'})]}}});
-assert.match(v.cards[0].extra,/^проверено 5 · отметка вчера 04:24$/);
-
 // AIR-993: a part paints only its own values.
 {
  const shown=new Map();

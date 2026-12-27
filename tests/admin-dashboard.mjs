@@ -319,7 +319,7 @@ assert.doesNotMatch(compact, /class="narrow" href="[^"]*#tmdb"/);
   assert.deepEqual([rows.length, rows[0].state, rows[0].title], [1, 'y', 'Центр уведомлений: нужно внимание']);
 }
 const processes = run('overviewProcessesHtml(overviewState)');
-assert.equal(processes.match(/<li class="pr-row/g).length, 10);
+assert.equal(processes.match(/<li class="pr-row/g).length, 9);
 // «Запустить сейчас»: every startable process, a paused one included; never predictions or the Monitor, nor enrichment and people under enrichment's own pause.
 const runnable = () => [...run('overviewProcessesHtml(overviewState)').matchAll(/data-run="(\w+)"/g)].map(match => match[1]).sort();
 const before = runnable();
@@ -337,7 +337,7 @@ assert.match(processes, /data-monitor-test/);
 assert.match(processes, /<span>Последнее<\/span>/);
 assert.doesNotMatch(processes, /[Бб]ыл[ <]/, 'the column is named as in the footer');
 // Every row keeps its five cells, so a button never changes column.
-for (const cell of ['pr-when', 'pr-plan', 'pr-run', 'pr-sw']) assert.equal(processes.match(new RegExp(`<span class="${cell}">`, 'g')).length, 10, cell);
+for (const cell of ['pr-when', 'pr-plan', 'pr-run', 'pr-sw']) assert.equal(processes.match(new RegExp(`<span class="${cell}">`, 'g')).length, 9, cell);
 assert.match(processes, /data-process="notifications">[\s\S]*?<span class="pr-when">—<\/span>/, 'the notification centre has no last run');
 assert.match(processes, /Логи в Cloudflare/);
 assert.match(processes, /data-process="notifications"><span class="pr-dot none"/, 'no verdict is never green');

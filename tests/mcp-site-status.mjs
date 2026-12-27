@@ -44,8 +44,8 @@ assert.notEqual((await call(broken,'system_status')).body.overall,'healthy');
 // A world with no database answers for every component, with unknown where nothing was observed.
 const empty=await buildScenario('empty');
 const all=(await call(empty,'automation_status')).body;
-assert.deepEqual(all.components.map(row=>row.component),['epg','discovery','letterboxd_ratings','letterboxd_watchlist','producer','catalog_enrichment','person_enrichment','posters','predictions','recovery','external_tasks']);
-for(const name of ['epg','catalog_enrichment','predictions','posters','recovery','external_tasks'])assert.equal(all.components.find(row=>row.component===name).state,'unknown',name);
+assert.deepEqual(all.components.map(row=>row.component),['epg','discovery','letterboxd_ratings','letterboxd_watchlist','producer','catalog_enrichment','person_enrichment','predictions','recovery','external_tasks']);
+for(const name of ['epg','catalog_enrichment','predictions','recovery','external_tasks'])assert.equal(all.components.find(row=>row.component===name).state,'unknown',name);
 assert.ok(!all.components.some(row=>row.state==='healthy'),'nothing unobserved is healthy');
 assert.equal(all.monitor.openIssueCount,null);
 

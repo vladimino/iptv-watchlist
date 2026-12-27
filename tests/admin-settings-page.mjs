@@ -51,13 +51,13 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 const applied = () => ({body: {ok: true, outcome: 'applied'}});
 const rows = view => view.panel().split('<li ').slice(1);
 
-// Opening reads and writes nothing; nine switches and the Monitor, and one stop-all.
+// Opening reads and writes nothing; eight switches and the Monitor, and one stop-all.
 {
   const view = run();
   await settle();
   assert.equal(view.posts().length, 0);
-  assert.equal(rows(view).length, 10);
-  assert.equal(view.panel().match(/data-switch="(?!stop|all)/g).length, 9);
+  assert.equal(rows(view).length, 9);
+  assert.equal(view.panel().match(/data-switch="(?!stop|all)/g).length, 8);
   assert.match(view.panel(), /data-switch="stop">/);
   assert.match(view.panel(), /без паузы/);
 }
@@ -105,12 +105,12 @@ const rows = view => view.panel().split('<li ').slice(1);
 }
 // A paused process is tinted, dated and offers to resume.
 {
-  const view = run({background: {...pauses, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
+  const view = run({background: {...pauses, processes: {...pauses.processes, people: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
   assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 1);
   assert.match(view.panel(), /<b>На паузе<\/b> <span>с 27\.11\.2026, 11:00<\/span>/);
-  view.click('data-switch', 'posters');
-  assert.equal(view.asked(), 'Возобновить: Постеры?');
+  view.click('data-switch', 'people');
+  assert.equal(view.asked(), 'Возобновить: Имена и портреты людей?');
   view.press('#background-cancel');
   view.click('data-switch', 'epg');
   assert.match(view.node('#background-confirm-text').textContent, /перестанет обновляться/);
@@ -120,13 +120,13 @@ const rows = view => view.panel().split('<li ').slice(1);
 }
 // All stopped: the banner with the date, every switch row tinted, an own pause can still be lifted, resume-all asks too.
 {
-  const view = run({background: {...pauses, stopAll: {paused: true, changedAt: at}, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
+  const view = run({background: {...pauses, stopAll: {paused: true, changedAt: at}, processes: {...pauses.processes, people: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
   assert.match(view.panel(), /class="background-banner" role="alert"><div><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО<\/strong><span class="sub">с 27\.11\.2026, 11:00 · /);
   assert.doesNotMatch(view.panel(), /data-switch="stop"|is-pause|data-run/);
   assert.equal(view.panel().match(/data-switch="(?!all)[^>]*>/g).length, 1);
-  assert.match(view.panel(), /data-switch="posters"/);
-  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 9);
+  assert.match(view.panel(), /data-switch="people"/);
+  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 8);
   view.click('data-switch', 'all');
   assert.equal(view.asked(), 'Возобновить всё фоновое?');
   view.press('#background-confirm-yes');

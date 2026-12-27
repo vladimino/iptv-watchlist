@@ -53,3 +53,9 @@ Reversible by a code revert. The revert does not delete the index; the two catal
 ## Follow-ups
 
 None inside this decision. A production hydration run, including the first write of the index, needs its own owner approval.
+
+## Amendment 2026-12-27: retired with the old poster writer
+
+**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](APPROVAL_URL)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
+
+The negative index has no reader or writer in the Worker. The object is kept until a separate owner GO.
