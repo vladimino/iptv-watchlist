@@ -3896,6 +3896,9 @@ async function handleTasteProfileStoreOperatorTool(env,args){
  return TasteProfileStoreOperator.tasteProfileStoreOperator(env,args);
 }
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
+// ADR 0315: how long the hourly census waits for the tick's other D1 work before it runs anyway, so a hung step cannot hold the Monitor's verdict (its lease is ten minutes).
+const SCHEDULED_CENSUS_WAIT_MS=3*60000;
+const settledWithin=(work,ms)=>new Promise(resolve=>{const timer=setTimeout(resolve,ms);Promise.allSettled(work).then(()=>{clearTimeout(timer);resolve();});});
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
 async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
 // ADR 0290: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
@@ -3933,7 +3936,11 @@ execution.waitUntil(unlessHeld('enrichment',()=>typeof CatalogEnrichmentRunner!=
 // AIR-980: the owner-started Person search parity pass takes one portion on the SAME firing, as its own promise with its own catch. With no run started it is one R2 read.
 execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!=='undefined'?PersonSearchIndexOperator.advancePersonSearchAutorun(env):undefined).catch(()=>{}));return;}
 execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
-const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000}),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()]);})();execution.waitUntil(hourly);
+const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;
+// ADR 0315: the queue census runs once, after the other heavy work of the tick; the Monitor judges from that fresh result. Without the summary table it is null at once and the Monitor reads as before.
+const work=[reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()];
+const census=Promise.resolve().then(()=>typeof refreshQueueCounts==='function'?refreshQueueCounts(env,{after:()=>settledWithin(work,SCHEDULED_CENSUS_WAIT_MS)}):null).catch(()=>null);
+await Promise.allSettled([...work,census,typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000,census:()=>census})]);})();execution.waitUntil(hourly);
 // AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.
 // AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
 // ADR 0315: the summary step starts when the rest of the hourly work has settled, so it does not run beside it. It is not held by the owner's pause (decision 10).

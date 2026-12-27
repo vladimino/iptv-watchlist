@@ -81,6 +81,8 @@ AIR-499 (footer/export slice) gates `GET /api/enrichment/footer/status` and `GET
 
 The `index` part of `GET /api/enrichment/footer/status` probes `sqlite_master` for `display_count_summary` and, where it exists, reads one row of it; no write ([stored summary](enrichment.md#compact-footer-read-model)). When that row exists the part answers from it without the Film/Person gate of the AIR-499 paragraph above; the gate applies only to the computation on read.
 
+The queue status reads (queue and enrichment status, pipeline status, the MCP status tools, the diagnostic overview and the footer `state` part) likewise probe for the table and read the one `queue` row and, for the status answers, the current Taste Profile; no write ([queue counts](enrichment.md#compact-footer-read-model)).
+
 The `state` part of `GET /api/enrichment/footer/status` also reads `background_pause` with one `SELECT` of at most nine rows ([pause in the footer](enrichment.md#compact-footer-read-model)).
 
 AIR-593 adds to `GET /api/enrichment/footer/status` the canonical Producer source: three indexed D1 SELECTs (plus at most one conditional indexed SELECT of an earlier generation, AIR-692) through the Monitor's own reader (`readProducerMonitorFacts`; none while the delivery hold is on) and the stored Monitor clocks from one `SELECT` of the D1 `monitor_control` row. Nothing is written: the clock is read, never stored, and `Monitor.run` is not called. Contract: [enrichment reference](enrichment.md#footer-source-for-the-canonical-producer).

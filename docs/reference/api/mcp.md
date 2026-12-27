@@ -243,7 +243,7 @@ The table covers the `/mcp` Runner tools and the `/mcp/ops` tools, which share t
 | `enrichment_schema` | no | `GET /api/enrichment/schema`, including `contract`: the rules `prediction_batch_submit` validates with and the issue codes it reports (see [the submit validation contract](enrichment.md#submit-validation-contract)). |
 | `enrichment_profile` | no | `GET /api/enrichment/profile` |
 | `enrichment_runner` | no | `GET /api/enrichment/runner` |
-| `enrichment_queue` | no | `GET /api/enrichment/queue/status` |
+| `enrichment_queue` | no | `GET /api/enrichment/queue/status`. Counts may be approximate: see `computedAt` |
 | `enrichment_status` | no | `GET /api/enrichment/status`. Projects an expired lease; does not persist it or deliver a stop event |
 | `prediction_queue_overview` | no | Existing queue, profile, view index, programme, discovered films, and published generation. No HTTP route. See [prediction diagnostics](prediction-diagnostics.md). |
 | `prediction_film_diagnostics` | no | The same snapshot plus that film's fingerprint and prediction, under its canonical identity and authorized storage ids (`identity`); optional boolean `queueMembership` adds the queue rebuild membership in memory. No HTTP route. [AIR-98, AIR-657](prediction-diagnostics.md). |
@@ -259,6 +259,8 @@ The table covers the `/mcp` Runner tools and the `/mcp/ops` tools, which share t
 Retired (AIR-537 slice 2, 18 Nov 2026): the owner-only `film_person_open_handoff` tool (Film/Person `prepared` to `open`, executed once on 16 Nov 2026 UTC, [evidence](../../evidence/d1-migration/air-499-film-person-open-2026-11-16.md)) is no longer registered. `tools/list` does not name it and `tools/call` answers it as an unknown tool. It never supported `held` recovery; the `open`/`held` fences remain ([runbook](../../runbooks/film-person-open-handoff.md)).
 
 **Predictions route (AIR-921, dormant).** The read tools that wrap the enrichment and prediction diagnostics (`enrichment_status`, `enrichment_queue`, `epg_pipeline_status`, `prediction_queue_overview`, `prediction_film_diagnostics`, `prediction_pending`) follow the bundle's one Predictions route. It answers `legacy` until P11. Under any other route none of them reads the old authority: each answers the computed or typed-refused result of its REST route. This is proven for every MCP read tool by `tests/prediction-p17e-route-sweep.mjs` ([evidence](../../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)).
+
+**Approximate queue counts ([ADR 0315](../../adr/0315-display-counts-come-from-one-stored-summary.md)).** When a stored `queue` row exists, `enrichment_queue` and `enrichment_status` answer counts up to an hour old with `computedAt` and `approximate: true`; they do not change within the hour, a finished run included. `null` is unknown, never zero, and never proof that there is no work: `prediction_batch_start` alone selects it ([fields](enrichment.md#compact-footer-read-model)).
 
 `watchlist_membership_operator` and `producer_chain_operator` ([AIR-1094](https://trello.com/c/kLLo6i0Y), [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#mcpops)) are on no publication: a call answers JSON-RPC `-32602` `Unknown tool` before any handler. Their removal condition was read on 24 December 2026 ([evidence](../../evidence/air-1094-mcp-operator-removal-2026-12-24.md)).
 

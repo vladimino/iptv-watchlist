@@ -13,6 +13,9 @@ export const FILES={
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },
+ "display-counts-queue.mjs": {
+  "suite": "core"
+ },
  "filter-memory.mjs": {
   "suite": "core"
  },
