@@ -126,4 +126,14 @@ assert.equal((await notFilm(river,true)).body.refusal,'lease_held');
 await Authority.releaseLease(authorityEnv,writer.lease);
 assert.deepEqual(await reads(),OPEN);
 assert.equal((await notFilm(river,true)).status,200);
+// The state read is an extra on the lists: when it fails they are still served, without `hold`; «Проверить» is refused.
+const db=env.DB,prepare=db.prepare.bind(db);
+db.prepare=sql=>{if(sql.includes('AS live_json')&&!sql.includes('payload_json, d.payload_json'))throw new Error('D1_ERROR: overloaded');return prepare(sql);};
+for(const route of ['/api/admin/limb/stuck','/api/admin/limb/not-film']){
+ const answer=await call(route);
+ assert.equal(answer.status,200,route+' '+JSON.stringify(answer.body));
+ assert.ok(Array.isArray(answer.body.rows)&&!('hold' in answer.body),route);
+}
+assert.equal((await call('/api/admin/limb/stuck?state=1')).status,503);
+db.prepare=prepare;
 console.log('limb-epg-pause: ok');

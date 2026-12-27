@@ -508,7 +508,10 @@ console.log('admin-limb-garden: ok');
   assert.doesNotMatch(page.html(), /data-act="(other|later|recheck)"[^>]* disabled/);
   // «Другой» and the choice of a film are looking; only the write on the second step is off.
   await page.click('data-act', 'other');
+  assert.match(page.html(), /class="wz-top"[\s\S]*class="gd-pause"/, 'under the header the page scrolls to');
   await page.click('data-choose', '2');
+  assert.match(page.html(), /class="wz-top"[\s\S]*class="gd-pause"/);
+  assert.equal(page.html().match(/class="gd-pause"/g).length, 1);
   assert.match(page.html(), /data-pick="2"[^>]* disabled/);
   // «Проверить» is one read of the state alone; while the pause holds nothing changes, and after it the buttons are back on the same step.
   await page.click('data-act', 'recheck');
@@ -537,6 +540,19 @@ for (const paused of [true, false]) {
   assert.match(page.html(), /Находки разбирают программу передач \(осталось записей: 42\), ответы принимаются после этого/);
   assert.doesNotMatch(page.html(), /Обновляется программа/);
   assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+}
+// A «Проверить» that got no answer says so and keeps the hold; the next good one clears both.
+{
+  let answer = 'down';
+  const stuck = call => !call.params.get('state') ? {ok: true, status: 200, json: async () => ({rows, next: null, hold: {kind: 'epg'}})}
+    : answer === 'down' ? {ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})} : {ok: true, status: 200, json: async () => ({hold: null})};
+  const page = await boot({rows, cards: {'a|2013': {...cards['a|2013'], hold: {kind: 'epg'}}}, stuck});
+  await page.click('data-act', 'recheck');
+  assert.match(page.html(), /Проверить не получилось/);
+  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+  answer = 'up';
+  await page.click('data-act', 'recheck');
+  assert.doesNotMatch(page.html(), /Проверить не получилось|gd-pause/);
 }
 console.log('admin-limb-garden pause: ok');
 

@@ -1688,8 +1688,8 @@ function liveFacts(json,gate,now=nowMs()){
  return {paused,evidence:{authority:{state:gate.transfer==='loading'?'loading':'ready'},published:gate.publishedProgrammeRunId,records:{status,continuation,workflow,lease},unavailable:[],pause:null}};
 }
 // For a read that has no statement of its own to carry the facts: one point read behind the gate the caller's request already takes.
-export async function readLiveFacts(env){
- const gate=await readAuthority(env);
+export async function readLiveFacts(env,taken=null){
+ const gate=taken||await readAuthority(env);
  if(!gate.ready)return null;
  return liveFacts((await one(database(env),'SELECT '+liveSql(gate)+' AS live_json')).live_json,gate);
 }
@@ -1716,7 +1716,7 @@ export async function readStuckWindow(env,{after='',limit}){
   if(row.residence!=='active'||!row.decision_json)continue;
   items.push({key:row.observation_key,observation:JSON.parse(row.payload_json),decision:JSON.parse(row.decision_json)});
  }
- return {handled:true,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
+ return {handled:true,gate,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
 }
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
