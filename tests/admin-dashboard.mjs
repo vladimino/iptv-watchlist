@@ -62,23 +62,23 @@ const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'film
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
-  monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}, {stream: 'epg', state: 'healthy', issues: []}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-05T00:00:00.000Z'}]}),
+  monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_stopped'}]}, {stream: 'epg', state: 'healthy', issues: []}], openIssues: [{key: 'predictions_stopped', critical: true, firstSeenAt: '2026-12-05T00:00:00.000Z'}]}),
   predictionSource: ok({state: 'stale', lastSuccessAt: '2026-12-02T12:00:00.000Z'}),
   channels: ok({total: 10, unclassified: 3}),
   control: ok({state: 'paused', revision: 4, updatedAt: '2026-12-20T00:00:00.000Z'}),
   predictionRuns: ok([{stage: 'started', at: '2026-12-04T10:00:00.000Z'}, {presentation: 'batch_v2_skipped'}, {stage: 'partial', stopReason: 'api_error', at: '2026-12-03T10:00:00.000Z'}]),
 }), {MONITOR: 'on'}, now);
 const item = (body, kind) => body.todo.find(entry => entry.kind === kind);
-assert.equal(byId(stalled).predictions.state, 'r');
-assert.equal(byId(stalled).predictions.value.days, 23);
+assert.equal(byId(stalled).predictions.state, 'y');
+assert.equal(byId(stalled).predictions.value, 'задерживается');
 assert.equal(byId(stalled).enrichment.value, 'на паузе');
-assert.equal(stalled.todo[0].kind, 'predictions');
-assert.deepEqual([item(stalled, 'predictions').days, item(stalled, 'predictions').runEnd, item(stalled, 'predictions').reason], [23, 'оборвался', 'ошибка API на стороне ChatGPT']);
+assert.ok(stalled.todo.some(row => row.kind === 'predictions' && row.state === 'y'));
+assert.deepEqual([item(stalled, 'predictions').title, item(stalled, 'predictions').runEnd, item(stalled, 'predictions').reason], ['Прогнозы задерживаются', 'оборвался', 'ошибка API на стороне ChatGPT']);
 assert.equal(stalled.todo.filter(entry => entry.kind === 'predictions' || entry.kind === 'issue').length, 1, 'one row for one problem');
 assert.deepEqual([item(stalled, 'channels').count, item(stalled, 'channels').total], [3, 10]);
 assert.equal(item(stalled, 'paused').key, 'enrichment');
 assert.deepEqual(JSON.parse(JSON.stringify(stalled.control)), {state: 'paused', revision: 4, updatedAt: '2026-12-20T00:00:00.000Z'});
-assert.doesNotMatch(JSON.stringify(stalled.todo), /predictions_no_progress|Скопировать/, 'plain words only');
+assert.doesNotMatch(JSON.stringify(stalled.todo), /predictions_stopped|Скопировать/, 'plain words only');
 // Every key the Monitor policy can open is said in plain words.
 const policy = fs.readFileSync('src/domain/monitor-policy.js', 'utf8');
 const keys = new Set([...policy.matchAll(/(?:issue|critical)\('([a-z_]+)'/g), ...policy.matchAll(/(?:stall = \{|^  \{)key: '([a-z_]+)'/gm)].map(match => match[1]));
@@ -106,11 +106,12 @@ const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 360
 assert.equal(byId(silent).predictions.state, 'n');
 assert.equal(byId(silent).monitoring.state, 'r');
 
-// An open predictions incident stays red over a healthy footer row when the Monitor has gone silent.
-const silentAlarm = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-24T00:00:00.000Z'}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: '2026-12-25T09:00:00.000Z'})}), {MONITOR: 'on'}, now);
-assert.equal(byId(silentAlarm).predictions.state, 'r');
-
-// What this request could not read, or what failed, is never green under a healthy verdict; a worse verdict still shows.
+// AIR-1223: an open incident never colours a row the footer shows working, and the retired no-progress incident is shown nowhere.
+for (const key of ['predictions_stopped', 'predictions_no_progress']) {
+  const body = context.__build(facts({monitor: monitor({openIssues: [{key, critical: true, firstSeenAt: '2026-12-24T00:00:00.000Z'}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: '2026-12-02T12:00:00.000Z'})}), {MONITOR: 'on'}, now);
+  assert.equal(byId(body).predictions.state, 'g', key);
+  assert.ok(!body.todo.some(row => row.kind === 'predictions' || row.kind === 'issue' && /Прогноз/.test(row.title)), key);
+}
 const healthy = monitor({streams: ['epg', 'discovery', 'letterboxd', 'ratings', 'catalog_enrichment', 'predictions'].map(stream => ({stream, state: 'healthy', issues: []}))});
 const recent = '2026-12-25T11:00:00.000Z';
 const sources = extra => ({mode: 'cloudflare', health: 'healthy', recent: [{key: 'slot'}], sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
@@ -151,7 +152,7 @@ const stoppedBody = context.__build(facts({monitor: healthy, pause: pauseRows('a
 assert.equal(stoppedBody.todo.filter(row => row.kind === 'stopped' || row.kind === 'paused').map(row => row.kind).join(), 'stopped');
 
 assert.equal(context.__build(facts({monitor: healthy, pause: pauseRows('notifications')}), {MONITOR: 'on'}, now).todo.filter(row => row.key === 'notifications').length, 1);
-const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
+const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_stopped'}]}], openIssues: [{key: 'predictions_stopped', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
 assert.ok(pausedWithIssue.todo.some(row => row.kind === 'issue' && row.state === 'r'), 'a critical issue of a paused process stays listed');
 
 // The page, built as served: the three tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
@@ -172,35 +173,12 @@ page.input = {
 };
 run('input.background.runNow=input.runNow;Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt}})');
 const todo = run('overviewTodoHtml(overviewState)');
-assert.match(todo, /Прогнозы не считаются 23 дня/);
-// The predictions card is true in every state: a success minutes old is never «stopped for 0 days», a stall of hours counts hours, and a passed run is not the cause.
-const predictionsCard = minutes => {
-  const at = new Date(now - minutes * 60000).toISOString();
-  const body = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: at}]}), predictionSource: ok({state: 'healthy', lastSuccessAt: at}),
-    predictionRuns: ok([{stage: 'complete', at}])}), {MONITOR: 'on'}, now);
-  page.one = JSON.parse(JSON.stringify(body));
-  return {state: byId(body).predictions.state, html: run('overviewTodoHtml({...overviewState,attention:null,data:{...one,todo:one.todo.filter(row=>row.kind==="predictions")}})')};
-};
-// A delayed stream with no open issue is not an «alert not yet cleared».
-{
-  const at = new Date(now - 20 * 60000).toISOString();
-  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'delayed', issues: []}]}), predictionSource: ok({state: 'degraded', lastSuccessAt: at})}), {MONITOR: 'on'}, now);
-  assert.equal(quiet.todo.find(row => row.kind === 'predictions')?.recovered, false);
-}
-const fresh = predictionsCard(20);
-assert.equal(fresh.state, 'y');
-assert.match(fresh.html, /Прогнозы: тревога ещё не снята[\s\S]*Расчёт снова прошёл в \d\d:\d\d/);
-assert.doesNotMatch(fresh.html, /не считаются|проверь задачи/);
-const hourly = predictionsCard(150);
-assert.equal(hourly.state, 'r');
-assert.match(hourly.html, /Прогнозы не считаются 2 часа/);
-assert.match(hourly.html, /<small>Новых прогнозов нет с [^<]*\d\d:\d\d<\/small>/);
+assert.match(todo, /Прогнозы задерживаются/);
 // A later run explains itself by name: it passed with nothing new, or it broke off with the stored reason.
 const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:[one]}})'.replace('one', JSON.stringify(one)));
-const later = {kind: 'predictions', state: 'r', title: 'Прогнозы не считаются', days: 1, lastSuccessAt: '2026-11-26T08:00:00Z', runAt: '2026-11-26T09:00:00Z', problems: []};
+const later = {kind: 'predictions', state: 'y', title: 'Прогнозы задерживаются', lastSuccessAt: '2026-11-26T08:00:00Z', runAt: '2026-11-26T09:00:00Z', problems: []};
 assert.match(stall({...later, runEnd: 'прошёл'}), /<small>Запуск [^<]*10:00 прошёл, новых прогнозов нет<\/small>[\s\S]*Последний расчёт:<\/em> /);
 assert.match(stall({...later, runEnd: 'оборвался', reason: 'кончилась квота ChatGPT'}), /<small>Запуск [^<]*10:00 оборвался: кончилась квота ChatGPT<\/small>/);
-assert.doesNotMatch(hourly.html, /0 дней/);
 assert.match(todo, /ошибка API на стороне ChatGPT/);
 assert.match(todo, /data-switch="predictions"/);
 assert.match(todo, /data-switch="enrichment" aria-label="Возобновить: Обогащение фильмов"/);
@@ -208,11 +186,11 @@ assert.match(todo, /data-channel-save="0"/);
 assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
 assert.match(todo, /href="\/events\?type=catalog_enrichment"[^>]*>.*?Обновление метаданных:<\/b> 1\+ ошибка/);
-assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
+assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_stopped/);
 // A run that broke off within minutes of the last success keeps its reason; an older one moves into the opened row.
 {
   const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:['+JSON.stringify(one)+']}})');
-  const base = {kind: 'predictions', state: 'r', title: 'Прогнозы не считаются', days: 1, lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота ChatGPT', problems: []};
+  const base = {kind: 'predictions', state: 'y', title: 'Прогнозы задерживаются', lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота ChatGPT', problems: []};
   assert.match(stall({...base, runAt: '2026-11-26T08:02:00Z'}), /<small>Запуск [^<]*оборвался: кончилась квота ChatGPT<\/small>/);
   assert.match(stall({...base, runAt: '2026-11-26T07:00:00Z'}), /<small>Новых прогнозов нет с [^<]*<\/small>[\s\S]*оборвался: кончилась квота ChatGPT, успешный расчёт был позже/);
 }

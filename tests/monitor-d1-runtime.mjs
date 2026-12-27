@@ -14,7 +14,7 @@ const BEAT='https://beat.example/ping';
 function world({runtime='src/monitor.js',bucket=makeBucket(),store=null,telegram=false}={}){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork();
  const ctx=loadContext({net,clock,FakeDate,crypto});
- vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+fs.readFileSync(runtime,'utf8'),ctx);
+ vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+(runtime===OLD?fs.readFileSync(runtime,'utf8').replace('const predictionFacts=(env,now,previous)=>guarded(',"const predictionFacts=async()=>({state:'healthy'});const retiredPredictionFacts=(env,now,previous)=>guarded("):fs.readFileSync(runtime,'utf8')),ctx);
  const w={clock,bucket,ctx,sent:[],pings:0,answer:()=>200,onSend:null,fail:null,logs:[]};
  ctx.console={log:line=>w.logs.push(String(line)),warn(){},error(){}};
  ctx.fetch=async(url,options={})=>{
@@ -41,12 +41,15 @@ function world({runtime='src/monitor.js',bucket=makeBucket(),store=null,telegram
  w.status=async ms=>plain(await w.M.status(w.env,ms));
  return w;
 }
+// AIR-1223: predictions are the footer's row; a recent productive run is a working row.
+function recentRun(bucket,now){bucket.set('enrichment/latest-run.json',{runId:'run-ok',status:'complete',createdAt:at(now-40*MIN),completedAt:at(now-30*MIN),counts:{created:1,recalculated:0}});}
 function healthy(bucket,{publishedAt=at(T0-3*H),runId='run-a'}={}){
  bucket.set('sync.json',{runId,stage:'complete',updatedAt:publishedAt,failures:[]});
  bucket.set('epg/published-generation.json',{programmeRunId:runId,phase:'published'});
  bucket.set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:publishedAt,hopId:'hop-a',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:runId});
  bucket.set('epg/discovery-status.json',{stage:'complete',programmeRunId:runId,hopId:'hop-a',finishedAt:publishedAt,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:publishedAt,lastBatch:null});
+ recentRun(bucket,T0);
 }
 const quarantine={mode:'cloudflare',health:'quarantined',quarantine:{reason:'budget_exhausted'}},fine={mode:'cloudflare',health:'healthy',failure:null},stalled={mode:'cloudflare',health:'stalled',failure:null};
 const rows=w=>JSON.stringify([w.store.control(),w.store.incidents()]);
@@ -181,8 +184,10 @@ for(const [name,hourly,failing,fail,ok,sends] of [
 // ---- A7: the same facts and clock on the old and the new runtime: the same messages, ids, times, cooldowns and caps.
 {
  const old=world({runtime:OLD,telegram:true}),next=world({telegram:true});
+ // AIR-1223 removed the prediction rule the frozen runtime called; world() gives its predictions no verdict (monitor-predictions-footer-verdict.mjs judges them).
  const step=(hour,w)=>{
   healthy(w.bucket,{publishedAt:at(T0-3*H+(hour>=30?Math.floor(hour/24)*24*H:0)),runId:'run-'+(hour>=30?Math.floor(hour/24):0)});
+  recentRun(w.bucket,T0+hour*H);
   w.model=hour<9?quarantine:hour<12?fine:hour<20?stalled:hour<22?null:hour<24?quarantine:hour<60?fine:stalled;
   if(hour>=14&&hour<19)w.bucket.set('enrichment/prediction-queue.json',{pending:['a','b'],hotPending:['a','b'],coldPending:[],retries:{},metrics:{hotProcessedTotal:7},lastBatch:null});
   if(hour>=40&&hour<50)w.bucket.set('epg/resolver-continuation.json',{stage:'paused',reason:'chunk_budget',remainingChunks:10,at:at(T0),nextCatchUpAt:at(T0),programmeRunId:'run-'+Math.floor(hour/24)});
@@ -257,7 +262,7 @@ for(const [name,hourly,failing,fail,ok,sends] of [
  assert.deepEqual([status.stored,status.overall,status.heartbeatAt,status.heartbeatAgeMs],[true,'healthy',at(T0),MIN]);
  assert.ok(status.streams.every(stream=>Object.keys(stream).sort().join()==='issues,state,stream'),'no per-stream facts');
  assert.deepEqual([rows(w),w.bucket.writes().length],[stored,writes],'the status writes nothing');
- assert.deepEqual(plain(await w.M.footerClocks(w.env)),{canonicalProducer:null,predictions:null});
+ assert.deepEqual(plain(await w.M.footerClocks(w.env)),{canonicalProducer:null,predictions:{progressAt:at(T0-30*MIN),progressBasis:'evidence'}});
  w.fail=()=>true;
  status=await w.status(T0+MIN);
  assert.deepEqual([status.stored,status.unavailable,status.overall,status.streams,status.openIssues],[false,true,null,[],[]]);

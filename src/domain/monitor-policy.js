@@ -37,10 +37,9 @@ export const THRESHOLDS = Object.freeze({
 });
 export const ALERT_POLICY = Object.freeze({
   confirmSnapshots: 2,                // an ordinary degraded issue alerts after this many consecutive snapshots; a critical one at once
-  // AIR-556: the prediction no-progress verdict is computed from stored run times, not from a transient read, so one snapshot confirms it. With
-  // the 60-minute limit and the hourly Cron tick the alert follows the last confirmed progress by 60 to about 120 minutes (+ cron/Telegram latency).
+  // AIR-556 / AIR-1223: the footer's predictions verdict comes from stored run records, not from a transient read, so one snapshot confirms it.
   // AIR-572: both Producer verdicts come from stored durable facts (run counters, chain state), so one snapshot confirms them.
-  confirmSnapshotsByKey: Object.freeze({predictions_no_progress: 1, canonical_producer_no_progress: 1, canonical_producer_failed: 1}),
+  confirmSnapshotsByKey: Object.freeze({predictions_stopped: 1, canonical_producer_no_progress: 1, canonical_producer_failed: 1}),
   reminderMs: 6 * HOUR,               // ADR 0206: one REMINDER interval per issue, critical or not
   maxPerIssuePerDay: 8,
 });
@@ -108,9 +107,13 @@ const discoveryDrained = queue => queue?.state === 'empty' || (queue?.state === 
 const discoveryQuiet = queue => queue?.state === 'paused' || discoveryDrained(queue);
 // What a reader's own live read proves about a STORED issue (the owner panel, between two hourly ticks): true only where this policy itself would not raise the
 // key from that read. Anything unread, unconfirmed or owed proves nothing, and quarantine, resource limits and authority issues are never cleared this way.
+// AIR-1223: the incident of the Monitor's own no-progress rule. It is retired: dropped without a recovery message.
+const RETIRED_PREDICTION_KEYS = ['predictions_no_progress'];
 const ENDED_BY_QUIET = new Set([...DISCOVERY_INCIDENTS, 'discovery_executor_stalled', 'discovery_generation_mismatch', 'discovery_unreadable']);
 const ENDED_BY_PUBLICATION = new Set(['epg_stale', 'epg_failed', 'epg_delayed']);
-export function disprovedLive(key, {queue = null, epgPublishedAt = null, now, dailyDue}) {
+export function disprovedLive(key, {queue = null, epgPublishedAt = null, predictions = null, now, dailyDue}) {
+  if (RETIRED_PREDICTION_KEYS.includes(key)) return true;
+  if (key === 'predictions_stopped') return PREDICTION_WORKING.includes(predictions);
   if (ENDED_BY_QUIET.has(key)) return discoveryQuiet(queue);
   if (ENDED_BY_PUBLICATION.has(key)) return epgPublication(time(epgPublishedAt), now, dailyDue).publishedSince;
   return false;
@@ -295,87 +298,37 @@ function evaluateLetterboxdNow(model, now) {
   return {stream: 'letterboxd', state: STATE_RANK[all] > STATE_RANK[state] ? all : state, issues, facts: {mode: model.mode ?? null, health: health ?? null, slot: model.slot?.key ?? null, eventsPending: model.eventsPending ?? null}};
 }
 
-// ---- Prediction queue (AIR-556): an empty or fully deferred queue is healthy or waiting; eligible work with no confirmed progress is not.
-// `facts.stall` is the verdict of the one shared assessment in enrichment.js (`predictionStallAssessment`): running | ok | idle | waiting | unknown | no_progress.
-// Confirmed progress is a productive batch or a drained run, never a heartbeat, `already_running`, a noop wake-up or a queue recount. The monitor does
-// not know why a Task did not reach the Worker, so no message names api_error, an expired authorization or a number of missed Tasks.
-// AIR-596 (ADR 0210): `previous.noProgressOpenSince` is the first-seen time of an open `predictions_no_progress` incident, `previous.openMetrics` and
-// `previous.openMetricsAt` its last measured metrics and when they were measured, `previous.progressAt` the progress time the previous tick knew. While the
-// incident is open, a tick that cannot read or decide the verdict keeps it open with the last measured metrics under their original time and a typed `held`
-// reason; it recovers only on a progress time newer than the one its last proven stalled observation measured, or on proven zero eligible work, and `facts.recovery` names which. When only the
-// eligible count is unknown (unclassified Films), such a newer progress time that is also inside the no-progress limit (`facts.progressFresh`) recovers it too, and the stream stays `delayed`
-// (ADR 0210 amendment 1). The same amendment adds a time-only verdict for an unknown eligible count: when the silence has reached the shared no-progress limit
-// (`facts.silentMs`, set by the runtime only then, measured from the last confirmed progress, else from `unknownSince`), a new `predictions_no_progress` is raised (an
-// already open one is held as before). Without that, an undecidable tick with no open incident is `delayed` (visible, never healthy, never an alert by itself; ADR 0182 decision 4).
-const HELD_WHY = {queue_unreadable: 'the prediction queue could not be read', queue_absent: 'the prediction queue is absent', split_unknown: 'the eligible work cannot be read',
-  progress_unknown: 'no progress time is known', progress_unconfirmed: 'no new confirmed progress since the previous check'};
-const predictionHold = (openSince, held, previous) => {
-  const measured = previous?.openMetrics && typeof previous.openMetrics === 'object' ? Object.fromEntries(Object.entries(previous.openMetrics).filter(([name]) => name !== 'held')) : {};
-  const measuredAt = time(previous?.openMetricsAt), last = time(previous?.progressAt);
-  return issue('predictions_no_progress', 'degraded', 'predictions', 'The prediction no-progress incident open since ' + new Date(openSince).toISOString() + ' cannot be confirmed or cleared now (' + HELD_WHY[held] + '); it stays open until confirmed progress or no eligible work is proven' + (last === null ? '' : ' (last confirmed progress ' + new Date(last).toISOString() + ')'),
-    {metrics: {...measured, held}, ...(measuredAt !== null && Object.keys(measured).length ? {metricsAt: iso(measuredAt)} : {})});
+// ---- Predictions (AIR-1223; owner decision of 2026-12-27, ADR 0182 amendment): the Monitor has no rule of its own. `facts` is the footer's «Прогнозы» row
+// (`footerPredictionSource`: state, code, last success), so the footer, the owner panel and the alerts cannot disagree. `failed`, `degraded` and `stale` are
+// the footer asking for attention and raise `predictions_stopped`; `healthy`, `waiting` and `off` are not a problem and close it. `running`, `unknown` and an
+// unread row decide nothing: they raise nothing, and keep an open incident open (a run that only holds the lease must not send a recovery between two alerts).
+const PREDICTION_ATTENTION = ['failed', 'degraded', 'stale'];
+export const PREDICTION_WORKING = Object.freeze(['healthy', 'running', 'waiting', 'off']);
+const predictionHold = previous => {
+  const measured = Object.fromEntries(Object.entries(previous?.openMetrics || {}).filter(([name]) => name !== 'held'));
+  const measuredAt = time(previous?.openMetricsAt);
+  return issue('predictions_stopped', 'degraded', 'predictions', 'The predictions incident cannot be confirmed or cleared now; it stays open until the status shows that predictions work',
+    {metrics: {...measured, held: true}, ...(measuredAt !== null && Object.keys(measured).length ? {metricsAt: iso(measuredAt)} : {})});
 };
-export function evaluatePredictions(facts, previous, now) {
-  const openSince = time(previous?.noProgressOpenSince);
+export function evaluatePredictions(facts, previous) {
+  const open = time(previous?.openSince) !== null;
   if (!facts || facts.error) {
-    const out = unreadable('predictions', 'prediction queue');
-    if (openSince !== null) out.issues.push(predictionHold(openSince, 'queue_unreadable', previous));
+    const out = unreadable('predictions', 'prediction status');
+    if (open) out.issues.push(predictionHold(previous));
     return out;
   }
-  if (!facts.present) {
-    if (openSince !== null) return {stream: 'predictions', state: 'degraded', issues: [predictionHold(openSince, 'queue_absent', previous)], facts: {present: false, held: 'queue_absent'}};
-    return {stream: 'predictions', state: 'waiting', issues: [], facts: {present: false}};
-  }
   const issues = [];
-  const pending = Number.isInteger(facts.pendingCount) && facts.pendingCount >= 0 ? facts.pendingCount : null;
-  // An empty pending list is proven zero work even without readable lanes (the same rule as `predictionEligibleNow`).
-  const eligible = Number.isInteger(facts.eligibleNow) && facts.eligibleNow >= 0 ? facts.eligibleNow : pending === 0 ? 0 : null;
-  const stall = facts.stall && typeof facts.stall === 'object' ? facts.stall : {state: 'unknown', reason: 'queue_unreadable', idleMs: null};
-  const why = facts.blockedReason === 'quota' ? ' (the last batch reported a quota limit)' : '';
-  const last = time(facts.lastProgressAt), prior = time(previous?.progressAt);
-  let state = 'healthy', recovery = null, held = null;
-  // The baseline of a recovery by progress: the progress time the incident's last real measurement saw, never the memo clock a held tick may have moved
-  // (an entry that holds nothing but a `held` reason was never measured and falls back to the previous tick's clock).
-  const measured = previous?.openMetrics && typeof previous.openMetrics === 'object' && Object.keys(previous.openMetrics).some(name => name !== 'held') ? previous.openMetrics : null;
-  const baseline = measured ? time(measured.lastProgressAt) : prior;
-  const newer = last !== null && (baseline === null || last > baseline);
-  if (eligible === null) {
-    if (openSince === null && Number.isFinite(facts.silentMs)) {
-      state = 'degraded';
-      issues.push(issue('predictions_no_progress', 'degraded', 'predictions', 'The eligible prediction count is unknown and there is no confirmed progress for ' + hours(facts.silentMs) + ' hours' + (last === null ? ' (no earlier progress is known)' : ' (last confirmed progress ' + new Date(last).toISOString() + ')') + why,
-        metrics({eligibleUnknown: true, pending, idleMs: facts.silentMs, lastProgressAt: iso(last), activeRun: stall.activeRun === true || facts.activeRun === true ? true : null, quota: facts.blockedReason === 'quota' ? true : null})));
-    } else if (openSince !== null && facts.progressFresh === true && newer) { state = 'delayed'; recovery = 'progress'; }
-    else held = 'split_unknown';
-  }
-  else if (eligible === 0) { if (stall.state === 'waiting') { state = 'waiting'; recovery = 'retry_wait'; } else recovery = 'no_eligible_work'; }
-  else if (stall.state === 'no_progress') {
+  let state = 'healthy';
+  if (PREDICTION_ATTENTION.includes(facts.state)) {
     state = 'degraded';
-    const orphans = Number.isInteger(stall.orphanStarts) && stall.orphanStarts > 0 ? stall.orphanStarts : null;
-    issues.push(issue('predictions_no_progress', 'degraded', 'predictions', eligible + ' predictions are eligible and there is no confirmed progress for ' + hours(stall.idleMs ?? 0) + ' hours' + (stall.reason === 'repeated_orphan_starts' ? ', with ' + (orphans ?? 'repeated') + ' ownerless starts since (turned-away or abandoned without a film, last 2 hours)' : orphans !== null ? ', ' + orphans + ' ownerless starts in the last 2 hours' : '') + (stall.activeRun ? '; a run holds the lease now, which is not progress' : '') + (last === null ? ' (no earlier progress is known)' : ' (last confirmed progress ' + new Date(last).toISOString() + ')') + why,
-      metrics({eligible, pending, idleMs: Number.isFinite(stall.idleMs) ? stall.idleMs : null, orphanStarts: orphans, lastProgressAt: iso(last), activeRun: stall.activeRun === true ? true : null, quota: facts.blockedReason === 'quota' ? true : null})));
-  } else if (stall.state === 'ok' || (stall.state === 'running' && stall.sinceKnown === true)) {
-    // A recovery needs progress newer than the incident's own baseline (above).
-    if (openSince === null || newer) recovery = 'progress'; else held = 'progress_unconfirmed';
-  } else if (stall.state === 'running') { if (openSince !== null) held = 'progress_unconfirmed'; }
-  else held = stall.reason === 'queue_unreadable' ? 'split_unknown' : 'progress_unknown';
-  if (held !== null) {
-    if (openSince !== null) { state = 'degraded'; issues.push(predictionHold(openSince, held, previous)); }
-    else state = 'delayed'; // unreadable queue split or no progress evidence yet: visible, never healthy, never an alert by itself
-  }
-  const all = worst(issues);
-  return {stream: 'predictions', state: STATE_RANK[all] > STATE_RANK[state] ? all : state, issues, facts: {pendingCount: pending, eligibleNow: eligible, stall: stall.state, stallReason: stall.reason ?? null, idleMs: stall.idleMs ?? null, lastProgressAt: facts.lastProgressAt ?? null,
-    orphanStarts: Number.isInteger(stall.orphanStarts) ? stall.orphanStarts : null, held, recovery: issues.length || held !== null ? null : recovery}};
+    issues.push(issue('predictions_stopped', 'degraded', 'predictions', 'The status footer reports predictions as not working (' + facts.code + ')' + (time(facts.lastSuccessAt) === null ? '' : '; last success ' + facts.lastSuccessAt),
+      metrics({footerCode: facts.code, lastSuccessAt: facts.lastSuccessAt ?? null})));
+  } else if (open && !['healthy', 'waiting', 'off'].includes(facts.state)) {
+    state = 'degraded';
+    issues.push(predictionHold(previous));
+  } else if (facts.state === 'unknown') state = 'delayed';
+  return {stream: 'predictions', state, issues, facts: {state: facts.state ?? null, code: facts.code ?? null, lastSuccessAt: facts.lastSuccessAt ?? null}};
 }
-// AIR-596: the text of the one recovery of `predictions_no_progress`, from the stream facts of the tick that recovered it. Confirmed progress and an absence of
-// eligible work are different recoveries and are never worded alike.
-export function predictionRecoveryMessage(facts) {
-  const last = time(facts?.lastProgressAt);
-  if (facts?.recovery === 'progress') return 'Recovered: prediction progress is confirmed again' + (last === null ? '' : ' (last confirmed progress ' + new Date(last).toISOString() + ')');
-  if (facts?.recovery === 'no_eligible_work') return 'Recovered: no prediction is eligible now (the queue is drained or holds only retry-exhausted work); this is not confirmed progress';
-  if (facts?.recovery === 'retry_wait') return 'Recovered: every remaining prediction waits for its retry time; this is not confirmed progress';
-  return 'Recovered';
-}
-
 // AIR-598: the text and the reason of a Discovery recovery, from the stream facts of the tick that recovered it. A queue proven empty by the shared
 // classification and the EPG-priority pause are different recoveries, and neither is worded as progress.
 export function discoveryRecovery(facts) {
@@ -709,7 +662,7 @@ export function evaluateAll(facts, previous, now, helpers) {
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
   // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
-  const retiredKeys = [...(superseded ? LEGACY_RATINGS_KEYS : external ? new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd]) : []), ...(facts.catalogPosters === undefined ? [] : LEGACY_CATALOG_POSTER_KEYS),
+  const retiredKeys = [...RETIRED_PREDICTION_KEYS, ...(superseded ? LEGACY_RATINGS_KEYS : external ? new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd]) : []), ...(facts.catalogPosters === undefined ? [] : LEGACY_CATALOG_POSTER_KEYS),
     ...Object.keys(openAlerts).filter(key => CATALOG_ENRICHMENT_RETIRED_KEYS.includes(key) || key.startsWith(CATALOG_ENRICHMENT_RETIRED_PREFIX))];
   return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }

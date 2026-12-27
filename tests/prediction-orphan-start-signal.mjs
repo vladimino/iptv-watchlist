@@ -1,4 +1,4 @@
-// ADR 0193 / AIR-573: repeated orphan starts are one more reason of the shared AIR-556 progress verdict (Footer and Monitor), not a second monitor. Pure functions of enrichment.js, no storage.
+// ADR 0193 / AIR-573: repeated orphan starts are one more reason of the footer's AIR-556 progress verdict, not a second monitor. Pure functions of enrichment.js, no storage.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -35,14 +35,5 @@ const verdict=(rows,extra={})=>{const e=evidence(rows);return ctx.predictionStal
 {
  assert.equal(evidence([turnedAway(200,1),turnedAway(190,2),turnedAway(180,3)]).orphanStarts,0,'outside the two hour window');
  assert.equal(evidence([turnedAway(50,1),turnedAway(49,2),turnedAway(48,3),progress(40)]).orphanStarts,0,'before the last confirmed progress');
-}
-// The Monitor's issue names the reason and keeps the one key `predictions_no_progress`.
-{
- const policy=await import('../src/domain/monitor-policy.js');
- const out=policy.evaluatePredictions({present:true,pendingCount:9,eligibleNow:9,stall:{state:'no_progress',reason:'repeated_orphan_starts',idleMs:40*min,orphanStarts:4},lastProgressAt:at(40)},null,now);
- const text=JSON.stringify(out);
- assert.equal(out.state,'degraded',text.slice(0,300));assert.match(text,/predictions_no_progress/);assert.match(text,/with 4 ownerless starts since/);assert.equal(out.facts.stallReason,'repeated_orphan_starts');
- const plain=policy.evaluatePredictions({present:true,pendingCount:9,eligibleNow:9,stall:{state:'no_progress',reason:'no_productive_batch',idleMs:70*min},lastProgressAt:at(70)},null,now);
- assert.doesNotMatch(JSON.stringify(plain),/ownerless/,'the 60 minute verdict keeps its own message');
 }
 console.log('prediction-orphan-start-signal: ok');

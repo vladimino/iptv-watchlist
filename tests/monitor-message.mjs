@@ -15,28 +15,21 @@ const render=(message,overall,now)=>R.telegramText(message,{overall,now:T(now)})
 const samples=[];
 const sample=(label,text)=>{samples.push({label,text});return text;};
 
-// 1. The owner's Predictions example (22 Nov 2026): 3533 eligible, 15 h without confirmed progress, 11 ownerless starts, last progress 21.11 17:00:23 UTC,
-// alert 08:00:23 UTC, recovery noticed at 13:00:23 UTC. The issue comes from the real policy, so the statistics are its typed metrics, not a parsed sentence.
-const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligibleNow:3533,lastProgressAt:'2026-11-21T17:00:23.000Z',stall:{state:'no_progress',reason:'repeated_orphan_starts',orphanStarts:11,idleMs},...extra});
+// 1. Predictions (AIR-1223): the alert names the footer's own reason and the last success; the recovery only says the problem is no longer seen.
 {
  const now=T('2026-11-22T08:00:23Z');
- const evaluated=P.evaluatePredictions(predictionFacts(15*H),null,now);
- const item=evaluated.issues[0];
- assert.deepEqual(item.metrics,{eligible:3533,pending:3600,idleMs:15*H,orphanStarts:11,lastProgressAt:'2026-11-21T17:00:23.000Z'},'typed metrics from the facts already read');
- const plan=P.planAlerts(evaluated.issues,{issues:{}},now);
- const alert={...plan.sends[0],id:'predictions_no_progress|alert|2026-11-22T08:00:23.000Z',queuedAt:'2026-11-22T08:00:23.000Z',observedAt:'2026-11-22T08:00:23.000Z'};
- assert.deepEqual(alert.metrics,item.metrics,'the planned message keeps the metrics: no fact is lost on the way');
- assert.equal(sample('Predictions alert (owner example)',render(alert,'degraded','2026-11-22T08:00:30Z')),[
+ const item=P.evaluatePredictions({state:'degraded',code:'prediction_blocked',lastSuccessAt:'2026-11-21T17:00:23.000Z'},null).issues[0];
+ assert.deepEqual(item.metrics,{footerCode:'prediction_blocked',lastSuccessAt:'2026-11-21T17:00:23.000Z'});
+ const plan=P.planAlerts([item],{issues:{}},now);
+ const alert={...plan.sends[0],id:'predictions_stopped|alert|x',queuedAt:'2026-11-22T08:00:23.000Z',observedAt:'2026-11-22T08:00:23.000Z'};
+ assert.equal(sample('Predictions alert',render(alert,'degraded','2026-11-22T08:00:30Z')),[
   '⚠️ Проблема · Прогнозы',
-  'Нет подтверждённого прогресса',
+  'Прогнозы не работают',
   '🟠 Подтверждённая деградация',
   '',
-  'Доступно: 3\u00a0533',
-  'В очереди: 3\u00a0600',
-  'Запусков без фильма (за 2 ч): 11',
+  'Причина: прогнозы приостановлены',
   '',
-  '⏱ Прогресс не подтверждён: 15 ч',
-  'Последний прогресс: 21.11 18:00',
+  'Последний успех: 21.11 18:00',
   '',
   '🕒 Инцидент: меньше минуты',
   'Открыт: 22.11 09:00',
@@ -44,50 +37,14 @@ const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligib
   '🌐 В целом: есть проблемы',
   '',
   '22.11 09:00:30 · Мадрид',
-  'Ref: predictions_no_progress|alert|2026-11-22T08:00:23.000Z'].join('\n'));
- // The issue is still seen at the 12:00:23 tick (19 h without confirmed progress); a productive batch then lands at 12:10 and the 13:00:23 tick no
- // longer sees the issue. The recovery reports the last measured stall as a lower bound at its observation, never the 20 h up to the noticing tick.
- let state=plan.state;state.issues.predictions_no_progress={...state.issues.predictions_no_progress,lastSentAt:alert.observedAt,sendCount:1};
- for(const hour of [9,10,11,12])state=P.planAlerts(P.evaluatePredictions(predictionFacts((hour-8+15)*H),null,T('2026-11-22T'+String(hour).padStart(2,'0')+':00:23Z')).issues,state,T('2026-11-22T'+String(hour).padStart(2,'0')+':00:23Z')).state;
- assert.deepEqual([state.issues.predictions_no_progress.metrics.idleMs,state.issues.predictions_no_progress.metricsAt],[19*H,'2026-11-22T12:00:23.000Z'],'the entry keeps the last measured stall and when it was measured');
- const healthy=P.evaluatePredictions(predictionFacts(null,{lastProgressAt:'2026-11-22T12:10:00.000Z',stall:{state:'ok',idleMs:50*MIN}}),null,T('2026-11-22T13:00:23Z'));
- assert.deepEqual(healthy.issues,[]);
- const recovered=P.planAlerts(healthy.issues,state,T('2026-11-22T13:00:23Z')).sends[0];
- assert.deepEqual([recovered.kind,recovered.stream,recovered.endedAt,recovered.firstSeenAt,recovered.metricsAt],['recovery','predictions','2026-11-22T13:00:23.000Z','2026-11-22T08:00:23.000Z','2026-11-22T12:00:23.000Z']);
- const message={...recovered,id:'predictions_no_progress|recovery|2026-11-22T13:00:23.000Z',queuedAt:recovered.endedAt};
- const text=sample('Predictions recovery (owner example; progress landed at 12:10 UTC, between the last observation and the noticing tick)',render(message,'healthy','2026-11-22T13:00:30Z'));
- assert.equal(text,[
-  '✅ Проблема снята · Прогнозы',
-  'Нет подтверждённого прогресса',
-  'Больше не наблюдается',
-  '',
-  '⏱ Прогресс не подтверждён',
-  'Не меньше: 19 ч',
-  'Последнее наблюдение: 22.11 13:00',
-  '',
-  '🕒 Инцидент: 5 ч',
-  'Открыт: 22.11 09:00',
-  'Снят: 22.11 14:00',
-  '',
-  '🌐 В целом: всё в порядке',
-  '',
-  '22.11 14:00:30 · Мадрид',
-  'Ref: predictions_no_progress|recovery|2026-11-22T13:00:23.000Z'].join('\n'));
- assert.doesNotMatch(text,/20 ч/,'the gap up to the noticing tick is not presented as the domain outage');
- // Frozen: the same recovery delivered six hours later after an outage reports the same durations and says it was late.
- const late=render(message,'healthy','2026-11-22T19:30:00Z').split('\n');
- assert.ok(late.includes('🕒 Инцидент: 5 ч')&&late.includes('Снят: 22.11 14:00'),'a late delivery does not lengthen the incident');
- assert.ok(late.includes('📨 Отправлено с задержкой')&&late.includes('Обнаружено: 22.11 14:00')&&late.includes('22.11 20:30:00 · Мадрид'));
- // An issue that disappears without any evidence of progress (the queue split became unreadable: delayed, never an alert) still reads only as "no
- // longer seen": the stall line stays the last measured lower bound and nothing claims that predictions recovered.
- const unreadable=P.evaluatePredictions(predictionFacts(null,{stall:{state:'unknown',reason:'queue_unreadable',idleMs:null}}),null,T('2026-11-22T13:00:23Z'));
- assert.deepEqual([unreadable.state,unreadable.issues.length],['delayed',0]);
- const gone=P.planAlerts(unreadable.issues,state,T('2026-11-22T13:00:23Z')).sends[0];
- const goneText=sample('Recovery without evidence of progress (the issue only disappeared)',render({...gone,id:'predictions_no_progress|recovery|x',queuedAt:gone.endedAt},'delayed','2026-11-22T13:00:30Z')).split('\n');
- assert.deepEqual(goneText.slice(1,3),['Нет подтверждённого прогресса','Больше не наблюдается']);
- assert.ok(goneText.includes('⏱ Прогресс не подтверждён')&&goneText.includes('Не меньше: 19 ч')&&goneText.includes('Последнее наблюдение: 22.11 13:00'));
- assert.ok(goneText.includes('🌐 В целом: есть задержки'));
- assert.ok(!goneText.some(line=>/восстановлен|Восстановлено/.test(line)),'a missing issue is not presented as a physical recovery');
+  'Ref: predictions_stopped|alert|x'].join('\n'));
+ for(const [code,line] of [['stale','Причина: последний успех давно'],['prediction_no_recent_progress','Причина: нет прогресса больше часа']])assert.ok(render({...alert,metrics:{footerCode:code}},'degraded','2026-11-22T08:00:30Z').split('\n').includes(line));
+ const held=render({...alert,kind:'reminder',metrics:{footerCode:'stale',held:true}},'degraded','2026-11-22T08:00:30Z').split('\n');
+ assert.ok(held.includes('Сейчас: статус не подтверждён')&&held.includes('Инцидент остаётся открытым'));
+ const recovered=P.planAlerts([],plan.state,T('2026-11-22T13:00:23Z')).sends[0];
+ const text=sample('Predictions recovery',render({...recovered,id:'predictions_stopped|recovery|x',queuedAt:recovered.endedAt},'healthy','2026-11-22T13:00:30Z'));
+ assert.deepEqual(text.split('\n').slice(0,3),['✅ Проблема снята · Прогнозы','Прогнозы не работают','Больше не наблюдается']);
+ assert.ok(!text.includes('Причина'));
 }
 
 // 2. The owner's Discovery example (12 Nov 2026): the executor stalled alert at 04:00:42 UTC, its recovery at 05:00:42 UTC while the site stays degraded.
@@ -181,7 +138,7 @@ const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligib
 
 // 6. Unknown or malformed times are unknown, never 0; malformed counts are left out.
 {
- const text=sample('Unknown timing',render({kind:'alert',key:'predictions_no_progress',stream:'predictions',severity:'degraded',firstSeenAt:'not a time',metrics:{eligible:-3,idleMs:'x',orphanStarts:1.5},id:'predictions_no_progress|alert|x'},'degraded','2026-11-24T10:00:00Z')).split('\n');
+ const text=sample('Unknown timing',render({kind:'alert',key:'canonical_producer_no_progress',stream:'canonical_producer',severity:'degraded',firstSeenAt:'not a time',metrics:{idleMs:'x',generation:''},id:'canonical_producer_no_progress|alert|x'},'degraded','2026-11-24T10:00:00Z')).split('\n');
  assert.ok(text.includes('🕒 Инцидент: неизвестно')&&text.includes('Открыт: неизвестно'));
  assert.ok(!text.some(line=>/: 0\b|-3|1\.5|NaN|undefined|null/.test(line)),'no fabricated zero, NaN or null');
  const recovery=render({kind:'recovery',key:'epg_stale',stream:'epg',severity:'healthy',message:'Recovered',id:'epg_stale|recovery|x'},'healthy','2026-11-24T10:00:00Z').split('\n');
@@ -230,7 +187,7 @@ const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligib
 
 // 11. A lower bound is rounded down: 19 h 40 min measured is "не меньше 19 ч", never 20 h; plain durations still round to the nearest.
 {
- const recovery=idleMs=>R.telegramText({kind:'recovery',key:'predictions_no_progress',stream:'predictions',severity:'healthy',firstSeenAt:'2026-11-22T08:00:00.000Z',endedAt:'2026-11-22T13:00:00.000Z',metrics:{idleMs},metricsAt:'2026-11-22T12:00:00.000Z',id:'x'},{overall:'healthy',now:T('2026-11-22T13:00:10Z')}).split('\n')[5];
+ const recovery=idleMs=>R.telegramText({kind:'recovery',key:'canonical_producer_no_progress',stream:'canonical_producer',severity:'healthy',firstSeenAt:'2026-11-22T08:00:00.000Z',endedAt:'2026-11-22T13:00:00.000Z',metrics:{idleMs},metricsAt:'2026-11-22T12:00:00.000Z',id:'x'},{overall:'healthy',now:T('2026-11-22T13:00:10Z')}).split('\n')[5];
  assert.equal(recovery(19*H+40*MIN),'Не меньше: 19 ч');
  assert.equal(recovery(9*H+59*MIN+50000),'Не меньше: 9 ч 59 мин');
  assert.equal(recovery(59*MIN+59000),'Не меньше: 59 мин');
@@ -262,55 +219,19 @@ const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligib
  for(const bad of [9e15,-9e15,'+275760-09-13T00:00:00.001Z',Infinity,'2026-13-45T99:00:00Z',{},[]]){
   const text=R.telegramText({kind:'recovery',key:'epg_stale',stream:'epg',severity:'healthy',firstSeenAt:bad,endedAt:bad,metrics:{idleMs:5*H},metricsAt:bad,id:'epg_stale|recovery|x'},{overall:'healthy',now:typeof bad==='number'?bad:T('2026-11-24T10:00:00Z')});
   assert.ok(text.includes('🕒 Инцидент: неизвестно')&&text.includes('Снят: неизвестно'),String(bad));
-  const alert=R.telegramText({kind:'alert',key:'predictions_no_progress',stream:'predictions',severity:'degraded',firstSeenAt:bad,observedAt:bad,metrics:{idleMs:H,lastProgressAt:bad},id:'x'},{overall:'degraded',now:T('2026-11-24T10:00:00Z')});
-  assert.ok(alert.includes('Открыт: неизвестно')&&alert.includes('Последний прогресс: неизвестно'),String(bad));
+  const alert=R.telegramText({kind:'alert',key:'canonical_producer_no_progress',stream:'canonical_producer',severity:'degraded',firstSeenAt:bad,observedAt:bad,metrics:{idleMs:H,progressAt:bad},id:'x'},{overall:'degraded',now:T('2026-11-24T10:00:00Z')});
+  assert.ok(alert.includes('Открыт: неизвестно')&&!/Последний прогресс: \d/.test(alert),String(bad));
  }
- // An unknown queue size is not reported as 0.
- const unknownPending=P.evaluatePredictions({present:true,eligibleNow:5,lastProgressAt:null,stall:{state:'no_progress',reason:'no_progress',idleMs:2*H}},null,now).issues[0];
- assert.equal('pending' in unknownPending.metrics,false,'a missing pendingCount is not coerced to 0 in the metrics');
- assert.ok(!render({...unknownPending,kind:'alert',id:'x'},'degraded','2026-11-24T10:00:05Z').includes('В очереди'));
-}
-
-// 14. AIR-596 (ADR 0210) lines in the block layout: a held reminder (reason in the statistics, the last measured stall with its own observation,
-// no stale count), a live lease that is not progress, the 2-hour orphan bound, and each recovery reason as its own block right after the header.
-{
- const base={key:'predictions_no_progress',stream:'predictions',severity:'degraded',critical:false,firstSeenAt:'2026-11-23T22:28:00.000Z',observedAt:'2026-11-24T04:28:00.000Z',id:'predictions_no_progress|reminder|2026-11-24T04:28:00.000Z'};
- const held=sample('Held prediction reminder (AIR-596)',render({...base,kind:'reminder',metrics:{held:'split_unknown',eligible:5,idleMs:2*H},metricsAt:'2026-11-23T22:28:00.000Z'},'degraded','2026-11-24T04:28:05Z')).split('\n');
- assert.deepEqual(held.slice(4,6),['Сейчас: число доступных не читается','Инцидент остаётся открытым']);
- assert.ok(held.includes('⏱ Прогресс не подтверждён')&&held.includes('Не меньше: 2 ч')&&held.includes('Последнее наблюдение: 23.11 23:28'));
- assert.ok(!held.some(line=>line.startsWith('Доступно')),'no stale count shown as current');
- const lease=sample('Prediction alert with a live lease and ownerless starts (AIR-596)',render({...base,kind:'alert',observedAt:'2026-11-23T22:28:00.000Z',metrics:{eligible:6969,pending:7000,orphanStarts:8,activeRun:true,idleMs:61*MIN,lastProgressAt:'2026-11-23T21:27:00.000Z'},id:'predictions_no_progress|alert|2026-11-23T22:28:00.000Z'},'degraded','2026-11-23T22:28:05Z')).split('\n');
- assert.ok(lease.includes('Запусков без фильма (за 2 ч): 8')&&lease.includes('Lease держит запуск, это не прогресс')&&lease.includes('Доступно: 6 969'));
- const recovery=reason=>render({...base,kind:'recovery',severity:'healthy',endedAt:'2026-11-24T05:28:00.000Z',metrics:{idleMs:2*H},metricsAt:'2026-11-23T22:28:00.000Z',recoveryReason:reason,recoveryProgressAt:'2026-11-24T05:13:00.000Z',id:'predictions_no_progress|recovery|2026-11-24T05:28:00.000Z'},'healthy','2026-11-24T05:28:05Z');
- assert.deepEqual(sample('Prediction recovery by confirmed progress (AIR-596)',recovery('progress')).split('\n').slice(3,7),['','Причина: прогресс снова подтверждён','Последний прогресс: 24.11 06:13','']);
- assert.deepEqual(sample('Prediction recovery without eligible work (AIR-596)',recovery('no_eligible_work')).split('\n').slice(3,8),['','Причина: нечего прогнозировать','Очередь пуста или повторы исчерпаны','Это не подтверждённый прогресс','']);
- assert.deepEqual(recovery('retry_wait').split('\n').slice(3,7),['','Причина: все фильмы ждут повторной попытки','Это не подтверждённый прогресс','']);
- assert.equal(recovery('unknown_reason').split('\n')[3],'','an unknown reason adds no block');
- assert.ok(!recovery('unknown_reason').includes('Причина'));
 }
 
 // 15. Known dates stay visible when the duration is unknown (partial or legacy typed metrics); the unknown duration reads «неизвестно», never 0.
 {
  const at='2026-11-24T10:00:00Z',base={kind:'alert',severity:'degraded',firstSeenAt:'2026-11-24T09:00:00.000Z',observedAt:'2026-11-24T10:00:00.000Z',id:'x'};
- const p=render({...base,key:'predictions_no_progress',stream:'predictions',metrics:{lastProgressAt:'2026-11-24T06:00:00.000Z'}},'degraded',at).split('\n');
- assert.ok(p.includes('⏱ Прогресс не подтверждён: неизвестно')&&p.includes('Последний прогресс: 24.11 07:00'));
  const d=render({...base,key:'discovery_stalled',stream:'discovery',metrics:{allowedAt:'2026-11-24T08:00:00.000Z',lastChunkAt:'2026-11-24T07:30:00.000Z'}},'degraded',at).split('\n');
  assert.ok(d.includes('⏱ Без разрешённого прогресса: неизвестно')&&d.includes('Шаг разрешён с: 24.11 09:00')&&d.includes('Последний чанк: 24.11 08:30'));
  const c=render({...base,key:'canonical_producer_no_progress',stream:'canonical_producer',metrics:{sinceAt:'2026-11-24T07:00:00.000Z'}},'degraded',at).split('\n');
  assert.ok(c.includes('⏱ Прогресс не подтверждён: неизвестно')&&c.includes('Отсчёт с: 24.11 08:00')&&c.includes('Последний прогресс: не было в этом окне'));
- assert.ok(!render({...base,key:'predictions_no_progress',stream:'predictions',metrics:{}},'degraded',at).includes('⏱'),'nothing known: no stall block at all');
-}
-
-// 12. The owner's production message of 24 Nov 2026, 14:00:23 Madrid (Ref predictions_no_progress|reminder|2026-11-24T13:00:23.490Z: 3078 eligible,
-// 3083 queued, 16 h without progress, last progress 23.11 22:00, opened 24.11 08:00, 6 h of incident, overall degraded), in the reviewed layout.
-{
- const text=sample('Owner production reminder of 24 Nov 2026 in the new layout',render({kind:'reminder',key:'predictions_no_progress',stream:'predictions',severity:'degraded',critical:false,firstSeenAt:'2026-11-24T07:00:23.000Z',observedAt:'2026-11-24T13:00:23.490Z',queuedAt:'2026-11-24T13:00:23.490Z',metrics:{eligible:3078,pending:3083,idleMs:16*H,lastProgressAt:'2026-11-23T21:00:00.000Z'},id:'predictions_no_progress|reminder|2026-11-24T13:00:23.490Z'},'degraded','2026-11-24T13:00:23.490Z'));
- assert.equal(text,['🔁 Напоминание · Прогнозы','Нет подтверждённого прогресса','🟠 Подтверждённая деградация','',
-  'Доступно: 3 078','В очереди: 3 083','',
-  '⏱ Прогресс не подтверждён: 16 ч','Последний прогресс: 23.11 22:00','',
-  '🕒 Инцидент: 6 ч','Открыт: 24.11 08:00','',
-  '🌐 В целом: есть проблемы','',
-  '24.11 14:00:23 · Мадрид','Ref: predictions_no_progress|reminder|2026-11-24T13:00:23.490Z'].join('\n'));
+ assert.ok(!render({...base,key:'predictions_stopped',stream:'predictions',metrics:{}},'degraded',at).includes('⏱'),'nothing known: no stall block at all');
 }
 
 // 13. Layout invariants over every sample above: blocks separated by exactly one empty line, no pseudo-list bullet, short lines (only the bounded
@@ -326,4 +247,4 @@ for(const {label,text} of samples){
 }
 
 if(process.env.IPTV_PRINT_SAMPLES)for(const item of samples)console.log('### '+item.label+'\n\n```text\n'+item.text+'\n```\n');
-console.log('Monitor message: owner production reminder in the reviewed block layout, layout invariants, owner Predictions and Discovery examples, every kind and representative streams, typed statistics, domain no-progress beside incident lifetime, frozen and partial recovery, delayed delivery across midnight, unknown times, legacy messages and unsafe input passed');
+console.log('Monitor message: layout invariants, Predictions and Discovery examples, every kind and representative streams, typed statistics, domain no-progress beside incident lifetime, frozen and partial recovery, delayed delivery across midnight, unknown times, legacy messages and unsafe input passed');

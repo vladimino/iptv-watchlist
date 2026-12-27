@@ -71,7 +71,7 @@ const Monitor=(()=>{
    outbox.push(item);
   }
   outbox.sort((a,b)=>a.queueSeq-b.queueSeq);
-  const predictions=control.prediction_progress_at||control.prediction_unknown_since?{progressAt:control.prediction_progress_at,progressBasis:control.prediction_progress_basis,unknownSince:control.prediction_unknown_since}:null;
+  const predictions=control.prediction_progress_at?{progressAt:control.prediction_progress_at,progressBasis:control.prediction_progress_basis}:null;
   return {alerts:{issues},outbox,predictions,discovery:{unknownSince:control.discovery_unknown_since},canonicalProducer:control.producerClock,
    legacy:control.ratings_superseded?{ratings:{supersededBy:'letterboxd_sync'}}:null,holdUntil:control.hold_until,
    lastDeliveryFailure:control.delivery_failure_at?{at:control.delivery_failure_at,reason:control.delivery_failure_reason}:null,
@@ -201,53 +201,13 @@ const Monitor=(()=>{
    return {lastCheckAt:answers.at(-1)||null,work:owed.length+backlogCount+(ledger.ok?ledger.pendingDue:0),oldestWorkAt:times[0]||null,atCap:entries.filter(entry=>(Number(entry.attempts)||0)>=cap).length,backlog:backlogCount,capHeld:held,capacity,capFull,backlogFull:backlogCount>=LetterboxdFacts.DIARY_BACKLOG_CAP,ledgerUnreadable:!ledger.ok,overdue:ledger.ok?ledger.overdue:null,overdueUnknown:ledger.ok?ledger.overdueUnknown:null};
   }catch{return {error:'unreadable'};}
  };
- // AIR-556. Prediction progress is confirmed work only, read through the same helpers as the Footer (enrichment.js: queue slices, retry budget, run
- // history, one 60-minute no-progress threshold). Progress is a productive batch or a drained run that proved an empty queue, taken from the run history,
- // the queue's own last batch and this document's stored clock (AIR-596, ADR 0210). A heartbeat, `already_running`, a noop wake-up, a queue recount, a moved
- // processed counter (it says a run completed since the last tick, not when) and a lost monitor document are never progress, and an unknown time is never "now":
- // without any evidence the clock starts at the first tick that saw eligible work (`unknownSince`, persisted), so the silence is bounded, not hidden.
- const predictionFacts=(env,now,previous,census=null)=>guarded(async()=>{
-  let queue,computed=null;
-  if(typeof PredictionComputedDiagnostics==='undefined'){
-   queue=await loadJSON(env,predictionQueueKey);
-   if(!queue)return {present:false};
-  }else{
-   const reader=PredictionComputedDiagnostics.readerFor(env);
-   if(!reader)throw new Error('prediction_computed_diagnostics_unavailable');
-   const loaded=await reader.operation({
-    legacy:async()=>({computed:false,queue:await loadJSON(env,predictionQueueKey)}),
-    // ADR 0315 decision 5: the fresh census of this tick's summary step, never the stored row; without it (not run, failed, the fast retry) the Monitor reads the census itself.
-    filmId:async()=>({computed:true,inputs:(census&&await census().catch(()=>null))||await reader.monitorInputs()}),
-   });
-   if(!loaded.computed){queue=loaded.queue;if(!queue)return {present:false};}
-   else computed=loaded.inputs;
-  }
-  const [latest,runs,lease]=await Promise.all([
-   loadJSON(env,ENRICHMENT_KEY+'latest-run.json').catch(()=>null),
-   predictionRunHistory(env,20).catch(()=>null),
-   loadJSON(env,RUNNER_LEASE_KEY).catch(()=>null)]);
-  const shared=computed?predictionProgressFacts({queue:{lastBatch:null,pending:null},runs,latestRun:latest,lease,now,slices:computed.slices}):predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
-  const slices=shared.slices;
-  const evidenceAt=shared.lastProgressAt?Date.parse(shared.lastProgressAt):null;
-  const processedTotal=computed?null:Number.isInteger(queue.metrics?.hotProcessedTotal)?queue.metrics.hotProcessedTotal:null;
-  // Only a stored progress time that came from evidence is carried over: an earlier build stamped `now` when it had none.
-  const known=Date.parse(predictionStoredClockAt(previous,now)||'');
-  const candidates=[evidenceAt,Number.isFinite(known)?known:null].filter(value=>Number.isFinite(value)&&value<=now+300000);
-  const lastProgressMs=candidates.length?Math.max(...candidates):null;
-  // The unknown-age clock runs only across ticks that observed eligible work, or an unknown eligible count (ADR 0210 amendment 1), with no progress evidence:
-  // idle and deferred ticks (proven zero) and unreadable or absent queues reset it, so work is measured from the first tick that saw it, never from an earlier quiet tick.
-  const pendingCount=computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null;
-  const observingEligible=lastProgressMs===null&&(Number.isInteger(shared.eligibleNow)?shared.eligibleNow>0:pendingCount!==0);
-  const unknownSince=observingEligible?(Number.isFinite(Date.parse(previous?.unknownSince||''))?previous.unknownSince:iso(now)):null;
-  // The orphan chain is counted after the progress time actually used, so a carried clock does not re-count starts that an evicted success preceded.
-  const orphanStarts=predictionOrphansAfter(predictionRunEvidence({run:latest,recentRuns:runs,now}),lastProgressMs??-Infinity,now);
-  const stall=predictionStallAssessment({now,sinceMs:lastProgressMs,eligibleNow:shared.eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:shared.activeRun,activeStartedAtMs:shared.activeStartedAtMs,observedSinceMs:unknownSince?Date.parse(unknownSince):null,orphanStarts});
-  // ADR 0210 amendment 1: with an unknown eligible count only the time is judged, under the same no-progress limit. A proven zero (`pendingCount` 0) never is.
-  const silentSince=lastProgressMs??(unknownSince?Date.parse(unknownSince):null);
-  const silentMs=!Number.isInteger(shared.eligibleNow)&&pendingCount!==0&&silentSince!==null&&predictionProgressStalled(now-silentSince)?now-silentSince:null;
-  return {present:true,pendingCount,silentMs,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),progressFresh:lastProgressMs!==null&&!predictionProgressStalled(now-lastProgressMs),unknownSince,
-   eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
-   blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
+ // AIR-1223 (owner decision of 2026-12-27): one judge. The predictions stream is the footer's «Прогнозы» row (`footerPredictionSource`); the Monitor has no rule of its own.
+ // The stored clock is the footer's memory of a success that its bounded run history has since evicted, so a row that names none keeps it.
+ const predictionFacts=(env,now,previous,after=null)=>guarded(async()=>{
+  // The hourly tick passes the queue census of its summary step: the row is read, and the tick's state written, after it, so the two do not load D1 together.
+  if(after)await after().catch(()=>{});
+  const row=await footerPredictionSource(env,now,async()=>({predictions:previous}));
+  return {state:row.state,code:row.code,lastSuccessAt:row.lastSuccessAt||predictionStoredClockAt(previous,now)};
  });
  // AIR-816 (ADR 0244 node D8a): the poster stream is the canonical coverage from read-only D1, the same derivation Admin shows. It never throws: an unreadable coverage
  // says so itself. The weekly writer's checkpoint is not read here; its two write-once markers stay in the document, unchanged, for the footer row that still reads them.
@@ -285,7 +245,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // Only the failed sources are read again, once, after `rereadMs`; the scheduled runs pass REREAD_MS, a caller without it reads once.
  const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable'||value?.identityCheck?.ledgerUnreadable===true
   ||(value?.complete===false&&(value.problems||[]).some(problem=>problem==='storage_unavailable'||problem==='facts_unreadable'))||(value?.state==='unknown'&&/unread|read_failed/.test(String(value.reasonCode||'')));
- async function collect(env,now,state,{rereadMs=0,census=null}={}){
+ async function collect(env,now,state,{rereadMs=0,after=null}={}){
   const twice=async read=>{
    const value=await read();
    if(!(rereadMs>0)||!unread(value))return value;
@@ -293,7 +253,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    return read();
   };
   const epg=await twice(()=>epgFacts(env));
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null,census)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null,after)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
   const personEnrichment=await twice(()=>personEnrichmentFacts(env,now,catalogEnrichment));
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(personEnrichment===null?{}:{personEnrichment})};
  }
@@ -352,7 +312,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  }
 
  // One scheduled evaluation. Never throws into the cron handler.
- async function run(env,{now=Date.now(),rereadMs=0,census=null}={}){
+ async function run(env,{now=Date.now(),rereadMs=0,after=null}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
   // AIR-1193: once the commit is attempted a failed run keeps its lease until it expires, so "committed and released" means the run completed (see `retry`).
@@ -364,15 +324,14 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    lease=await takeLease(env);
    if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
    const state=await readState(env),doc=toDocument(state);
-   const facts=await collect(env,now,doc,{rereadMs,census});
-   // AIR-596: an open predictions_no_progress incident (its alert entry) is passed to the policy, which keeps it open while the verdict cannot be read
-   // and recovers it only on confirmed progress or proven absence of eligible work.
-   const openPrediction=doc.alerts?.issues?.predictions_no_progress||null;
+   const facts=await collect(env,now,doc,{rereadMs,after});
+   // AIR-1223: an open predictions incident is passed to the policy, which keeps it open while the footer row cannot show that it ended.
+   const openPrediction=doc.alerts?.issues?.predictions_stopped||null;
    // AIR-598: the open Discovery incident (either key) and the clock of an unconfirmed queue state are passed the same way: an unreadable or unconfirmed tick
    // keeps the incident open instead of recovering it, and an unconfirmed state is measured from the first tick that observed it.
    const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc.alerts?.issues?.[key])||null;
    const openDiscovery=discoveryKey?{key:discoveryKey,...doc.alerts.issues[discoveryKey]}:null;
-   const evaluation=policy().evaluateAll(facts,{predictions:{...(doc.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
+   const evaluation=policy().evaluateAll(facts,{predictions:{openSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
     alertsOpen:doc.alerts?.issues||{},legacy:doc.legacy||null,
     discovery:{open:openDiscovery,unknownSince:doc.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
@@ -398,9 +357,6 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    }
    for(const message of plan.sends){
     if(message.kind==='recovery'){
-     // AIR-596: the prediction recovery names why it recovered (confirmed progress, or no eligible work), from the facts this tick evaluated.
-     if(message.key==='predictions_no_progress'){const facts=evaluation.streams.find(stream=>stream.stream==='predictions')?.facts;message.message=policy().predictionRecoveryMessage(facts);
-      if(['progress','no_eligible_work','retry_wait'].includes(facts?.recovery)){message.recoveryReason=facts.recovery;if(facts.recovery==='progress'&&facts.lastProgressAt)message.recoveryProgressAt=facts.lastProgressAt;}}
      // AIR-598: a Discovery stall recovered by the shared classification names its reason (a proven empty queue, the EPG-priority pause), never progress.
      if(message.key==='discovery_stalled'||message.key==='discovery_unconfirmed'){const facts=evaluation.streams.find(stream=>stream.stream==='discovery')?.facts,recovery=policy().discoveryRecovery(facts);message.message=recovery.message;if(recovery.reason)message.recoveryReason=recovery.reason;}
      outbox.push({...message,id:message.key+'|recovery|'+iso(now),queuedAt:iso(now),queueSeq:++sequence});continue;
@@ -413,7 +369,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
     else outbox.push({...message,id:message.key+'|'+message.kind+'|'+iso(now),queuedAt:iso(now),observedAt:iso(now),queueSeq:++sequence});
    }
    const rows=toRows({alerts,outbox}),before=new Map(state.rows.map(row=>[row.issue_key,JSON.stringify(COLUMNS.map(column=>row[column]))]));
-   const predictions=facts.predictions?.present?{progressAt:facts.predictions.lastProgressAt,unknownSince:facts.predictions.unknownSince}:doc.predictions;
+   const predictions=facts.predictions&&!facts.predictions.error?{progressAt:facts.predictions.lastSuccessAt}:doc.predictions;
    const producerClock=facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc.canonicalProducer;
    const streams=evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))}));
    const progress=stamp(predictions?.progressAt);
@@ -421,8 +377,8 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    const committed=await commit(env,lease,[
     ...[...before.keys()].filter(key=>!rows.has(key)).map(key=>bind(env,'DELETE FROM monitor_incident WHERE issue_key=? AND '+FENCE,key,...fence(lease))),
     ...[...rows.values()].filter(row=>before.get(row.issue_key)!==JSON.stringify(COLUMNS.map(column=>row[column]??null))).map(row=>upsert(env,lease,row)),
-    setControl(env,lease,'status_overall=?, status_streams=?, prediction_progress_at=?, prediction_progress_basis=?, prediction_unknown_since=?, discovery_unknown_since=?, producer_clock=?, ratings_superseded=?, cancelled_undelivered=?, queue_sequence=?, heartbeat_at=?',
-     [evaluation.overall,JSON.stringify(streams),progress,progress?'evidence':null,stamp(predictions?.unknownSince),stamp(evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince),
+    setControl(env,lease,'status_overall=?, status_streams=?, prediction_progress_at=?, prediction_progress_basis=?, discovery_unknown_since=?, producer_clock=?, ratings_superseded=?, cancelled_undelivered=?, queue_sequence=?, heartbeat_at=?',
+     [evaluation.overall,JSON.stringify(streams),progress,progress?'evidence':null,stamp(evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince),
       producerClock?JSON.stringify(producerClock):null,evaluation.legacy?1:0,cancelled,sequence,iso(now)]),
    ]);
    if(!committed.held){log({mode:'on',overall:evaluation.overall,claimed:false});return {ran:true,mode:'on',overall:evaluation.overall,sent:0,failed:0,saved:false};}

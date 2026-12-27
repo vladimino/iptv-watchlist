@@ -22,7 +22,7 @@ const DASHBOARD_ISSUE_TEXT={
  letterboxd_events_backlog:'Letterboxd: события не доставляются',
  discovery_quarantined:'Находки остановлены: попытки кончились',ratings_quarantined:'Оценки Letterboxd остановлены после ошибок',letterboxd_quarantined:'Letterboxd остановлен после ошибок',
  epg_unreadable:'Программа передач: состояние не читается',predictions_unreadable:'Прогнозы: состояние не читается',catalog_enrichment_unreadable:'Обогащение фильмов: состояние не читается',canonical_producer_unreadable:'Обработка каталога: состояние не читается',
- predictions_no_progress:'Прогнозы не считаются, хотя очередь есть',catalog_posters_unreadable:'Постеры: состояние не читается',
+ predictions_stopped:'Прогнозы не работают',catalog_posters_unreadable:'Постеры: состояние не читается',
  canonical_producer_no_progress:'Обработка каталога стоит',canonical_producer_failed:'Обработка каталога остановилась с ошибкой',canonical_producer_held_by_delivery:'Обработка каталога ждёт доставки событий',
  canonical_producer_repair_stalled:'Обработка каталога: исправление фильмов стоит',canonical_producer_repair_exhausted:'Обработка каталога: попытки исправления кончились',
  catalog_enrichment_run_abandoned:'Обогащение фильмов: запуск брошен',catalog_enrichment_no_progress:'Обогащение фильмов не продвигается',catalog_enrichment_capability_unknown:'Обогащение фильмов: база не готова',
@@ -126,7 +126,7 @@ function dashboardBuild(facts,env,now){
  const value=name=>facts[name].ok?facts[name].value:null;
  const monitor=value('monitor'),heartbeatOk=!!monitor&&monitor.mode==='on'&&monitor.stored&&monitor.heartbeatAgeMs!==null&&monitor.heartbeatAgeMs<=DASHBOARD_MONITOR_STALE_MS;
  // What this request read itself (the Discovery classification the footer and the Monitor use, the published programme) against the stored hourly verdicts.
- const disproved=key=>MonitorPolicy.disprovedLive(key,{queue:value('discovery'),epgPublishedAt:value('epg')?.at??null,now,dailyDue:OrchestrationPolicy.dailyDue});
+ const disproved=key=>MonitorPolicy.disprovedLive(key,{queue:value('discovery'),predictions:value('predictionSource')?.state??null,epgPublishedAt:value('epg')?.at??null,now,dailyDue:OrchestrationPolicy.dailyDue});
  const openIssues=(monitor?.openIssues??[]).filter(issue=>!disproved(issue.key));
  const stream=name=>{
   if(!heartbeatOk)return 'n';
@@ -150,15 +150,8 @@ function dashboardBuild(facts,env,now){
  const notifiedAt=value('notifications')?.at??null;
  const resumedAt=['notifications','all'].map(key=>facts.pause?.value?.rows?.[key]).map(row=>row?.paused===false?Date.parse(row.changedAt):NaN).filter(Number.isFinite);
  const notificationState=dashboardAge(notifiedAt&&new Date(Math.max(Date.parse(notifiedAt),...resumedAt)).toISOString(),now,DASHBOARD_NOTIFICATIONS_LATE_MS,Infinity);
- // AIR-1221: «Прогнозы» is the footer's row (same state and last success). The Monitor's stored stream verdict is hourly and calls a run history it
- // cannot judge «delayed»; only its open incident, the one it alerts about, is added on top.
- const predictionRow=value('predictionSource'),predictionAt=predictionRow?.lastSuccessAt??null;
- const predictionAlarm=openIssues.some(issue=>String(issue.key).startsWith('predictions_'));
- const predictionVerdict=predictionAlarm?'r':dashboardFooterState(predictionRow?.state);
- const idleMs=predictionAt?now-Date.parse(predictionAt):null;
- // A success inside the no-progress hour (ADR 0182) contradicts «stopped»: a stored verdict that is still red is a problem not yet cleared, never «stands for 0 days».
- const predictionRecent=idleMs!==null&&idleMs<DASHBOARD_HOUR,predictionState=predictionRecent&&predictionVerdict==='r'?'y':predictionVerdict;
- const idleDays=idleMs===null?null:Math.floor(idleMs/(24*DASHBOARD_HOUR));
+ // AIR-1221 / AIR-1223: «Прогнозы» is the footer's row (same state and last success). Nothing is added on top: the Monitor alerts on that same row.
+ const predictionRow=value('predictionSource'),predictionAt=predictionRow?.lastSuccessAt??null,predictionState=dashboardFooterState(predictionRow?.state);
  const undelivered=monitor?.lastDeliveryFailure??null;
  const monitoring=!monitor?dashboardTile('monitoring','Мониторинг','n','—','не прочитан')
   :monitor.mode!=='on'?dashboardTile('monitoring','Мониторинг','y','выключен')
@@ -176,7 +169,7 @@ function dashboardBuild(facts,env,now){
   dashboardTile('enrichment','Обогащение фильмов',enrichmentState,paused?'на паузе':word(enrichmentState),value('filmTick')?.at?{prefix:'запуск ',at:value('filmTick').at}:''),
   dashboardTile('people','Имена и портреты',personState,word(personState),value('personTick')?.at?{prefix:'запуск ',at:value('personTick').at}:''),
   dashboardTile('producer','Обработка каталога',stream('canonical_producer'),word(stream('canonical_producer'))),
-  dashboardTile('predictions','Прогнозы',predictionState,predictionState==='r'&&idleDays>=1?{days:idleDays,prefix:'стоят '}:word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
+  dashboardTile('predictions','Прогнозы',predictionState,word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
   dashboardTile('notifications','Центр уведомлений',notificationState,word(notificationState),notifiedAt?{prefix:'проход ',at:notifiedAt}:''),
   monitoring,
  ];
@@ -217,7 +210,7 @@ function dashboardBuild(facts,env,now){
   for(const issue of issues)covered.add(issue.key);
   const problems=[...new Set(issues.map(issue=>dashboardIssueText(issue.key)))];
   if(item.id==='predictions'){
-   todo.push({kind:'predictions',state:item.state,title:'Прогнозы не считаются',days:item.state==='r'&&idleDays>=1?idleDays:null,hours:item.state==='r'&&idleDays===0?Math.floor(idleMs/DASHBOARD_HOUR):null,recovered:predictionRecent&&(predictionVerdict==='r'||issues.some(issue=>String(issue.key).startsWith('predictions_no_progress'))),lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
+   todo.push({kind:'predictions',state:item.state,title:'Прогнозы задерживаются',lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
    continue;
   }
   if(item.id==='monitoring'){

@@ -162,7 +162,6 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const pic=await picture('counts');
   return {hotRemaining:pic.hotRemaining,coldRemaining:pic.coldRemaining,pendingCount:pic.eligible,eligibleNow:pic.eligible,deferredByRetry:pic.retry.deferred,retryExhausted:pic.retry.exhausted,nextRetryAt:pic.retry.nextRetryAt,recoveryWaiting:pic.recoveryWaiting,stagedCount:pic.held,frontier:frontierOf(pic),provenEligible:pic.proven,unclassified:pic.unclassified,profileVersion:pic.ctx.profileVersion??null,programmeRunId:pic.ctx.programmeRunId??null,observedAt:iso(pic.ctx.now)};
  }
- async function monitorInputs(){return monitorOf(await picture('monitorInputs'));}
  function monitorOf(pic){return {slices:slicesOf(pic),pendingCount:pic.eligible,frontier:frontierOf(pic)};}
  // ADR 0315: the ONE census of the hourly tick. `inputs` are what the Monitor judges from, `counts` the stored `queue` group of the same result.
  async function census(){
@@ -449,5 +448,5 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {computed:true,census:'not_read',byStoredId,extras,version,counts,sample:[],sampleFrontier:[],frontier:null};
  }
 
- return {operation,status,footerFacts,counts,monitorInputs,census,summaryStatus,summaryCounts,summarySlices,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
+ return {operation,status,footerFacts,counts,census,summaryStatus,summaryCounts,summarySlices,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
 }

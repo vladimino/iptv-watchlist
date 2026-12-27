@@ -203,32 +203,30 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.deepEqual(keys(P.evaluateRatings({error:true},now)),['ratings_unreadable']);
 }
 
-// 4. Prediction queue (AIR-556): the verdict arrives in `facts.stall` from the one shared assessment (enrichment.js). Empty and deferred work never alert,
-// eligible work with no confirmed progress degrades, unknown evidence is delayed (never healthy), and the alert needs one snapshot.
+// 4. Predictions (AIR-1223): the Monitor has no rule of its own. `facts` is the footer's «Прогнозы» row; only its attention states raise an issue.
 {
  const now=T('2026-11-06T18:00:00Z');
- const q=extra=>({present:true,pendingCount:5,eligibleNow:5,lastProgressAt:at(now-30*MIN),stall:{state:'ok',idleMs:30*MIN},...extra});
- const stalled=idleMs=>({stall:{state:'no_progress',reason:'no_productive_batch',idleMs,sinceKnown:true},lastProgressAt:at(now-idleMs)});
- assert.equal(P.evaluatePredictions(q({pendingCount:0,eligibleNow:0,stall:{state:'idle',idleMs:null},lastProgressAt:at(now-30*H)}),null,now).state,'healthy','an empty queue is healthy however old the last batch is');
- assert.equal(P.evaluatePredictions(q(),null,now).state,'healthy');
- assert.equal(P.evaluatePredictions(q({stall:{state:'running',idleMs:null}}),null,now).state,'healthy','a live run is not an incident');
- const stale=P.evaluatePredictions(q(stalled(70*MIN)),null,now);
- assert.equal(stale.state,'degraded');assert.deepEqual(keys(stale),['predictions_no_progress']);
- assert.doesNotMatch(stale.issues[0].message,/api_error|auth|missed|expired/i,'no claim about why Tasks did not run');
- assert.equal(P.evaluatePredictions(q({pendingCount:9,...stalled(5*H)}),{pendingCount:5},now).state,'degraded','growth changes nothing: one issue, one key');
- assert.deepEqual(keys(P.evaluatePredictions(q({pendingCount:9,...stalled(5*H)}),{pendingCount:5},now)),['predictions_no_progress']);
- assert.equal(P.evaluatePredictions(q({eligibleNow:0,stall:{state:'waiting',idleMs:null},nextRetryAt:at(now+H)}),null,now).state,'waiting','work deferred by its own retry time waits by design');
- assert.equal(P.evaluatePredictions(q({lastProgressAt:null,stall:{state:'unknown',reason:'no_progress_evidence',idleMs:null}}),null,now).state,'delayed','unknown progress time is never healthy and never an alert by itself');
- assert.deepEqual(keys(P.evaluatePredictions(q({lastProgressAt:null,stall:{state:'unknown',reason:'no_progress_evidence',idleMs:null}}),null,now)),[]);
- const unsplit=P.evaluatePredictions(q({eligibleNow:null,stall:{state:'unknown',reason:'queue_unreadable',idleMs:null}}),null,now);
- assert.equal(unsplit.state,'delayed','pending work that cannot be split into eligible and deferred is visible, never healthy');assert.deepEqual(keys(unsplit),[],'and raises no false alert');
- assert.equal(P.evaluatePredictions(q({pendingCount:2,eligibleNow:0,stall:{state:'idle',idleMs:null}}),null,now).state,'healthy','only retry-exhausted work is not a stall');
- assert.equal(P.evaluatePredictions({present:false},null,now).state,'waiting');
- assert.deepEqual(keys(P.evaluatePredictions({error:true},null,now)),['predictions_unreadable']);
+ const row=(state,code='ok')=>({state,code,lastSuccessAt:at(now-30*MIN)});
+ const open={openSince:at(now-2*H),openMetrics:{footerCode:'prediction_blocked'},openMetricsAt:at(now-H)};
+ for(const state of ['healthy','waiting','off','running'])assert.deepEqual([P.evaluatePredictions(row(state),null).state,keys(P.evaluatePredictions(row(state),null))],['healthy',[]],state);
+ assert.deepEqual([P.evaluatePredictions(row('unknown','no_data'),null).state,keys(P.evaluatePredictions(row('unknown','no_data'),null))],['delayed',[]],'unknown is visible, never an alert by itself');
+ for(const [state,code] of [['degraded','prediction_blocked'],['degraded','prediction_no_recent_progress'],['stale','stale'],['failed','x']]){
+  const out=P.evaluatePredictions(row(state,code),null);
+  assert.equal(out.state,'degraded');assert.deepEqual(keys(out),['predictions_stopped'],state);assert.equal(out.issues[0].metrics.footerCode,code);
+ }
+ for(const state of ['healthy','waiting','off'])assert.deepEqual(keys(P.evaluatePredictions(row(state),open)),[],state+' closes the incident');
+ for(const facts of [row('running'),row('unknown','no_data'),{error:true}]){
+  const out=P.evaluatePredictions(facts,open),held=out.issues.find(item=>item.key==='predictions_stopped');
+  assert.ok(held,'held: '+JSON.stringify(facts));assert.deepEqual([held.metrics.held,held.metrics.footerCode,held.metricsAt],[true,'prediction_blocked',at(now-H)]);
+ }
+ assert.deepEqual(keys(P.evaluatePredictions({error:true},null)),['predictions_unreadable']);
  // One snapshot confirms the prediction verdict; every other degraded issue still needs two.
- const issue=P.evaluatePredictions(q(stalled(70*MIN)),null,now).issues;
- assert.equal(P.planAlerts(issue,{issues:{}},now).sends.length,1,'confirmed by one snapshot');
+ const issues=P.evaluatePredictions(row('degraded','prediction_blocked'),null).issues;
+ assert.equal(P.planAlerts(issues,{issues:{}},now).sends.length,1,'confirmed by one snapshot');
  assert.equal(P.planAlerts([{key:'epg_stale',severity:'degraded',stream:'epg',message:'x'}],{issues:{}},now).sends.length,0,'other degraded issues keep two snapshots');
+ // The retired incident of the Monitor's own no-progress rule leaves without a recovery.
+ const retired=P.evaluateAll({predictions:row('healthy')},{alertsOpen:{}},now,{dailyDue}).retiredKeys;
+ assert.ok(retired.includes('predictions_no_progress'));
 }
 
 // 5. Overall state: the worst stream; delayed and waiting never produce an alertable issue.
@@ -253,8 +251,8 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.ok(!keys(all).includes('ratings_stalled'),'the legacy incident is not raised under cloudflare authority');
  assert.ok(!all.streams.some(stream=>stream.stream==='ratings'),'the retired daily evaluator is not a current health stream');assert.equal(all.legacy.ratings.authoritative,false);
  assert.equal(all.overall,'degraded','the authoritative blocked slot still degrades the overall state');
- assert.deepEqual(all.retiredKeys,P.LEGACY_RATINGS_KEYS);
- assert.deepEqual(P.evaluateAll({...base,ratings:legacyStalled},null,now,helpers).retiredKeys,[]);
+ assert.deepEqual(all.retiredKeys,['predictions_no_progress',...P.LEGACY_RATINGS_KEYS]);
+ assert.deepEqual(P.evaluateAll({...base,ratings:legacyStalled},null,now,helpers).retiredKeys,['predictions_no_progress']);
  // A persisted, already sent ratings_stalled: no recovery message, no lost or duplicated authoritative issue.
  const sent={severity:'degraded',critical:false,firstSeenAt:'2026-12-15T18:00:00.000Z',seen:3,lastSentAt:'2026-12-15T18:00:00.000Z',sendCount:1,sendDay:'2026-12-15',sendsToday:1,stream:'ratings'};
  const open={key:'letterboxd_ratings_failed',severity:'degraded',stream:'letterboxd',message:'x'};
@@ -308,7 +306,7 @@ const keys=result=>result.issues.map(item=>item.key);
  for(const hours of [1,2,3,5])assert.deepEqual(P.planAlerts(hard,plan.state,t0+hours*H).sends,[],'no reminder after '+hours+' h');
  assert.deepEqual(P.planAlerts(hard,plan.state,t0+6*H).sends.map(item=>item.kind),['reminder'],'the reminder at 6 h');
  // The per-key one-snapshot confirmation of the ordinary issues is unchanged, and they share the same interval.
- const stall=[{key:'predictions_no_progress',severity:'degraded',stream:'predictions',message:'p'}];
+ const stall=[{key:'predictions_stopped',severity:'degraded',stream:'predictions',message:'p'}];
  const first=P.planAlerts(stall,{issues:{}},t0);assert.deepEqual(first.sends.map(item=>[item.kind,item.critical]),[['alert',false]]);
  assert.deepEqual(P.planAlerts(stall,first.state,t0+5*H).sends,[]);assert.deepEqual(P.planAlerts(stall,first.state,t0+6*H).sends.map(item=>item.kind),['reminder']);
  // Legacy entries: an open needs_owner issue sent 3 h ago keeps its history, is critical, neither escalates nor recovers, and reminds at lastSentAt + 6 h.
@@ -349,4 +347,4 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.deepEqual([replay.state.issues.epg_stale.firstSeenAt,replay.state.issues.epg_stale.sendCount,replay.state.issues.ratings_quarantined.firstSeenAt],[at(t0-5*H),1,at(t0-4*H)],'history kept');
  assert.deepEqual(Old.planAlerts(oldIssues.slice(0,1),{issues:{epg_stale:written.issues.epg_stale}},t0+3*H).sends.map(item=>item.kind),['reminder'],'the ordinary issue reminds 6 h after its last send, as before');
 }
-console.log('Monitor policy: EPG across DST and delayed triggers, Discovery backoff versus stalled, Ratings health and switch, empty versus stale prediction queue, overall state, alert planning, one reminder interval and the legacy needs_owner state passed');
+console.log('Monitor policy: EPG across DST and delayed triggers, Discovery backoff versus stalled, Ratings health and switch, predictions judged by the footer row, overall state, alert planning, one reminder interval and the legacy needs_owner state passed');
