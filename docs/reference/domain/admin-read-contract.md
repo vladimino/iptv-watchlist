@@ -179,7 +179,7 @@ The page was `public/admin.html`, `public/admin.css`, and `public/admin.js`, and
 
 `src/admin/read.js` implements the route; [the route contract](../api/admin.md) is the request-level description. It is a read-only adapter behind the existing Access application: only `GET` for reads, no write path, no delivered event, and no read of the resolver lease, the continuation, the resolution ledger or `discovery-latest.json`. Collection routes default a missing `limit` to 25 and refuse anything that is not an integer from 1 to 25 with 400 `invalid_limit`.
 
-`tests/admin-programme-read-guard.mjs` fails if an Admin module reads the run's programme document; the one allowed read is the prediction queue rebuild after an owner's policy exclusion.
+`tests/admin-programme-read-guard.mjs` fails if an Admin module reads the run's programme document; there is no allowed exception.
 
 ## Risks and the checks that hold
 

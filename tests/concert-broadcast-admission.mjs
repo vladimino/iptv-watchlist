@@ -49,6 +49,9 @@ async function resolve(item,movies,options={}){
  live.records.set('enrichment/profile/current.json',{version:1,profileHash:'hash'});
  live.watchlistFilms=options.watchlist||[];
  const result=await vm.runInContext('resolveDiscoveryBatch(env,{runId:"run-1",films:watchlistFilms},4)',live);
+ // The resolver writes no queue document (ADR 0245 P12); the legacy runner builds it on demand.
+ assert.equal(live.records.has('enrichment/prediction-queue.json'),false);
+ await vm.runInContext('refreshPredictionQueue(env,{runId:"run-1",films:watchlistFilms})',live);
  return {live,result,records:live.records};
 }
 

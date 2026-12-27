@@ -86,28 +86,17 @@ mode='ok';
  assert.ok(hot()+queue().hotPredicted>=assigned-Math.min(100,Math.floor(assigned/10)),'cold films promoted to hot: '+hot());}
 
 // AIR-588 (ADR 0204): incremental Discovery chunks are ordering drift of the same generation. The start delivers from the stored queue without rebuilding it (the accepted lag), and the
-// hourly ordering writer rebuilds once per chunk; none is lost.
-const ordering=async(options={})=>{release();const r=await ctx.reconcilePredictionOrdering(w.env,{sleep:async()=>{},...options});await reload();return r;};
+// named writer (`queue/reconcile`; the hourly ordering writer is retired, ADR 0245 P12) rebuilds once per chunk; none is lost.
+const rebuild=async()=>{release();assert.equal((await api('queue/reconcile',{})).status,200);};
 {let sig=1;const before=hot();
  for(const n of chunks){
   assign(n,'s'+(++sig+1));const built=queue().refreshedAt;
   const r=await realStart();assert.equal(r.status,200);assert.equal(queue().refreshedAt,built,'the start does not rebuild for ordering drift (chunk '+n+')');assert.notEqual(queue().showsSignature,signature);
-  const o=await ordering();assert.equal(o.outcome,'rebuilt',JSON.stringify(o));assert.equal(o.cause,'shows_signature_changed');
-  assert.equal(queue().showsSignature,signature,'the writer rebuilt on the chunk '+n);assert.equal(queue().programmeRunId,'p1');
-  assert.equal((await ordering()).outcome,'current','a second tick finds nothing to do');
+  await rebuild();
+  assert.equal(queue().showsSignature,signature,'the rebuild ranked the chunk '+n);assert.equal(queue().programmeRunId,'p1');
  }
  assert.ok(hot()+queue().hotPredicted>=before,'no hot work was lost across chunks');}
 
-// A concurrent writer: an assignment lands between the signature the writer's rebuild read and its write. The queue is ranked on the older signature, so the next tick rebuilds again.
-{assign(total,'racing-old');let armed=false;
- const original=ctx.PublishedEpg.assignedShowsSignature;
- // the assignment lands right after the build's own signature read (armed by the writer's beforeBuild hook)
- ctx.PublishedEpg.assignedShowsSignature=async(...args)=>{const value=await original(...args);if(armed){armed=false;signature='racing-new';}return value;};
-  const o=await ordering({hooks:{beforeBuild:()=>{armed=true;}}});assert.equal(o.outcome,'rebuilt');assert.equal(queue().showsSignature,'racing-old','ranked on what the rebuild read');
- ctx.PublishedEpg.assignedShowsSignature=original;
- // The completed read carries its own signature, taken with the rows (ADR 0267): the assignment that lands after that read is the one the next tick must find.
- signature='racing-new';
- const again=await ordering();assert.equal(again.outcome,'rebuilt');assert.equal(queue().showsSignature,'racing-new','the next tick ranks on the signature that landed during the rebuild');}
 
 // Another run id is the existing rollover path (`priorityRefreshDue`): the same-generation check stays silent about it.
 {records.set('programme.json',{runId:'p2',films:[],catalogFilms:[]});const d=await dry();assert.ok(!String(d.data.priorityCause||'').startsWith('shows_signature'),'rollover is not a shows-signature cause');}
@@ -187,10 +176,10 @@ await batchCatalog(40,36,[38,40]);
   // At the end of the cap: due; the start reconciles both directions before it selects.
   clock=R+CAP-1;assert.equal((await cdry()).priorityCause,undefined,'one millisecond before the cap ends');
   clock=R+CAP;{const d=await cdry();assert.equal(d.priorityCause,'window_transition');assert.equal(d.hotBasis.status,'degraded');}
-  // AIR-588 (ADR 0204): the start delivers from the stored queue (a queue rebuilt 15 minutes ago is inside the 90-minute lag bound); the ordering writer reconciles both directions.
-  const ordering=async()=>{release();return c.ctx.reconcilePredictionOrdering(c.env,{sleep:async()=>{}});};
+  // AIR-588 (ADR 0204): the start delivers from the stored queue (a queue rebuilt 15 minutes ago is inside the 90-minute lag bound); a reconcile ranks both directions.
+  const rebuild=async()=>{release();assert.equal((await c.api('queue/reconcile',{})).status,200);};
   {const before=(await read()).refreshedAt;assert.equal((await start()).status,200);assert.equal((await read()).refreshedAt,before,'the start defers the window transition');}
-  {const o=await ordering();assert.equal(o.outcome,'rebuilt');assert.equal(o.cause,'window_transition');}
+  await rebuild();
   q=await read();
   assert.deepEqual(hotOf(q),['tmdb_1'],'cold to hot and hot to cold, once the cap ended');assert.ok(q.coldPending.includes('tmdb_2'));assert.equal(q.programmeRunId,'p1');
   assert.equal(q.priorityNextChangeAt,iso(S3-24*HOUR+1),'the next edge is the third film');
@@ -199,8 +188,8 @@ await batchCatalog(40,36,[38,40]);
   clock=S3-24*HOUR;assert.equal((await cdry()).hotBasis,undefined,'at the edge itself: nothing');
   clock=S3-24*HOUR+1;{const d=await cdry();assert.equal(d.priorityCause,undefined);assert.equal(d.hotBasis.cause,'window_transition_deferred');}
   assert.equal((await start()).status,200);assert.equal((await read()).refreshedAt,builtCap,'inside the cap');
-  clock=R+2*CAP;assert.equal((await cdry()).priorityCause,'window_transition');assert.equal((await ordering()).outcome,'rebuilt');q=await read();
-  assert.deepEqual(hotOf(q),['tmdb_1','tmdb_3'],'the film that became hot is reflected by the first ordering tick after the cap');
+  clock=R+2*CAP;assert.equal((await cdry()).priorityCause,'window_transition');await rebuild();q=await read();
+  assert.deepEqual(hotOf(q),['tmdb_1','tmdb_3'],'the film that became hot is reflected by the first rebuild after the cap');
   // No loop: with no edge reached since the rebuild, the next start rebuilds nothing.
   const again=q.refreshedAt;clock+=60000;assert.equal((await start()).status,200);assert.equal((await read()).refreshedAt,again,'no rebuild without a reached edge');
   // Hot to cold when the shows pass 72 h: exactly at start+72h still hot, 1 ms later cold (the cap has long passed).
@@ -208,7 +197,7 @@ await batchCatalog(40,36,[38,40]);
   clock=S1+72*HOUR+1;assert.equal((await cdry()).priorityCause,'window_transition');
   // The last rebuild is days old: past the 90-minute lag bound the start rebuilds itself, as before AIR-588.
   assert.equal((await start()).status,200);q=await read();assert.ok(!q.hotPending.includes('tmdb_1'),'hot to cold 1 ms past start+72h');
-  clock=S3+72*HOUR+1;assert.equal((await ordering()).outcome,'rebuilt');q=await read();assert.equal(q.hotPending.length,0);assert.equal(q.priorityNextChangeAt,null);
+  clock=S3+72*HOUR+1;await rebuild();q=await read();assert.equal(q.hotPending.length,0);assert.equal(q.priorityNextChangeAt,null);
  }finally{globalThis.Date=RealDate;}
 }
 

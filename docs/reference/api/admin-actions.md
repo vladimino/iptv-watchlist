@@ -204,13 +204,13 @@ The declaration is:
 | Principle | In `catalog_policy_exclude` |
 | --- | --- |
 | Eligibility | Ready D1 Discovery authority with `cutover` `open`. Current movie admission whose payload classifies as `documentary`, `concert`, or Music-only `ambiguous` under the ADR 0150 `admissionPolicy` as programme projection (stored synopsis fills overview), and, for a card with no feature genre (Music alone, TV Movie alone, or no genre), also when its stored synopsis names a performance or a documentary in plain words (a title word alone and an empty or placeholder synopsis do not count; [ADR 0169](../../adr/0169-writer-only-catalog-cleanup-classification.md); writer and preview only, the detail gate and programme projection do not read those words). A short owner-reviewed list of TMDB ids with reviewed title, year and runtime is also eligible on an exact match ([ADR 0171](../../adr/0171-owner-reviewed-policy-exclusion-list.md)). A drama, a TV Movie without independent recording phrases, a missing admission and a non-movie id are not eligible |
-| Record version | The admission `film_id` plus the policy kind. A superseded row is `already_applied` for Discovery and still retries the queue |
+| Record version | The admission `film_id` plus the policy kind. A superseded row is `already_applied` for Discovery |
 | Preview | `GET /api/admin/discovery-recovery/policy-exclude?filmId=tmdb_<id>` |
 | Issuance | The execute POST carries `{filmId, idempotencyKey}` and the Access action header. A stored R2 receipt for that key replays |
 | Executor lease | The resolver lease |
 | Commit with CAS | One fenced D1 batch (`ownerPolicyExclude`): decision history and reject payloads, assigned-row deletes, admission `superseded` |
-| Receipt | R2 `admin/actions/catalog_policy_exclude/v1/<idempotencyKey>.json`, bound to that `filmId`. A later POST of a different film with the same key is `idempotency_conflict`. A superseded admission on a later POST of the same film is `already_applied` and still retries the queue |
-| What changed | Catalog current snapshot, related decisions, discovery-basis shows of those keys, and the prediction-queue membership of that film |
+| Receipt | R2 `admin/actions/catalog_policy_exclude/v1/<idempotencyKey>.json`, bound to that `filmId`. A later POST of a different film with the same key is `idempotency_conflict`. A superseded admission on a later POST of the same film is `already_applied` |
+| What changed | Catalog current snapshot, related decisions, discovery-basis shows of those keys. The legacy prediction queue document is not written (`queue: absent`, ADR 0245 P12) |
 
 Not covered: bulk exclusion of the AIR-500 inventory, a schema change to `discovery_intent`, deleting personal history, moving the published EPG generation, and any production write. Shipping the capability does not authorize a live exclude.
 
@@ -236,7 +236,7 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 | `prediction_recovery_intent` | `films` (comma list), `mode`, `ttlHours?` | the same and `scopeHash` | `scopeHash` and the fenced D1 batch |
 | `prediction_recovery_cancel` | `cohortId` | `cohortId` | cohort state and the fenced D1 batch |
 
-The group confirmation's `idempotencyKey` must also match the group key pattern. `queue_unreconciled` from the policy exclusion means the exclusion is durable and the queue is not reconciled yet: repeat the same `run`.
+The group confirmation's `idempotencyKey` must also match the group key pattern.
 
 ### Film and Person actions
 
@@ -405,12 +405,12 @@ There is **no per-film queue write for a prediction**, and none is to be declare
 | Ready, but no run for more than 24 hours | None. The cause is the external Scheduled Task, not the film |
 | Future `retryAt` | It would bypass the backoff policy (1 h doubling to at most 6 h), which is a safety rule, not a delay to remove |
 | Repeated failures | None. A contract rejection (`validation_error`, `parse_error`) repeats on the same input and is fixed in the caller's output; an infrastructure failure (storage, quota, time budget, model availability, lease) is fixed where it occurs; an unrecognised kind needs investigation first |
-| Not current and not queued | Overwritten: the queue is a derived projection rebuilt in full by every refresh (prediction start, next, submit and complete, EPG commit, profile update, resolver checkpoint, manual reconcile), and the next refresh adds the film on its own |
+| Not current and not queued | Overwritten: the queue is a derived projection rebuilt in full by every refresh (prediction start, next, submit and complete, manual reconcile), and the next refresh adds the film on its own |
 | Cold film behind hot work | It would break the hot-first priority rule |
 | In flight or run active | It would race the live run |
 | Index inconsistent, outside the programme and catalog | The cause is the view index or the identity subsystem |
 
-The queue object has several writers: the prediction runner's routes, and rebuilds from the EPG commit, the EPG scan, the profile update, the resolver checkpoint and `POST /api/enrichment/queue/reconcile`. Every one of them writes conditionally on the etag it read and rebuilds on conflict, carrying forward the `retries` of the queue it last read ([queue writes](prediction-runner.md#queue-writes), [ADR 0064](../../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31). A retry override stored inside the queue would still be dropped by the next rebuild, because a rebuild keeps only the records of outstanding films and derives everything else. A targeted prediction writer therefore needs a durable design of its own that `refreshPredictionQueue` honours. [ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md) (Accepted) is that design; the limb panel still offers no control.
+The queue object has several writers: the prediction runner's routes and `POST /api/enrichment/queue/reconcile`. Every one of them writes conditionally on the etag it read and rebuilds on conflict, carrying forward the `retries` of the queue it last read ([queue writes](prediction-runner.md#queue-writes), [ADR 0064](../../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31). A retry override stored inside the queue would still be dropped by the next rebuild, because a rebuild keeps only the records of outstanding films and derives everything else. A targeted prediction writer therefore needs a durable design of its own that `refreshPredictionQueue` honours. [ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md) (Accepted) is that design; the limb panel still offers no control.
 
 ### Scoped prediction recovery intent
 
