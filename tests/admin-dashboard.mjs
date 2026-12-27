@@ -87,6 +87,20 @@ for (const source of ['ratings', 'watchlist']) for (const end of ['failed', 'rat
 assert.ok(keys.size > 30, String(keys.size));
 for (const key of keys) assert.doesNotMatch(context.__text(key), /пока нет описания/, key);
 assert.doesNotMatch(context.__text('brand_new_key'), /brand|_/);
+// A stored hourly issue that this request's own read disproves is not shown: the panel says what the footer says.
+const found=(stream,key)=>monitor({streams:[{stream,state:'degraded',issues:[{key}]}],openIssues:[{key,critical:false,firstSeenAt:'2026-12-25T09:00:00.000Z'}]});
+const panel=(watch,extra)=>context.__build(facts({monitor:watch,pause:ok({rows:{}}),...extra}),{MONITOR:'on'},now);
+for (const queue of [{state:'empty'},{state:'running',owed:null,recordsProof:'drained'}]) {
+  const body=panel(found('discovery','discovery_stalled'),{discovery:ok(queue)});
+  assert.equal(byId(body).discovery.state,'g');assert.equal(body.todo.length,0,JSON.stringify(body.todo));
+}
+for (const extra of [{discovery:ok({state:'backlog',owed:true})},{discovery:ok({state:'unknown'})},{}]) {
+  const body=panel(found('discovery','discovery_stalled'),extra);
+  assert.equal(byId(body).discovery.state,'r');assert.equal(body.todo.length,1);
+}
+assert.equal(panel(found('epg','epg_stale'),{epg:ok({at:'2026-12-24T16:30:00.000Z'})}).todo.length,0);
+assert.equal(panel(found('epg','epg_stale'),{epg:ok({at:'2026-12-23T16:30:00.000Z'})}).todo.length,1);
+
 // A silent Monitor voids its own verdicts.
 const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, streams: [{stream: 'predictions', state: 'healthy', issues: []}]})}), {MONITOR: 'on'}, now);
 assert.equal(byId(silent).predictions.state, 'n');

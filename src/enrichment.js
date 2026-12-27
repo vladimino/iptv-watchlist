@@ -2781,6 +2781,8 @@ function integrationHealth({posters,producer,person,enrichment=null,sync,ratings
  const resolver=(()=>{
   if(!q)return resolverEntry('unknown','no_data',null,null);
   if(q.state==='empty'){const at=integrationTime(q.provenAt)||integrationTime(q.lastChunkAt)||integrationTime(q.checkpointAt);return resolverEntry('healthy','queue_empty',at,null,{provenAt:at,proof:q.proof});}
+  // A writer with no proven owed work (the idle handoff settle on a drained series) is at work: the age of the untouched continuation says nothing about it.
+  if(q.state==='running'&&q.owed!==true)return resolverEntry('running','running',priorResolverSuccess,null);
   if(q.state==='running')return {...resolverProgress(),queueState:q.state,queueReason:q.reason};
   if(q.state==='paused')return resolverEntry('waiting','resolver_epg_priority',priorResolverSuccess,null);
   if(q.state==='failed')return resolverEntry('failed','resolver_failed',priorResolverSuccess,integrationTime(continuation?.at));

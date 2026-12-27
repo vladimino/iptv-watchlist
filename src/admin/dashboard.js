@@ -1,7 +1,8 @@
 // Owner-only admin home «Панель управления»: GET /api/admin/dashboard. One read for the to-do list and the background processes of the three tabs.
 // Every statement is a point read, an index walk over a short time window, or a table that stays small (channels, import jobs, monitor incidents): no statement
 // scans or counts the catalogue (ADR 0273 ceiling, amendment 10). Process verdicts are the Monitor's stored ones, worsened by the row's own read; a process whose
-// own source cannot be read or has failed is never green. Nothing is written and no provider is called.
+// own source cannot be read or has failed is never green. A stored programme or Discovery issue that this request's own read already disproves (`MonitorPolicy.disprovedLive`,
+// the policy's own rule) is not shown: the Monitor clears it at its next hourly tick. Nothing is written and no provider is called.
 const DASHBOARD_HOUR=3600000,DASHBOARD_MONITOR_STALE_MS=3*DASHBOARD_HOUR;
 const DASHBOARD_RANK={g:1,n:0,y:2,r:3};
 const DASHBOARD_PAUSE_KEY={ratings:'letterboxd',watchlist:'letterboxd'};
@@ -116,7 +117,15 @@ const dashboardTime=at=>at?{at}:'—';
 function dashboardBuild(facts,env,now){
  const value=name=>facts[name].ok?facts[name].value:null;
  const monitor=value('monitor'),heartbeatOk=!!monitor&&monitor.mode==='on'&&monitor.stored&&monitor.heartbeatAgeMs!==null&&monitor.heartbeatAgeMs<=DASHBOARD_MONITOR_STALE_MS;
- const stream=name=>heartbeatOk?dashboardStream(monitor.streams.find(item=>item.stream===name)?.state):'n';
+ // What this request read itself (the Discovery classification the footer and the Monitor use, the published programme) against the stored hourly verdicts.
+ const disproved=key=>MonitorPolicy.disprovedLive(key,{queue:value('discovery'),epgPublishedAt:value('epg')?.at??null,now,dailyDue:OrchestrationPolicy.dailyDue});
+ const openIssues=(monitor?.openIssues??[]).filter(issue=>!disproved(issue.key));
+ const stream=name=>{
+  if(!heartbeatOk)return 'n';
+  const stored=monitor.streams.find(item=>item.stream===name);
+  const cleared=stored?.issues?.length&&stored.issues.every(issue=>disproved(issue.key));
+  return dashboardStream(cleared?'healthy':stored?.state);
+ };
  const word=(state,ok='работает')=>state==='g'?ok:state==='y'?'задерживается':state==='r'?'не работает':'—';
 
  const epgAt=value('epg')?.at??null,epgState=dashboardOwn(dashboardAge(epgAt,now,30*DASHBOARD_HOUR,48*DASHBOARD_HOUR),stream('epg'));
@@ -179,7 +188,7 @@ function dashboardBuild(facts,env,now){
  if(stoppedAll)todo.push({kind:'stopped',state:'r',title:'Всё фоновое остановлено',since:pauseRows.all.changedAt??null});
  for(const item of processes){
   const names=streamsOf[item.id]??[item.id];
-  const issues=(monitor?.openIssues??[]).filter(issue=>names.includes(monitor.streams.find(entry=>entry.issues?.some(found=>found.key===issue.key))?.stream));
+  const issues=openIssues.filter(issue=>names.includes(monitor.streams.find(entry=>entry.issues?.some(found=>found.key===issue.key))?.stream));
   const key=DASHBOARD_PAUSE_KEY[item.id]??item.id;
   // AIR-1157: a paused process is one row with its switch; an open Monitor issue of it is not answered by the pause and stays listed below.
   if(held.has(item.id)){
@@ -206,7 +215,7 @@ function dashboardBuild(facts,env,now){
  // The notification centre has a switch and no status row of its own.
  if(!stoppedAll&&pauseRows.notifications?.paused===true)todo.push({kind:'paused',state:'y',key:'notifications',title:'Центр уведомлений: на паузе',since:pauseRows.notifications.changedAt??null});
  // An open Monitor issue that no row above shows is still the owner's to see, in plain words.
- for(const issue of monitor?.openIssues??[])if(!covered.has(issue.key))todo.push({kind:'issue',state:issue.critical?'r':'y',title:dashboardIssueText(issue.key),since:issue.firstSeenAt});
+ for(const issue of openIssues)if(!covered.has(issue.key))todo.push({kind:'issue',state:issue.critical?'r':'y',title:dashboardIssueText(issue.key),since:issue.firstSeenAt});
  if(job?.state==='failed')todo.push({kind:'link',state:'r',title:'Импорт архива Letterboxd не завершён',href:'/admin/letterboxd',label:'Открыть архив'});
  if(channels?.unclassified)todo.push({kind:'channels',state:'y',title:'Каналы без категории: '+channels.unclassified,total:channels.total,count:channels.unclassified});
  todo.sort((a,b)=>DASHBOARD_RANK[b.state]-DASHBOARD_RANK[a.state]);
