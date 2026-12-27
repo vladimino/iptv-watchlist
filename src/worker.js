@@ -2284,32 +2284,51 @@ async function watchlistDisplayTitles(env,facts){
  }
  return out;
 }
-// AIR-697 / ADR 0244: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it, and identity, titles and facts from canonical D1 by `film.id`. The frozen `metadata_cache` contributes
-// NOTHING but search strings: its alternative titles are not all held by canonical D1, and dropping them would lose EPG matches. Retire this input when canonical aliases hold them.
-// Cast is never invented here: the read routes overlay canonical cast.
+// AIR-697 / ADR 0244: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it. Identity (`tmdbId`, `tmdbTv`, `tmdbLink`) and the display title come from canonical D1 by `film.id`; the other facts
+// are canonical first, and the frozen `metadata_cache` record fills only what canonical does not have, because `programme.json` readers (prediction input, the scan's year and runtime) use them.
+// The cache is never an identity: its ids and links are dropped, as is a `rating` (only confirmed facts put a rating on a film). Its alternative titles stay search keys until canonical aliases hold them.
+const EPG_CACHE_NOT_FACTS=['id','tmdbId','tmdbTv','tmdbLink','canonicalIdentity','url','rating','ratingObservedAt','aliases','shows'];
 function epgMemberRecord(member,cached,facts,display,titles=[]){
  const searched=[...(cached?.aliases||[]),cached?.original,cached?.titleRu];
  const keys=(...values)=>[...new Set([member.title,...searched,...values].filter(value=>typeof value==='string'&&value))];
- // A conflicting identity is not repaired from the cache. A member nothing describes is still searched by its own Watchlist title.
- if(!facts||facts.blocked)return {...member,original:member.title,aliases:keys()};
- const out={...member,original:facts.original??member.title};
+ const out={...Object.fromEntries(Object.entries(cached||{}).filter(([key,value])=>!EPG_CACHE_NOT_FACTS.includes(key)&&value!=null)),...member};
+ // A conflicting identity gets no identity and no canonical fact. A member nothing describes is still searched by its own Watchlist title.
+ if(!facts||facts.blocked){out.original||=member.title;out.aliases=keys();return out;}
+ out.original=facts.original??out.original??member.title;
  for(const key of ['year','runtime','synopsis','poster'])if(facts[key]!=null)out[key]=facts[key];
  if(facts.genres.length)out.genres=facts.genres;
- if(facts.tmdbId!=null){out.tmdbId=facts.tmdbId;out.canonicalIdentity='tmdb:'+facts.tmdbId;}
+ const link=facts.tmdbId!=null?{type:'movie',id:facts.tmdbId}:facts.tmdbTv!=null?{type:'tv',id:facts.tmdbTv}:null;
+ if(link){
+  if(link.type==='movie')out.tmdbId=link.id;else out.tmdbTv=link.id;
+  out.tmdbLink={status:'resolved',link};
+ }
  if(display){
-  out.title=display.value;
+  for(const key of ['titleRu','titleStatus','titleSources','titleAuthority'])delete out[key];
+  out.title=display.value;out.canonicalTitle=true;
   if(/[а-яё]/i.test(display.value))out.titleRu=display.value;
-  if(display.tier==='owner')out.titleAuthority='owner';
+  if(display.tier==='owner'){out.titleAuthority='owner';out.titleStatus='reviewed';}
  }
  out.aliases=keys(out.original,facts.title,display?.value,...titles);
  return out;
+}
+// The canonical credits replace the cached ones role by role; a role canonical does not know keeps the cached list.
+async function epgMemberCredits(env,films){
+ if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
+ const {cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films);
+ if(!cast)return;
+ for(const film of films){
+  const next=cast.get(String(film.id));
+  for(const role of ['directors','actors'])if(next?.[role]?.length){film[role]=next[role];film.peopleVersion=1;}
+ }
 }
 async function epgMemberRecords(env,members){
  const lids=members.map(member=>member.id);
  const cached=await MetadataCache.loadMetadataRecords(env,lids),facts=await watchlistMemberFacts(env,lids);
  const display=await watchlistDisplayTitles(env,facts);
  const titles=facts.size?await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean)):new Map();
- return members.map(member=>{const found=facts.get(String(member.id));return epgMemberRecord(member,cached[member.id],found,display.get(found?.filmId),titles.get(found?.filmId));});
+ const films=members.map(member=>{const found=facts.get(String(member.id));return epgMemberRecord(member,cached[member.id],found,display.get(found?.filmId),titles.get(found?.filmId));});
+ if(facts.size)await epgMemberCredits(env,films);
+ return films;
 }
 async function beginSync(env){
  // ADR 0185: every attempt has an id and a start time taken before the fetch; the ingest status is ordered by them, not by when an attempt finishes.
@@ -3800,7 +3819,7 @@ async function epgSync(env,run){
  // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
  let titles=freeze?{}:await loadJSON(env,'titles.json')||{};
  const wikidata=upstreamCoordinator(env,'epg-localization');
- try{await localizeFilmTitles(run.watchlist,titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
+ try{await localizeFilmTitles(run.watchlist.filter(film=>!film.canonicalTitle),titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
  titles=null;
  let people=freeze?{}:await loadJSON(env,'people.json')||{};
  try{await localizeByLetterboxd(run.watchlist,people,wikidata);await saveCanonicalMirror(env,'people.json',people);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
@@ -3826,7 +3845,7 @@ async function epgSync(env,run){
  const films=run.watchlist.map(f=>withAvailability({...f,...byId.get(String(f.id)),shows:byId.get(String(f.id))?.shows||[]}));
  const countShows=[...byId.values()].reduce((n,f)=>n+f.shows.length,0),channels=result.coverage.length,futureFullChannels=result.coverage.filter(c=>c.max>=now+24*3600000).length;const weekChannels=result.coverage.filter(c=>c.max>=now+EPG_RETAIN_FUTURE_MS-24*3600000).length;
  const discoveryHolder={discovery:result.discovery};result.films=null;result.coverage=null;result.discovery=null;
- const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
+ const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!f.tmdbLink:!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!(f.directors?.length||f.actors?.length):f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>run.watchlistSnapshot?!!(f.directors?.length||f.actors?.length):f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
  byId.clear();epgBoundary(run.runId,'epg_report_build','exit',{elapsedMs:Date.now()-preSealStarted,items:films.length,count:countShows});
  const nextWatchlist={updatedAt:report.updatedAt,films:run.watchlist};
  const gate=await ratingsGate(env);
