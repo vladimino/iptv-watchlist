@@ -1,4 +1,4 @@
-// AIR-764 (cast implementation of the A3 candidate): CANONICAL_CREDIT_SELECTION_SQL is the canonical-mode statement of catalogEmbeddedCast. Against the shared
+// AIR-764 (cast implementation of the A3 candidate): CANONICAL_CREDIT_SELECTION_SQL is the canonical-mode per-Film statement. Against the shared
 // CREDIT_SELECTION_SQL in canonical mode it returns the same consumed rows (rank, ties, limit, partial probe, name facts, original, holders) in the same order; in any
 // other mode it returns exactly one guard row (rank -1) instead of the legacy rows; name facts are computed once over the union of both role arms; a malformed fact list
 // is an unusable read through the real reader. Offline: scratch sqlite only.
@@ -11,7 +11,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {CANONICAL_CAST_HOLDERS_SQL, CANONICAL_CAST_ROWS_SQL, CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, canonicalCastCredits, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
-import {catalogEmbeddedCast, projectCastRows} from '../src/canonical-catalog-reader.js';
+import {CAST_FILMS_CHUNK, catalogEmbeddedCast, projectCastRows} from '../src/canonical-catalog-reader.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
 const FILM = 'film:tmdb:400';
@@ -102,6 +102,14 @@ assert.equal(CANONICAL_CREDIT_SELECTION_SQL.includes(PERSON_NAME_FACTS_SQL('g.ho
 assert.equal(CANONICAL_CREDIT_SELECTION_SQL.includes('film_person_credit WHERE'), false, 'no legacy probe is sent');
 assert.ok(CANONICAL_CREDIT_SELECTION_SQL.length < CREDIT_SELECTION_SQL.length);
 
+// more than one set of CAST_FILMS_CHUNK Films, all sharing a holder: each Film gets what it gets when read alone
+const wide = Array.from({length: CAST_FILMS_CHUNK + 20}, (_, i) => 1000 + i);
+exec(file, wide.map(n => `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',1,'tmdb:${n}','W','${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('film:tmdb:${n}','${H}','${H}','actor','tmdb',0,NULL,NULL,'${AT}');`).join(''));
+const whole = await catalogEmbeddedCast({DB: d1Standin(file)}, wide.map(n => ({id: 'tmdb_' + n})));
+const alone = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_' + wide.at(-1)}]);
+assert.deepEqual(whole.cast.get('tmdb_' + wide.at(-1)), alone.cast.get('tmdb_' + wide.at(-1)));
+assert.ok(whole.cast.get('tmdb_' + wide.at(-1)), 'a Film of the second set has its cast');
+assert.equal(whole.cast.size, wide.length);
 // legacy mode: one guard row, never the legacy rows or nothing
 for (const value of ['legacy']) {
   mode(file, value);

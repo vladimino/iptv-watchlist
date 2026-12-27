@@ -860,7 +860,7 @@ const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,lande
 // omitted, not a read error.
 const CAST_CAP=200;
 // Films of one set-based credit batch. The batches run one after another, so other D1 requests can run between them.
-export const CAST_FILMS_CHUNK=500;
+export const CAST_FILMS_CHUNK=100;
 const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
 const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};

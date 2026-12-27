@@ -336,7 +336,7 @@ export function programmeHolders(rows){
  }
  return [...holders].sort();
 }
-// Canonical-mode statement for a reader that has already proven mode 'canonical' (catalogEmbeddedCast): the legacy probes are not sent, name facts and original
+// Canonical-mode statement for a reader that has already proven mode 'canonical' (the Film page credits, film-credits-reader): the legacy probes are not sent, name facts and original
 // are computed once over the union of the two role arms, and a row of rank -1 and role 'guard' is returned when the mode is not 'canonical' at statement time
 // (the same-statement guard of CREDIT_SELECTION_SQL, which otherwise would answer with no rows). The caller must refuse a guard row and keeps its own
 // closing mode and generation fence: the guard reads the mode at statement time only.
