@@ -44,28 +44,37 @@ async function adminPredictionRecoveryRoute(request,env,url){
  let pin=null;
  if(params.has('pin')){pin=params.get('pin');if(!/^R1\.[0-9a-f]{32}$/.test(pin))return adminError('invalid_pin',400);}
  const {env:readEnv,versions}=recoveryReadOnlyEnv(env);
+ // ADR 0245: the runner's `film--…` wire id is the canonical Film id.
+ const addressedId=filmId.startsWith('film--')?filmId.replaceAll('--',':'):filmId;
  let snapshot,lease,run;
  try{
-  snapshot=await loadPredictionDiagnosticSnapshot(readEnv,filmId);
+  snapshot=await loadPredictionDiagnosticSnapshot(readEnv,addressedId);
   [lease,run]=await Promise.all([recoveryRead(readEnv,RUNNER_LEASE_KEY),recoveryRead(readEnv,RECOVERY_LATEST_RUN_KEY)]);
   // ADR 0183 / AIR-558: the index has no raw ETag; the D1 token (both domains' generations) stands in for it in the pin.
-  versions.set(RECOVERY_VIEW_INDEX_KEY,await viewIndexD1Version(readEnv));
+  // Under `film_id` the view index is not a source of this assessment (the computed facts below are).
+  if(!snapshot.computedFilm)versions.set(RECOVERY_VIEW_INDEX_KEY,await viewIndexD1Version(readEnv));
   if(typeof PredictionD1!=='undefined'){const authority=await PredictionD1.readPredictionAuthority(readEnv.DB);versions.set('prediction-domain',authority.version+':'+authority.mode+':'+authority.generation+':'+authority.queueGeneration+':'+authority.profileGeneration);}
  }catch{return adminError('storage_unavailable',503);}
+ // Under `film_id` the queue facts are computed for this Film; they are part of what the pin names.
+ const computed=snapshot.computedFilm&&!snapshot.computedFilm.unavailable?snapshot.computedFilm:null;
+ if(computed)versions.set('computed-film',await adminDigest(JSON.stringify([computed,snapshot.films?.[addressedId]?.predictions?.current?.generatedAt??null])));
  const current=await recoveryPin(versions);
  if(pin&&pin!==current)return adminError('stale_pin',409);
  const nowMs=Date.now();
- const diagnostic=predictionFilmDiagnostic(snapshot,filmId,nowMs);
+ let diagnostic=predictionFilmDiagnostic(snapshot,addressedId,nowMs);
+ // The planner decides currency: a Film it counts as outstanding (an active recovery intent included) is not current, one it does not is.
+ if(computed&&typeof computed.outstanding==='boolean'&&diagnostic.prediction.presence==='recorded')diagnostic={...diagnostic,prediction:{...diagnostic.prediction,current:!computed.outstanding}};
  const runValue=run.value&&typeof run.value==='object'?run.value:null;
  // Absence from the programme and the catalog is a fact only when both were read.
  const catalogRead=snapshot.programmeStatus==='recorded'&&snapshot.catalogStatus==='recorded';
+ const survivor=snapshot.identity?.survivor??null,same=id=>computed&&String(id).replaceAll('--',':')===survivor?filmId:id;
  const assessment=PredictionRecovery.assessPredictionRecovery({
   filmId,now:nowMs,diagnostic,snapshotReasons:diagnostic.snapshot.reasons,
-  sources:{film:snapshot.films?.[filmId]?.status==='unavailable'?'unavailable':'recorded',queue:snapshot.queueStatus,profile:snapshot.profileStatus},
-  catalogMember:snapshot.filmsById.has(filmId)?true:catalogRead?false:null,
-  queueActivityAt:recoveryActivity(snapshot.queue),
+  sources:{film:snapshot.films?.[addressedId]?.status==='unavailable'?'unavailable':'recorded',queue:computed?'recorded':snapshot.queueStatus,profile:snapshot.profileStatus},
+  catalogMember:computed?computed.found===true:snapshot.filmsById.has(filmId)?true:catalogRead?false:null,
+  queueActivityAt:computed?recoveryActivity({lastCheckAt:runValue?.completedAt??runValue?.createdAt}):recoveryActivity(snapshot.queue),
   nominalNextRunAt:scheduledRunFields().nextScheduledRunAt,
-  runner:{lease:lease.status,leaseRunId:lease.value?.runId??null,leaseExpiresAt:lease.value?.expiresAt??null,run:run.status,runId:runValue?.runId??null,selectedIds:Array.isArray(runValue?.selectedIds)?runValue.selectedIds:null,resultIds:runValue?.results&&typeof runValue.results==='object'&&!Array.isArray(runValue.results)?Object.keys(runValue.results):null},
+  runner:{lease:lease.status,leaseRunId:lease.value?.runId??null,leaseExpiresAt:lease.value?.expiresAt??null,run:run.status,runId:runValue?.runId??null,selectedIds:Array.isArray(runValue?.selectedIds)?runValue.selectedIds.map(same):null,resultIds:runValue?.results&&typeof runValue.results==='object'&&!Array.isArray(runValue.results)?Object.keys(runValue.results).map(same):null},
  });
  return json({
   pin:current,
@@ -74,7 +83,7 @@ async function adminPredictionRecoveryRoute(request,env,url){
   assessment,
   snapshot:{
    consistent:diagnostic.snapshot.consistent,reasons:diagnostic.snapshot.reasons,
-   queue:{status:snapshot.queueStatus,refreshedAt:snapshot.queue?.refreshedAt??null,programmeRunId:snapshot.queue?.programmeRunId??null,lastActivityAt:recoveryActivity(snapshot.queue)},
+   queue:{status:computed?'computed':snapshot.queueStatus,refreshedAt:snapshot.queue?.refreshedAt??null,programmeRunId:snapshot.queue?.programmeRunId??null,lastActivityAt:recoveryActivity(snapshot.queue)},
    profile:{status:snapshot.profileStatus,version:snapshot.profile?.version??null},
    programme:{status:snapshot.programmeStatus,programmeRunId:snapshot.programme?.runId??null},
    publishedGeneration:{status:snapshot.publishedGenerationStatus,programmeRunId:snapshot.publishedGeneration?.programmeRunId??null},

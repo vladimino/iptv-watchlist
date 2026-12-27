@@ -157,6 +157,7 @@ export const PREDICTION_READER_GLOBALS=Object.freeze([
  'const PredictionFilmState=Object.freeze({readerFor:env=>PredictionWiring.filmStateReader(env)});',
  'const PredictionComputedDiagnostics=Object.freeze({readerFor:env=>PredictionWiring.computedDiagnostics(env)});',
  'const PredictionViewRead=Object.freeze({select:env=>PredictionWiring.viewRead.select(env)});',
+ 'const PredictionRecoveryFacts=Object.freeze({readerFor:env=>PredictionWiring.recoveryFacts(env)});',
 ]);
 export function scopedPredictionReaders(){
  return scopedImports('src/prediction-synopsis-change.js','PredictionSynopsisChange','const {normalizeValue,valueDigest}=FilmMetadataProvenance;')+'\n'

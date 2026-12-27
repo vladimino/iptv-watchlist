@@ -203,6 +203,42 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   return {identity:{status:'present',reason:null,filmId,redirectedFrom:[]},state:{...state,storageId}};
  }
 
+ // `addressedIn` for a LIST of spellings at a bounded statement cost: one identity batch before and one after (`resolveFilmId.many`, the same fence) around one set-wise current read. The state is only the
+ // pointer's typed state (no payload, no fingerprint), for a consumer that reads its own facts. An identity batch that cannot be read leaves every stored spelling unreadable; a resolver without `many` is asked per id.
+ async function addressedMany(storageIds,pin){
+  if(typeof resolveFilmId?.many!=='function')return Promise.all(storageIds.map(id=>addressedIn(id,pin)));
+  const stored=storageIds.filter(id=>!FILM_ID.test(id));
+  const batch=async()=>{
+   if(!stored.length)return {answers:new Map()};
+   try{return {answers:await resolveFilmId.many(stored)};}
+   catch(error){if(isBudget(error))throw error;return {problem:'identity_unreadable'};}
+  };
+  const first=await batch();
+  const canonical=id=>FILM_ID.test(id)?id:first.answers?.get(id)?.state==='ok'&&FILM_ID.test(first.answers.get(id).filmId||'')?first.answers.get(id).filmId:null;
+  const ids=[...new Set(storageIds.map(canonical).filter(Boolean))];
+  let current={};
+  if(ids.length){
+   const read=await facade.current(ids);
+   if(read.route!==ROUTE_FILM_ID||read.token!==pin.token||Object.values(read.films).some(f=>f?.state==='unknown'&&f.reason==='route_moved'))throw new FilmStateError('route_moved','unknown');
+   current=read.films;
+  }
+  const again=await batch();
+  return storageIds.map(id=>{
+   const refuse=(status,reason)=>({identity:{status,reason,filmId:null},state:unknown(reason,{storageId:id})});
+   const direct=FILM_ID.test(id),filmId=canonical(id);
+   if(!direct){
+    if(first.problem)return refuse('unavailable',first.problem);
+    const answer=first.answers.get(id);
+    if(!filmId)return refuse(BRIDGE_IDENTITY[answer?.state]??'unavailable',BRIDGE_UNKNOWN[answer?.state]??'identity_unknown');
+    if(again.problem||again.answers.get(id)?.state!=='ok'||again.answers.get(id).filmId!==filmId)return refuse('unavailable','identity_moved');
+   }
+   const state=current[filmId]??{state:'unknown',reason:'state_missing'};
+   const identity=!direct?{status:'present',reason:null,filmId,redirectedFrom:[]}
+    :state.state==='unknown_film'?{status:'none',reason:state.reason,filmId:null}:state.state==='unknown'?{status:'unavailable',reason:state.reason,filmId:null}:{status:'present',reason:null,filmId:state.state==='redirected'?state.to:id,redirectedFrom:state.state==='redirected'?[id]:[]};
+   return {identity,state:{state:state.state,reason:state.reason??null,to:state.to??null}};
+  });
+ }
+
  // The typed, non-throwing answer for a canonical Film. `{handled:false}` only for the explicit legacy sentinel; an unknown answer under any route is unknown.
  async function state(filmId){
   if(!text(filmId)||!FILM_ID.test(filmId))return {state:'unknown_film',filmId,reason:'not_a_film_id'};
@@ -239,11 +275,11 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
  }
 
  // The identity and prediction record of one spelling for a consumer that needs the typed facts (per-Film diagnostics): `legacy(pin)` and `filmId(pin, addressed)` run under ONE pin.
- // `addressed(storageId)` answers `{identity,state}`; the legacy branch is the caller's own unchanged composition.
+ // `addressed(storageId)` answers `{identity,state}`, `addressedAll(storageIds)` the list form; the legacy branch is the caller's own unchanged composition.
  async function operation({legacy,filmId}){
   return pinned({
    [ROUTE_LEGACY]:pin=>legacy(pin),
-   [ROUTE_FILM_ID]:pin=>filmId(pin,storageId=>addressedIn(storageId,pin)),
+   [ROUTE_FILM_ID]:pin=>filmId(pin,storageId=>addressedIn(storageId,pin),storageIds=>addressedMany(storageIds,pin)),
   });
  }
 
