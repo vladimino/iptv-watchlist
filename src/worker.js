@@ -1348,20 +1348,20 @@ function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
  return {programmeRunId,pinned,watchedMarkEnabled:true,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:null,total:0,posterCoverage:{catalog:0,metadataCache:0,missing:0},displayExclusion:{state:'unavailable',excluded:0},films:[],channels:[]};
 }
+// One needle list per selected canonical genre: genres are AND, so the SQL page asks for each of them (ADR 0065 amendment).
 function availableGenreNeedles(genres){
- const needles=new Set(),keys=new Set();
+ const groups=new Map();
+ const aliases=typeof PROFILE_GENRE_ALIASES==='object'&&PROFILE_GENRE_ALIASES?PROFILE_GENRE_ALIASES:{};
  for(const genre of genres||[]){
   if(typeof genre!=='string')continue;
-  const trimmed=genre.trim();
-  if(!trimmed)continue;
+  const trimmed=genre.trim(),key=availableGenreKey(trimmed);
+  if(!key)continue;
+  const needles=groups.get(key)||new Set();groups.set(key,needles);
   needles.add(trimmed);
-  const folded=trimmed.toLocaleLowerCase('ru').replace(/\s+/g,' ');
-  if(folded)needles.add(folded);
-  const key=availableGenreKey(trimmed);if(key)keys.add(key);
+  needles.add(trimmed.toLocaleLowerCase('ru').replace(/\s+/g,' '));
+  for(const [name,alias] of Object.entries(aliases))if(alias===key)needles.add(name);
  }
- const aliases=typeof PROFILE_GENRE_ALIASES==='object'&&PROFILE_GENRE_ALIASES?PROFILE_GENRE_ALIASES:{};
- for(const [name,key] of Object.entries(aliases))if(keys.has(key))needles.add(name);
- return [...needles];
+ return [...groups.values()].map(needles=>[...needles]);
 }
 function availableCreditNeedles(ids){
  const needles=new Set();
@@ -1402,13 +1402,13 @@ function availablePageMatch(film,query,now){
  if(query.maxRuntime!=null&&!(runtime>0&&runtime<=query.maxRuntime))return false;
  if(query.genres.length){
   const keys=new Set((film.genres||[]).map(availableGenreKey).filter(Boolean));
-  if(!query.genres.some(genre=>keys.has(availableGenreKey(genre))))return false;
+  if(!query.genres.every(genre=>keys.has(availableGenreKey(genre))))return false;
  }
  const mechanics=new Set(film.fingerprint?.plotMechanics||[]);
  const moods=new Set([...(film.fingerprint?.moodIds||[]),...(film.prediction?.moodIds||[])]);
- if(query.mechanics.length&&!query.mechanics.some(id=>mechanics.has(id)))return false;
- if(query.moods.length&&!query.moods.some(id=>moods.has(id)))return false;
- for(const [dimension,value] of query.execution)if(film.fingerprint?.execution?.[dimension]!==value)return false;
+ // Genres, mechanics and moods are AND; the values of one execution dimension are OR (a film has one), the dimensions AND.
+ if(!query.mechanics.every(id=>mechanics.has(id))||!query.moods.every(id=>moods.has(id)))return false;
+ for(const dimension of new Set(query.execution.map(([name])=>name)))if(!query.execution.some(([name,value])=>name===dimension&&film.fingerprint?.execution?.[dimension]===value))return false;
  if(query.minPrediction!=null&&!(film.prediction.predictedRating>=query.minPrediction))return false;
  if(query.minProbability!=null&&!(film.prediction.probability4Plus>=query.minProbability))return false;
  if(query.lastChanceOnly){

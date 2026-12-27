@@ -87,6 +87,14 @@ assert.ok(!r.body.films.some(f=>f.id==='tmdb_99'),'a show outside the 96h window
 r=await get('?genre=Комедия');
 assert.equal(r.status,200,JSON.stringify(r.body));
 assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_15'],'genre is applied before the page');
+r=await get('?genre=Комедия&genre=Драма');
+assert.deepEqual(r.body.films,[],'two genres: a film needs both');
+r=await get('?execution=payoff:weak&execution=payoff:strong');
+assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7','tmdb_15'],'values of one execution dimension are OR');
+r=await get('?execution=payoff:strong&execution=pace:fast');
+assert.deepEqual(r.body.films,[],'execution dimensions are AND');
+r=await get('?mechanic=investigation&mechanic=heist');
+assert.deepEqual(r.body.films,[],'mechanics are AND');
 
 r=await get('?started=1');
 assert.equal(r.status,200,JSON.stringify(r.body));

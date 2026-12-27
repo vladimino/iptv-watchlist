@@ -5,6 +5,7 @@
 **Recorded at:** 2026-10-31
 **Approval source:** [Explicit owner acceptance of ADR 0065 and visual approval of the amended Person-reference Mermaid on 2026-10-31](https://trello.com/c/LtoEguNS#comment-6ae5db4865ea258914e007e4), after [independent PASS review of PR #284 code HEAD `27cd9e5`](https://github.com/vladimino/iptv-watchlist/pull/284#pullrequestreview-5722655713). Scope: the read-only Finds person-filter client of the existing D1 GET only. This does not authorize D1/R2 writes, migrations, feature flags, Access, Scheduled Tasks, general site read cutover or domain authority flip.
 **Related work:** [AIR-16](https://trello.com/c/LtoEguNS), [AIR-275](https://trello.com/c/4x7hH0gI), [ADR 0009](0009-canonical-film-person-identity.md), [ADR 0051](0051-d1-domain-r2-blobs.md), [ADR 0057](0057-tmdb-tv-identity-and-retired-movie-ids.md), [ADR 0059](0059-person-identity-projection.md), [ADR 0062](0062-d1-person-identity-read.md)
+**Amended:** [Amendment 1](#amendment-1-2026-12-27-air-1216) (Accepted 2026-12-27) replaces the sentence «Inside a facet, OR is unchanged» of decision 5.  
 **Supersedes:** [ADR 0062](0062-d1-person-identity-read.md) in part. That record left the live page on the stored role id. This record lets the Finds actor and director filter read the identity GET. The route, its bounds and the watchlist grid are unchanged.
 **Superseded by:** None
 **Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The Finds actor and director filter moves from role ids to Person ids behind redirects at cutover.  
@@ -52,3 +53,15 @@ Rollback is reverting the page reader. No row, flag, binding or schedule changes
 - **Implementation:** `public/app.js`, `tests/contextual-finds.mjs`
 - **Contract:** [Catalog](../reference/api/catalog.md#filter-context), [D1 catalog views](../reference/api/d1-catalog.md#person-identity), [person identity projection](../reference/domain/person-identity-projection.md)
 - **Diagram:** [Film/Person lifecycle](../architecture/film-person-lifecycle.md). The owner [visually approved the changed Person-reference figure on 2026-10-31](https://trello.com/c/LtoEguNS#comment-6ae5db4865ea258914e007e4) after independent review.
+
+## Amendment 1 (2026-12-27, AIR-1216)
+
+**Status:** Accepted, 2026-12-27. **Approval source:** [Approval source](APPROVAL_URL). Card: [AIR-1216](https://trello.com/c/HbqcJBU0).
+
+It replaces «Inside a facet, OR is unchanged» in decision 5. The rule holds wherever these filters apply: the watchlist grid, Finds in the page and the Finds route.
+
+1. Selected genres, mechanics and moods are AND: a film must have every selected value. A genre is compared per selected canonical genre.
+2. Selected channels stay OR.
+3. Selected values of one «Исполнение» dimension stay OR, because a film has one value per dimension. Different dimensions stay AND.
+
+Actor, director and the other hard filters are unchanged. No persisted data, schema, flag or write changes.
