@@ -175,6 +175,8 @@ async function gardenSearch(query) {
     card.programme = body.programme;
     card.decisionHash = body.decisionHash;
     card.searchFailed = body.searchFailed;
+    // The card's own search failing is remembered: «Назад» from a typed search brings «Ещё раз» back.
+    if (!query) card.ownFailed = body.searchFailed;
     card.found = gardenRank(body.candidates, body.programme, card.row);
     if (asked) card.suggested = card.found[0];
     // The film asked about stays the first one after «Другой».
@@ -201,8 +203,10 @@ const gardenRefusal = film => film.refusal === 'already_current' ? 'Уже пр�
 // Where it airs helps to tell two films apart: the first three names, the rest unfold in place.
 function gardenChannels(names = []) {
   if (!names.length) return '';
-  const rest = names.slice(3);
-  return `<div class="gd-channels">${names.length > 1 ? 'Каналы' : 'Канал'}: <b>${gardenEscape(names.slice(0, 3).join(', '))}</b>${rest.length ? `<span hidden>, <b>${gardenEscape(rest.join(', '))}</b></span> <button type="button" data-channels="1">ещё ${rest.length}</button>` : ''}</div>`;
+  const third = names[2], rest = names.slice(3);
+  // A phone shows two names: the third one and the count on the button differ by the stylesheet.
+  const more = names.length > 2 ? ` <button type="button" data-channels="1"${rest.length ? '' : ' class="is-narrow"'}>${rest.length ? `<i class="is-wide">ещё ${rest.length}</i>` : ''}<i class="is-narrow">ещё ${rest.length + 1}</i></button>` : '';
+  return `<div class="gd-channels">${names.length > 1 ? 'Каналы' : 'Канал'}: <b>${gardenEscape(names.slice(0, 2).join(', '))}</b>${third ? `<span class="gd-third">, <b>${gardenEscape(third)}</b></span>` : ''}${rest.length ? `<span hidden>, <b>${gardenEscape(rest.join(', '))}</b></span>` : ''}${more}</div>`;
 }
 function gardenEpg() {
   const p = gd.card.programme;
@@ -673,7 +677,7 @@ function gardenAct(action) {
       Object.assign(gd.card, {view: 'other', full: true, failure: null});
       return gardenSearch('');
     }
-    Object.assign(gd.card, {view: action === 'other' ? 'other' : 'main', query: '', link: null, failure: null, loading: false, error: null, searchFailed: false});
+    Object.assign(gd.card, {view: action === 'other' ? 'other' : 'main', query: '', link: null, failure: null, loading: false, error: null, searchFailed: !!gd.card.ownFailed});
     return gardenRender();
   }
   if (action === 'bed') { gd.bed = []; return gardenAdvance(); }
@@ -698,7 +702,10 @@ gardenEl().addEventListener('click', event => {
   // Unfolds in place too. The pinned panel of a phone is unpinned, so a long list cannot cover the films.
   if (target('data-channels')) {
     const button = event.target.closest('[data-channels]');
-    button.previousElementSibling.hidden = false;
+    const list = button.parentElement;
+    list.classList.add('is-all');
+    const hidden = list.querySelector('[hidden]');
+    if (hidden) hidden.hidden = false;
     button.closest('.wz-prog')?.classList.add('is-open');
     return button.remove();
   }

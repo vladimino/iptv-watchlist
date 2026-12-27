@@ -1674,19 +1674,14 @@ export function keepFirstFailure(secondary,first){
  return secondary;
 }
 export const DECISION_DELTA_CAP=64;
-// The stored decision of one active observation, for the owner's «Это фильм» (ADR 0301). One indexed read.
-export async function readActiveDecision(env,key){
+// The stored decision of one active observation, for the owner's «Это фильм» (ADR 0301). One indexed read. The Limb card also asks,
+// in the same statement, for the names of the channels that show it, the most airings first, from its own show rows by the primary key.
+export const ACTIVE_CHANNELS_SQL="(SELECT json_group_array(channel) FROM (SELECT channel FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel<>'' GROUP BY channel ORDER BY COUNT(*) DESC, channel))";
+export async function readActiveDecision(env,key,{channels=false}={}){
  assertOpen(await readAuthority(env));
- const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",[key]);
+ const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash"+(channels?", "+ACTIVE_CHANNELS_SQL+" AS channels_json":"")+" FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",channels?[key,key]:[key]);
  if(!row)return null;
- return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null};
-}
-// The names of the channels that show one active observation, the most airings first, for the Limb card. It reads that observation's
-// own show rows by the primary key, nothing else.
-export async function readActiveChannels(env,key){
- assertOpen(await readAuthority(env));
- const rows=await many(database(env),"SELECT channel FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel<>'' GROUP BY channel ORDER BY COUNT(*) DESC, channel",[key]);
- return rows.map(row=>row.channel);
+ return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{})};
 }
 // The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
 // statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).

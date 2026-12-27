@@ -184,7 +184,8 @@ const cards = {
   const card = answer('Дом', 2013, [film('2', 'Дом', 2003, 89)]);
   card.programme.channels = ['Первый', 'Кино <HD>', 'Мир', 'Дом кино', 'Ретро'];
   const page = await boot({rows: [rows[0]], cards: {'a|2013': card}});
-  const shown = /gd-channels">Каналы: <b>Первый, Кино &lt;HD&gt;, Мир<\/b><span hidden>, <b>Дом кино, Ретро<\/b><\/span> <button type="button" data-channels="1">ещё 2</;
+  // Two names, then the third (hidden on a phone by the stylesheet) and the rest; each width has its own count.
+  const shown = /gd-channels">Каналы: <b>Первый, Кино &lt;HD&gt;<\/b><span class="gd-third">, <b>Мир<\/b><\/span><span hidden>, <b>Дом кино, Ретро<\/b><\/span> <button type="button" data-channels="1"><i class="is-wide">ещё 2<\/i><i class="is-narrow">ещё 3</;
   assert.match(page.html(), shown);
   await page.click('data-act', 'other');
   assert.match(page.html(), shown);
@@ -208,6 +209,16 @@ const cards = {
   assert.match(page.html(), /Какой это фильм\?/);
   const grid = await boot({rows: [rows[1]], cards: all});
   assert.match(grid.html(), /Какой из них[\s\S]*Ответ запомнится для всех показов[\s\S]*data-pick="3"/);
+}
+
+// The card's own search failed: a typed search and «Назад» leave «Ещё раз» in place.
+{
+  const all = {'c|2020': answer('Шоу', 2020, [], {searchFailed: true})};
+  const page = await boot({rows: [rows[2]], cards: all});
+  all['c|2020'] = answer('Шоу', 2020, []);
+  await page.type('шоу');
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /Поиск не отвечает[\s\S]*data-act="retry"/);
 }
 
 // A film that is not in the catalogue (ADR 0313): «Это он» adds it; «Отменить» revokes and then removes the added film.

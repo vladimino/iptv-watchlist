@@ -1239,7 +1239,9 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  assert.deepEqual([found.body.programme.title,found.body.programme.description,found.body.programme.categories],['Дом (2013)','Описание из программы',['Ужасы']]);
  assert.deepEqual(found.body.candidates.map(row=>[row.tmdbId,row.refusal]),[['41',null],['55','film_absent']],'a film outside the catalogue is shown with no way to assign it');
  assert.equal(tmdb.length,3,'one search and one detail per candidate');
- assert.deepEqual(await Authority.readActiveChannels(env,'нет|'),[],'no observation, no channel');
+ const channelPlan=limbDb.db.sql('EXPLAIN QUERY PLAN SELECT '+Authority.ACTIVE_CHANNELS_SQL.replace('?',"''")).map(row=>row.detail).join('\n');
+ assert.match(channelPlan,/SEARCH discovery_observation_show USING (COVERING )?(PRIMARY KEY|INDEX sqlite_autoindex_discovery_observation_show_1) \(source_key=\? AND observation_key=\?\)/,channelPlan);
+ assert.equal((await Authority.readActiveDecision(env,other.key)).channels,undefined,'other readers of the decision ask for no channels');
  assert.deepEqual(found.body.programme.channels,['Первый'],'channel names of the observation');
  const linked=await api('/api/admin/limb/candidates?key='+encodeURIComponent(other.key)+'&q='+encodeURIComponent('https://www.themoviedb.org/movie/55-dom-2'));
  assert.deepEqual([linked.body.candidates.map(row=>row.tmdbId),tmdb.length],[['55'],4],'a pasted TMDB link is one detail read by id, no text search');
