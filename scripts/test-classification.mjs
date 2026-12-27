@@ -1972,9 +1972,6 @@ export const FILES={
  "admin-identity-revoke-page.mjs": {
   "suite": "core"
  },
- "admin-identity-group-page.mjs": {
-  "suite": "core"
- },
  "discovery-catalog-read-census.mjs": {
   "suite": "core"
  },

@@ -193,7 +193,6 @@ const adminRead = read('src/admin/read.js');
 assert.match(adminRead, /if\(queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before any read');
 assert.doesNotMatch(adminRead, /consumer-switch GO/, 'the leftover consumer-switch GO comment is retired');
 assert.match(adminRead, /Catalogue Film search is GET \/api\/admin\/film-search/);
-assert.match(read('src/admin/identity-group-client.js'), /\/api\/admin\/film-search\?q=/, 'identity group title search uses the canonical reader');
 
 assert.match(read('build.mjs'), /assets\['\/film-search\.js'\]/);
 assert.match(read('public/index.html'), /<script src="\/film-search\.js"><\/script>/);

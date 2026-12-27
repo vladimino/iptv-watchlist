@@ -52,8 +52,6 @@ assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.j
 assets['/admin/identity/revoke']={body:fs.readFileSync('public/admin-identity-revoke.html','utf8'),type:'text/html'};
 assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-view.js','utf8'),fs.readFileSync('public/admin-identity-revoke.js','utf8')]),type:'text/javascript'};
 // ADR 0181: the owner group workflow for one movie. Its own page and script: the read-only queue and the revoke page never share this bundle.
-assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-group.html','utf8'),type:'text/html'};
-assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 assets['/admin-settings.js']={body:fs.readFileSync('public/admin-settings.js','utf8'),type:'text/javascript'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
