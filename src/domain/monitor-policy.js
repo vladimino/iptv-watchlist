@@ -285,8 +285,11 @@ function evaluateLetterboxdNow(model, now) {
 // AIR-596 (ADR 0210): `previous.noProgressOpenSince` is the first-seen time of an open `predictions_no_progress` incident, `previous.openMetrics` and
 // `previous.openMetricsAt` its last measured metrics and when they were measured, `previous.progressAt` the progress time the previous tick knew. While the
 // incident is open, a tick that cannot read or decide the verdict keeps it open with the last measured metrics under their original time and a typed `held`
-// reason; it recovers only on a progress time newer than the one its last proven stalled observation measured, or on proven zero eligible work, and `facts.recovery` names which. Without an
-// open incident an undecidable tick is `delayed` (visible, never healthy, never an alert by itself; ADR 0182 decision 4).
+// reason; it recovers only on a progress time newer than the one its last proven stalled observation measured, or on proven zero eligible work, and `facts.recovery` names which. When only the
+// eligible count is unknown (unclassified Films), such a newer progress time that is also inside the no-progress limit (`facts.progressFresh`) recovers it too, and the stream stays `delayed`
+// (ADR 0210 amendment 1). The same amendment adds a time-only verdict for an unknown eligible count: when the silence has reached the shared no-progress limit
+// (`facts.silentMs`, set by the runtime only then, measured from the last confirmed progress, else from `unknownSince`), a new `predictions_no_progress` is raised (an
+// already open one is held as before). Without that, an undecidable tick with no open incident is `delayed` (visible, never healthy, never an alert by itself; ADR 0182 decision 4).
 const HELD_WHY = {queue_unreadable: 'the prediction queue could not be read', queue_absent: 'the prediction queue is absent', split_unknown: 'the eligible work cannot be read',
   progress_unknown: 'no progress time is known', progress_unconfirmed: 'no new confirmed progress since the previous check'};
 const predictionHold = (openSince, held, previous) => {
@@ -314,7 +317,19 @@ export function evaluatePredictions(facts, previous, now) {
   const why = facts.blockedReason === 'quota' ? ' (the last batch reported a quota limit)' : '';
   const last = time(facts.lastProgressAt), prior = time(previous?.progressAt);
   let state = 'healthy', recovery = null, held = null;
-  if (eligible === null) held = 'split_unknown';
+  // The baseline of a recovery by progress: the progress time the incident's last real measurement saw, never the memo clock a held tick may have moved
+  // (an entry that holds nothing but a `held` reason was never measured and falls back to the previous tick's clock).
+  const measured = previous?.openMetrics && typeof previous.openMetrics === 'object' && Object.keys(previous.openMetrics).some(name => name !== 'held') ? previous.openMetrics : null;
+  const baseline = measured ? time(measured.lastProgressAt) : prior;
+  const newer = last !== null && (baseline === null || last > baseline);
+  if (eligible === null) {
+    if (openSince === null && Number.isFinite(facts.silentMs)) {
+      state = 'degraded';
+      issues.push(issue('predictions_no_progress', 'degraded', 'predictions', 'The eligible prediction count is unknown and there is no confirmed progress for ' + hours(facts.silentMs) + ' hours' + (last === null ? ' (no earlier progress is known)' : ' (last confirmed progress ' + new Date(last).toISOString() + ')') + why,
+        metrics({eligibleUnknown: true, pending, idleMs: facts.silentMs, lastProgressAt: iso(last), activeRun: stall.activeRun === true || facts.activeRun === true ? true : null, quota: facts.blockedReason === 'quota' ? true : null})));
+    } else if (openSince !== null && facts.progressFresh === true && newer) { state = 'delayed'; recovery = 'progress'; }
+    else held = 'split_unknown';
+  }
   else if (eligible === 0) { if (stall.state === 'waiting') { state = 'waiting'; recovery = 'retry_wait'; } else recovery = 'no_eligible_work'; }
   else if (stall.state === 'no_progress') {
     state = 'degraded';
@@ -322,14 +337,8 @@ export function evaluatePredictions(facts, previous, now) {
     issues.push(issue('predictions_no_progress', 'degraded', 'predictions', eligible + ' predictions are eligible and there is no confirmed progress for ' + hours(stall.idleMs ?? 0) + ' hours' + (stall.reason === 'repeated_orphan_starts' ? ', with ' + (orphans ?? 'repeated') + ' ownerless starts since (turned-away or abandoned without a film, last 2 hours)' : orphans !== null ? ', ' + orphans + ' ownerless starts in the last 2 hours' : '') + (stall.activeRun ? '; a run holds the lease now, which is not progress' : '') + (last === null ? ' (no earlier progress is known)' : ' (last confirmed progress ' + new Date(last).toISOString() + ')') + why,
       metrics({eligible, pending, idleMs: Number.isFinite(stall.idleMs) ? stall.idleMs : null, orphanStarts: orphans, lastProgressAt: iso(last), activeRun: stall.activeRun === true ? true : null, quota: facts.blockedReason === 'quota' ? true : null})));
   } else if (stall.state === 'ok' || (stall.state === 'running' && stall.sinceKnown === true)) {
-    // A recovery needs progress newer than the incident's own baseline: the last progress time its last proven stalled observation measured
-    // (`openMetrics.lastProgressAt`, kept unchanged through held ticks), never the memo clock, which an undecidable tick may already have moved past a
-    // genuine commit. An entry without typed metrics (written before ADR 0206) falls back to the previous tick's clock: it can only hold longer.
-    // Only a real measurement counts: an entry that holds nothing but a `held` reason (a legacy entry first seen held) keeps the conservative fallback
-    // through any number of held ticks; a measured stall with an unknown progress time has a null baseline.
-    const measured = previous?.openMetrics && typeof previous.openMetrics === 'object' && Object.keys(previous.openMetrics).some(name => name !== 'held') ? previous.openMetrics : null;
-    const baseline = measured ? time(measured.lastProgressAt) : prior;
-    if (openSince === null || (last !== null && (baseline === null || last > baseline))) recovery = 'progress'; else held = 'progress_unconfirmed';
+    // A recovery needs progress newer than the incident's own baseline (above).
+    if (openSince === null || newer) recovery = 'progress'; else held = 'progress_unconfirmed';
   } else if (stall.state === 'running') { if (openSince !== null) held = 'progress_unconfirmed'; }
   else held = stall.reason === 'queue_unreadable' ? 'split_unknown' : 'progress_unknown';
   if (held !== null) {

@@ -234,14 +234,18 @@ const Monitor=(()=>{
   const known=Date.parse(predictionStoredClockAt(previous,now)||'');
   const candidates=[evidenceAt,Number.isFinite(known)?known:null].filter(value=>Number.isFinite(value)&&value<=now+300000);
   const lastProgressMs=candidates.length?Math.max(...candidates):null;
-  // The unknown-age clock runs only across ticks that observed eligible work with no progress evidence: idle, deferred and unreadable ticks reset it, so work
-  // that becomes eligible is measured from the first tick that saw it, never from an earlier quiet tick.
-  const observingEligible=lastProgressMs===null&&Number.isInteger(shared.eligibleNow)&&shared.eligibleNow>0;
+  // The unknown-age clock runs only across ticks that observed eligible work, or an unknown eligible count (ADR 0210 amendment 1), with no progress evidence:
+  // idle and deferred ticks (proven zero) and unreadable or absent queues reset it, so work is measured from the first tick that saw it, never from an earlier quiet tick.
+  const pendingCount=computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null;
+  const observingEligible=lastProgressMs===null&&(Number.isInteger(shared.eligibleNow)?shared.eligibleNow>0:pendingCount!==0);
   const unknownSince=observingEligible?(Number.isFinite(Date.parse(previous?.unknownSince||''))?previous.unknownSince:iso(now)):null;
   // The orphan chain is counted after the progress time actually used, so a carried clock does not re-count starts that an evicted success preceded.
   const orphanStarts=predictionOrphansAfter(predictionRunEvidence({run:latest,recentRuns:runs,now}),lastProgressMs??-Infinity,now);
   const stall=predictionStallAssessment({now,sinceMs:lastProgressMs,eligibleNow:shared.eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:shared.activeRun,activeStartedAtMs:shared.activeStartedAtMs,observedSinceMs:unknownSince?Date.parse(unknownSince):null,orphanStarts});
-  return {present:true,pendingCount:computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
+  // ADR 0210 amendment 1: with an unknown eligible count only the time is judged, under the same no-progress limit. A proven zero (`pendingCount` 0) never is.
+  const silentSince=lastProgressMs??(unknownSince?Date.parse(unknownSince):null);
+  const silentMs=!Number.isInteger(shared.eligibleNow)&&pendingCount!==0&&silentSince!==null&&predictionProgressStalled(now-silentSince)?now-silentSince:null;
+  return {present:true,pendingCount,silentMs,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),progressFresh:lastProgressMs!==null&&!predictionProgressStalled(now-lastProgressMs),unknownSince,
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
    blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });

@@ -9,6 +9,8 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
+**Amendment 1:** Accepted 2026-12-27 (below): close on fresh progress and alert by time while the eligible count is unknown. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).  
+
 ## Context
 
 On 23 and 24 November 2026 the four Prediction Tasks kept reaching the Worker every 15 minutes, each `batch_start` answered and took a 12-minute lease, and no run ever submitted or completed (AIR-588). The last productive batch ended 23 Nov 21:28:21.539 Madrid (5 created, 2 recalculated). With 3171 hot and 3798 cold films outstanding, the Footer said «выполняется» at 10:50 Madrid and the Monitor sent `predictions_no_progress` only at the ticks that happened to fall between two runs (23:00, 08:00–10:00 Madrid), nothing from 00:00 to 07:00.
@@ -68,3 +70,17 @@ Code only; no data migration, no new persisted field, no flag. Rollback is a rev
 ## Follow-ups
 
 None required by this ADR.
+
+## Amendment 1: with an unknown eligible count, fresh progress closes the incident and a time limit alone opens one
+
+**Status:** Accepted (2026-12-27). **Selected option:** accept the closure and add a time-based alert. **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).
+
+**Context.** The computed `film_id` queue does not count eligible work while any Film is unclassified. Under decision 4 every such tick holds an open `predictions_no_progress` with `split_unknown`, so the incident opened on 2 December 2026 cannot close although runs create predictions. Closing it alone would leave the Monitor unable to report a new stop while the count stays unknown.
+
+**Decision.** This amends decisions 2, 3 and 4 for an unknown eligible count only.
+
+1. While the incident is open, a confirmed progress time that is both newer than the incident's baseline and inside the 60-minute limit recovers it, with `recoveryReason` `progress`. The stream stays `delayed`, never `healthy`.
+2. While no incident is open, a silence that reaches the same 60-minute limit opens `predictions_no_progress` (stream `degraded`, `metrics.eligibleUnknown`), with the ordinary confirmation and reminders. The silence is measured from the last confirmed progress; with none, from `unknownSince`, which now also runs across ticks with an unknown count. The orphan-start rule does not apply without a count.
+3. A proven zero (an empty `pending` list, or `pendingCount` 0) never alerts. An unreadable or absent queue raises nothing new and still holds an open incident, as does older or already-known progress. The Footer and the thresholds do not change.
+
+**Consequences.** A recovery cannot be followed by a new incident until another full 60 minutes pass without progress. With an unknown count, "nothing to do" cannot be told from a stop unless zero is proven: if every Film that could be predicted is deferred, exhausted or unclassified and runs record neither a commit nor a drained queue for 60 minutes, the alert is raised although there may be no work. The Footer keeps showing `unknown` while the Monitor reports `degraded`.
