@@ -99,7 +99,7 @@ async function addFilmRemoveRoute(request,env,url){
   const intent=read.intent;
   if(!intent||intent.observationKey!==key||intent.kind!=='identity_assign'||intent.receipt?.filmAdded!==true)return drRefused('not_added',409);
   const tmdbId=String(intent.command.tmdbId);
-  const lease=await acquireDiscoveryLease(env);
+  const lease=await acquireOwnerDiscoveryLease(env);
   if(!lease)return drRefused('lease_held',409);
   try{
    const holders=await DiscoveryAuthority.readOwnerAssignKeys(env,tmdbId);

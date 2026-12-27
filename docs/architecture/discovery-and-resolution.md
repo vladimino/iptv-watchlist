@@ -32,6 +32,9 @@ flowchart TD
     owner["Owner-approved maintenance call<br/>through Cloudflare Access"]
     exclude["policy_exclude"]
     notfilm["discovery_not_film (ADR 0312):<br/>owner mark and its undo;<br/>resolver lease, CAS, history"]
+    ownerwait["An owner answer refused by a running chunk (ADR 0317):<br/>one request row, at most 25 s wait;<br/>the chunk ends early and releases the lease"]
+    ownerwait --> identity
+    ownerwait --> notfilm
     notfilm --> ledger
     epg --> ledger --> series
     series -->|yes| excluded
@@ -80,6 +83,8 @@ The scorer combines duplicate rows by **TMDB ID** before calculating uniqueness;
 The scored gate is the only resolver: the former `SCORED_RESOLUTION` rollout variable is retired from code ([ADR 0036](../adr/0036-scored-resolution-only.md)), and rolling the resolver back is a code revert, not a setting. The resolver does not plan title, year, spelling or numeral variant searches. It searches TMDB when no catalogue Film with the exact title has a year compatible with the observed one (±1, or either year unknown); a same-title Film of another year does not stop the search. A searched hit passes the same gate; a Film the catalog lacks is created only on an exact title, a known year within one and a runtime within max(10 minutes, 12%) ([ADR 0304](../adr/0304-search-tmdb-when-no-catalogue-year-is-compatible.md)). `CANDIDATE_DISCOVERY` is retired and is not read ([ADR 0082](../adr/0082-retire-candidate-discovery.md), Accepted 2026-11-02). The dated [AIR-68 cutover](https://trello.com/c/qbLDc6Ql) enabled scored resolution and did not approve optional variants; those experiments stay historical. A chunk's status still carries `variantCalls`, `variantErrors`, `variantThrottled` and `variantSkipped`, each 0. Each explicit discovery step processes a bounded chunk; no recursive public self-fetch or unbounded TMDB work is implied. See [one-chunk ADR](../adr/0006-one-chunk-discovery.md).
 
 The catalogue upsert above is the only writer of catalogue records, and it stores the poster TMDB detail carries at admission. The owner-triggered poster hydration route, its weekly retry and the remembered-answers index are retired ([ADR 0244, amendment of 27 December 2026](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)); a Film's displayed poster is the canonical `film_metadata.poster`, filled by Catalog Enrichment.
+
+**Owner answers go ahead of a chunk** ([ADR 0317](../adr/0317-an-owner-answer-goes-ahead-of-a-discovery-chunk.md)). An identity assign, its undo, «Не фильм» and «Это фильм» that find the lease held by a Discovery writer leave a request and wait for the release. A paged chunk asks for it at most every ten seconds, ends at its next safe point as an ordinary partial chunk and spends no chunk of the series; the Workflow then pauses 15 seconds. The ADR 0135 pause and the publication's lease still refuse.
 
 **Owner recovery of one observation** ([ADR 0061](../adr/0061-discovery-observation-index-and-reconsider.md)):
 

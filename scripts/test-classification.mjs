@@ -10,6 +10,14 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "limb-owner-priority.mjs": {
+  "suite": "core",
+  "note": "ADR 0317: owner answers take the lease from a running chunk; races, abandoned request, pause."
+ },
+ "discovery-owner-yield.mjs": {
+  "suite": "core",
+  "note": "ADR 0317: a paged chunk gives way once per request and spends no chunk of the series."
+ },
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },

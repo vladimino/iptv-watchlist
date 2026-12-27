@@ -114,16 +114,8 @@ assert.equal((await restore(filmOf('600'))).body.result,'restored');
 sqlite(file,`UPDATE published_epg_authority SET madrid_run_key='${candidateOwedDay(Date.now())}' WHERE id=1;`);
 assert.deepEqual(await reads(),OPEN);
 assert.equal((await execute(waiting)).body.receipt?.state,'applied');
-// The programme is out and Discovery works through it: a live writer over owed work is named with the records left, and the same answers are refused.
+// A Discovery writer at work is not a hold: nothing is said (the answer goes ahead of it, tests/limb-owner-priority.mjs).
 const writer=await Authority.acquireLease(authorityEnv,{programmeRunId:RUN});
-authorityEnv.discoveryLease=writer.lease;
-const stored=await Authority.readContinuation(authorityEnv);
-await Authority.writeContinuation(authorityEnv,{stage:'running',hopId:'hop-1',remainingChunks:7,programmeRunId:RUN,at:new Date().toISOString()},stored.etag);
-await Authority.routeWrite(authorityEnv,'epg/discovery-status.json',{schemaVersion:2,stage:'running',programmeRunId:RUN,remaining:42,retryAt:null,at:new Date().toISOString()});
-assert.deepEqual(await reads(),all({kind:'queue',remaining:42}));
-assert.equal((await notFilm(river,true)).body.refusal,'lease_held');
-// Between two chunks the lease is free: nothing is said and an answer is accepted.
-await Authority.releaseLease(authorityEnv,writer.lease);
 assert.deepEqual(await reads(),OPEN);
-assert.equal((await notFilm(river,true)).status,200);
+await Authority.releaseLease(authorityEnv,writer.lease);
 console.log('limb-epg-pause: ok');

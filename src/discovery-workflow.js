@@ -6,6 +6,8 @@ const DISCOVERY_WORKFLOW_STATE_KEY='epg/discovery-workflow.json';
 const DISCOVERY_WORKFLOW_CHUNK_LIMIT=20;
 // AIR-682 (owner decision, 25 Nov 2026): wall-clock budget of one paged chunk run by the Workflow. The synchronous default stays 40 s (PAGED_CHUNK_BUDGET_MS).
 const DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS=300000;
+// ADR 0317: after a chunk gave way to an owner answer, the next one starts only after the waiting answer has taken the lease.
+const DISCOVERY_WORKFLOW_OWNER_PAUSE_MS=15000;
 const DISCOVERY_WORKFLOW_STALL_LIMIT=3;
 const DISCOVERY_WORKFLOW_WRITE_LIMIT=3;
 const DISCOVERY_WORKFLOW_STEP_CAP=160;
@@ -866,7 +868,7 @@ async function runWorkflowChunk(env,meter,options={}){
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
   const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
   let continuation=null;try{continuation=(await readContinuation(env)).record;}catch{continuation=null;}
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved&&!busy,refusal:verdict,continuation};
+  return {threw:false,progress:saved,usefulProgress,busy,...(outcome?.ownerYielded?{ownerYielded:true}:{}),until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved&&!busy,refusal:verdict,continuation};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
@@ -1823,6 +1825,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     if(checkpoint.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(checkpoint.kind==='deferred')return deferredExit('checkpoint_unsaved',checkpoint.cause);
     // The start is already durable in the outbox; delivering it now only makes it visible without waiting for the hourly close. It never throws and a failure leaves it pending.
+    if(outcome.ownerYielded)await step.sleepUntil(stepName('owner-sleep'),new Date(Date.now()+DISCOVERY_WORKFLOW_OWNER_PAUSE_MS));
    }
  }catch(error){
   if(!workflowStepRecoverable(error,failure.recoverable))throw error;

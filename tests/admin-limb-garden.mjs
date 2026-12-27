@@ -490,7 +490,7 @@ for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'
   assert.doesNotMatch(page.html(), /Дольше обычного/);
   const sent = page.sent.length;
   await page.timeout();
-  assert.match(page.html(), /Дольше обычного. Запрос ещё идёт/);
+  assert.match(page.html(), /Дольше обычного. Жду, пока Находки пропустят ответ/);
   assert.equal(page.sent.length, sent);
 }
 
@@ -529,14 +529,6 @@ for (const paused of [true, false]) {
   assert.equal(/Занято/.test(page.html()), !paused);
   assert.equal(/Обновляется программа передач, ответы принимаются после её выхода\. Ничего не изменено\./.test(page.html()), paused);
   assert.equal(/data-pick="2"[^>]* disabled/.test(page.html()), paused);
-}
-// Discovery working through the programme has its own words, with the records left.
-{
-  const hold = {kind: 'queue', remaining: 42};
-  const page = await boot({rows, cards: {'a|2013': {...cards['a|2013'], hold}}, stuck: () => ({ok: true, status: 200, json: async () => ({rows, next: null, hold})})});
-  assert.match(page.html(), /Находки разбирают программу передач \(осталось записей: 42\), ответы принимаются после этого/);
-  assert.doesNotMatch(page.html(), /Обновляется программа/);
-  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
 }
 console.log('admin-limb-garden pause: ok');
 

@@ -17,14 +17,9 @@ function limbReasonGroup(decision){
 function limbMinutes(observation){
  return [...new Set([...(Array.isArray(observation.durations)?observation.durations:[]),observation.duration].filter(value=>Number.isFinite(value)&&value>0))].sort((a,b)=>a-b).slice(0,3);
 }
-// Why an answer would be refused right now, for the line the page shows before anything is pressed: the EPG-priority pause, or a Discovery writer at work on owed
-// queue work as the footer's classification names it. Between two chunks the lease is free and nothing is said.
-function limbHold(facts){
- if(!facts)return null;
- if(facts.paused)return {kind:'epg'};
- const queue=discoveryQueueState(facts.evidence);
- return queue.state==='running'&&queue.owed===true?{kind:'queue',remaining:queue.remaining}:null;
-}
+// Why an answer would be refused right now, for the line the page shows before anything is pressed: the EPG-priority pause. A Discovery writer at work is not a hold:
+// it gives way to the owner (ADR 0317).
+const limbHold=facts=>facts?.paused?{kind:'epg'}:null;
 const limbHoldNow=async env=>limbHold(await DiscoveryAuthority.readLiveFacts(env));
 // The rows marked «не фильм» (ADR 0312) in the same bounded window, each with the hash its undo compares.
 async function adminLimbNotFilm(env,url){
