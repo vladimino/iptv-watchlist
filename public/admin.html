@@ -41,9 +41,11 @@
     <form class="search-panel" role="search" action="/admin/films">
       <label class="search-box"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="admin-search" type="search" name="q" placeholder="Название фильма" aria-label="Найти фильм" autocomplete="off" enterkeyhint="search" maxlength="200"></label>
     </form>
+    <p id="admin-removed-link" class="admin-removed-link" hidden><a class="pc-link" href="/admin/films?removed=1">Убранные</a></p>
     <p id="admin-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем…</p>
     <p id="admin-error" class="admin-state admin-state-error" role="alert" hidden></p>
 <p id="admin-note" class="admin-note" role="status" hidden></p>
+    <section id="admin-removed" class="admin-removed" aria-label="Убранные из каталога" hidden></section>
     <div class="admin-layout" id="admin-catalog-layout">
       <section id="admin-results-section" aria-label="Список">
         <div id="admin-title-queue" aria-labelledby="admin-title-queue-heading" hidden></div>

@@ -69,6 +69,8 @@ function adminState() {
     kind: view === 'people' ? 'person' : 'film',
     id: url.searchParams.get('id') ?? '',
     sort: url.searchParams.get('sort') === 'alphabetical' ? 'alphabetical' : '',
+    // «Убранные» (AIR-1195): a screen of «Фильмы» with no search and no card.
+    ...(view === 'films' && url.searchParams.get('removed') === '1' && !url.searchParams.get('q') && !url.searchParams.get('id') ? {removed: true} : {}),
   };
 }
 
@@ -80,6 +82,7 @@ function adminUrl(state) {
   if (same && state.q) params.set('q', state.q);
   if (same && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
   if (state.id) params.set('id', state.id);
+  if (state.removed && section === 'films' && !state.id && !state.q) params.set('removed', '1');
   const path = '/admin/' + section;
   const query = params.toString();
   // The programme page this admin was opened from stays reachable: its target is part of every admin URL (AIR-380).
@@ -394,9 +397,10 @@ function adminDetail(view) {
   }
   if (!view.entity && view.canonicalDetail) {
     const own = adminNavigation(view);
-    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminTmdbReplaceSlot(own.canonicalId) + adminFilmCheckSlot(own.canonicalId) : ''}</div>`;
+    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminTmdbReplaceSlot(own.canonicalId) + adminFilmCheckSlot(own.canonicalId) + adminRemovalSlot(own.canonicalId) : ''}</div>`;
     adminBindTmdbReplace(host);
     adminBindFilmCheck(host);
+    if (own && view.kind !== 'person' && typeof adminBindRemoval === 'function') adminBindRemoval(host);
     adminPlaceCatalog();
     return;
   }
@@ -409,12 +413,17 @@ function adminDetail(view) {
   const navigation = adminNavigation(view);
   const form = adminTitleForm(record, navigation);
   const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, form) : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>${form}`;
-  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminTmdbReplaceSlot(navigation.canonicalId) + adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
+  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminTmdbReplaceSlot(navigation.canonicalId) + adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}${navigation ? adminRemovalSlot(navigation.canonicalId) : ''}</div>`;
   adminBindTitleReview(host);
   adminBindTmdbReplace(host);
   adminBindFilmCheck(host);
   adminBindFilmMetadata(host);
+  if (navigation && typeof adminBindRemoval === 'function') adminBindRemoval(host);
   adminPlaceCatalog();
+}
+
+function adminRemovalSlot(filmId) {
+  return `<section class="pc-check" data-film-removal="${adminEscape(filmId)}" hidden></section>`;
 }
 
 function adminTmdbReplaceSlot(filmId) {
@@ -1022,6 +1031,7 @@ function adminRender() {
   if (typeof adminDuplicatesSync === 'function') adminDuplicatesSync(state);
   if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
   if (typeof adminMissingSync === 'function') adminMissingSync(state);
+  if (typeof adminRemovedSync === 'function') adminRemovedSync(state);
   if (!state.id) adminDismissDetail();
   const seq = ++adminLive.seq;
   if (adminLive.controller) adminLive.controller.abort();
@@ -1258,6 +1268,9 @@ function onAdminSearch() {
   adminNote('');
   state.q = next;
   state.id = '';
+  // A search leaves «Убранные» and hides its link.
+  delete state.removed;
+  if (typeof adminRemovedSync === 'function') adminRemovedSync(state);
   adminLive.state = state;
   adminWrite(state, 'replace');
   adminDismissDetail();
@@ -1356,13 +1369,14 @@ function startAdmin() {
   if (typeof adminDuplicatesBind === 'function') adminDuplicatesBind(document.querySelector('#admin-duplicates'), adminOfferMerge);
   if (typeof adminMissingBind === 'function') adminMissingBind(document.querySelector('#admin-title-queue'), onAdminResult, row => {
     const state = adminState();
-    if (state.view !== 'films' || state.q || state.id || !window.matchMedia || adminNarrow()) return;
+    if (state.view !== 'films' || state.removed || state.q || state.id || !window.matchMedia || adminNarrow()) return;
     adminWrite({view: 'films', q: '', kind: 'film', id: row.id, sort: ''}, 'replace');
     adminRender();
   });
   const catalog = document.querySelector('#admin-catalog');
   if (catalog) for (const type of ['click', 'input', 'focusin', 'keydown']) catalog.addEventListener(type, adminTouch, true);
   document.querySelector('#admin-detail').addEventListener('click', onAdminDetailClick);
+  if (typeof adminBindRemovedList === 'function') adminBindRemovedList(document.querySelector('#admin-removed'));
   const catalogBack = document.querySelector('#admin-detail-back');
   if (catalogBack) catalogBack.addEventListener('click', onAdminDetailBack);
   document.querySelector('.admin-views').addEventListener('click', onAdminView);

@@ -122,7 +122,7 @@ function overviewFilmsCard(state){
  const all=count>1?`<button type="button" class="ov-btn" data-retry-all${busy}>${list.truncated?'Повторить показанные':count===2?'Повторить оба':'Повторить все'}</button>`:'';
  const rows=list.films.map((film,index)=>{
   const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film);
-  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewMissingTmdb(film)?overviewLink(href+'#tmdb','Другой TMDB ID','main'):''}${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
+  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewMissingTmdb(film)?overviewLink(href+'#tmdb','Другой TMDB ID','main')+overviewLink(href+'#remove','Убрать из каталога'):''}${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
  }).join('');
  return overviewCard('y',title,'обогащение исчерпало попытки',all,`<ul class="ov-rows">${rows}</ul>`);
 }

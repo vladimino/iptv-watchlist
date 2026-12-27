@@ -19,6 +19,57 @@ export async function removedFilmIds(env,ids){
  }
 }
 
+// Every way an Event names a removed Film: its `film.id`, the ids merged into it and its trusted claims. One statement driven by the removal view, so it reads nothing while no Film is removed.
+export const REMOVED_REFERENCES_SQL="SELECT rm.film_id AS filmId,e.scheme AS scheme,e.value AS value FROM film_removed rm LEFT JOIN film_external_id e ON e.film_id=rm.film_id AND e.trusted=1 AND e.conflicting=0"
+ +" UNION ALL SELECT r.from_id,NULL,NULL FROM film_removed rm CROSS JOIN film_redirect r ON r.to_film_id=rm.film_id";
+// -> `(film, ...ids) => boolean`, or null while nothing is removed or the schema is absent. Throws when the view exists and cannot be asked (decision 12).
+export async function removedReferences(env){
+ const db=database(env);
+ if(!db)return null;
+ let rows;
+ try{rows=await many(db,REMOVED_REFERENCES_SQL,[]);}
+ catch(error){
+  if(ABSENT.test(String(error?.message)+' '+String(error?.cause?.message)))return null;
+  throw error;
+ }
+ if(!rows.length)return null;
+ const films=new Set(),tmdb=new Set(),letterboxd=new Set();
+ for(const row of rows){films.add(row.filmId);if(row.scheme==='tmdb')tmdb.add(String(row.value));else if(row.scheme==='letterboxd')letterboxd.add(String(row.value));}
+ const named=id=>{
+  if(typeof id!=='string')return false;
+  const movie=/^tmdb[_:]([1-9]\d{0,11})$/.exec(id);
+  return movie?tmdb.has(movie[1]):id.startsWith('film:')?films.has(id):letterboxd.has(id);
+ };
+ return (film,...ids)=>[film?.id,film?.filmId,...ids].some(named)||film?.tmdb!=null&&tmdb.has(String(film.tmdb));
+}
+// The film lists of an Event that is about to be written (ADR 0311: a removed Film gets no new Event). -> {lists, hidden: {name: how many were left out}}. No statement for empty lists.
+// When the removals cannot be read the names are withheld and the counts stay: the Event is written once, and a name published now could not be taken back.
+export async function withoutRemovedFilms(env,lists){
+ const names=Object.keys(lists),kept={...lists},hidden=Object.fromEntries(names.map(name=>[name,0]));
+ if(!names.some(name=>lists[name]?.length))return {lists:kept,hidden};
+ let removed;
+ try{removed=await removedReferences(env);}
+ catch{return {lists:Object.fromEntries(names.map(name=>[name,[]])),hidden};}
+ if(removed)for(const name of names){
+  if(!Array.isArray(lists[name]))continue;
+  kept[name]=lists[name].filter(film=>!removed(film));
+  hidden[name]=lists[name].length-kept[name].length;
+ }
+ return {lists:kept,hidden};
+}
+// A Ratings Event without removed Films in its `details`; the block goes when nothing is left to tell.
+export async function ratingsEventWithoutRemoved(env,event){
+ const details=event?.details;
+ if(!details||typeof details!=='object')return event;
+ const groups=Object.fromEntries(['added','updated','rated','resolved'].filter(name=>Array.isArray(details[name])).map(name=>[name,details[name]]));
+ const {lists}=await withoutRemovedFilms(env,groups);
+ if(Object.keys(groups).every(name=>lists[name].length===groups[name].length))return event;
+ const next={...details};
+ for(const name of Object.keys(groups))if(lists[name].length)next[name]=lists[name];else delete next[name];
+ const {details:_,...rest}=event;
+ return Object.keys(next).length?{...rest,details:next}:rest;
+}
+
 // The list «Убранные» (decision 14): each removed Film with what it holds now, read at the time of the request. Newest removal first. Empty while the schema is absent.
 export const REMOVED_LIST_SQL="SELECT rm.film_id AS filmId,rm.removed_at AS removedAt,f.original_title AS originalTitle,m.year AS year,"
  +"EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=rm.film_id) AS watchlist,"

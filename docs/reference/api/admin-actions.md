@@ -246,6 +246,7 @@ AIR-1090, [`src/mcp-tools/admin-subjects.js`](../../../src/mcp-tools/admin-subje
 | --- | --- | --- | --- | --- |
 | `film_title_review` | `canonicalFilmId` | `canonicalFilmId`, `titleValue`, `titleMode`, `titleVersion`, `titleEffect?`, `titleBasis?` | title version and the owner-review revision ([route](admin.md#film-title-review-post-apiadminfilmsstoredidtitle-review)) | review audit entry with `requestId` = `idempotencyKey` |
 | `film_metadata` | `canonicalFilmId` | `canonicalFilmId`, `metaOperation`, `expectedRevision`, `metaField?`, `metaValue?` (JSON text), `historyRef?`, `expectedRows?` (the preview's `core` rows, for `refresh`) | Film revision, or the core rows of a refresh | `film_metadata_owner_command` row with that request id and digest |
+| `film_catalog` | `canonicalFilmId` | `canonicalFilmId`, `catalogOperation` (`remove`, `restore`) | the removal state and the refusal conditions of [the route](admin.md#remove-a-film-from-the-catalogue-apiadminfilmsidremoval) | decision row with `request_id` = `idempotencyKey` |
 | `person_owner_command` | `personId`, `ownerOperation`, `revision`, then `ownerValue?`, `recordId?`, `keyScheme?`, `recordIds?` | the same | preview digest (the confirmation `pin`) and Person revision | the framework's `executedAt` mark |
 | `person_merge` | `personIds`, `revisions` | the same | preview digest and every revision | `executedAt` |
 | `person_merge_undo` | `personId` alone (lists the merges), then `revision`, `mergeId` | `personId`, `revision`, `mergeId` | preview digest and the restored revisions | `executedAt` |

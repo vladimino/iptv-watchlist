@@ -544,8 +544,24 @@ await nonFunctional('identity-work-archive-2mib-continuation', async () => {
   assert.doesNotMatch(text, /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|VACUUM|ATTACH)\b/i);
   for (const match of text.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)) tables.add(match[1]);
  }
- for (const table of tables) assert.equal(['film_identity_evidence', 'film_redirect', 'film', 'film_external_id', 'json_each', 'seed', 'chain'].includes(table), true, 'unexpected table ' + table);
+ for (const table of tables) assert.equal(['film_identity_evidence', 'film_redirect', 'film', 'film_external_id', 'film_removed', 'json_each', 'seed', 'chain'].includes(table), true, 'unexpected table ' + table);
 }
+// AIR-1195 / ADR 0311: a candidate of a removed Film is not offered, and the cursor passes it.
+{
+ const gone = seedArchive(3, 'gone');
+ const admissions = admissionsOf(gone.codes, gone.adm);
+ const rows = candidateRows(verifiedDoc(gone.codes), SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+ const env3 = {DB: d1Standin(gone.target, {maxBinds: 100})};
+ const offered = async () => (await evidenceCandidatePage(env3, SHA, {rows, admissions, query: {disposition: null, includeResolved: true, q: null}, room: 100}));
+ assert.equal((await offered()).rows.length, 3);
+ const removed = sqliteSync(['-bail', gone.target], {input: `INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('gone-1','${gone.adm[2]}','remove',NULL,'site','${AT}');`, encoding: 'utf8'});
+ assert.equal(removed.status, 0, removed.stderr);
+ const page = await offered();
+ assert.deepEqual(page.rows.map(row => row.shortCode), [gone.codes[0], gone.codes[1]]);
+ assert.equal(page.exhausted, true);
+ assert.equal(page.last, gone.codes[2]);
+}
+
 assert.equal(GROUP_CODES, LIST_CHUNK);
 assert.equal(LIST_CHUNK, 50);
 assert.equal(MOVIE_SQL.includes('json_each'), true);

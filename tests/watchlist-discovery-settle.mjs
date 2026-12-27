@@ -172,6 +172,23 @@ assert.equal(state('lb6').reason,'showings_unknown');
 await settle({clock:later(21600000),assign:async()=>{throw new Error('boom');},candidatesFor:withCoverage(['k-a'])});
 assert.equal(state('lb6').reason,'showings_unknown');
 
+// AIR-1195 / ADR 0311: a removed Film that returns to the Watchlist gets no Discovery work: the receipt ends, nothing is looked up or assigned.
+{
+ fs.copyFileSync(file,path.join(root,'before-removed.sqlite'));
+ const cursor=receiptCursor;
+ addFilm(88);
+ assert.equal((await publishFresh([film(1),film(2),film(4),film(5),film(6),film(88)],'removed-returns')).ok,true);
+ await record();
+ sqlite(file,"CREATE VIEW film_removed AS SELECT 'film:tmdb_88' AS film_id");
+ const looked=[];
+ const out=await settle({clock:later(25200000),assign:positive,candidatesFor:async filmId=>{looked.push(filmId);return {complete:false,keys:[]};}});
+ assert.equal(out.ok,true,JSON.stringify(out));
+ assert.deepEqual([state('lb88').state,state('lb88').reason],['cancelled','film_removed']);
+ assert.ok(!looked.includes('film:tmdb_88'));
+ fs.copyFileSync(path.join(root,'before-removed.sqlite'),file);
+ receiptCursor=cursor;
+}
+
 // Occurrence safety with real persistence: add v1 (lb7), remove v2, re-add v3. The v1 receipt is superseded and cannot settle on v3's membership; only the latest occurrence settles.
 addFilm(7);
 const members=[film(1),film(2),film(4),film(5),film(6)];

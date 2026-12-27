@@ -10,6 +10,7 @@ import {parkWhileHeld} from './background-pause.js';
 import {applyFailure, cooldownMs} from './domain/orchestration-policy.js';
 import {readEventAuthority, eventRoute, withLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
 import {planEventInsert, publishEvent} from './event-record-store.js';
+import {ratingsEventWithoutRemoved, withoutRemovedFilms} from './film-removal.js';
 import {latestDueSlot, nextSlot, previousSlot, slotInstanceId, slotEventKey, parseSlotKey} from './domain/letterboxd-slots.js';
 
 export const MODES = ['external', 'switching', 'cloudflare'];
@@ -312,6 +313,16 @@ export function slotEventOfD1(slotKey, type, {at, payload}) {
 const D1_CARRIER_SQL = "INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'delivered', 0, NULL, ? WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)";
 const WITNESS = "INSERT INTO event_assert (ok, code) SELECT changes() = 1, 'witness'";
 
+// ADR 0311: a removed Film gets no new Event. Applied to the phase results just before the payloads are frozen; nothing is read when they name no Film.
+async function withoutRemovedSlotFilms(env, ratings, watchlist) {
+  const out = {ratings, watchlist};
+  if (ratings?.event) out.ratings = {...ratings, event: await ratingsEventWithoutRemoved(env, ratings.event)};
+  if (watchlist?.added?.length || watchlist?.removed?.length) {
+    const {lists, hidden} = await withoutRemovedFilms(env, {added: watchlist.added || [], removed: watchlist.removed || []});
+    out.watchlist = {...watchlist, ...lists, addedCount: (watchlist.addedCount ?? (watchlist.added?.length || 0)) - hidden.added, removedCount: (watchlist.removedCount ?? (watchlist.removed?.length || 0)) - hidden.removed};
+  }
+  return out;
+}
 // Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). After C2 a `d1` close inserts both Events and both carriers
 // already `delivered` in this batch. A leftover `r2` close still inserts `pending` until `deliverEvents`. No other write can close it again (the trigger and the CAS refuse).
 // `skipped` slots use this path from `ensure`. When the marker is `d1` (or a caller still passes `d1Events`), the two Events and their delivered carrier rows join this SAME
@@ -320,6 +331,7 @@ export async function closeSlot(env, slot, {status, ratings, watchlist, reconcil
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
   const slotPub = await readSlotPub(env, slot.key);
+  ({ratings, watchlist} = await withoutRemovedSlotFilms(env, ratings, watchlist));
   const payloads = withSlotPub(slotEventPayloads(slot, {ratings, watchlist, closedAt}), slotPub);
   const writeId = uuid();
   const db = dbOf(env);

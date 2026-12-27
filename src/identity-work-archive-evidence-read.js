@@ -4,6 +4,7 @@
 // leaves that asserts unresolved. Lists use json_each. A failed read is unreadable. It is not "no evidence".
 
 import {database, many} from './film-person-authority.js';
+import {notRemoved, removalAware} from './film-removal-sql.js';
 import {applyVerifiedVerdict, archiveEvidenceDisposition} from './domain/identity-work-archive-evidence.js';
 import {admissionProof, compareCodes, filterRows} from './domain/identity-work-inventory.js';
 
@@ -53,7 +54,7 @@ AND ((subject_kind='letterboxd_short_code' AND subject_value IN (SELECT value FR
 const WITHDRAWN_KEYS = `SELECT DISTINCT scope_evidence_key AS evidence_key FROM film_identity_evidence
 WHERE polarity='refutes' AND scope_evidence_key IN (SELECT value FROM json_each(?))`;
 
-export const REDIRECT_SQL = 'WITH RECURSIVE seed(origin) AS (SELECT value FROM json_each(?)), chain(origin, cur, hops) AS (SELECT origin, origin, 0 FROM seed UNION ALL SELECT c.origin, r.to_film_id, c.hops+1 FROM chain c JOIN film_redirect r ON r.from_id=c.cur WHERE c.hops<' + HOPS + ') SELECT s.origin AS origin, c.cur AS cur, c.hops AS hops, EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.cur) AS open, EXISTS (SELECT 1 FROM film f WHERE f.id=c.cur) AS present FROM seed s JOIN chain c ON c.origin=s.origin';
+export const REDIRECT_SQL = 'WITH RECURSIVE seed(origin) AS (SELECT value FROM json_each(?)), chain(origin, cur, hops) AS (SELECT origin, origin, 0 FROM seed UNION ALL SELECT c.origin, r.to_film_id, c.hops+1 FROM chain c JOIN film_redirect r ON r.from_id=c.cur WHERE c.hops<' + HOPS + ') SELECT s.origin AS origin, c.cur AS cur, c.hops AS hops, EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.cur) AS open, EXISTS (SELECT 1 FROM film f WHERE f.id=c.cur) AS present, NOT ' + notRemoved('c.cur') + ' AS removed FROM seed s JOIN chain c ON c.origin=s.origin';
 
 export const MOVIE_SQL = "SELECT film_id, value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?))";
 
@@ -178,7 +179,7 @@ async function resolveFilms(db, ids, ask) {
   if (!ids.length) return resolved;
   const ends = new Map();
   for (const group of chunks(ids)) {
-    const chains = await ask(REDIRECT_SQL, [JSON.stringify(group)]);
+    const chains = await removalAware(sql => ask(sql(REDIRECT_SQL), [JSON.stringify(group)]));
     for (const row of chains || []) {
       const previous = ends.get(row.origin);
       if (!previous || Number(row.hops) > Number(previous.hops)) ends.set(row.origin, row);
@@ -189,6 +190,7 @@ async function resolveFilms(db, ids, ask) {
     const end = ends.get(id);
     if (!end || end.open) resolved.set(id, {status: 'unreadable'});
     else if (!end.present) resolved.set(id, {status: 'none'});
+    else if (Number(end.removed) === 1) resolved.set(id, {status: 'removed'});
     else if (!validFilmId(end.cur)) resolved.set(id, {status: 'unreadable'});
     else {resolved.set(id, {status: 'pending', filmId: end.cur}); survivors.push(end.cur);}
   }
@@ -228,6 +230,13 @@ export function verdictFromRead(read, {code, admission} = {}) {
     ? [...own, {origin: 'reconstruction', route: 'letterboxd_rated_archive', sourceScope: archive, subjectKind: 'letterboxd_short_code', subjectValue: code}]
     : own;
   return archiveEvidenceDisposition({admission, evidence, archive, code, resolved});
+}
+
+// The candidate's Film is the admitted one; without an admission it is any Film its evidence names.
+function ofRemovedFilm(read, code, admission) {
+  const removed = id => read?.resolved instanceof Map && read.resolved.get(id)?.status === 'removed';
+  if (admission && admission !== 'unreadable') return removed(admission.filmId);
+  return Boolean(read?.byCode instanceof Map && (read.byCode.get(code) || []).some(row => removed(row.filmId)));
 }
 
 // Bounded continuation for one candidate page (activation contract, not wired). Candidate rows are walked in short-code order
@@ -327,6 +336,8 @@ export async function evidenceCandidatePage(env, archive, {rows, admissions, que
     for (const row of group) {
       if (served.length >= room) {more = true; break;}
       let decided = row;
+      // ADR 0311: a candidate of a removed Film is not offered. It is passed, so the cursor still moves.
+      if (row?.status === 'verified' && ofRemovedFilm(read, row.shortCode, admissionOf(row.shortCode))) {last = row.shortCode; continue;}
       if (row?.status === 'verified') {
         const verdict = verdictFromRead(read, {code: row.shortCode, admission: admissionOf(row.shortCode)});
         evidence.verified += 1;

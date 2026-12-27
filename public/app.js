@@ -3986,7 +3986,7 @@ function eventFilmList(title,items){return items.length?`${title?`<p class="even
 function eventStamp(value,options={day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}){const t=Date.parse(value);return Number.isFinite(t)?madridStamp(t,options):null;}
 function eventRestLine(n){return eventInt(n)&&n>0?`<p class="event-line">ещё ${n} без детализации</p>`:'';}
 const ratingsFilms=(details,key)=>Array.isArray(details?.[key])?details[key].filter(f=>f&&typeof f==='object'):[];
-function ratingsFilmLabel(f){const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}${f.titleLabel==='original_title'?', исходное название':''}`:'Название недоступно',id=canonicalFilmId(f.filmId)||canonicalFilmId(f.id);return id?`<a href="${escapeHTML(filmHref(id))}">${text}</a>`:text;}
+function ratingsFilmLabel(f){const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}${f.titleLabel==='original_title'?', исходное название':''}`:'Название недоступно',id=f.removed?null:canonicalFilmId(f.filmId)||canonicalFilmId(f.id);return id?`<a href="${escapeHTML(filmHref(id))}">${text}</a>`:text;}
 // New and changed ratings are one visible list. «3 → 4,5 ★» only when the earlier value was stored as a number.
 function ratingsSummary(details){
  const list=[],unrated=[];let added=0,changed=0;
@@ -4149,7 +4149,7 @@ function predictionCard(event,olderEnrichment){
 }
 function predictionEventFilmLabel(f){
  const text=typeof f.title==='string'&&f.title.trim()?`${escapeHTML(f.title)}${Number.isInteger(f.year)?` (${f.year})`:''}`:'Название недоступно';
- const id=canonicalFilmId(f.filmId);
+ const id=f.removed?null:canonicalFilmId(f.filmId);
  return id?`<a href="${escapeHTML(filmHref(id))}">${text}</a>`:text;
 }
 function predictionEventSourceLine(source){
@@ -4182,7 +4182,7 @@ function eventFilmHTML(f,canonicalId){
  const status=f?.titleState==='title_conflict'?'Названия расходятся':raw?'':'Название недоступно';
  const title=status||(f?.titleLabel==='original_title'?`${raw}, исходное название`:raw);
  const text=`${escapeHTML(title)}${f?.year?` (${escapeHTML(f.year)})`:''}`;
- const id=canonicalFilmId(canonicalId)||canonicalFilmId(f?.filmId)||canonicalFilmId(f?.id);
+ const id=f?.removed?null:canonicalFilmId(canonicalId)||canonicalFilmId(f?.filmId)||canonicalFilmId(f?.id);
  return id?`<a href="${escapeHTML(filmHref(id))}">${text}</a>`:text;
 }
 // AIR-564: the Channel policy block of an `epg` event. Events written before it carry no `channels` and render exactly as before (legacy); a stored event is never recomputed.
@@ -4225,7 +4225,7 @@ function enrichmentStuckList(event,total){
   const film=item.kind==='film',named=typeof item.name==='string'?item.name.trim():'';
   const text=film&&item.titleState==='title_conflict'?'Названия расходятся':!named?(film?'Название недоступно':'Имя неизвестно'):item.titleLabel==='original_title'?`${named}, исходное название`:named;
   const parts=(Array.isArray(item.parts)?item.parts:[]).map(part=>Object.hasOwn(STUCK_PART_TEXT,part)?STUCK_PART_TEXT[part]:null).filter(Boolean).join(', ');
-  const href=film?(canonicalFilmId(item.id)?filmHref(item.id):null):'/person/'+encodeURIComponent(item.id);
+  const href=film?(canonicalFilmId(item.id)&&!item.removed?filmHref(item.id):null):'/person/'+encodeURIComponent(item.id);
   return `<li>${href?`<a href="${escapeHTML(href)}">${escapeHTML(text)}</a>`:escapeHTML(text)}${parts?` — ${parts}`:''}${eventInt(item.attempts)?` · попыток: ${item.attempts}`:''}</li>`;
  }).join('');
  return `<p class="event-group-title">Что не записано</p><ul class="event-stuck">${lines}</ul>${total>items.length?`<p class="event-note">и ещё ${(total-items.length).toLocaleString('ru')}</p>`:''}`;
@@ -4589,7 +4589,7 @@ function pumpToasts(){
   node.type='button';node.className='toast'+(status?' toast-'+status:' toast-neutral');
   node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(title)}</strong>${detail?`<span class="toast-detail">${escapeHTML(detail)}</span>`:''}${badge?`<small>${badge.label}</small>`:''}</span>`;
   // AIR-1075: a bell toast also opens its Film, by the canonical id. Escape only closes it.
-  const linked=event.type==='anticipated'||event.type==='unanticipated'?event.filmId:event.type==='started'||event.type==='unstarted'?event.film?.filmId:null,film=linked&&canonicalFilmId(linked);
+  const linked=event.type==='anticipated'||event.type==='unanticipated'?event.filmId:event.type==='started'||event.type==='unstarted'?event.film?.filmId:null,film=linked&&!event.film?.removed&&canonicalFilmId(linked);
   node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. ${film?'Открыть фильм':'Закрыть'}`);
   node.addEventListener('click',()=>{closeToast(event.id);if(film)openFilm(film);});
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});

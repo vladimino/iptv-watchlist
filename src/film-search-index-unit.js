@@ -55,7 +55,7 @@ export function displayTitleOf(id,rows,token,policy){
 // Returns null when the index is absent, else {statements, rows, tier, token}: `statements` are the owner-review predicates followed by the unit replacement, to be appended to the
 // writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (only a redirect CYCLE in the
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
-export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null,facts=null,schemaState=null,policy}){
+export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null,facts=null,schemaState=null,policy,removed=null}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -82,8 +82,8 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  // `film.original_title=COALESCE(excluded,stored)` replaces the stored title by ANY non-null incoming value, an empty string included (nameInputsAfter keeps only non-empty ones).
  if(pending.keepOriginalTitle!==true&&pending.originalTitle==='')after.originalTitle='';
  const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token,policy);
- // AIR-1195 / ADR 0311: a removed Film has an empty unit, whatever is being written.
- const named=names.removed?{filmId:id}:{filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases};
+ // AIR-1195 / ADR 0311: a removed Film has an empty unit, whatever is being written. `removed` is the state the caller's own batch is about to record.
+ const named=(removed??names.removed)?{filmId:id}:{filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases};
  let unit;
  try{unit=await planFilmIndexMaintained(db,named,assertSql,stored);}
  catch(error){throw failed(error instanceof TypeError||error instanceof RangeError?'film_search_index_unplannable':'film_person_unavailable',error);}

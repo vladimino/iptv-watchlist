@@ -516,6 +516,12 @@ assert.equal(query('#film-screen-title').textContent,'Канон B');
 assert.match(run("eventHTML({type:'started',at:'2026-12-01T00:00:00.000Z',film:{id:'FQ2',title:'John Carter',tmdb:'49529',filmId:'film:tmdb:49529'}})"),/href="\/film\/tmdb:49529"/);
 assert.equal(run("eventFilmHTML({id:'FQ2',title:'John Carter',tmdb:'49529'})"),'John Carter');
 
+// AIR-1195 / ADR 0311: an Event about a removed Film keeps its text and offers no link.
+assert.equal(run("eventFilmHTML({id:'film:tmdb:49529',title:'John Carter',removed:true})"),'John Carter');
+assert.equal(run("eventFilmHTML({title:'John Carter',removed:true},'film:tmdb:49529')"),'John Carter');
+assert.equal(run("predictionEventFilmLabel({filmId:'film:tmdb:49529',title:'John Carter',removed:true})"),'John Carter');
+assert.equal(run("ratingsFilmLabel({id:'film:tmdb:49529',title:'John Carter',removed:true})"),'John Carter');
+
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));
 assert.ok(!fetches.some(f=>/themoviedb|letterboxd\.com/.test(f.url)));

@@ -16,7 +16,7 @@ import {notRemoved,removalAware} from './film-removal-sql.js';
 
 // ADR 0311: `live` is 0 for a member whose lid is a claim of a removed Film. A column of the members read, so presentation adds no read; membership itself keeps every member (decision 7).
 const MEMBERS_SQL='SELECT ordinal, lid, title, year, url FROM watchlist_member WHERE snapshot_id=(SELECT snapshot_id FROM watchlist_current WHERE id=1) ORDER BY ordinal';
-export const MEMBERS_WITH_REMOVAL_SQL=MEMBERS_SQL.replace(' FROM watchlist_member',", NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=watchlist_member.lid AND e.trusted=1 AND e.conflicting=0 AND NOT "+notRemoved('e.film_id')+') AS live FROM watchlist_member');
+export const MEMBERS_WITH_REMOVAL_SQL=MEMBERS_SQL.replace(' FROM watchlist_member',", (NOT EXISTS (SELECT 1 FROM film_removed) OR NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=watchlist_member.lid AND e.trusted=1 AND e.conflicting=0 AND NOT "+notRemoved('e.film_id')+')) AS live FROM watchlist_member');
 const FENCE='UPDATE watchlist_cas SET ok=changes() WHERE id=1';
 // AIR-599: the first-seen snapshots of the ledger rows that are still open (retention keeps their headers).
 const LEDGER_REFS="SELECT first_seen_snapshot_id FROM watchlist_admission_pending WHERE state IN ('pending','terminal')";
