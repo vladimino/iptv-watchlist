@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {commitMetadataCache,loadMetadataRecords,loadMetadataWorkingSet,mergeWatchlistFilm,metadataCacheColumns,metadataPending,readAuthority,saveMetadataWorkingSet,METADATA_FRESH_MS} from '../src/metadata-cache.js';
+import {commitMetadataCache,loadMetadataWorkingSet,mergeWatchlistFilm,metadataCacheColumns,metadataPending,readAuthority,saveMetadataWorkingSet,METADATA_FRESH_MS} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 
@@ -390,30 +390,10 @@ function pauseAuthoritySelect(db,nth){
  assert.equal(payload(db,'heat').stamp,'g3');
 }
 
-// AIR-819: the Letterboxd ports read the records of the films they name, never the whole cache.
+// ADR 0244 D8d2: identity, Watchlist labels and the pinned EPG run do not read the cache at all.
 {
- const db=migrated();
- const bucket=mirrorOf({heat:record('heat'),ronin:record('ronin'),other:record('other')});
- await seed(db,bucket);
- const statements=[];
- const spy={prepare:sql=>{statements.push(sql);return db.prepare(sql);}};
- const env={DB:spy,BUCKET:{get:()=>assert.fail('a bounded read never touches the mirror'),put:()=>assert.fail('a bounded read never writes the mirror')}};
- assert.deepEqual(Object.keys(await loadMetadataRecords(env,['ronin','heat','absent','heat'])).sort(),['heat','ronin']);
- const reads=statements.filter(sql=>/FROM metadata_cache\b/.test(sql));
- assert.equal(reads.length,1,'one statement for the named keys');
- assert.match(reads[0],/cache_key IN \(SELECT value FROM json_each\(\?\)\)/);
- statements.length=0;
- assert.deepEqual(await loadMetadataRecords(env,[]),{});
- assert.equal(statements.some(sql=>/FROM metadata_cache\b/.test(sql)),false);
- db.sql("UPDATE metadata_cache SET payload_json='{' WHERE cache_key='heat'");
- await assert.rejects(loadMetadataRecords(env,['heat']),/metadata_cache_unavailable/,'an unreadable row is not an absent film');
- const local={DB:migrated(['0001_schema_v1']),BUCKET:mirrorOf({heat:record('heat'),other:record('other')}),...STANDIN};
- assert.deepEqual(Object.keys(await loadMetadataRecords(local,['heat'])),['heat'],'the local stand-in answers from its object');
- // ADR 0244: identity and Watchlist labels do not read the cache at all; the pinned EPG run reads only its members' records, for search titles.
  const bodyOf=name=>{const at=worker.indexOf(name);assert.ok(at>=0,name);return worker.slice(at,worker.indexOf('\n}',at));};
- for(const name of ['async function letterboxdTmdbOf(','async function describeWatchlistChanges('])assert.doesNotMatch(bodyOf(name),/MetadataCache/,name);
- const members=bodyOf('async function epgMemberRecords(');
- assert.ok(/MetadataCache\.loadMetadataRecords\(/.test(members)&&!/loadMetadataWorkingSet/.test(members),'the pinned run reads only the named records');
+ for(const name of ['async function letterboxdTmdbOf(','async function describeWatchlistChanges(','async function epgMemberRecords(','function epgMemberRecord('])assert.doesNotMatch(bodyOf(name),/MetadataCache|cached/,name);
 }
 
 console.log('metadata cache: r2 until the marker is d1, full records including orphans, fenced commit, mirror repair, no phantom Film');

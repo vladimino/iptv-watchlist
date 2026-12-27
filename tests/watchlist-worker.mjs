@@ -33,7 +33,7 @@ const bucket={
  list:async()=>({objects:[],truncated:false}),
 };
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,WeakMap,JSON,TextEncoder,TextDecoder,Uint8Array,atob,encodeURIComponent,decodeURIComponent,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout});
-vm.runInContext("globalThis.MetadataCache={loadMetadataRecords:async()=>({}),loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>globalThis.__pending===true};",context);
+vm.runInContext("globalThis.MetadataCache={loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>globalThis.__pending===true};",context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(fs.readFileSync('src/sources.js','utf8'),context);
 vm.runInContext(scoped('src/epg-checkpoint-d1.js','EpgCheckpointD1'),context);
 vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy'),context);
@@ -239,7 +239,7 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  assert.deepEqual(calls,['scan'],'an unpinned run (legacy or an EPG run in flight across a cutover) keeps today\'s tail');
  assert.equal(legacyRun.scanOutcome,'facts_only');
 }
-// ===== 9. AIR-697 / ADR 0244: a pinned run scans with canonical identity, titles and facts; `metadata_cache` adds search titles only =====
+// ===== 9. AIR-697 / ADR 0244: a pinned run scans with canonical identity, titles and facts; `metadata_cache` is not read =====
 {
  const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
  const made=database(D1+OPEN);const env={DB:made.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();
@@ -257,16 +257,13 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
   // the production shape of a retired movie id: the movie claim is untrusted, the TV claim is the identity, and the frozen cache still holds the dead number
   +filmRow('film:ret1','Retired Movie')+claim('film:ret1','letterboxd','ret1')+claim('film:ret1','tmdb','17266',0)+claim('film:ret1','tmdb_tv','9687')
   +`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,input_sha256,supersedes_seq,payload_json,recorded_at) VALUES ('r1','film:ret1','retire','ret1','17266','9687','{}','{"by":"owner","at":"2026-10-30","source":"test"}','r2_import','${'a'.repeat(64)}',NULL,'{}','${T}');`);
- const cached=(id,extra)=>({id,tmdbId:'10',rating:4.5,synopsis:'Кэш',original:'Cached Film',aliases:['Cached Film','Старый фильм'],runtime:95,peopleVersion:1,directors:[{id:'director/x',name:'X'}],...extra});
- const cacheRecords={old1:cached('old1'),bad1:cached('bad1',{tmdbId:'11',aliases:['Disputed Film']}),tv1:cached('tv1',{tmdbId:'61859',aliases:['A Series']}),ret1:cached('ret1',{rating:undefined,tmdbId:'17266',aliases:['Одиссея'],tmdbLink:{status:'review'}})};
  const stubbed={FilmPersonAuthority:context.FilmPersonAuthority,CanonicalReadModel:context.CanonicalReadModel,MetadataCache:context.MetadataCache,CanonicalCatalogReader:context.CanonicalCatalogReader,WatchlistDiscoveryCoverage:context.WatchlistDiscoveryCoverage};
- // the pinned run reads only the members' own cache rows: no working set, no merge, no clocks
- context.MetadataCache={loadMetadataRecords:async(_env,keys)=>Object.fromEntries(keys.filter(key=>cacheRecords[key]).map(key=>[key,structuredClone(cacheRecords[key])]))};
+ // the pinned run does not read the cache at all: any call fails the run
+ context.MetadataCache=new Proxy({},{get:(_target,name)=>()=>assert.fail('a pinned run reached MetadataCache.'+String(name))});
  context.CanonicalReadModel={displayTitles:async(_env,ids)=>({titles:new Map(ids.filter(id=>id==='film:tmdb:10'||id==='film:ret1').map(id=>[id,id==='film:ret1'?{value:'Одиссея (сериал)',tier:'owner'}:{value:'Кэшированный фильм',tier:'reviewed'}]))})};
- // canonical credits: a realistic large cast for one member, a partial role for another; every other keeps the cached ones
+ // canonical credits: a realistic large cast for one member; every other has none
  const person=(role,i)=>({id:role+'/'+i,name:'Имя Фамилия '+i,original:'Name Surname '+i,holder:'p'+i});
  const people=(role,count)=>Array.from({length:count},(_,i)=>person(role,i));
- cacheRecords.old1.actors=people('cached-actor',10);cacheRecords.old1.directors=people('cached-director',2);
  context.FilmPersonAuthority={PROGRAMME_ACTOR_LIMIT};
  const castStub=async(_env,films)=>({cast:new Map(films.map(item=>[item.id,item.id==='new1'?{directors:people('director',1),actors:people('actor',200)}:item.id==='old1'?{directors:people('director',1),actors:people('actor',3)}:{creditsUnavailable:true}]))});
  context.CanonicalCatalogReader={...CatalogReader,catalogEmbeddedCast:castStub};context.WatchlistDiscoveryCoverage=Coverage;
@@ -278,23 +275,23 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  assert.deepEqual(by.new1.aliases,['Anything but Ghosts','Кто угодно, только не призраки','Что угодно, кроме призраков']);
  assert.deepEqual(by.new1.directors,people('director',1),'canonical credits');assert.deepEqual(by.new1.actors,people('actor',PROGRAMME_ACTOR_LIMIT),'a large cast is cut to the programme limit');
  assert.ok(JSON.stringify(by.new1).length<4000,'one record stays small for the 256 KiB prediction manifest');
- assert.deepEqual(by.old1.actors,people('cached-actor',10),'a partial canonical role keeps the fuller cached list');assert.deepEqual(by.old1.directors,people('cached-director',2));
+ assert.deepEqual(by.old1.actors,people('actor',3));assert.deepEqual(by.old1.directors,people('director',1));assert.equal(by.tv1.actors,undefined);
  assert.deepEqual(by.new1.tmdbLink,{status:'resolved',link:{type:'movie',id:'1540936'}});
- // canonical identity and title first; the cache fills only what canonical does not have, and is never an identity or a rating
- assert.equal(by.old1.tmdbId,'10');assert.deepEqual(by.old1.tmdbLink,{status:'resolved',link:{type:'movie',id:'10'}});assert.ok(by.old1.aliases.includes('Старый фильм'));
- assert.equal(by.old1.runtime,95,'no canonical runtime: the cache fills');assert.equal(by.old1.synopsis,'Синопсис','canonical wins');assert.equal(by.old1.peopleVersion,1);assert.equal(by.old1.rating,undefined);
+ // canonical identity, title and facts only
+ assert.equal(by.old1.tmdbId,'10');assert.deepEqual(by.old1.tmdbLink,{status:'resolved',link:{type:'movie',id:'10'}});
+ assert.equal(by.old1.runtime,undefined,'no canonical runtime: nothing fills it');assert.equal(by.old1.synopsis,'Синопсис');assert.equal(by.old1.peopleVersion,1);assert.equal(by.old1.rating,undefined);
  assert.equal(by.old1.title,'Кэшированный фильм');assert.equal(by.old1.titleRu,'Кэшированный фильм');assert.equal(by.old1.canonicalTitle,true);assert.ok(by.old1.aliases.includes('Cached Film'));
- assert.equal(by.ret1.tmdbId,undefined,'a retired movie id in the cache is not an identity');assert.equal(by.ret1.tmdbTv,'9687');assert.deepEqual(by.ret1.tmdbLink,{status:'resolved',link:{type:'tv',id:'9687'}});
+ assert.equal(by.ret1.tmdbId,undefined,'a retired movie id is not an identity');assert.equal(by.ret1.tmdbTv,'9687');assert.deepEqual(by.ret1.tmdbLink,{status:'resolved',link:{type:'tv',id:'9687'}});
  assert.equal(by.tv1.tmdbTv,'61859');
  // an owner-retired movie row beside a trusted TV claim is not a conflict: the Film keeps its canonical title and facts
- assert.equal(by.ret1.title,'Одиссея (сериал)');assert.equal(by.ret1.titleAuthority,'owner');assert.ok(by.ret1.aliases.includes('Одиссея'));
- assert.equal(by.bad1.runtime,95,'a blocked member keeps its cached facts');assert.equal(by.bad1.tmdbLink,undefined);
+ assert.equal(by.ret1.title,'Одиссея (сериал)');assert.equal(by.ret1.titleAuthority,'owner');assert.ok(by.ret1.aliases.includes('Retired Movie'));
+ assert.equal(by.bad1.runtime,undefined,'a blocked member gets no canonical fact');assert.deepEqual(by.bad1.aliases,['Disputed Film']);assert.equal(by.bad1.tmdbLink,undefined);
  // the publication's localization leaves a canonical title and canonical credit names alone
  assert.match(fs.readFileSync('src/worker.js','utf8'),/localizeFilmTitles\(run\.watchlist\.filter\(film=>!film\.canonicalTitle\)/,'no Wikidata label replaces a canonical title');
  const localized=structuredClone(records.get('sync.json').watchlist);
  run('applyEpgLocalization')(localized,{'director/0':{name:'Другой'}});
  assert.equal(localized.find(item=>item.id==='new1').directors[0].name,'Имя Фамилия 0');assert.equal(localized.find(item=>item.id==='old1').title,'Кэшированный фильм');
- assert.equal(by.bad1.tmdbId,undefined,'a conflicting claim is not repaired from the cache');
+ assert.equal(by.bad1.tmdbId,undefined,'a conflicting claim gives no identity');
  assert.equal(by.tv1.tmdbId,undefined,'a TV number is never a movie id');
  assert.deepEqual(by.none1.aliases,['Unclaimed Film'],'a member nothing describes is still searched by its own title');
  // the scan of the same run indexes them: a showing on day 3 is matched by the Russian title
@@ -304,12 +301,12 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  const xml='<tv><channel id="c1"><display-name>One</display-name></channel>'+programme('Что угодно, кроме призраков (2027)',0)+programme('Unclaimed Film (2002)',3*3600000)+'</tv>';
  const scanned=await run('scanEPG')(new Response(xml).body,records.get('sync.json').watchlist,Date.now());
  assert.deepEqual(plain(scanned.films.map(item=>item.id).sort()),['new1','none1']);
- // a cast the reader refuses keeps the cached credits and the run still starts
+ // a cast the reader refuses leaves the members without credits and the run still starts
  reset();await seed(made,[member('old1','Cached Film',2000)],Date.parse(T));
  context.CanonicalCatalogReader={...CatalogReader,catalogEmbeddedCast:async()=>{throw Object.assign(new Error('canonical_read_unavailable'),{code:'canonical_read_unavailable'});}};
  await run('beginSync')(step(env));
- assert.equal(records.get('sync.json').watchlist[0].actors.length,10);
- // removals and rated-admission retention: the identity is the canonical one, never the cache's
+ assert.equal(records.get('sync.json').watchlist[0].actors,undefined);
+ // removals and rated-admission retention: the identity is the canonical one, never a stored copy's
  const tmdb=await run('letterboxdTmdbOf')(env,['new1','old1','bad1','none1','tv1','ret1']);
  assert.deepEqual(plain([...tmdb]),[['new1','1540936'],['old1','10'],['bad1',null],['none1',null],['tv1',null],['ret1',null]]);
  // without the dead movie number the same Film is still found by its Letterboxd claim, as it was with it

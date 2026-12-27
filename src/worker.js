@@ -390,7 +390,8 @@ function catalogLifecycle(shows,runtime,now){
   availability:{state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir}};
 }
 function catalogPerson(person){const out={id:String(person.id),name:person.name||person.original||null};if(typeof person.holder==='string'&&person.holder)out.holder=person.holder;return out;}
-// Poster fallback from the stored Letterboxd metadata cache (`metadata.json`). Nothing is fetched or invented. A cached poster is
+// Poster fallback over the canonical metadata records of the request (never the frozen `metadata_cache`; `metadata_cache` is only the
+// historical name of this source label). Nothing is fetched or invented. A record's poster is
 // reused for the same stored id (cached TMDB id equal or absent) or for the same TMDB id, and only while every cached record for that
 // key agrees: once two records disagree the key is conflicted for good, whatever records follow and in whatever order. A conflicted
 // TMDB identity also blocks the stored-id path, so a disagreement anywhere for the film's identity yields no poster.
@@ -2284,14 +2285,11 @@ async function watchlistDisplayTitles(env,facts){
  }
  return out;
 }
-// AIR-697 / ADR 0244: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it. Identity (`tmdbId`, `tmdbTv`, `tmdbLink`) and the display title come from canonical D1 by `film.id`; the other facts
-// are canonical first, and the frozen `metadata_cache` record fills only what canonical does not have, because `programme.json` readers (prediction input, the scan's year and runtime) use them.
-// The cache is never an identity: its ids and links are dropped, as is a `rating` (only confirmed facts put a rating on a film). Its alternative titles stay search keys until canonical aliases hold them.
-const EPG_CACHE_NOT_FACTS=['id','tmdbId','tmdbTv','tmdbLink','canonicalIdentity','url','rating','ratingObservedAt','aliases','shows'];
-function epgMemberRecord(member,cached,facts,display,titles=[]){
- const searched=[...(cached?.aliases||[]),cached?.original,cached?.titleRu];
- const keys=(...values)=>[...new Set([member.title,...searched,...values].filter(value=>typeof value==='string'&&value))];
- const out={...Object.fromEntries(Object.entries(cached||{}).filter(([key,value])=>!EPG_CACHE_NOT_FACTS.includes(key)&&value!=null)),...member};
+// AIR-697 / ADR 0244: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it. Identity (`tmdbId`, `tmdbTv`, `tmdbLink`), the display title and every other fact come from canonical D1 by
+// `film.id`, never from the frozen `metadata_cache` (ADR 0244 D8d2). The search keys are the member's own title and the canonical titles and aliases.
+function epgMemberRecord(member,facts,display,titles=[]){
+ const keys=(...values)=>[...new Set([member.title,...values].filter(value=>typeof value==='string'&&value))];
+ const out={...member};
  // A conflicting identity gets no identity and no canonical fact. A member nothing describes is still searched by its own Watchlist title.
  if(!facts||facts.blocked){out.original||=member.title;out.aliases=keys();return out;}
  out.original=facts.original??out.original??member.title;
@@ -2303,7 +2301,6 @@ function epgMemberRecord(member,cached,facts,display,titles=[]){
   out.tmdbLink={status:'resolved',link};
  }
  if(display){
-  for(const key of ['titleRu','titleStatus','titleSources','titleAuthority'])delete out[key];
   out.title=display.value;out.canonicalTitle=true;
   if(/[а-яё]/i.test(display.value))out.titleRu=display.value;
   if(display.tier==='owner'){out.titleAuthority='owner';out.titleStatus='reviewed';}
@@ -2311,29 +2308,27 @@ function epgMemberRecord(member,cached,facts,display,titles=[]){
  out.aliases=keys(out.original,facts.title,display?.value,...titles);
  return out;
 }
-// The canonical credits replace the cached ones role by role, actors cut to the programme record's limit (the prediction manifest carries these records). A canonical role with fewer people than the cached list
-// is partial knowledge and keeps the cached one. A cast the reader refuses (a revision moved mid-read) keeps every cached list: credits never fail the run start.
+// The canonical credits, actors cut to the programme record's limit (the prediction manifest carries these records).
+// A cast the reader refuses (a revision moved mid-read) leaves the members without credits: credits never fail the run start.
 async function epgMemberCredits(env,films){
  if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
  let cast=null;
  try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films));}
  catch(error){console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:error?.code||'unclassified'}));}
  if(!cast)return;
- const limit=FilmPersonAuthority.PROGRAMME_ACTOR_LIMIT;
  for(const film of films){
   const next=cast.get(String(film.id));
   for(const role of ['directors','actors']){
-   const known=role==='actors'?next?.actors?.slice(0,limit):next?.directors,held=film[role]?.length||0;
-   if(known?.length&&known.length>=(role==='actors'?Math.min(held,limit):held)){film[role]=known;film.peopleVersion=1;}
+   const known=role==='actors'?next?.actors?.slice(0,FilmPersonAuthority.PROGRAMME_ACTOR_LIMIT):next?.directors;
+   if(known?.length){film[role]=known;film.peopleVersion=1;}
   }
  }
 }
 async function epgMemberRecords(env,members){
- const lids=members.map(member=>member.id);
- const cached=await MetadataCache.loadMetadataRecords(env,lids),facts=await watchlistMemberFacts(env,lids);
+ const facts=await watchlistMemberFacts(env,members.map(member=>member.id));
  const display=await watchlistDisplayTitles(env,facts);
  const titles=facts.size?await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean)):new Map();
- const films=members.map(member=>{const found=facts.get(String(member.id));return epgMemberRecord(member,cached[member.id],found,display.get(found?.filmId),titles.get(found?.filmId));});
+ const films=members.map(member=>{const found=facts.get(String(member.id));return epgMemberRecord(member,found,display.get(found?.filmId),titles.get(found?.filmId));});
  if(facts.size)await epgMemberCredits(env,films);
  return films;
 }
@@ -2363,10 +2358,10 @@ async function beginSync(env){
  }
  const members=[...films.values()],now=Date.now();
  // ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page, and only it needs the cache records and their clocks. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ // AIR-820: with the stage retired an unpinned run has no use for the cache either. The merge below is the live stage's own working set (an unpinned run exists only with the Watchlist marker off `d1`), and retires with it.
  let all,pending=[];
- if(snapshotPin)all=await epgMemberRecords(env,members);
- // AIR-820: the retired path reads the cache by member key; `loadMetadataWorkingSet` may rewrite the mirror object.
- else{const records=METADATA_SYNC_RETIRED?await MetadataCache.loadMetadataRecords(env,members.map(f=>f.id)):(await MetadataCache.loadMetadataWorkingSet(env)).records;all=members.map(f=>MetadataCache.mergeWatchlistFilm(f,records[f.id]));if(!METADATA_SYNC_RETIRED)pending=all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);}
+ if(snapshotPin||METADATA_SYNC_RETIRED)all=await epgMemberRecords(env,members);
+ else{const {records}=await MetadataCache.loadMetadataWorkingSet(env);all=members.map(f=>MetadataCache.mergeWatchlistFilm(f,records[f.id]));pending=all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);}
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
  const carried=!gate.active&&current?{...(current.removalRefs?{removalRefs:current.removalRefs}:{}),...(current.removalLookups?{removalLookups:current.removalLookups}:{})}:{};

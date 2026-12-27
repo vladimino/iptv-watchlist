@@ -20,7 +20,7 @@ function worker(retired){
  const code=source.replace('export default','globalThis.worker=');
  vm.runInContext(retired?code.replace('const METADATA_SYNC_RETIRED=false;','const METADATA_SYNC_RETIRED=true;'):code,context);
  const real=vm.runInContext('RealMetadataCache',context);
- context.MetadataCache={...real,...Object.fromEntries(['loadMetadataWorkingSet','loadMetadataRecords','saveMetadataWorkingSet'].map(name=>[name,(...args)=>{calls.push(name);return real[name](...args);}]))};
+ context.MetadataCache={...real,...Object.fromEntries(['loadMetadataWorkingSet','saveMetadataWorkingSet'].map(name=>[name,(...args)=>{calls.push(name);return real[name](...args);}]))};
  context.diagnosticCode=(list,value)=>value;context.DIAGNOSTIC_VOCABULARY={};
  context.getHTML=async url=>{fetches.push(url);return '<html></html>';};
  context.parseWatchlist=()=>({total:1,films:[{id:'film-a',title:'A',url:'https://letterboxd.com/film/a/'}],next:null});
@@ -38,15 +38,16 @@ function worker(retired){
  assert.deepEqual(made.calls,['loadMetadataWorkingSet']);
  assert.equal(await made.run('saveCanonicalMirror')(made.env,'titles.json',{}),true,'the mirror writers are live');
 }
-// Retired: the run starts at `epg`, keeps the cached facts of its members, and no cache or mirror writer is reached.
+// Retired: the run starts at `epg`, its members come from canonical D1 (none in the stand-in), and the cache is neither read nor written.
 {
  const made=worker(true);
  made.records.set('metadata.json',JSON.stringify({'film-a':{id:'film-a',tmdbId:'603'}}));
  const started=await made.run('beginSync')(made.env);
  assert.equal(started.stage,'epg');assert.equal(started.remaining,0);
  const run=JSON.parse(made.records.get('sync.json'));
- assert.deepEqual(run.pending,[]);assert.equal(run.watchlist[0].tmdbId,'603');
- assert.deepEqual(made.calls,['loadMetadataRecords']);
+ assert.deepEqual(run.pending,[]);assert.equal(run.watchlist[0].tmdbId,undefined,'the cache is not an identity or a fact source');
+ assert.deepEqual(run.watchlist[0].aliases,['A']);
+ assert.deepEqual(made.calls,[]);
  for(const key of ['titles.json','people.json'])assert.equal(await made.run('saveCanonicalMirror')(made.env,key,{}),false,key);
  assert.equal((await made.run('putStoredJson')(made.env,'people.json','{}')).skipped,'canonical_mirror_frozen');
  assert.deepEqual(made.puts.filter(key=>MIRRORS.includes(key)),[]);
