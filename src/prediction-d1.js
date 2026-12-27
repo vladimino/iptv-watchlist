@@ -543,6 +543,14 @@ async function loadLatest(db){
  if(!row)return null;
  try{return JSON.parse(row.document);}catch{throw failed('prediction_domain_unavailable');}
 }
+// The newest run records, newest first: the progress evidence of the Footer and the Monitor while D1 is the prediction authority. A reverse walk of the
+// rowid (creation order: an upsert keeps the row's rowid), so it reads at most `limit` rows whatever the size of the history. `handled:false` outside D1 mode.
+export async function recentRuns(env,limit){
+ const authority=await readPredictionAuthority(env?.DB,env);
+ if(authority.mode!=='d1')return {handled:false};
+ const rows=await many(env.DB,'SELECT document_json AS document FROM prediction_run ORDER BY rowid DESC LIMIT ?',[limit]);
+ return {handled:true,value:rows.map(row=>{try{return JSON.parse(row.document);}catch{throw failed('prediction_domain_unavailable');}})};
+}
 
 export async function routeRead(env,key,options=null){
  const kind=predictionMutableKey(key);

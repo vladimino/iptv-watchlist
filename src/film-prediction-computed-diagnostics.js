@@ -162,10 +162,37 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const pic=await picture('counts');
   return {hotRemaining:pic.hotRemaining,coldRemaining:pic.coldRemaining,pendingCount:pic.eligible,eligibleNow:pic.eligible,deferredByRetry:pic.retry.deferred,retryExhausted:pic.retry.exhausted,nextRetryAt:pic.retry.nextRetryAt,recoveryWaiting:pic.recoveryWaiting,stagedCount:pic.held,frontier:frontierOf(pic),provenEligible:pic.proven,unclassified:pic.unclassified,profileVersion:pic.ctx.profileVersion??null,programmeRunId:pic.ctx.programmeRunId??null,observedAt:iso(pic.ctx.now)};
  }
- async function monitorInputs(){
-  const pic=await picture('monitorInputs');
-  return {slices:slicesOf(pic),pendingCount:pic.eligible,frontier:frontierOf(pic)};
+ async function monitorInputs(){return monitorOf(await picture('monitorInputs'));}
+ function monitorOf(pic){return {slices:slicesOf(pic),pendingCount:pic.eligible,frontier:frontierOf(pic)};}
+ // ADR 0315: the ONE census of the hourly tick. `inputs` are what the Monitor judges from, `counts` the stored `queue` group of the same result.
+ async function census(){
+  const pic=await picture('summary');
+  const lane=side=>({exact:side.exact,unclassified:side.unclassified,unknownAge:side.unknownAge,possibly:side.possibly,oldestReadySinceMs:side.oldestReadySinceMs});
+  return {inputs:monitorOf(pic),computedAt:iso(pic.ctx.now),profileVersion:pic.ctx.profileVersion??null,
+   counts:{hot:lane(pic.hot),cold:lane(pic.cold),deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,held:pic.held,recoveryWaiting:pic.recoveryWaiting,nextRetryAt:pic.retry.nextRetryAt}};
  }
+ // ADR 0315: the answers of the status readers from the stored row. No census and no selection context is read. A row that may not be served (unreadable, and for a status answer stale or of another
+ // profile) keeps every count null beside its `computedAt`, never zero.
+ function storedPicture(view){
+  const c=view.counts,now=Date.now();
+  const lane=side=>{const since=side.oldestReadySinceMs;return {...side,oldestReadySinceMs:since,oldestAgeMs:since==null?null:now-since,oldestAgeIsLowerBound:side.unknownAge>0};};
+  const hot=lane(c.hot),cold=lane(c.cold),unclassified=hot.unclassified+cold.unclassified,proven=hot.exact+cold.exact,open=side=>side.unclassified===0?side.exact:null;
+  return {ctx:{now:Date.parse(view.computedAt),profileVersion:view.profileVersion,programmeRunId:null},hot,cold,unclassified,proven,eligible:unclassified===0?proven:null,hotRemaining:open(hot),coldRemaining:open(cold),
+   retry:{deferred:c.deferred,exhausted:c.exhausted,nextRetryAt:c.nextRetryAt},held:c.held,recoveryWaiting:c.recoveryWaiting};
+ }
+ const unknownSlices=()=>({hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null});
+ function marksOf(view){return {computedAt:view.computedAt??null,approximate:true,summary:{computedAt:view.computedAt??null,stale:view.stale??null,profileVersion:view.profileVersion??null,previousProfile:view.previousProfile??null}};}
+ function summaryStatus(view,{serve}){
+  const pic=serve?storedPicture(view):null;
+  const base=pic?statusFrom(pic):{...statusFrom({ctx:{now:0},hot:{},cold:{},retry:{deferred:null,exhausted:null,nextRetryAt:null},eligible:null,hotRemaining:null,coldRemaining:null,held:null,recoveryWaiting:null}),frontier:null,observedAt:null};
+  return {...base,profileVersion:view.profileVersion??null,observedAt:view.computedAt??null,provenEligible:pic?pic.proven:null,unclassified:pic?pic.unclassified:null,...marksOf(view)};
+ }
+ function summaryCounts(view,{serve}){
+  const status=summaryStatus(view,{serve});
+  return {hotRemaining:status.hotRemaining,coldRemaining:status.coldRemaining,pendingCount:status.pendingCount,eligibleNow:status.pendingCount,deferredByRetry:status.deferredByRetry,retryExhausted:status.retryExhausted,nextRetryAt:status.nextRetryAt,
+   recoveryWaiting:status.recoveryWaiting,stagedCount:status.stagedCount,frontier:status.frontier,provenEligible:status.provenEligible,unclassified:status.unclassified,profileVersion:status.profileVersion,programmeRunId:null,observedAt:status.observedAt,...marksOf(view)};
+ }
+ function summarySlices(view,{serve}){return serve?slicesOf(storedPicture(view)):unknownSlices();}
 
  async function retryByIds(ids){
   const out=new Map();
@@ -422,5 +449,5 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {computed:true,census:'not_read',byStoredId,extras,version,counts,sample:[],sampleFrontier:[],frontier:null};
  }
 
- return {operation,status,footerFacts,counts,monitorInputs,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
+ return {operation,status,footerFacts,counts,monitorInputs,census,summaryStatus,summaryCounts,summarySlices,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
 }

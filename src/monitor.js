@@ -206,7 +206,7 @@ const Monitor=(()=>{
  // the queue's own last batch and this document's stored clock (AIR-596, ADR 0210). A heartbeat, `already_running`, a noop wake-up, a queue recount, a moved
  // processed counter (it says a run completed since the last tick, not when) and a lost monitor document are never progress, and an unknown time is never "now":
  // without any evidence the clock starts at the first tick that saw eligible work (`unknownSince`, persisted), so the silence is bounded, not hidden.
- const predictionFacts=(env,now,previous)=>guarded(async()=>{
+ const predictionFacts=(env,now,previous,census=null)=>guarded(async()=>{
   let queue,computed=null;
   if(typeof PredictionComputedDiagnostics==='undefined'){
    queue=await loadJSON(env,predictionQueueKey);
@@ -216,14 +216,15 @@ const Monitor=(()=>{
    if(!reader)throw new Error('prediction_computed_diagnostics_unavailable');
    const loaded=await reader.operation({
     legacy:async()=>({computed:false,queue:await loadJSON(env,predictionQueueKey)}),
-    filmId:async()=>({computed:true,inputs:await reader.monitorInputs()}),
+    // ADR 0315 decision 5: the fresh census of this tick's summary step, never the stored row; without it (not run, failed, the fast retry) the Monitor reads the census itself.
+    filmId:async()=>({computed:true,inputs:(census&&await census().catch(()=>null))||await reader.monitorInputs()}),
    });
    if(!loaded.computed){queue=loaded.queue;if(!queue)return {present:false};}
    else computed=loaded.inputs;
   }
   const [latest,runs,lease]=await Promise.all([
    loadJSON(env,ENRICHMENT_KEY+'latest-run.json').catch(()=>null),
-   diagnosticHistory(env,20).then(history=>history.runs).catch(()=>null),
+   predictionRunHistory(env,20).catch(()=>null),
    loadJSON(env,RUNNER_LEASE_KEY).catch(()=>null)]);
   const shared=computed?predictionProgressFacts({queue:{lastBatch:null,pending:null},runs,latestRun:latest,lease,now,slices:computed.slices}):predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
   const slices=shared.slices;
@@ -280,7 +281,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // Only the failed sources are read again, once, after `rereadMs`; the scheduled runs pass REREAD_MS, a caller without it reads once.
  const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable'||value?.identityCheck?.ledgerUnreadable===true
   ||(value?.complete===false&&(value.problems||[]).some(problem=>problem==='storage_unavailable'||problem==='facts_unreadable'))||(value?.state==='unknown'&&/unread|read_failed/.test(String(value.reasonCode||'')));
- async function collect(env,now,state,{rereadMs=0}={}){
+ async function collect(env,now,state,{rereadMs=0,census=null}={}){
   const twice=async read=>{
    const value=await read();
    if(!(rereadMs>0)||!unread(value))return value;
@@ -288,7 +289,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    return read();
   };
   const epg=await twice(()=>epgFacts(env));
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null,census)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
   const personEnrichment=await twice(()=>personEnrichmentFacts(env,now,catalogEnrichment));
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(personEnrichment===null?{}:{personEnrichment})};
  }
@@ -347,7 +348,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  }
 
  // One scheduled evaluation. Never throws into the cron handler.
- async function run(env,{now=Date.now(),rereadMs=0}={}){
+ async function run(env,{now=Date.now(),rereadMs=0,census=null}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
   // AIR-1193: once the commit is attempted a failed run keeps its lease until it expires, so "committed and released" means the run completed (see `retry`).
@@ -359,7 +360,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    lease=await takeLease(env);
    if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
    const state=await readState(env),doc=toDocument(state);
-   const facts=await collect(env,now,doc,{rereadMs});
+   const facts=await collect(env,now,doc,{rereadMs,census});
    // AIR-596: an open predictions_no_progress incident (its alert entry) is passed to the policy, which keeps it open while the verdict cannot be read
    // and recovers it only on confirmed progress or proven absence of eligible work.
    const openPrediction=doc.alerts?.issues?.predictions_no_progress||null;

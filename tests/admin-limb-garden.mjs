@@ -14,7 +14,7 @@ const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, 
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
 const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
-async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked} = {}) {
+async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar} = {}) {
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
   const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
@@ -27,6 +27,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery/not-film') { if (execute === 'lost') throw new Error('lost'); return reply({key: call.body.key, notFilm: call.body.notFilm, changed: true, decisionHash: 'hash-marked'}); }
     if (call.path === '/limb/not-film') return reply(marked || {rows: [{key: 'd|', title: 'Шоу', year: null, decisionHash: 'hash-d'}], next: null});
+    if (call.path === '/discovery-recovery/group-preview') return similar === 'hang' ? new Promise(() => {}) : similar ? reply({rows: similar}) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
     if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
@@ -35,7 +36,8 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
     throw new Error('unexpected ' + call.path);
   };
-  const context = vm.createContext({URL, URLSearchParams, fetch, Intl, console, crypto: globalThis.crypto, document: {querySelector: () => garden}, FormData: class { constructor(target) { this.target = target; } get() { return this.target.q; } },
+  const timers = [];
+  const context = vm.createContext({setTimeout: (run, ms) => { timers.push({run, ms}); return timers.length; }, clearTimeout() {}, URL, URLSearchParams, fetch, Intl, console, crypto: globalThis.crypto, document: {querySelector: () => garden}, FormData: class { constructor(target) { this.target = target; } get() { return this.target.q; } },
     localStorage: {getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value)}});
   vm.runInContext(script, context);
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -48,7 +50,8 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
   await settle();
   const count = path => sent.filter(call => call.path === path).length;
   const writes = () => sent.filter(call => call.method === 'POST');
-  return {sent, store, click, type, count, writes, html: () => garden.innerHTML};
+  const timeout = async () => { timers.at(-1).run(); await settle(); };
+  return {sent, store, click, type, count, writes, timeout, html: () => garden.innerHTML};
 }
 
 const rows = [row('a|2013', 'Дом', 2013), row('b|', 'Война', null, 'same'), row('c|2020', 'Шоу', 2020, 'title')];
@@ -214,6 +217,125 @@ for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['l
   assert.equal(page.count('/limb/stuck'), 2);
   await page.click('data-act', 'more');
   assert.equal(page.count('/limb/stuck'), 4);
+}
+
+// «А это тоже он?»: after «Это он» one preview, then the similar records one at a time, each its own single assignment with undo.
+{
+  const proof = (key, title, decision = {status: 'needs_verification'}, selectable = true) => ({key, selectable, observation: {title, year: null}, decision});
+  const similar = [proof('a|2013', 'Дом'), proof('e|', 'Дом (VOSE)'), proof('f|', 'Дом шоу', {status: 'excluded_nonfilm'}), proof('g|', 'Дом 3', {status: 'verified'}), proof('h|', 'Дом 4', {}, false), proof('i|', 'Домик')];
+  const asked = {programme: {title: 'Дом (VOSE)', year: null, minutes: [106], description: null, categories: []}, decisionHash: 'hash-1', candidates: [film('2', 'Дом', 2003, 104)], searchFailed: false};
+  const queued = row('j|', 'Дом, серия', null, 'title');
+  const all = {...cards, 'e|': asked, 'i|': {...asked, candidates: [film('2', 'Дом', 2003, 104, 'already_current')]}, 'j|': asked};
+  const page = await boot({rows: [rows[0], queued], cards: all, similar});
+  await page.click('data-pick', '2');
+  assert.equal(page.count('/discovery-recovery/group-preview'), 1);
+  assert.equal(page.sent.find(call => call.path === '/discovery-recovery/group-preview').params.get('tmdbId'), '2');
+  // The row already read by this tab comes first; its film is asked for by id, never searched.
+  assert.match(page.html(), /А это тоже он\?/);
+  assert.equal(page.sent.at(-1).params.get('key'), 'j|');
+  assert.equal(page.sent.at(-1).params.get('q'), 'https://www.themoviedb.org/movie/2');
+  assert.match(page.html(), /data-pick="2"[\s\S]*data-act="other"[\s\S]*data-act="notfilm"[\s\S]*data-act="later"/);
+  await page.click('data-pick', '2');
+  assert.equal(page.sent.at(-1).params.get('key'), 'e|');
+  assert.equal(page.writes().length, 4, 'one ordinary confirm and execute per answer');
+  assert.equal(page.count('/discovery-recovery/group-preview'), 1, 'one preview per chain');
+  // «Другой» searches this record once; «Назад» returns to the same question.
+  await page.click('data-act', 'other');
+  assert.equal(page.sent.at(-1).params.get('q'), null);
+  await page.click('data-act', 'back');
+  assert.match(page.html(), /А это тоже он\?/);
+  // The next one already has this film: dropped without a question; a not-film, verified or refused row was never queued.
+  await page.click('data-pick', '2');
+  assert.deepEqual(page.sent.filter(call => call.path === '/limb/candidates').map(call => call.params.get('key')).filter(key => 'fgh'.includes(key[0])), []);
+  assert.match(page.html(), /3 с фильмом · 0 не фильм · 0 отложено/);
+  assert.doesNotMatch(page.html(), /А это тоже он\?/);
+}
+
+// Taking the first answer back drops its questions.
+{
+  const similar = [{key: 'e|', selectable: true, observation: {title: 'Дом (VOSE)', year: null}, decision: {status: 'needs_verification'}}];
+  const page = await boot({rows: [rows[0]], cards: {...cards, 'e|': answer('Дом (VOSE)', null, [film('2', 'Дом', 2003, 89)])}, similar});
+  await page.click('data-pick', '2');
+  assert.match(page.html(), /А это тоже он\?/);
+  await page.click('data-undo', 'a|2013');
+  assert.match(page.html(), /Это тот же фильм\?/);
+  await page.click('data-act', 'later');
+  assert.match(page.html(), /Клумба чистая/);
+}
+
+// A film that cannot be read keeps the question and the queued row; other refusals are shown, not dropped.
+{
+  const near = row('j|', 'Дом, серия', null, 'title');
+  const unread = answer('Дом, серия', null, []);
+  const page = await boot({rows: [rows[0], near], cards: {...cards, 'j|': unread}, similar: []});
+  await page.click('data-pick', '2');
+  assert.match(page.html(), /Не получилось прочитать запись/);
+  assert.match(page.html(), /data-act="retry"[\s\S]*data-act="later"/);
+  unread.candidates.push(film('2', 'Дом', 2003, 89, 'film_absent'));
+  await page.click('data-act', 'retry');
+  assert.match(page.html(), /А это тоже он\?[\s\S]*Этого фильма ещё нет в каталоге/);
+}
+
+// Only a format suffix is silent: «Дом 2» is warned about, «Дом (VOSE)» is not.
+for (const [title, warned] of [['Дом 2', true], ['Дом (VOSE)', false], ['Дом (HD) (VOSE)', false], ['Дом (2)', true]]) {
+  const similar = [{key: 'e|', selectable: true, observation: {title, year: null}, decision: {status: 'needs_verification'}}];
+  const page = await boot({rows: [rows[0]], cards: {...cards, 'e|': answer(title, null, [film('2', 'Дом', 2003, 89)])}, similar});
+  await page.click('data-pick', '2');
+  assert.equal(/Название не совпадает в точности/.test(page.html()), warned, title);
+  assert.equal(/≠ название/.test(page.html()), warned, title);
+}
+
+// A slow preview blocks nothing: the answer and «Отменить» are on screen at once, and the wait ends by itself.
+{
+  const page = await boot({rows: [rows[0], rows[2]], cards, similar: 'hang'});
+  await page.click('data-pick', '2');
+  assert.match(page.html(), /<b>1<\/b> из 10[\s\S]*Ищу похожие записи[\s\S]*data-undo="a\|2013"/);
+  await page.timeout();
+  assert.match(page.html(), /Какой это фильм\?/);
+  const undone = await boot({rows: [rows[0], rows[2]], cards, similar: 'hang'});
+  await undone.click('data-pick', '2');
+  await undone.click('data-undo', 'a|2013');
+  assert.match(undone.html(), /Это тот же фильм\?/);
+  const reads = undone.count('/limb/candidates');
+  await undone.timeout();
+  assert.equal(undone.count('/limb/candidates'), reads, 'the late preview changes nothing');
+}
+
+// A follow-up taken back returns as an ordinary card, not as a question about the revoked film.
+{
+  const similar = [{key: 'e|', selectable: true, observation: {title: 'Дом (VOSE)', year: null}, decision: {status: 'needs_verification'}}];
+  const page = await boot({rows: [rows[0]], cards: {...cards, 'e|': answer('Дом (VOSE)', null, [film('2', 'Дом', 2003, 89)])}, similar});
+  await page.click('data-pick', '2');
+  await page.click('data-pick', '2');
+  await page.click('data-undo', 'e|');
+  assert.doesNotMatch(page.html(), /А это тоже он\?/);
+  assert.equal(page.sent.filter(call => call.path === '/limb/candidates').at(-1).params.get('q'), null);
+}
+
+// A postponed question whose first answer was then taken back returns as an ordinary record.
+{
+  const similar = [{key: 'e|', selectable: true, observation: {title: 'Дом (VOSE)', year: null}, decision: {status: 'needs_verification'}}];
+  const page = await boot({rows: [rows[0]], cards: {...cards, 'e|': answer('Дом (VOSE)', null, [film('2', 'Дом', 2003, 89)])}, similar});
+  await page.click('data-pick', '2');
+  await page.click('data-act', 'later');
+  await page.click('data-undo', 'a|2013');
+  await page.click('data-act', 'later');
+  await page.click('data-act', 'restore');
+  assert.doesNotMatch(page.html(), /А это тоже он\?/);
+}
+
+// The marked list opened while the preview is read (a full bed) is not left at «Читаю…».
+{
+  const many = Array.from({length: 10}, (_, index) => row(`m${index}|`, 'Дом', null));
+  const full = await boot({rows: [...many.slice(0, 9).map(item => ({...item, key: 'n' + item.key, title: 'Шоу' + item.key})), rows[0]], cards: {...cards, ...Object.fromEntries(many.map(item => ['n' + item.key, answer('Шоу', null, [])]))}, similar: 'hang'});
+  for (let index = 0; index < 9; index++) await full.click('data-act', 'later');
+  await full.click('data-pick', '2');
+  await full.click('data-act', 'marked');
+  await full.timeout();
+  assert.match(full.html(), /Отмечены «не фильм»[\s\S]*Шоу/);
+  assert.doesNotMatch(full.html(), /Читаю/);
+  await full.click('data-act', 'marked-close');
+  assert.match(full.html(), /Клумба чистая/);
 }
 
 console.log('admin-limb-garden: ok');

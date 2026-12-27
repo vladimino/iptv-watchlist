@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,g} from './ratings-harness.mjs';
-import {flowWorld} from './prediction-d1-flow-lib.mjs';
+import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 
 const MIN=60000,H=60*MIN,iso=ms=>new Date(ms).toISOString();
 const QUEUE='enrichment/prediction-queue.json',LEASE='enrichment/runner-lease.json',STATE='monitor/state.json';
@@ -321,5 +322,39 @@ function bucket(w){return w.bucket;}
  const facts=w.ctx.predictionProgressFacts({queue,runs:[],latestRun:run,lease,now});assert.equal(facts.lastProgressAt,completedAt);assert.equal(facts.activeRun,true);
  const verdict=w.ctx.predictionStallAssessment({now,sinceMs:Date.parse(facts.lastProgressAt),eligibleNow:facts.slices.eligibleNow,activeRun:true,activeStartedAtMs:facts.activeStartedAtMs,orphanStarts:facts.orphanStarts});
  assert.equal(verdict.state,'no_progress',JSON.stringify(verdict));assert.equal(w.stats.writeBatches,writes,'the health reads write nothing');
+}
+
+// ---- 5. Production 2026-12-26: the film_id runner writes D1 run records and no R2 diagnostic. An older run succeeded, the newest is running with nothing:
+// the Monitor and the Footer read the success from the run records, and the open incident recovers ----
+{
+ const w=await flowWorld({films:12,aux:'d1'}),net=makeNetwork();
+ const now=Date.now(),{clock,FakeDate}=makeClock(now);w.ctx.Date=FakeDate;
+ assert.equal((await w.api('queue/reconcile',{})).status,200);
+ vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+fs.readFileSync('src/monitor.js','utf8'),w.ctx);
+ const posts=[];w.ctx.fetch=async(url,options={})=>{if(String(url).startsWith('https://hooks.example/')){posts.push(JSON.parse(options.body));return new Response('',{status:200});}return net.fetch?.(url,options)??new Response('',{status:404});};
+ Object.assign(w.env,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert'});
+ const store=attachMonitor({ctx:w.ctx,env:w.env,bucket:w.env.BUCKET});
+ // The run record as the film_id runner writes it (ADR 0245): receipts carry `kind`; there is no diagnostic and no `firstSubmitAt`.
+ const put=(run,latest=0)=>sql(w.file,(latest?"UPDATE prediction_run SET latest=0;":'')+"INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('"+run.runId+"',"+latest+",'"+(run.completedAt||run.createdAt)+"','"+JSON.stringify(run)+"') ON CONFLICT(run_id) DO UPDATE SET updated_at=excluded.updated_at, document_json=excluded.document_json");
+ const run=(runId,at,extra)=>({runId,keyScheme:'film_id',status:'running',trigger:'scheduled',createdAt:iso(at),results:{},failures:{},...extra});
+ const success=run('success',now-30*MIN,{status:'complete',stopReason:'manifest_spent',completedAt:iso(now-20*MIN),results:{'film:1':{kind:'created'}}});
+ put(run('old',now-5*H,{status:'partial',stopReason:'lease_lost_recovered',completedAt:iso(now-4*H)}));
+ put(success);put(run('newest',now-2*MIN),1);
+ // The open incident and the stale clock of production.
+ store.sql("UPDATE monitor_control SET prediction_progress_at='"+iso(now-2*H)+"', prediction_progress_basis='evidence'");
+ store.sql("INSERT INTO monitor_incident (issue_key,phase,severity,critical,stream,first_seen_at,seen,last_sent_at,send_count,send_day,sends_today,metrics,metrics_at) VALUES ('predictions_no_progress','open','degraded',0,'predictions','"+iso(now-H)+"',1,'"+iso(now-H)+"',1,'"+iso(now).slice(0,10)+"',1,'"+JSON.stringify({eligible:12,lastProgressAt:iso(now-2*H)})+"','"+iso(now-H)+"')");
+ const writes=w.stats.writeBatches;
+ const response=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),w.env);
+ const source=(await response.json()).integrations.sources.find(item=>item.id==='predictions');
+ assert.equal(source.lastSuccessAt,success.completedAt,JSON.stringify(source));assert.notEqual(source.state,'degraded',JSON.stringify(source));
+ assert.equal(w.stats.writeBatches,writes,'the read writes nothing');
+ assert.equal((await g(w.ctx,'Monitor').run(w.env,{now})).saved,true);
+ assert.equal(store.control().prediction_progress_at,success.completedAt,'the Monitor clock moves to the older success');
+ assert.deepEqual(posts.filter(item=>item.key==='predictions_no_progress').map(item=>item.kind),['recovery']);
+ // The read is a bounded reverse walk in creation order: a later update of an old run does not move it, and no sort or index build is needed.
+ put({...success,updatedAt:iso(now)});
+ assert.deepEqual(JSON.parse(JSON.stringify(await w.ctx.predictionRunHistory(w.env,2))).map(row=>row.runId),['newest','success']);
+ const plan=sqliteSync([w.file],{input:'EXPLAIN QUERY PLAN SELECT document_json AS document FROM prediction_run ORDER BY rowid DESC LIMIT 20;',encoding:'utf8'}).stdout;
+ assert.match(plan,/prediction_run/,plan);assert.doesNotMatch(plan,/TEMP B-TREE/,plan);
 }
 console.log('prediction-no-progress-series: ok');

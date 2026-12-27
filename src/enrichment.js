@@ -2127,6 +2127,46 @@ async function readFilmsById(env,report,ids,known=undefined,prebuilt=null){
  }
  return found;
 }
+// ADR 0315. The stored `queue` row as the status readers see it. Null while there is no table or no row: the census on read answers then, as before.
+// A status answer is served only from a row that is not stale and proven to be of the current Taste Profile; the footer (`display`) serves any readable row with its marks.
+async function queueSummaryView(env){
+ if(typeof DisplayCounts==='undefined')return null;
+ const stored=await DisplayCounts.readQueueCounts(env);
+ return stored.state==='absent'||stored.state==='empty'?null:stored;
+}
+function queueSummaryMarked(view,profile){
+ const previousProfile=Number.isInteger(profile?.version)&&Number.isInteger(view.profileVersion)?profile.version!==view.profileVersion:null;
+ return {...view,previousProfile};
+}
+async function queueSummaryForStatus(env){
+ const stored=await queueSummaryView(env);
+ if(!stored)return null;
+ const view=queueSummaryMarked(stored,await Promise.resolve().then(()=>loadJSON(env,profileKey)).catch(()=>null));
+ return {view,serve:view.state==='ok'&&view.stale===false&&view.previousProfile===false};
+}
+async function summaryOrCensusStatus(env,reader){
+ const summary=await queueSummaryForStatus(env);
+ if(!summary)return {...await reader.status(),...scheduledRunFields()};
+ return {...reader.summaryStatus(summary.view,summary),fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,...scheduledRunFields()};
+}
+// ADR 0315 decision 5: the census of the hourly tick, run once, stored as the `queue` row and handed to the Monitor. `after` waits for the tick's other D1 work first.
+// Null (no table, the legacy route, a failed census) leaves the Monitor to read the census itself. A failed write keeps the previous row; the fresh result still returns.
+async function refreshQueueCounts(env,{after=null}={}){
+ if(typeof DisplayCounts==='undefined'||typeof PredictionComputedDiagnostics==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return null;
+ if(after)await after();
+ const startedAt=Date.now(),report=result=>console.log(JSON.stringify({event:'display_counts',group:'queue',...result,ms:Date.now()-startedAt}));
+ const code=error=>String(error?.code||error?.message||'error').slice(0,80);
+ let census=null;
+ try{
+  const reader=PredictionComputedDiagnostics.readerFor(env);
+  if(!reader){report({written:false,reason:'reader_unavailable'});return null;}
+  census=await reader.operation({legacy:async()=>null,filmId:()=>reader.census()});
+ }catch(error){report({written:false,reason:'failed',error:code(error)});return null;}
+ if(!census){report({written:false,reason:'legacy_route'});return null;}
+ try{await DisplayCounts.writeQueueCounts(env,census);report({written:true});}
+ catch(error){report({written:false,reason:'write_failed',error:code(error)});}
+ return census.inputs;
+}
 // AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.
 async function queueStatus(env){
  if(typeof PredictionComputedDiagnostics==='undefined')return queueStatusView(await loadJSON(env,predictionQueueKey));
@@ -2134,7 +2174,7 @@ async function queueStatus(env){
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  const status=await reader.operation({
   legacy:async()=>queueStatusView(await loadJSON(env,predictionQueueKey)),
-  filmId:async()=>({...await reader.status(),...scheduledRunFields()}),
+  filmId:async()=>summaryOrCensusStatus(env,reader),
  });
  return status;
 }
@@ -2145,7 +2185,7 @@ async function pipelineQueueRead(env,pinned){
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  return reader.operation({
   legacy:async()=>{const persisted=await loadJSON(pinned,predictionQueueKey);return {queue:queueStatusView(persisted),nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};},
-  filmId:async()=>{const queue={...await reader.status(),...scheduledRunFields()},page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
+  filmId:async()=>{const queue=await summaryOrCensusStatus(env,reader),page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
  });
 }
 async function footerQueueLoad(env){
@@ -2156,7 +2196,8 @@ async function footerQueueLoad(env){
   return await reader.operation({
    legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
    // The computed queue census reads about a million rows per call and, asked for by every open tab, overloaded D1 (503 across the site). The public footer never computes it: its queue counts stay null and predictions health comes from the run history.
-   filmId:async()=>({computed:true,refused:'queue_census_not_computed',status:null,slices:null}),
+   // ADR 0315: the stored counts are for display only (`summary`); the verdicts keep their inputs, so `refused`, `status` and `slices` do not change.
+   filmId:async()=>{const view=await queueSummaryView(env);return {computed:true,refused:'queue_census_not_computed',status:null,slices:null,...(view?{view,summary:reader.summarySlices(view,{serve:view.state==='ok'})}:{})};},
   });
  }catch(error){
   if(error?.name==='ComputedDiagnosticsError')return {computed:true,refused:error.code,status:null,slices:null};
@@ -3095,7 +3136,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   stateRead&&guard('queue',()=>footerQueueLoad(env)),stateRead&&guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),stateRead&&guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),stateRead&&guard('sync',()=>loadJSON(env,'sync.json')),stateRead&&guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   stateRead&&guard('discovery_queue',()=>readDiscoveryQueue(env)),stateRead&&guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
-  stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs),
+  stateRead&&guard('prediction_runs',()=>predictionRunHistory(env,8)),
   stateRead&&typeof BackgroundPause!=='undefined'?guard('background_pause',()=>BackgroundPause.readBackgroundPause(env)):undefined
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
@@ -3176,6 +3217,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
+ const shown=queueLoad?.summary??null,shownMarks=shown?queueSummaryMarked(queueLoad.view,profile):null;
  const live=run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>Date.now(),summary=run?footerCompute(degraded,'run',()=>runSummary(run),null):null;
  const runStatus=!run?'idle':live?'running':run.status==='running'?'blocked':run.status==='partial'?'blocked':run.status==='complete'?'completed':run.status||'idle';
  const rawReason=run?.stopReason||run?.reason,reason=['queue_empty','eligible_queue_empty','retry_backoff'].includes(rawReason)?rawReason:safePredictionReason(rawReason);
@@ -3184,7 +3226,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:shown?shown.hotPending:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:shown?shown.coldPending:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:(shown??slices).outstanding,eligibleNow:(shown??slices).eligibleNow,deferredByRetry:(shown??slices).deferredByRetry,retryExhausted:(shown??slices).retryExhausted,nextRetryAt:(shown??slices).nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null,...(shown?{summary:{computedAt:shownMarks.computedAt??null,stale:shownMarks.stale??null,profileVersion:shownMarks.profileVersion??null,previousProfile:shownMarks.previousProfile}}:{})},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({queueNotRead,posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
  if(stateRead&&answer.integrations)answer.integrations=footerPausedIntegrations(answer.integrations,pause);
  // AIR-1152: the planned starts ride in their own field of the `state` part.
  if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});answer.schedule=footerPausedSchedule(answer.schedule,pause,answer.integrations?.sources);stages.schedule=Date.now()-started;}
@@ -3286,6 +3328,12 @@ async function settleExpiredDiagnostics(env,now=Date.now()){
   if(next===null&&!state.cursor)return;
   await saveJSON(env,RUN_DIAGNOSTICS_SETTLE_KEY,{cursor:next,at:new Date(now).toISOString()});
  }catch{}
+}
+// The run history `predictionRunEvidence` judges. In D1 authority the run records themselves (every runner writes them; the film_id runner writes no R2
+// diagnostic, so the diagnostics would hide every success but the latest run's). Only the R2 stand-in outside D1 authority still reads the diagnostics.
+async function predictionRunHistory(env,limit){
+ const stored=typeof PredictionD1==='undefined'?null:await PredictionD1.recentRuns(env,limit);
+ return stored?.handled?stored.value:(await diagnosticHistory(env,limit)).runs;
 }
 async function diagnosticHistory(env,limit=10){
  const page=await env.BUCKET.list({prefix:RUN_DIAGNOSTICS_PREFIX,limit}),rows=[];
@@ -4596,11 +4644,11 @@ async function filmManifest(env,runId,taskId){
 // The stored manifest of a run in the legacy start shape. An answer that cannot be shown whole (a part that is not readable, or over the manifest budget) is the envelope: every part is read by prediction_batch_manifest.
 // Films left out because their eligibility cannot be decided (at most `size` of them): the caller sees them instead of a silently shorter or empty batch.
 const filmUnknownEligibility=ids=>Array.isArray(ids)&&ids.length?{unknownEligibility:ids.map(filmWireId)}:{};
-async function filmStartAnswer(runtime,manifest,{lease,size,envelope}){
+async function filmStartAnswer(runtime,manifest,{lease,size,envelope,drained=null}){
  const part=await filmModelView(runtime);
  const [profilePart,contractPart,...filmParts]=await Promise.all([part(manifest,'profile'),part(manifest,'contract'),...manifest.films.map(entry=>part(manifest,'film',entry.filmId))]);
  const films=filmParts.filter(film=>film.ok).map(film=>film.part.film);
- const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
+ const head={...(drained?{drained}:{}),status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
  const answer=batchStartAnswer({...head,films,...(profilePart.ok?{profile:profilePart.part.profile}:{}),...(contractPart.ok?{contract:contractPart.part.contract}:{})});
  const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;
  return json(whole?answer:{...head,kind:'envelope',parts:[{kind:'profile'},{kind:'contract'},...manifest.films.map(entry=>({kind:'film',filmId:filmWireId(entry.filmId)}))]});
@@ -4613,7 +4661,8 @@ async function filmRejoin(env,ids,{size,envelope}){
  if(!same)return null;
  if(live.argsHash!==ids.argsHash){const code=ids.taskId?'task_args_mismatch':'key_args_mismatch';return json({status:'blocked',reason:code,code,runId:live.runId,epoch:live.epoch??null,...scheduledRunFields()},409);}
  const manifest=await PredictionAux.readManifest(auxDb(env),live.runId);
- if(!manifest||manifest.keyScheme!=='film_id')return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...scheduledRunFields()});
+ // a run with nothing to generate only commits held results and closes itself: there is no manifest to hand out
+ if(!manifest||manifest.keyScheme!=='film_id'||!manifest.films.length)return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...scheduledRunFields()});
  return filmStartAnswer(await filmRuntime(env),manifest,{lease:live,size,envelope});
 }
 async function filmBatchStart(env,body,requestId){
@@ -4637,13 +4686,14 @@ async function filmBatchStart(env,body,requestId){
   return json({status:'dry_run',dryRun:true,protocol:BATCH_PROTOCOL,filmsSelected:out.manifest.films.length,films:out.manifest.selectedIds.map(filmId=>({filmId:filmWireId(filmId)})),skipped:out.manifest.skipped.length,ending:out.manifest.ending,...filmUnknownEligibility(out.manifest.selection?.unknownEligibility)});
  }
  // Every write of this call is fenced on the lease of this fresh run id, so releasing that lease (and only it, at its epoch when known) also stops a late commit of this call.
- let lease=null,started=false,stage='lease_acquire';
+ let lease=null,started=false,stage='lease_acquire',drainOnly=false;
  const cleanupIds={requestId,runId},release=()=>filmCleanup(cleanupIds,'lease_release',()=>runnerLease(env,runId,'release',null,lease?.epoch??null));
  // A failed step may still have committed. Only a run record that a repeat of this very start can join (a Task label or an invocation key) keeps the lease. Otherwise it is released: with no run record
  // there is nothing to hold, and a committed run that nobody can join (or that cannot be read now) is closed by the next start (recoverPredecessor).
  const abandon=async()=>{
   let joinable=false;
-  if(ids.keyHash&&(stage==='runner_start'||stage==='answer'))await filmCleanup(cleanupIds,'run_probe',async()=>{joinable=(await runtime.runner.readRun(runId))?.status==='running';});
+  // a run with nothing to generate cannot be joined: it is released, and the next start closes it
+  if(ids.keyHash&&!drainOnly&&(stage==='runner_start'||stage==='answer'))await filmCleanup(cleanupIds,'run_probe',async()=>{joinable=(await runtime.runner.readRun(runId))?.status==='running';});
   if(!joinable)await release();
  };
  try{
@@ -4663,8 +4713,17 @@ async function filmBatchStart(env,body,requestId){
    // the runner answers a storage failure as a refusal: it is a failed start like a thrown one
    if(!out.ok){refused=true;filmFailureLog('film_batch_start_failed',{requestId,runId,stage,error:{name:'refusal',code:out.refusal,message:String(out.detail??'')}});return filmRefusalAnswer(out,{runId});}
    if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...filmUnknownEligibility(out.unknownEligibility),...scheduledRunFields()});
-   started=true;stage='answer';
-   return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope});
+   stage='answer';drainOnly=!out.manifest.films.length;
+   const drained=await filmDrain(runner,out.manifest,held);
+   // nothing to generate: the run only committed held results, so it is closed here and the answer is the ordinary empty one
+   if(drainOnly){
+    const closed=await runner.complete({runId,lease:held});
+    if(!closed.ok)return filmRefusalAnswer(closed,{runId});
+    await filmFlushStop(env,runId);
+    return json({status:'idle',reason:drained?'held_drained':'held_drain_failed',runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...(drained?{drained}:{}),...scheduledRunFields()});
+   }
+   started=true;
+   return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope,drained});
   });
   if(refused)await abandon();else if(!started)await release();
   return answer;
@@ -4674,6 +4733,28 @@ async function filmBatchStart(env,body,requestId){
   throw error;
  }
 }
+// AIR-891: the held results this start took over are committed here, without a new generation. A failure does not fail the start: the rows stay held for the next one.
+async function filmDrain(runner,manifest,lease){
+ let results={};
+ const log=(event,fields)=>console.log(JSON.stringify({event,runId:manifest.runId,...fields}));
+ if(manifest.drain?.length){
+  try{
+   const out=await runner.submit({runId:manifest.runId,lease,useHeld:true});
+   results=out.results||{};
+   if(!out.ok)log('prediction_held_drain_failed',{code:String(out.refusal||'refused').slice(0,60)});
+  }
+  catch(error){log('prediction_held_drain_failed',{code:String(error?.code||'error').slice(0,60)});}
+ }
+ const committedIds=[],droppedReasons=(manifest.droppedStage||[]).map(row=>({filmId:filmWireId(row.filmId),reason:row.reason}));
+ for(const [id,r] of Object.entries(results)){
+  if(r.status==='created'||r.status==='already_current'){committedIds.push(filmWireId(id));continue;}
+  log('prediction_held_drain_refused',{filmId:filmWireId(id),status:r.status,...(r.refusal?{refusal:r.refusal}:{})});
+  // the verdicts on which the submit drops the held row (a moved reuse verdict keeps it)
+  if(['stale_input','stale_owner','pointer_moved'].includes(r.status)&&r.detail!=='reuse_moved')droppedReasons.push({filmId:filmWireId(id),reason:r.status});
+ }
+ return committedIds.length||droppedReasons.length?{committed:committedIds.length,dropped:droppedReasons.length,committedIds,droppedIds:droppedReasons.map(row=>row.filmId),droppedReasons}:null;
+}
+async function filmFlushStop(env,runId){const aux=await auxAuthority(env);await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',runId)));}
 async function filmManifestPart(env,runId,{part='envelope',filmId,taskId}={}){
  const found=await filmManifest(env,runId,taskId);
  if(found.refused){
@@ -4734,7 +4815,10 @@ async function filmBatchWrite(env,body,requestId,kind){
   const items=(Array.isArray(body.items)?body.items:[]).map(item=>filmSubmitted(item,manifest));
   const out=kind==='hold'?await runner.hold({runId:body.runId,lease,items}):await runner.submit({runId:body.runId,lease,...(body.useHeld===true?{useHeld:true}:{items})});
   if(!out.ok&&!out.results)return filmRefusalAnswer(out,{runId:body.runId,epoch:body.epoch});
-  const run=await runner.readRun(body.runId),pending=manifest.selectedIds.filter(id=>!run?.results?.[id]&&!run?.failures?.[id]);
+  // held Films the start took over (`manifest.drain`) were never asked of the Task: they are not its pending work
+  const run=await runner.readRun(body.runId),taken=new Set((manifest.drain||[]).map(film=>film.filmId)),pending=manifest.selectedIds.filter(id=>!taken.has(id)&&!run?.results?.[id]&&!run?.failures?.[id]);
+  // the hold contract of ADR 0157 and the installed Task prompt: `status: held` and the Films of this request that are held
+  if(kind==='hold'&&out.ok){const filmIds=out.results.filter(r=>r.status==='held').map(r=>filmWireId(r.filmId));return json({status:'held',runId:body.runId,epoch:body.epoch,manifestHash:manifest.manifestHash,filmIds,counts:{held:filmIds.length},results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false});}
   return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false},out.ok?200:409);
  });
 }
@@ -4756,8 +4840,7 @@ async function filmComplete(env,body,requestId){
  const finish=async lease=>{
   const out=await runner.complete({runId:run.runId,lease,reason});
   if(!out.ok)return filmRefusalAnswer(out,{runId:run.runId});
-  const aux=await auxAuthority(env);
-  await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',run.runId)));
+  await filmFlushStop(env,run.runId);
   return json({runId:run.runId,status:out.status,...(out.stopReason?{stopReason:out.stopReason}:{}),counts:counts(await runner.readRun(run.runId))});
  };
  if(run.status!=='running')return finish({runId:run.runId,epoch:run.epoch,token:'terminal'});

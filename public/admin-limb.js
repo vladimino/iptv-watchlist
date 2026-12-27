@@ -1,8 +1,15 @@
 // The Limb page as weeding (ADR 0306): one observation at a time, a bed of ten answers. Reads: one window of
 // /limb/stuck when the queue of this tab is empty, one /limb/candidates per card. «Это он» is the existing identity confirm
-// and execute pair, «Не фильм» one write of its own (ADR 0312), «Отменить» the existing revoke or that write reversed; nothing is repeated on an unknown outcome. «Позже» is kept in this browser only.
+// and execute pair (after it, ADR 0181's bounded preview once, then similar
+// observations one at a time, each answered as its own single assignment), «Не фильм» one write of its own (ADR 0312), «Отменить» the existing revoke or that write reversed; nothing is repeated on an unknown outcome. «Позже» is kept in this browser only.
 const GARDEN_BED = 10;
 const GARDEN_WINDOWS = 2;
+// At most this many similar observations are asked about after one «Это он».
+const GARDEN_SIMILAR = 10;
+// How long the next card may wait for the preview; a later answer is ignored.
+const GARDEN_SIMILAR_WAIT = 4000;
+// Bracketed suffixes that name a broadcast format, not another film.
+const GARDEN_FORMAT = /(\s*[([](?:v\.?o\.?(?:s\.?(?:e\.?)?)?|hd|uhd|4k|sd|3d|dual)[)\]])+\s*$/i;
 const GARDEN_LATER = 'limb-later';
 const GARDEN_BASIS = 'Выбрано владельцем в Лимбе';
 // Groups most likely to have a ready answer come first, within the rows read so far.
@@ -17,7 +24,7 @@ const GARDEN_ERRORS = {
 };
 const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
 const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
-const gd = {queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null};
+const gd = {queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set()};
 
 const gardenEl = () => document.querySelector('#garden');
 function gardenEscape(value) {
@@ -61,7 +68,7 @@ async function gardenReadWindow() {
   const rank = row => GARDEN_ORDER.indexOf(row.group);
   const known = new Set([...gd.queue, ...gd.bed].map(item => item.key));
   // Rows whose held or confirmed film is in the catalogue can be answered with «Это он»: they come first.
-  gd.queue = gd.queue.concat(result.body.rows.filter(row => !known.has(row.key))).sort((a, b) => !a.ready - !b.ready || rank(a) - rank(b));
+  gd.queue = gd.queue.concat(result.body.rows.filter(row => !known.has(row.key))).sort((a, b) => !a.follow - !b.follow || !a.ready - !b.ready || rank(a) - rank(b));
   gd.next = result.body.next;
   gd.read = true;
   return null;
@@ -92,22 +99,30 @@ async function gardenSearch(query) {
   // A series or Letterboxd link names no film to assign: say so without a request.
   card.link = /themoviedb\.org\/tv\//.test(query) ? 'series' : /letterboxd\.com|boxd\.it/.test(query) ? 'letterboxd' : null;
   card.query = query;
+  // A follow-up reads only the film it asks about, by its id; «Другой» then searches as any card does.
+  const asked = !query && !card.full ? card.row.follow?.tmdbId : null;
   card.loading = !card.link;
   card.error = null;
   gardenRender();
   if (card.link) return;
   const movie = /themoviedb\.org\/movie\/(\d+)/.exec(query);
-  const result = await adminCall('/limb/candidates', {key: card.row.key, q: movie ? 'https://www.themoviedb.org/movie/' + movie[1] : query});
+  const result = await adminCall('/limb/candidates', {key: card.row.key, q: movie || asked ? 'https://www.themoviedb.org/movie/' + (asked || movie[1]) : query});
   if (turn !== gd.turn || gd.card !== card) return;
   card.loading = false;
-  if (!result.ok) card.error = result.error;
+  // Only a record that is gone or already has this film is not asked about.
+  const subject = asked && result.ok ? result.body.candidates.find(film => film.tmdbId === asked) : null;
+  if (asked && (result.ok ? subject?.refusal === 'already_current' : result.error === 'not_found')) return gardenDone(null);
+  // The film itself could not be read (TMDB did not answer): the question stays, with «Ещё раз».
+  if (!result.ok || (asked && !subject)) card.error = result.error || 'film_unread';
   else {
     const body = result.body;
     card.programme = body.programme;
     card.decisionHash = body.decisionHash;
     card.searchFailed = body.searchFailed;
     card.found = gardenRank(body.candidates, body.programme, card.row);
-    if (!query) card.candidates = card.found;
+    if (asked) card.suggested = card.found[0];
+    // The film asked about stays the first one after «Другой».
+    if (!query) card.candidates = card.suggested ? [card.suggested, ...card.found.filter(film => film.tmdbId !== card.suggested.tmdbId)] : card.found;
   }
   gardenRender();
 }
@@ -199,23 +214,26 @@ function gardenCardHtml() {
   }
   const best = films[0];
   const match = gardenMatch(best, p, card.row);
+  // A follow-up may differ from the film's title by a format suffix only; anything else is warned about as usual.
+  const formatOnly = !!card.row.follow && !match.title && gardenMatch(best, p, {title: card.row.title.replace(GARDEN_FORMAT, '')}).title;
   const same = films.filter(film => gardenMatch(film, p, card.row).title);
   // Several films of this title and nothing in the programme picks one: show them side by side.
-  if (same.length > 1 && (card.row.group === 'same' || !p.year)) {
+  if (!card.row.follow && same.length > 1 && (card.row.group === 'same' || !p.year)) {
     return gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenGrid(same)
       + gardenLinks() + gardenActs([gardenButton('other', 'Другой'), notFilm, gardenButton('later', 'Позже')]) + gardenFoot();
   }
   const why = match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
     : match.runtime === false ? `Не сходится длина: в программе ${p.minutes.join(', ')} мин, у фильма ${best.runtime}. Это может быть другая версия или другой фильм.`
-      : !match.title ? 'Название не совпадает в точности.'
+      : formatOnly ? '' : !match.title ? 'Название не совпадает в точности.'
+        : card.row.follow ? ''
         : card.row.group === 'held' ? 'Платформа нашла этот фильм, но сама подтвердить не решилась.' : 'Платформа сама не решилась: проверь, тот ли это фильм.';
-  const chips = [['title', 'название'], ['year', 'год'], ['runtime', 'длина']].filter(([field]) => match[field] !== null)
+  const chips = [['title', 'название'], ['year', 'год'], ['runtime', 'длина']].filter(([field]) => match[field] !== null && (field !== 'title' || !formatOnly))
     .map(([field, label]) => `<i class="${match[field] ? '' : 'is-no'}">${match[field] ? '✓' : '≠'} ${label}</i>`).join('');
   const people = best.directors.join(', ');
   const blocked = !best.refusal ? '' : best.refusal === 'film_absent'
     ? gardenBox('Этого фильма ещё нет в каталоге', 'Добавить его отсюда пока нельзя. Если это он, жми «Позже».')
     : gardenBox(gardenRefusal(best), 'Выбери другой или отложи.');
-  return gardenHead(match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
+  return gardenHead(card.row.follow ? 'А это тоже он?' : match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
     + `<div class="gd-pair">${gardenEpg()}<div class="gd-guess">${gardenPoster(best)}<div class="gd-info"><h3>${gardenEscape(best.title)}</h3><p class="gd-sub">${gardenEscape(gardenFacts(best))}</p>${people ? `<p class="gd-sub">${gardenEscape(people)}</p>` : ''}<div class="gd-chips">${chips}</div>${best.overview ? `<p class="gd-long">${gardenEscape(best.overview)}</p>` : ''}${gardenTmdb(best)}</div></div></div>`
     + blocked + gardenLinks()
     + gardenActs([...(best.refusal ? [] : [gardenPickButton(best, true)]), gardenButton('other', 'Другой', !!best.refusal), notFilm, gardenButton('later', 'Позже')])
@@ -246,9 +264,9 @@ function gardenEndHtml() {
 function gardenRender() {
   let html;
   if (gd.marked) html = gardenMarkedHtml();
-  else if (gd.card) {
+  else if (gd.card || gd.finding) {
     const last = gd.bed[gd.bed.length - 1];
-    html = gardenBed() + gardenCardHtml() + (last ? `<div class="gd-toast" role="status"><span>${gardenEscape(last.note || `✓ ${last.title} → ${last.text}`)}</span>${gardenUndoButton(last)}</div>` : '');
+    html = gardenBed() + (gd.card ? gardenCardHtml() : '<p class="pl-note" role="status">Ищу похожие записи…</p>') + (last ? `<div class="gd-toast" role="status"><span>${gardenEscape(last.note || `✓ ${last.title} → ${last.text}`)}</span>${gardenUndoButton(last)}</div>` : '');
   } else if (gd.bed.length >= GARDEN_BED || gd.stop) html = gardenEndHtml();
   else html = '<p class="pl-note" role="status">Читаю…</p>';
   const open = !gd.marked && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? '<p><button type="button" class="pc-link" data-act="marked">Отмеченные «не фильм»</button></p>' : '';
@@ -256,11 +274,39 @@ function gardenRender() {
 }
 
 // The current row is answered: it leaves the queue, takes a place in the bed (unless dropped) and the next one comes.
-function gardenDone(entry) {
+function gardenKeep(entry) {
   const row = gd.card.row;
   gd.queue = gd.queue.filter(item => item.key !== row.key);
   if (entry) gd.bed.push({key: row.key, title: row.title, row, ...entry});
+}
+function gardenDone(entry) {
+  gardenKeep(entry);
   return gardenAdvance();
+}
+// Similar observations of the film just chosen: the rows this tab has already read whose title starts with the answered one, and
+// the selectable rows of ADR 0181's bounded D1 preview. Only unanswered ones are asked about; a failed or slow read asks nothing more.
+async function gardenSimilar(answered, tmdbId) {
+  const seek = ++gd.seek;
+  let timer;
+  const result = await Promise.race([adminCall('/discovery-recovery/group-preview', {tmdbId}),
+    new Promise(resolve => { timer = setTimeout(() => resolve({ok: false}), GARDEN_SIMILAR_WAIT); })]);
+  clearTimeout(timer);
+  // «Отменить» was pressed meanwhile: the answer these questions came from is being taken back.
+  if (seek !== gd.seek) return false;
+  const skip = new Set([answered.key, ...gd.later, ...gd.bed.map(item => item.key)]);
+  const title = gardenFold(answered.title);
+  const near = gd.queue.filter(row => title && (gardenFold(row.title) + ' ').startsWith(title + ' '));
+  const listed = (result.ok && result.body.rows || []).filter(item => item.selectable && item.observation
+    && item.decision?.status !== 'verified' && item.decision?.status !== 'excluded_nonfilm')
+    .map(item => ({key: item.key, title: item.observation.title ?? item.key, year: item.observation.year ?? null, group: 'other'}));
+  const found = new Map();
+  for (const row of [...near, ...listed]) {
+    if (skip.has(row.key) || gd.revoked.has(row.key + ' ' + tmdbId) || found.has(row.key) || found.size >= GARDEN_SIMILAR) continue;
+    const queued = gd.queue.find(item => item.key === row.key);
+    found.set(row.key, {...(queued || row), follow: {tmdbId, from: answered.key, queued}});
+  }
+  gd.queue = [...found.values(), ...gd.queue.filter(row => !found.has(row.key))];
+  return true;
 }
 async function gardenPick(tmdbId) {
   if (gd.busy || !gd.card || gd.card.unknown) return;
@@ -288,7 +334,20 @@ async function gardenPick(tmdbId) {
     if (stale) await gardenSearch('');
     else if (!saved) gardenRender();
   }
-  if (saved) await gardenDone({text: [film.title, film.year].filter(Boolean).join(' · '), requestId: saved});
+  if (!saved) return;
+  const entry = {text: [film.title, film.year].filter(Boolean).join(' · '), requestId: saved, tmdbId: film.tmdbId};
+  // One preview per chain: an answer to a follow-up about the same film reads nothing more.
+  if (card.row.follow?.tmdbId === film.tmdbId) return gardenDone(entry);
+  // The answer and its «Отменить» are shown first; the next card waits for the preview, not the other way round.
+  gardenKeep(entry);
+  gd.turn++;
+  gd.card = null;
+  gd.finding = true;
+  gardenRender();
+  if (!await gardenSimilar(card.row, film.tmdbId)) return;
+  gd.finding = false;
+  // The marked list is open: its read goes on, and «Назад» brings the next card.
+  return gd.marked ? undefined : gardenAdvance();
 }
 async function gardenPostNotFilm(key, expectedDecisionHash, notFilm) {
   try {
@@ -326,6 +385,11 @@ async function gardenUndo(key) {
   if (gd.busy) return;
   const item = gd.bed.find(entry => entry.key === key);
   if (!item) return;
+  // Taken back while the preview is still being read: its answer is dropped.
+  if (gd.finding) {
+    gd.seek++;
+    gd.finding = false;
+  }
   if (item.later) {
     gd.later.delete(key);
     gardenSaveLater();
@@ -338,7 +402,7 @@ async function gardenUndo(key) {
     if (!result.ok) {
       item.unknown = result.lost;
       item.note = `${item.title}: ` + (result.lost ? GARDEN_UNKNOWN : GARDEN_ERRORS[result.error] || 'не получилось отменить.');
-      return gardenRender();
+      return gd.card ? gardenRender() : gardenAdvance();
     }
   } else {
     gd.busy = true;
@@ -358,10 +422,17 @@ async function gardenUndo(key) {
       gd.busy = false;
       if (!undone) gardenRender();
     }
-    if (!undone) return;
+    if (!undone) return gd.card ? undefined : gardenAdvance();
+    gd.revoked.add(key + ' ' + item.tmdbId);
+    // A postponed question from that answer comes back later as an ordinary record too.
+    for (const entry of gd.bed) if (entry.row.follow?.from === key) entry.row = entry.row.follow.queued || {...entry.row, follow: undefined};
   }
   gd.bed = gd.bed.filter(entry => entry !== item);
-  gd.queue = [item.row, ...gd.queue.filter(row => row.key !== key)];
+  // The questions that came from the answer taken back are not asked.
+  gd.queue = gd.queue.flatMap(row => row.follow?.from !== key ? [row] : row.follow.queued ? [row.follow.queued] : []);
+  // The record comes back as an ordinary card: the film just taken back is not asked about again.
+  const back = item.later || item.notFilm || !item.row.follow ? item.row : item.row.follow.queued || {...item.row, follow: undefined};
+  gd.queue = [back, ...gd.queue.filter(row => row.key !== key)];
   return gardenAdvance();
 }
 // The observations marked «не фильм», window by window, each with its way back.
@@ -410,6 +481,7 @@ function gardenAct(action) {
   if (action === 'marked-more') return gardenMarked();
   if (action === 'marked-close') {
     gd.marked = null;
+    if (gd.finding) return gardenRender();
     // A card whose outcome is unknown leaves the queue, as with «Дальше»: rebuilt, it would offer the write again.
     return gd.card?.unknown ? gardenDone(null) : gardenAdvance();
   }
@@ -419,6 +491,11 @@ function gardenAct(action) {
   if (action === 'retry') return gardenSearch('');
   if (action === 'other' || action === 'back') {
     gd.turn++;
+    // A follow-up has read one film only: «Другой» runs the ordinary search of this record once.
+    if (action === 'other' && gd.card.row.follow && !gd.card.full) {
+      Object.assign(gd.card, {view: 'other', full: true, failure: null});
+      return gardenSearch('');
+    }
     Object.assign(gd.card, {view: action === 'other' ? 'other' : 'main', query: '', link: null, failure: null, loading: false, error: null, searchFailed: false});
     return gardenRender();
   }

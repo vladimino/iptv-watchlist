@@ -1,0 +1,102 @@
+// ADR 0315, `queue` group, over the real Worker bundle with the route seam at `film_id` and the real migration chain (no Cloudflare, no network).
+// One census per hourly tick, stored and handed to the Monitor; status reads answer from the row; unknown is never zero; without the table nothing changes.
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import * as P from './prediction-p17e-bundle-lib.mjs';
+import * as S from '../src/film-prediction-selection.js';
+
+const logs=[],realLog=console.log;console.log=(...args)=>{if(typeof args[0]==='string'&&args[0].startsWith('{'))logs.push(args[0]);else realLog(...args);};
+const censusRuns=()=>logs.map(line=>JSON.parse(line)).filter(line=>line.event==='prediction_census').map(line=>line.caller);
+
+const file=await P.baseWorld();
+P.sqlite(file,`CREATE TABLE fx_admission (film_id TEXT PRIMARY KEY, discovered_ms INTEGER NOT NULL, eligible INTEGER NOT NULL, model_input_ready INTEGER NOT NULL, input_available_ms INTEGER) WITHOUT ROWID;
+INSERT INTO film (id,contract_version,updated_at) VALUES ('film:new',1,${P.q(P.AT)});
+INSERT INTO fx_admission VALUES ('film:new',1,1,1,1);`);
+const providers={admission:{sql:'SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission'}};
+const context={now:Date.now(),profileHash:P.sha256('p17e:profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'};
+const recovery={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+const seam={recovery:async()=>recovery,route:async()=>({route:'film_id',token:'t1'}),context:async()=>context,planner:(env,db)=>S.createSelectionPlanner(db,{providers})};
+const bundle=P.loadBundle('seam',{seam});
+const {world}=bundle;
+const plain=P.plain;
+const objects=P.activeProfile(file);
+const envFor=path=>{
+ const env=P.envOf(path,{objects}).env;
+ return env;
+};
+// The writer is not a read: it gets a database without the write guard of `envOf`.
+const {d1Standin}=await import('./d1-standin.mjs');
+const writerEnv=path=>({...envFor(path),DB:d1Standin(path)});
+const inWorld=name=>vm.runInContext(name,world);
+
+// The computed part of the diagnostic overview over the summary the loader would take (its legacy side reads are not part of this group).
+const overviewOf=async env=>{
+ const summary=await inWorld('queueSummaryForStatus')(env),computed=inWorld('PredictionComputedDiagnostics').readerFor(env).summaryCounts(summary.view,summary);
+ return plain(inWorld('predictionQueueOverview')({...inWorld('predictionDiagnosticRefusedOverview')(null),queueStatus:'computed',computed},Date.now()));
+};
+
+// Without the table: nothing is computed by the summary step and the status answers from the census, as before.
+{
+ const old=P.copyWorld(file);P.sqlite(old,'DROP TABLE display_count_summary');
+ logs.length=0;
+ assert.equal(await inWorld('refreshQueueCounts')(writerEnv(old),{after:()=>{throw new Error('no wait without the table');}}),null);
+ assert.deepEqual(censusRuns(),[]);
+ const status=plain(await inWorld('queueStatus')(envFor(old)));
+ assert.equal(status.summary,undefined);assert.equal(status.pendingCount,1);
+ assert.deepEqual(censusRuns(),['status']);
+}
+
+// Table, no row yet: the same census on read. After the step: one census, the Monitor gets it, the reads run none.
+logs.length=0;
+assert.equal(plain(await inWorld('queueStatus')(envFor(file))).pendingCount,1);
+logs.length=0;
+let waited=false;
+const inputs=plain(await inWorld('refreshQueueCounts')(writerEnv(file),{after:async()=>{assert.deepEqual(censusRuns(),[]);waited=true;}}));
+assert.equal(waited,true);
+assert.deepEqual(censusRuns(),['summary']);
+assert.equal(inputs.pendingCount,1);assert.equal(inputs.slices.eligibleNow,1);
+logs.length=0;
+const env=envFor(file),status=plain(await inWorld('queueStatus')(env));
+assert.equal(status.pendingCount,1);assert.equal(status.provenEligible,1);assert.equal(status.unclassified,0);assert.equal(status.approximate,true);
+assert.equal(status.computedAt,new Date(context.now).toISOString());assert.equal(status.summary.stale,false);assert.equal(status.summary.previousProfile,false);
+assert.equal(status.fingerprintSchemaVersion,1);
+const overview=await overviewOf(env);
+assert.equal(overview.pending.total,1);assert.equal(overview.state,'eligible');assert.equal(overview.computedAt,status.computedAt);
+const footer=plain(await inWorld('footerStatus')(env,'state'));
+assert.equal(footer.predictions.eligibleNow,1);assert.equal(footer.predictions.summary.computedAt,status.computedAt);
+assert.deepEqual(censusRuns(),[]);
+
+// Other profile and stale row: every count of a status answer is null beside computedAt, never 0; the overview is not `drained`.
+const unknown=['pendingCount','priorityCount','hotRemaining','coldRemaining','provenEligible','unclassified','deferredByRetry','retryExhausted','recoveryWaiting','stagedCount','nextRetryAt','frontier'];
+for(const [label,change] of [['profile','profile_version=2'],['stale',"computed_at='2026-01-01T00:00:00.000Z'"]]){
+ const path=P.copyWorld(file);P.sqlite(path,`UPDATE display_count_summary SET ${change} WHERE count_group='queue'`);
+ const answer=plain(await inWorld('queueStatus')(envFor(path)));
+ for(const name of unknown)assert.equal(answer[name],null,label+' '+name);
+ assert.ok(answer.computedAt,label);
+ const view=await overviewOf(envFor(path));
+ assert.equal(view.state,'unknown');assert.equal(view.cause,label==='stale'?'summary_stale':'summary_other_profile');assert.equal(view.pending.total,null);assert.equal(view.pending.deferredByRetry,null);
+}
+// An unreadable row is unknown, not recomputed.
+{
+ const bad=P.copyWorld(file);P.sqlite(bad,"UPDATE display_count_summary SET counts_json='{}' WHERE count_group='queue'");
+ logs.length=0;
+ const answer=plain(await inWorld('queueStatus')(envFor(bad)));
+ assert.equal(answer.pendingCount,null);assert.equal(answer.computedAt,null);assert.deepEqual(censusRuns(),[]);
+}
+
+// The hourly tick: one census, by the summary step; the Monitor reads it only if that step produced nothing.
+for(const fail of [false,true]){
+ const tick=P.copyWorld(file);P.sqlite(tick,`DELETE FROM display_count_summary;UPDATE monitor_control SET imported_at=${P.q(P.AT)},import_source='test';`);
+ logs.length=0;
+ const monitorEnv={...writerEnv(tick),MONITOR:'on'};
+ if(fail){
+  let failed=false;const db=monitorEnv.DB;
+  monitorEnv.DB={...db,prepare:text=>{if(!failed&&text.includes('AS proven_refresh')){failed=true;throw new Error('overloaded');}return db.prepare(text);},batch:list=>db.batch(list)};
+ }
+ const census=inWorld('refreshQueueCounts')(monitorEnv,{}).catch(()=>null);
+ const facts=await inWorld('Monitor').run(monitorEnv,{census:()=>census});
+ await census;
+ assert.deepEqual(censusRuns(),fail?['monitorInputs']:['summary'],JSON.stringify(facts));
+}
+console.log=realLog;
+console.log('display counts, queue group: one census per tick, reads answer from the row, unknown is never zero, inert without the table');
