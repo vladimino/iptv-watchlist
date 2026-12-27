@@ -131,16 +131,14 @@ assert.equal(sourceOf(stale,'epg').state,'healthy');
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:00:00Z',ratingObservedAt:'2026-10-13T09:10:00Z'});
 records.set('epg/resolver-continuation.json',{stage:'paused',reason:'backoff',retryAt:'2026-10-13T12:00:00Z',at:'2026-10-13T09:00:00Z',programmeRunId:'programme-1',remainingChunks:12});
 let paused=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
-assert.equal(sourceOf(paused,'resolver').state,'degraded');
+assert.equal(sourceOf(paused,'resolver').state,'waiting','a backoff with a recent success retries by itself');
 assert.equal(sourceOf(paused,'resolver').code,'resolver_backoff');
 assert.equal(sourceOf(paused,'letterboxd_ratings').state,'healthy');
 assert.equal(sourceOf(paused,'predictions').state,'healthy');
-records.get('programme.json').watchlistCount=10;records.get('programme.json').stats.titleMissing=0;records.get('programme.json').stats.titleProvisional=0;records.get('programme.json').stats.metadataMissing=1;
-let quiet=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
-assert.equal(quiet.integrations.sources.some(item=>item.id==='metadata'),false);
-records.get('programme.json').stats.metadataMissing=3;
+// A share of programme films with missing metadata is data quality, not a stopped automation: it is no footer source.
+records.get('programme.json').watchlistCount=10;records.get('programme.json').stats.metadataMissing=8;records.get('programme.json').stats.titleProvisional=2;
 let noisy=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
-assert.equal(sourceOf(noisy,'metadata').code,'metadata_attention');
+assert.equal(noisy.integrations.sources.some(item=>item.id==='metadata'),false);
 assert.doesNotMatch(JSON.stringify(noisy.integrations),/wikidata/i);
 records.delete('enrichment/ratings/status.json');records.delete('sync.json');
 let missing=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
@@ -162,7 +160,7 @@ assert.equal(sourceOf(epgRatings,'letterboxd_ratings').manualRefreshEnabled,fals
 assert.equal(epgRatings.integrations.aggregate,'healthy');
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:25:00Z',ratingObservedAt:'2026-10-13T09:05:00Z',ratingError:'Letterboxd films HTTP 403 on page 1 (anti-bot challenge) https://films.example/list?token=secret'});
 let epgBlocked=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
-assert.equal(sourceOf(epgBlocked,'letterboxd_ratings').state,'degraded');
+assert.equal(sourceOf(epgBlocked,'letterboxd_ratings').state,'waiting','the next start retries: no warning while the last success is recent');
 assert.equal(sourceOf(epgBlocked,'letterboxd_ratings').code,'ratings_blocked');
 assert.equal(sourceOf(epgBlocked,'letterboxd_ratings').lastSuccessAt,'2026-10-13T09:05:00.000Z');
 assert.equal(sourceOf(epgBlocked,'letterboxd_ratings').lastFailureAt,'2026-10-13T09:25:00.000Z');
@@ -247,14 +245,14 @@ assert.equal(ratings.lastSuccessAt,'2026-10-13T09:01:00.000Z');
 assert.equal(ratings.retiredRefresh,undefined);
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:00:00Z',ratingPending:['public-films-list'],ratingObservedAt:'2026-10-12T05:00:00Z',ratingError:'Letterboxd ratings lookup timed out'});
 ratings=await footer();
-assert.equal(ratings.state,'failed');
+assert.equal(ratings.state,'waiting');
 assert.equal(ratings.code,'ratings_failed');
 assert.equal(ratings.lastFailureAt,'2026-10-13T09:00:00.000Z');
 assert.equal(ratings.lastSuccessAt,'2026-10-12T05:00:00.000Z');
 assert.equal(ratings.pendingSince,undefined);
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:00:00Z',ratingPending:['public-films-list'],ratingError:'Letterboxd films HTTP 403 on page 2'});
 ratings=await footer();
-assert.equal(ratings.state,'degraded');
+assert.equal(ratings.state,'degraded','no success at all: the automation has not progressed, so the reason is shown');
 assert.equal(ratings.code,'ratings_blocked','only a recorded 403 error is reported as blocked');
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T08:00:00Z',ratingError:'Letterboxd films HTTP 403 on page 2',ratingObservedAt:'2026-10-13T09:10:00Z'});
 ratings=await footer();
@@ -286,7 +284,7 @@ assert.equal(ingest.lastSuccessAt,'2026-10-13T09:00:00Z');
 assert.equal(ingest.failedAt,new Date(now).toISOString());
 assert.doesNotMatch(JSON.stringify(ingest),/member|epg\.example|http|watchlist\//i);
 let started=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
-assert.equal(sourceOf(started,'letterboxd_watchlist').state,'failed');
+assert.equal(sourceOf(started,'letterboxd_watchlist').state,'waiting');
 assert.equal(sourceOf(started,'letterboxd_watchlist').code,'watchlist_failed');
 assert.equal(sourceOf(started,'letterboxd_watchlist').lastSuccessAt,'2026-10-13T09:00:00.000Z');
 assert.equal(sourceOf(started,'letterboxd_watchlist').lastFailureAt,new Date(now).toISOString());
@@ -567,3 +565,13 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  now=Date.parse('2026-10-13T09:30:00Z');
 }
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');
+
+// Owner rule of 27 Dec 2026 (ADR 0302 amendment 2): a warning means the automation has stopped and cannot progress by itself.
+{
+ const at=Date.parse('2026-10-20T12:00:00Z'),failed=hours=>({state:'failed',code:'watchlist_failed',lastSuccessAt:hours===null?null:new Date(at-hours*3600000).toISOString()});
+ const judged=hours=>vm.runInContext('integrationRetried',context)(failed(hours),at).state;
+ assert.deepEqual([judged(1),judged(48),judged(49),judged(null)],['waiting','waiting','failed','failed'],'a retried failure is shown once the last success is stale or there is none');
+ const enrichment=facts=>{const row=vm.runInContext('catalogEnrichmentIntegration',context)(facts,true);return [row.state,row.code];};
+ assert.deepEqual(enrichment({state:'active',incidents:0,tickState:'stopped',tickStop:'error_backoff',finishedAt:null}),['healthy','ok'],'one run that ended early is not a stop');
+ assert.deepEqual(enrichment({state:'active',incidents:1,tickState:'finished',finishedAt:null}),['degraded','enrichment_attention'],'an open Monitor stoppage incident is');
+}

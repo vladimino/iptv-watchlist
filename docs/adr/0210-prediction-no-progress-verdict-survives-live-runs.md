@@ -9,7 +9,9 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
-**Amendment 1:** Accepted 2026-12-27 (below): close on fresh progress and alert by time while the eligible count is unknown. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).  
+**Amendment 1:** Accepted 2026-12-27 (below): close on fresh progress and alert by time while the eligible count is unknown. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).
+
+**Amended by ADR 0302 amendment 2:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md#amendment-2-2026-12-27-the-footer-warns-only-when-an-automation-has-stopped) (2026-12-27): footer attention without a proven stall or hard stop.  
 
 ## Context
 

@@ -73,7 +73,7 @@ v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{active:1
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий в работе','100'],['распознано кандидатов','80'],['неоднозначные','3']],'a half-read retry sum is not shown');
 assert.equal(v.findsAt,'на 14:00');
 v=view({recognition:{epgTmdb:{finds:{active:100,recognized:80,ready:20,retry:565,ambiguous:204,notFound:2330}}}});
-assert.deepEqual(v.finds.map(row=>[row.label,row.value.replace(/[\u00a0\u202f]/g,' '),row.tone]),[['Названий в работе','100',''],['распознано кандидатов','80',''],['ждут попытки','585',''],['неоднозначные','204','warn'],['не найдены после 5 попыток','2 330','warn']]);
+assert.deepEqual(v.finds.map(row=>[row.label,row.value.replace(/[\u00a0\u202f]/g,' '),row.tone]),[['Названий в работе','100',''],['распознано кандидатов','80',''],['ждут попытки','585',''],['неоднозначные','204','muted'],['не найдены после 5 попыток','2 330','muted']]);
 // A candidate that was never tried has no decision; it is counted in «ждут попытки» together with the backoff ones.
 {
  const ledger=vm.createContext({Date,Map,Set,JSON});
@@ -104,18 +104,22 @@ assert.deepEqual(v.people,[],'without stored counts the «Люди» block has n
 // With nothing working there is no «остальное работает · 0 из N».
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});
 assert.equal(v.line.extra,'');
-// Paused, off and open coverage are never «Работает», and no queue is called empty for them.
+// Paused and off are never «Работает», and no queue is called empty for them.
 for(const [id,extra,level,problem] of [
  ['catalog_enrichment',{state:'off',code:'enrichment_off'},'off','фильмы: приостановлено'],
  ['person_enrichment',{state:'waiting',code:'person_paused'},'off','персоны: приостановлено'],
- ['catalog_enrichment',{state:'waiting',code:'enrichment_stopped'},'open','последний запуск остановлен'],
- ['canonical_producer',{state:'waiting',code:'producer_partial',coverage:3,unitCount:400,processed:400},'open','есть незакрытые пункты покрытия'],
- ['canonical_producer',{state:'running',code:'producer_lagging',unitCount:400,processed:400},'open','отстаёт от программы'],
- ['canonical_producer',{state:'healthy',code:'producer_current',coverage:2,unitCount:400,processed:400},'open','есть незакрытые пункты покрытия']]){
+]){
  v=view({state:{integrations:{sources:[source(id,extra),source('epg')]}}});
  const card=v.cards.find(item=>item.key!=='epg');
  assert.deepEqual([card.level,card.problem],[level,problem],extra.code);
  assert.notEqual(card.queue,'пуста');assert.notEqual(v.line.text,'Всё работает');assert.equal(v.line.extra,'остальное работает · 1 из 2');
+}
+// Owner rule of 27 Dec 2026: particular items and a catch-up that keeps moving are no warning; the counts stay on the card.
+for(const extra of [{state:'waiting',code:'producer_partial',coverage:3,unitCount:400,processed:400},{state:'running',code:'producer_lagging',unitCount:400,processed:400},{state:'healthy',code:'producer_current',coverage:2,unitCount:400,processed:400}]){
+ v=view({state:{integrations:{sources:[source('canonical_producer',extra),source('epg')]}}});
+ const card=v.cards.find(item=>item.key==='producer');
+ assert.deepEqual([card.level,card.problem,v.line.text],['ok','','Всё работает'],extra.code);
+ if(extra.coverage)assert.equal(card.extra,`не закрыто: ${extra.coverage}`);
 }
 // AIR-993: a part paints only its own values.
 {
