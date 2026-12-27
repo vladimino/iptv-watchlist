@@ -94,7 +94,7 @@ async function rvSupersedeExecute() {
   rvLive.busy = false;
   const note = rvEl('revoke-receipt');
   if (result.ok && result.body && result.body.receipt) {
-    note.textContent = (result.body.replayed ? 'Это повтор: ' : '') + 'замена записана. Решение переоценит обычный чанк Discovery.';
+    note.textContent = (result.body.replayed ? 'Это повтор: ' : '') + 'замена записана. Новое назначение прикрепляет показы сразу; остальное переоценит обычный чанк Discovery.';
     note.hidden = false;
     rvLive.supersede = null;
     rvEl('supersede-accept').checked = false;

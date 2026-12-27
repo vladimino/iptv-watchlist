@@ -3108,13 +3108,38 @@ export async function markIntentRunning(env,spec){
  ]);
  return {running:true};
 }
+// AIR-1187 (ADR 0142 amendment): an owner assign attaches the observation's showings at once, through the same guarded slot writer the chunk uses, under the caller's
+// lease. The decision is already committed: a refusal or a failure here changes nothing about it and the next chunk's replay repairs the rows.
+const carriesAssign=(decision,requestId)=>decision?.status==='verified'&&decision.ownerIdentity?.effect==='assign'&&decision.ownerIdentity.requestId===requestId;
+function logUnattached(requestId,reason){console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId,reason}));}
+export async function attachOwnerAssign(env,key,decision,requestId,lease){
+ if(!carriesAssign(decision,requestId))return;
+ try{
+  const result=await assignObservationSlots(env,{observationKey:key,expectedFilmId:decision.filmId},{lease});
+  if(!result.outcomes.assigned&&!result.outcomes.present)logUnattached(requestId,result.reason||Object.keys(result.outcomes).find(name=>result.outcomes[name])||'no_slot');
+ }catch(error){logUnattached(requestId,error?.code||'failed');}
+}
+// A repeated confirmation (receipt or replay path): the decision to attach for, or null when it no longer carries this request or no slot of the observation is
+// without a row. One keyed read, so a finished replay takes no lease and writes nothing.
+const UNATTACHED_SQL="SELECT d.payload_json FROM discovery_decision d JOIN discovery_observation o ON o.source_key='active' AND o.observation_key=d.observation_key JOIN published_epg_authority a ON a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=o.programme_run_id WHERE d.observation_key=? AND o.residence='active' AND o.seen_in_latest=1 AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=a.programme_run_id AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms))";
+export async function unattachedOwnerAssign(env,key,requestId){
+ try{
+  const row=await one(database(env),UNATTACHED_SQL,[key]);
+  const decision=row?JSON.parse(row.payload_json):null;
+  return carriesAssign(decision,requestId)?decision:null;
+ }catch{return null;}
+}
 export async function ownerDecision(env,spec){
  const gate=await readAuthority(env);
  assertOpen(gate);
  const existing=await readIntent(env,spec.idempotencyKey);
  if(!existing.handled)throw failed('discovery_not_authoritative');
  if(!existing.intent)return {outcome:'missing'};
- if(existing.intent.receipt)return {outcome:'replay',receipt:existing.intent.receipt};
+ if(existing.intent.receipt){
+  const lease=spec.lease||leaseOf(env);
+  if(lease)await attachOwnerAssign(env,existing.intent.observationKey,await unattachedOwnerAssign(env,existing.intent.observationKey,spec.idempotencyKey),spec.idempotencyKey,lease);
+  return {outcome:'replay',receipt:existing.intent.receipt};
+ }
  if(existing.intent.state==='running')return {outcome:'unknown'};
  const storedExpires=existing.intent.expiresAt;
  if(storedExpires!=null){if(storedExpires<=nowMs())return {outcome:'expired'};}
@@ -3164,6 +3189,7 @@ export async function ownerDecision(env,spec){
  catch{return {outcome:'unknown'};}
  try{await commitOwnerWrite(env,bound,previous);}
  catch{return {outcome:'unknown'};}
+ await attachOwnerAssign(env,key,spec.next,spec.idempotencyKey,lease);
  const after=await readIntent(env,spec.idempotencyKey);
  return {outcome:'written',receipt:after.intent?.receipt||spec.receipt||null};
 }
