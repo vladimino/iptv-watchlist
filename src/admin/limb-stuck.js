@@ -20,7 +20,9 @@ function limbMinutes(observation){
 // Why an answer would be refused right now, for the line the page shows before anything is pressed: the EPG-priority pause. A Discovery writer at work is not a hold:
 // it gives way to the owner (ADR 0317).
 const limbHold=facts=>facts?.paused?{kind:'epg'}:null;
-const limbHoldNow=async env=>limbHold(await DiscoveryAuthority.readLiveFacts(env));
+// `gate` is the one the list read already took. On a list the line is an extra: a failed read leaves `hold` out and the rows are served; «Проверить» says it failed.
+const limbHoldNow=async(env,gate)=>limbHold(await DiscoveryAuthority.readLiveFacts(env,gate));
+const limbHoldBeside=(env,gate)=>limbHoldNow(env,gate).catch(()=>undefined);
 // The rows marked «не фильм» (ADR 0312) in the same bounded window, each with the hash its undo compares.
 async function adminLimbNotFilm(env,url){
  const after=url.searchParams.get('after')||'';
@@ -32,7 +34,7 @@ async function adminLimbNotFilm(env,url){
   if(!decision.ownerNotFilm||decision.status==='verified')continue;
   rows.push({key,title:observation.title??key,year:observation.year??null,decisionHash:await DiscoveryAuthority.decisionHash(decision)});
  }
- return json({rows,next:window.next,hold:await limbHoldNow(env)});
+ return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }
 async function adminLimbStuck(env,url){
  // «Проверить» on the pause line: the state alone, no window.
@@ -50,7 +52,7 @@ async function adminLimbStuck(env,url){
   rows.push(row);
  }
  await limbMarkReady(env,known);
- return json({rows,next:window.next,hold:await limbHoldNow(env)});
+ return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }
 // An order hint only: a row whose confirmed or held id is a catalogue film can be answered at once. A failed read marks nothing.
 async function limbMarkReady(env,known){

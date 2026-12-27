@@ -45,7 +45,7 @@ const GARDEN_KEPT = {
 };
 const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
 const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
-const gd = {notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, refusals: new Set()};
+const gd = {notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set()};
 
 const gardenEl = () => document.querySelector('#garden');
 function gardenEscape(value) {
@@ -91,6 +91,7 @@ const gardenState = (kind, id) => `${gardenIs(kind, id) ? ' aria-busy="true"' : 
 function gardenHeld(body) {
   if (body?.hold === undefined) return;
   gd.hold = body.hold;
+  gd.checkFailed = false;
   if (gd.hold) return;
   const caused = text => [...gd.refusals].some(refusal => text?.includes(refusal));
   if (caused(gd.card?.failure)) gd.card.failure = null;
@@ -114,8 +115,11 @@ async function gardenRefused(code, fallback) {
 }
 async function gardenRecheck() {
   gardenBegin('act', 'recheck', 'Проверяю…', 'Проверяю, можно ли уже отвечать…');
+  gd.checkFailed = false;
   gardenRender();
-  await gardenReadHold();
+  const result = await adminCall('/limb/stuck', {state: 1});
+  if (result.ok) gardenHeld(result.body);
+  else gd.checkFailed = true;
   gardenEnd();
   gardenRender();
 }
@@ -321,6 +325,12 @@ function gardenProgramme() {
 }
 // What the answer covers, with the warnings about a title that may be more than one film.
 const gardenScope = () => `<strong>Ответ запомнится для всех показов <span>«${gardenEscape(gardenName(gd.card.row))}»</span></strong>${gardenShared()}`;
+// Said before anything is pressed: the writing buttons are off while it holds. In «Другой» it sits under the header the page scrolls to.
+function gardenHoldLine() {
+  if (!gd.hold) return '';
+  const failed = gd.checkFailed ? '. Проверить не получилось, нажми ещё раз' : '';
+  return `<div class="gd-pause" role="status"><span>${gardenEscape(GARDEN_HOLD + failed)}</span><button type="button" class="pc-link" data-act="recheck"${gardenState('act', 'recheck')}>${gardenLabel('act', 'recheck', 'Проверить')}</button></div>`;
+}
 function gardenOtherHtml() {
   const card = gd.card;
   // A refusal belongs under the header, in the size of the rest of the steps.
@@ -340,7 +350,7 @@ function gardenOtherHtml() {
   } else {
     body = gardenFind('') + gardenChoices() + `<div class="wz-nope"><span>Ничего не подошло?</span>${gardenWzButton('later', 'Позже')}${gardenWzButton('notfilm', 'Не фильм')}</div>`;
   }
-  return `${top}${error}<div class="wz-scope">${gardenScope()}</div><div class="wz-cols">${gardenProgramme()}<div class="wz-body">${body}</div></div>`;
+  return `${top}${gardenHoldLine()}${error}<div class="wz-scope">${gardenScope()}</div><div class="wz-cols">${gardenProgramme()}<div class="wz-body">${body}</div></div>`;
 }
 function gardenCardHtml() {
   const card = gd.card;
@@ -426,9 +436,7 @@ function gardenRender() {
   const open = !gd.marked && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p><button type="button" class="pc-link" data-act="marked"${gd.busy ? ' disabled' : ''}>Отмеченные «не фильм»</button></p>` : '';
   // Fixed to the top of the screen: seen wherever the pressed button is, and nothing on the page moves.
   const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? `<small>Дольше обычного. ${gardenWrites(gd.pending.kind, gd.pending.id) ? 'Жду, пока Находки пропустят ответ' : 'Запрос ещё идёт'}: не закрывай страницу.</small>` : ''}</span></div>` : '';
-  // Said before anything is pressed: the writing buttons are off while it holds.
-  const hold = gd.hold ? `<div class="gd-pause" role="status"><span>${gardenEscape(GARDEN_HOLD)}</span><button type="button" class="pc-link" data-act="recheck"${gardenState('act', 'recheck')}>${gardenLabel('act', 'recheck', 'Проверить')}</button></div>` : '';
-  gardenEl().innerHTML = hold + html + open + progress;
+  gardenEl().innerHTML = (wizard ? '' : gardenHoldLine()) + html + open + progress;
 }
 
 // The current row is answered: it leaves the queue, takes a place in the bed (unless dropped) and the next one comes.
