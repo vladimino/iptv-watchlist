@@ -1674,14 +1674,34 @@ export function keepFirstFailure(secondary,first){
  return secondary;
 }
 export const DECISION_DELTA_CAP=64;
+// The Limb says up front why an answer would be refused now (ADR 0135 pause, or a Discovery writer on the queue). One JSON value of single rows, carried by the
+// caller's own statement: the pause is judged by the same `discoveryAdmission` the writers use, and the rest is the evidence of `discoveryQueueState` (src/discovery.js,
+// the footer's classification), which the caller applies. It decides nothing and writes nothing.
+const jsonRow=table=>"(SELECT CASE WHEN json_valid(payload_json) THEN json(payload_json) END FROM "+table+" WHERE id=1)";
+const pauseReadable=gate=>gate.priorityTable===true&&(gate.certColumn===true||gate.certColumn===false);
+const liveSql=gate=>"json_object('status',"+jsonRow('discovery_status')+",'continuation',"+jsonRow('discovery_continuation')+",'workflow',"+jsonRow('discovery_workflow')
+ +",'lease',(SELECT json_object('id',lease_id,'expiresAt',expires_at"+(gate.priorityTable?",'holderKind',holder_kind":'')+") FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL)"
+ +(pauseReadable(gate)?",'row',(SELECT json_object('state',state,'owedDayKey',owed_day_key,'overrideDayKey',override_day_key) FROM discovery_epg_priority WHERE id=1),'published',(SELECT json_object('publishedDayKey',e.madrid_run_key,'publishedProgrammeRunId',e.programme_run_id,'handoffProgrammeRunId',a.published_programme_run_id"+(gate.certColumn===true?",'finalizedRunId',e.finalized_run_id":'')+") FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1)":'')+")";
+function liveFacts(json,gate,now=nowMs()){
+ const {status,continuation,workflow,lease,row,published}=JSON.parse(json);
+ const paused=pauseReadable(gate)&&discoveryAdmission({tablePresent:true,certRequired:gate.certColumn===true,action:'acquire',role:null,nowMs:now,row,...(published||{}),requestedProgrammeRunId:published?.handoffProgrammeRunId??null}).reason==='epg_priority';
+ return {paused,evidence:{authority:{state:gate.transfer==='loading'?'loading':'ready'},published:gate.publishedProgrammeRunId,records:{status,continuation,workflow,lease},unavailable:[],pause:null}};
+}
+// For a read that has no statement of its own to carry the facts: one point read behind the gate the caller's request already takes.
+export async function readLiveFacts(env,taken=null){
+ const gate=taken||await readAuthority(env);
+ if(!gate.ready)return null;
+ return liveFacts((await one(database(env),'SELECT '+liveSql(gate)+' AS live_json')).live_json,gate);
+}
 // The stored decision of one active observation, for the owner's «Это фильм» (ADR 0301). One indexed read. The Limb card also asks,
 // in the same statement, for the names of the channels that show it, the most airings first, from its own show rows by the primary key.
 export const ACTIVE_CHANNELS_SQL="(SELECT json_group_array(channel) FROM (SELECT channel FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel<>'' GROUP BY channel ORDER BY COUNT(*) DESC, channel))";
-export async function readActiveDecision(env,key,{channels=false}={}){
- assertOpen(await readAuthority(env));
- const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash"+(channels?", "+ACTIVE_CHANNELS_SQL+" AS channels_json":"")+" FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",channels?[key,key]:[key]);
+export async function readActiveDecision(env,key,{channels=false,live=false}={}){
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash"+(channels?", "+ACTIVE_CHANNELS_SQL+" AS channels_json":"")+(live?", "+liveSql(gate)+" AS live_json":"")+" FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",channels?[key,key]:[key]);
  if(!row)return null;
- return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{})};
+ return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{}),...(live?{live:liveFacts(row.live_json,gate)}:{})};
 }
 // The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
 // statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).
@@ -1696,7 +1716,7 @@ export async function readStuckWindow(env,{after='',limit}){
   if(row.residence!=='active'||!row.decision_json)continue;
   items.push({key:row.observation_key,observation:JSON.parse(row.payload_json),decision:JSON.parse(row.decision_json)});
  }
- return {handled:true,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
+ return {handled:true,gate,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
 }
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);

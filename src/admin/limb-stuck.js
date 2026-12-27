@@ -17,6 +17,17 @@ function limbReasonGroup(decision){
 function limbMinutes(observation){
  return [...new Set([...(Array.isArray(observation.durations)?observation.durations:[]),observation.duration].filter(value=>Number.isFinite(value)&&value>0))].sort((a,b)=>a-b).slice(0,3);
 }
+// Why an answer would be refused right now, for the line the page shows before anything is pressed: the EPG-priority pause, or a Discovery writer at work on owed
+// queue work as the footer's classification names it. Between two chunks the lease is free and nothing is said.
+function limbHold(facts){
+ if(!facts)return null;
+ if(facts.paused)return {kind:'epg'};
+ const queue=discoveryQueueState(facts.evidence);
+ return queue.state==='running'&&queue.owed===true?{kind:'queue',remaining:queue.remaining}:null;
+}
+// `gate` is the one the list read already took. On a list the line is an extra: a failed read leaves `hold` out and the rows are served; «Проверить» says it failed.
+const limbHoldNow=async(env,gate)=>limbHold(await DiscoveryAuthority.readLiveFacts(env,gate));
+const limbHoldBeside=(env,gate)=>limbHoldNow(env,gate).catch(()=>undefined);
 // The rows marked «не фильм» (ADR 0312) in the same bounded window, each with the hash its undo compares.
 async function adminLimbNotFilm(env,url){
  const after=url.searchParams.get('after')||'';
@@ -28,9 +39,11 @@ async function adminLimbNotFilm(env,url){
   if(!decision.ownerNotFilm||decision.status==='verified')continue;
   rows.push({key,title:observation.title??key,year:observation.year??null,decisionHash:await DiscoveryAuthority.decisionHash(decision)});
  }
- return json({rows,next:window.next});
+ return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }
 async function adminLimbStuck(env,url){
+ // «Проверить» on the pause line: the state alone, no window.
+ if(url.searchParams.get('state'))return json({hold:await limbHoldNow(env)});
  const after=url.searchParams.get('after')||'';
  if(after.length>600)return adminError('invalid_cursor',400);
  const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
@@ -44,7 +57,7 @@ async function adminLimbStuck(env,url){
   rows.push(row);
  }
  await limbMarkReady(env,known);
- return json({rows,next:window.next});
+ return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }
 // An order hint only: a row whose confirmed or held id is a catalogue film can be answered at once. A failed read marks nothing.
 async function limbMarkReady(env,known){
@@ -77,16 +90,17 @@ async function adminLimbCandidates(env,url){
  const key=drKey(url.searchParams.get('key'));
  const q=(url.searchParams.get('q')||'').trim();
  if(!key||q.length>200)return adminError('invalid_request',400);
- const stored=await DiscoveryAuthority.readActiveDecision(env,key,{channels:true});
+ const stored=await DiscoveryAuthority.readActiveDecision(env,key,{channels:true,live:true});
  if(!stored||!stored.decision)return adminError('not_found',404);
- const {observation,decision,decisionHash}=stored;
+ const {observation,decision,decisionHash,live}=stored;
+ const hold=limbHold(live);
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
   description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[],
   channels:stored.channels};
  const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
  try{results=linked?[]:await limbSearch(env,q||observation.title||'');}
- catch{return json({programme,decisionHash,query:q||observation.title||'',candidates:[],searchFailed:true});}
+ catch{return json({programme,decisionHash,hold,query:q||observation.title||'',candidates:[],searchFailed:true});}
  const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
  // With no typed query, the observation's own confirmed id and the scorer's held id come first.
  const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
@@ -100,7 +114,7 @@ async function adminLimbCandidates(env,url){
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
- return json({programme,decisionHash,query:q||observation.title||'',candidates,searchFailed:false});
+ return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false});
 }
 async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);

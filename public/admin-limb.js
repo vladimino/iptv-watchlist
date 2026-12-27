@@ -36,6 +36,11 @@ const GARDEN_ERRORS = {
   film_unresolved: 'Фильм добавлен не до конца, связь не записана. Нажми «Это он» ещё раз.',
   add_unstored: 'Не получилось начать добавление. Ничего не изменено, попробуй ещё раз.',
 };
+// Answers are refused while the programme is being published (ADR 0135) or while Discovery works through it, so the page says which before anything is pressed.
+function gardenHoldText(hold) {
+  if (hold.kind === 'epg') return 'Обновляется программа передач, ответы принимаются после её выхода';
+  return `Находки разбирают программу передач${hold.remaining > 0 ? ` (осталось записей: ${hold.remaining})` : ''}, ответы принимаются после этого`;
+}
 // Why a film added by an answer stays after «Отменить».
 const GARDEN_KEPT = {
   other_answer: 'на него ссылается ещё один твой ответ', rating: 'у него есть твоя оценка', viewing: 'у него есть просмотр', watched: 'он отмечен просмотренным',
@@ -43,7 +48,7 @@ const GARDEN_KEPT = {
 };
 const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
 const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
-const gd = {notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null};
+const gd = {notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set()};
 
 const gardenEl = () => document.querySelector('#garden');
 function gardenEscape(value) {
@@ -82,7 +87,45 @@ const gardenShowTop = () => gardenEl().querySelector?.('.wz-top')?.scrollIntoVie
 const gardenShowError = () => gardenEl().querySelector?.('[role="alert"]')?.scrollIntoView({block: 'nearest'});
 // The inside of a button: its own words, or the spinner and what it is doing now.
 const gardenLabel = (kind, id, text) => gardenIs(kind, id) ? GARDEN_SPIN + gd.pending.label : text;
-const gardenState = (kind, id) => `${gardenIs(kind, id) ? ' aria-busy="true"' : ''}${gd.busy ? ' disabled' : ''}`;
+// The buttons a hold refuses. «Позже», search and «Выбрать» write nothing on the server and stay.
+const gardenWrites = (kind, id) => kind === 'pick' || kind === 'restore' || (kind === 'undo' && !gd.bed.find(item => item.key === id)?.later) || (kind === 'act' && id === 'notfilm');
+const gardenState = (kind, id) => `${gardenIs(kind, id) ? ' aria-busy="true"' : ''}${gd.busy || (gd.hold && gardenWrites(kind, id)) ? ' disabled' : ''}`;
+// Every read of this page brings the state along; a refusal text that the hold caused leaves with it.
+function gardenHeld(body) {
+  if (body?.hold === undefined) return;
+  gd.hold = body.hold;
+  gd.checkFailed = false;
+  if (gd.hold) return;
+  const caused = text => [...gd.refusals].some(refusal => text?.includes(refusal));
+  if (caused(gd.card?.failure)) gd.card.failure = null;
+  if (caused(gd.notice)) gd.notice = null;
+  for (const item of [...gd.bed, ...(gd.marked?.rows || [])]) if (caused(item.note)) item.note = null;
+}
+async function gardenReadHold() {
+  const result = await adminCall('/limb/stuck', {state: 1});
+  if (result.ok) gardenHeld(result.body);
+  return gd.hold;
+}
+function gardenHoldRefusal() {
+  const text = gardenHoldText(gd.hold) + '. Ничего не изменено.';
+  gd.refusals.add(text);
+  return text;
+}
+// What to say about a refusal. «Занято» may be one of the two holds: one state read tells, and the page then shows it.
+async function gardenRefused(code, fallback) {
+  if ((code === 'lease_held' || code === 'writer_active') && await gardenReadHold()) return gardenHoldRefusal();
+  return GARDEN_ERRORS[code] || fallback;
+}
+async function gardenRecheck() {
+  gardenBegin('act', 'recheck', 'Проверяю…', 'Проверяю, можно ли уже отвечать…');
+  gd.checkFailed = false;
+  gardenRender();
+  const result = await adminCall('/limb/stuck', {state: 1});
+  if (result.ok) gardenHeld(result.body);
+  else gd.checkFailed = true;
+  gardenEnd();
+  gardenRender();
+}
 const gardenName = row => [row.title, row.year].filter(Boolean).join(', ');
 const gardenFold = text => String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 function gardenCountry(code) {
@@ -119,6 +162,7 @@ function gardenRank(candidates, programme, row) {
 async function gardenReadWindow() {
   const result = await adminCall('/limb/stuck', {after: gd.next});
   if (!result.ok) return result.error;
+  gardenHeld(result.body);
   const rank = row => GARDEN_ORDER.indexOf(row.group);
   const known = new Set([...gd.queue, ...gd.bed].map(item => item.key));
   // Rows whose held or confirmed film is in the catalogue can be answered with «Это он»: they come first.
@@ -165,6 +209,7 @@ async function gardenSearch(query) {
   const result = await adminCall('/limb/candidates', {key: card.row.key, q: movie || asked ? 'https://www.themoviedb.org/movie/' + (asked || movie[1]) : query});
   if (turn !== gd.turn || gd.card !== card) return;
   card.loading = false;
+  gardenHeld(result.body);
   // Only a record that is gone or already has this film is not asked about.
   const subject = asked && result.ok ? result.body.candidates.find(film => film.tmdbId === asked) : null;
   if (asked && (result.ok ? subject?.refusal === 'already_current' : result.error === 'not_found')) return gardenDone(null);
@@ -283,6 +328,12 @@ function gardenProgramme() {
 }
 // What the answer covers, with the warnings about a title that may be more than one film.
 const gardenScope = () => `<strong>Ответ запомнится для всех показов <span>«${gardenEscape(gardenName(gd.card.row))}»</span></strong>${gardenShared()}`;
+// Said before anything is pressed: the writing buttons are off while it holds. In «Другой» it sits under the header the page scrolls to.
+function gardenHoldLine() {
+  if (!gd.hold) return '';
+  const failed = gd.checkFailed ? '. Проверить не получилось, нажми ещё раз' : '';
+  return `<div class="gd-pause" role="status"><span>${gardenEscape(gardenHoldText(gd.hold) + failed)}</span><button type="button" class="pc-link" data-act="recheck"${gardenState('act', 'recheck')}>${gardenLabel('act', 'recheck', 'Проверить')}</button></div>`;
+}
 function gardenOtherHtml() {
   const card = gd.card;
   // A refusal belongs under the header, in the size of the rest of the steps.
@@ -302,7 +353,7 @@ function gardenOtherHtml() {
   } else {
     body = gardenFind('') + gardenChoices() + `<div class="wz-nope"><span>Ничего не подошло?</span>${gardenWzButton('later', 'Позже')}${gardenWzButton('notfilm', 'Не фильм')}</div>`;
   }
-  return `${top}${error}<div class="wz-scope">${gardenScope()}</div><div class="wz-cols">${gardenProgramme()}<div class="wz-body">${body}</div></div>`;
+  return `${top}${gardenHoldLine()}${error}<div class="wz-scope">${gardenScope()}</div><div class="wz-cols">${gardenProgramme()}<div class="wz-body">${body}</div></div>`;
 }
 function gardenCardHtml() {
   const card = gd.card;
@@ -388,7 +439,7 @@ function gardenRender() {
   const open = !gd.marked && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p><button type="button" class="pc-link" data-act="marked"${gd.busy ? ' disabled' : ''}>Отмеченные «не фильм»</button></p>` : '';
   // Fixed to the top of the screen: seen wherever the pressed button is, and nothing on the page moves.
   const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? '<small>Дольше обычного. Запрос ещё идёт: не закрывай страницу.</small>' : ''}</span></div>` : '';
-  gardenEl().innerHTML = html + open + progress;
+  gardenEl().innerHTML = (wizard ? '' : gardenHoldLine()) + html + open + progress;
 }
 
 // The current row is answered: it leaves the queue, takes a place in the bed (unless dropped) and the next one comes.
@@ -437,7 +488,8 @@ async function gardenPick(tmdbId) {
   card.failure = null;
   card.removed = null;
   gardenRender();
-  const fail = code => { card.failure = GARDEN_ERRORS[code] || 'Не получилось. Ничего не изменено.'; };
+  let refused = null;
+  const fail = code => { refused = code || 'failed'; };
   let saved = null, stale = false, added = false;
   try {
     const read = await loadDiscoveryRecovery(key);
@@ -455,6 +507,7 @@ async function gardenPick(tmdbId) {
     else if (done.ok) { saved = confirmed.body.confirmation.idempotencyKey; added = done.body.receipt?.filmAdded === true; }
     else fail(done.body.reason || done.error);
   } finally {
+    if (refused) card.failure = await gardenRefused(refused, 'Не получилось. Ничего не изменено.');
     gardenEnd();
     if (stale) await gardenSearch('');
     else if (!saved) gardenRender();
@@ -488,6 +541,7 @@ async function gardenRemoveAdded(item) {
   const done = await gardenPost('/discovery-recovery/added-film-remove', 'discovery_identity_correct', {key: item.key, requestId: item.requestId});
   if (done.ok && (done.body.result === 'removed' || done.body.result === 'absent')) return null;
   if (done.lost) return `${item.title}: связь снята. Неизвестно, убран ли фильм из каталога.`;
+  if (done.body.error === 'lease_held' && await gardenReadHold()) return `${item.title}: связь снята, но фильм остался в каталоге. ${gardenHoldRefusal()}`;
   const why = done.body.reasons?.map(reason => GARDEN_KEPT[reason]).filter(Boolean).join(', ') || (done.body.error === 'lease_held' ? 'идёт проверка программы' : 'убрать не получилось');
   return `${item.title}: связь снята, но фильм остался в каталоге: ${why}. Убрать его можно кнопкой «Убрать из каталога» на странице фильма.`;
 }
@@ -525,11 +579,12 @@ async function gardenNotFilm() {
   card.failure = null;
   gardenRender();
   const result = await gardenPostNotFilm(card.row.key, card.decisionHash, true);
+  const refusal = result.ok || result.lost ? null : await gardenRefused(result.error, 'Не получилось. Ничего не изменено.');
   gardenEnd();
   if (result.ok) return gardenDone({text: 'не фильм', notFilm: result.body.decisionHash});
   if (result.lost) { card.unknown = true; card.failure = GARDEN_UNKNOWN; }
   else {
-    card.failure = GARDEN_ERRORS[result.error] || 'Не получилось. Ничего не изменено.';
+    card.failure = refusal;
     if (result.error === 'record_changed') return gardenSearch('').then(gardenShowError);
   }
   gardenRender();
@@ -558,10 +613,11 @@ async function gardenUndo(key) {
     gardenBegin('undo', key, 'Отменяю…', 'Отменяю ответ…');
     gardenRender();
     const result = await gardenPostNotFilm(key, item.notFilm, false);
+    const refusal = result.ok || result.lost ? null : await gardenRefused(result.error, 'не получилось отменить.');
     gardenEnd();
     if (!result.ok) {
       item.unknown = result.lost;
-      item.note = `${item.title}: ` + (result.lost ? GARDEN_UNKNOWN : GARDEN_ERRORS[result.error] || 'не получилось отменить.');
+      item.note = `${item.title}: ` + (result.lost ? GARDEN_UNKNOWN : refusal);
       return gd.card ? gardenRender() : gardenAdvance();
     }
   } else {
@@ -576,7 +632,7 @@ async function gardenUndo(key) {
       const lost = confirmed.ok && gardenLost(done);
       undone = done.ok && !lost;
       item.unknown = lost;
-      if (!undone) item.note = `${item.title}: ` + (lost ? GARDEN_UNKNOWN : GARDEN_ERRORS[done.error] || 'не получилось отменить.');
+      if (!undone) item.note = `${item.title}: ` + (lost ? GARDEN_UNKNOWN : await gardenRefused(done.error, 'не получилось отменить.'));
     } finally {
       gardenEnd();
       if (!undone) gardenRender();
@@ -611,6 +667,7 @@ async function gardenMarked() {
   marked.loading = false;
   marked.failed = !result.ok;
   if (result.ok) {
+    gardenHeld(result.body);
     marked.rows = marked.rows.concat(result.body.rows);
     marked.next = result.body.next;
   }
@@ -623,13 +680,14 @@ async function gardenRestore(key) {
   gardenBegin('restore', key, 'Возвращаю…', 'Возвращаю запись…');
   gardenRender();
   const result = await gardenPostNotFilm(key, row.decisionHash, false);
+  const refusal = result.ok || result.lost ? null : await gardenRefused(result.error, 'Не получилось вернуть.');
   gardenEnd();
   if (result.ok) {
     marked.rows = marked.rows.filter(item => item !== row);
     gd.bed = gd.bed.filter(item => item.key !== key);
   } else {
     row.unknown = result.lost;
-    row.note = result.lost ? GARDEN_UNKNOWN : GARDEN_ERRORS[result.error] || 'Не получилось вернуть.';
+    row.note = result.lost ? GARDEN_UNKNOWN : refusal;
   }
   gardenRender();
 }
@@ -651,6 +709,7 @@ function gardenChoose(tmdbId) {
 function gardenAct(action) {
   if (gd.busy) return;
   if (action === 'unremove') return gardenUnremove();
+  if (action === 'recheck') return gardenRecheck();
   gd.notice = null;
   if (action === 'marked') { gd.marked = {rows: [], next: null}; return gardenMarked(); }
   if (action === 'marked-more') return gardenMarked();

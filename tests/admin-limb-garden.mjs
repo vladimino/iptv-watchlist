@@ -495,3 +495,64 @@ for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'
 }
 
 console.log('admin-limb-garden: ok');
+// The EPG-priority pause (ADR 0135): said before anything is pressed, the writing buttons off, looking and «Позже» still work, and the line leaves by itself.
+{
+  const TEXT = /Обновляется программа передач, ответы принимаются после её выхода/;
+  let hold = {kind: 'epg'};
+  const list = call => ({ok: true, status: 200, json: async () => call.params.get('state') ? {hold} : {rows, next: null, hold}});
+  const held = Object.fromEntries(Object.entries(cards).map(([key, card]) => [key, {...card, hold}]));
+  const page = await boot({rows, cards: held, stuck: list});
+  assert.match(page.html(), TEXT);
+  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+  assert.match(page.html(), /data-act="notfilm"[^>]* disabled/);
+  assert.doesNotMatch(page.html(), /data-act="(other|later|recheck)"[^>]* disabled/);
+  // «Другой» and the choice of a film are looking; only the write on the second step is off.
+  await page.click('data-act', 'other');
+  assert.match(page.html(), /class="wz-top"[\s\S]*class="gd-pause"/, 'under the header the page scrolls to');
+  await page.click('data-choose', '2');
+  assert.match(page.html(), /class="wz-top"[\s\S]*class="gd-pause"/);
+  assert.equal(page.html().match(/class="gd-pause"/g).length, 1);
+  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+  // «Проверить» is one read of the state alone; while the pause holds nothing changes, and after it the buttons are back on the same step.
+  await page.click('data-act', 'recheck');
+  assert.deepEqual([page.count('/limb/stuck'), page.sent.at(-1).params.get('state'), page.count('/limb/candidates')], [2, '1', 1]);
+  assert.match(page.html(), TEXT);
+  hold = null;
+  await page.click('data-act', 'recheck');
+  assert.doesNotMatch(page.html(), TEXT);
+  assert.match(page.html(), /Записать для всех показов/);
+  assert.doesNotMatch(page.html(), /data-pick="2"[^>]* disabled/);
+  assert.equal(page.writes().length, 0);
+}
+// The pause starts mid-session: the refusal says the same thing, not «Занято». Real contention keeps «Занято».
+for (const paused of [true, false]) {
+  const list = call => ({ok: true, status: 200, json: async () => call.params.get('state') ? {hold: paused ? {kind: 'epg'} : null} : {rows, next: null, hold: null}});
+  const page = await boot({rows, cards, stuck: list, execute: {error: 'lease_held', refusal: 'lease_held', status: 409}});
+  await page.click('data-pick', '2');
+  assert.equal(/Занято/.test(page.html()), !paused);
+  assert.equal(/Обновляется программа передач, ответы принимаются после её выхода\. Ничего не изменено\./.test(page.html()), paused);
+  assert.equal(/data-pick="2"[^>]* disabled/.test(page.html()), paused);
+}
+// Discovery working through the programme has its own words, with the records left.
+{
+  const hold = {kind: 'queue', remaining: 42};
+  const page = await boot({rows, cards: {'a|2013': {...cards['a|2013'], hold}}, stuck: () => ({ok: true, status: 200, json: async () => ({rows, next: null, hold})})});
+  assert.match(page.html(), /Находки разбирают программу передач \(осталось записей: 42\), ответы принимаются после этого/);
+  assert.doesNotMatch(page.html(), /Обновляется программа/);
+  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+}
+// A «Проверить» that got no answer says so and keeps the hold; the next good one clears both.
+{
+  let answer = 'down';
+  const stuck = call => !call.params.get('state') ? {ok: true, status: 200, json: async () => ({rows, next: null, hold: {kind: 'epg'}})}
+    : answer === 'down' ? {ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})} : {ok: true, status: 200, json: async () => ({hold: null})};
+  const page = await boot({rows, cards: {'a|2013': {...cards['a|2013'], hold: {kind: 'epg'}}}, stuck});
+  await page.click('data-act', 'recheck');
+  assert.match(page.html(), /Проверить не получилось/);
+  assert.match(page.html(), /data-pick="2"[^>]* disabled/);
+  answer = 'up';
+  await page.click('data-act', 'recheck');
+  assert.doesNotMatch(page.html(), /Проверить не получилось|gd-pause/);
+}
+console.log('admin-limb-garden pause: ok');
+
