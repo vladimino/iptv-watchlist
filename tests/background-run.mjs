@@ -7,7 +7,7 @@ import {webcrypto} from 'node:crypto';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {backgroundHeld, setBackgroundPause} from '../src/background-pause.js';
-import {RUN_NOW_PROCESSES, RUN_NOW_TEXT, postersFiringWindow, runNow, scheduledRun} from '../src/background-run.js';
+import {RUN_NOW_PROCESSES, RUN_NOW_TEXT, runNow} from '../src/background-run.js';
 
 const file = migrated(110), env = {DB: d1Standin(file)};
 let calls = 0, release;
@@ -40,7 +40,7 @@ assert.match(pressed.text, /Начатый до паузы запуск прод
 assert.equal(await backgroundHeld(env, 'epg'), 'process');
 assert.equal((await runNow(env, 'predictions', {ports})).outcome, 'external_runner');
 assert.equal(await runNow(env, 'monitor', {ports}), null);
-assert.equal((await runNow(env, 'posters', {ports: {held: async () => 'unreadable'}})).outcome, 'unavailable');
+assert.equal((await runNow(env, 'epg', {ports: {held: async () => 'unreadable'}})).outcome, 'unavailable');
 // a port that throws is a failure, never a success
 assert.equal((await runNow(env, 'letterboxd', {ports: {held: async () => null, run: {letterboxd: async () => { throw new Error('x'); }}}, now})).outcome, 'failed');
 
@@ -76,39 +76,6 @@ assert.equal(await stopped({stage: 'paused', reason: 'interrupted', remainingChu
 assert.equal(await stopped({stage: 'paused', reason: 'missing_secret', remainingChunks: 3}), 'blocked');
 assert.equal(await stopped(null), 'unavailable');
 assert.equal(await answered('discovery', {started: false, reason: 'authority_held'}), 'blocked');
-
-// Posters: «part» only when something was checked.
-assert.equal(await answered('posters', {state: 'pending', stop: 'budget', checkedNow: 10}), 'partial');
-assert.equal(await answered('posters', {state: 'skipped', stop: 'busy', checkedNow: 0}), 'busy');
-assert.equal(await answered('posters', {state: 'skipped', stop: 'cooldown', checkedNow: 0}), 'waiting');
-assert.equal(await answered('posters', {state: 'pending', stop: 'error', checkedNow: 0}), 'failed');
-
-// The posters firing holds the claim while it runs, and runs even when the claim is taken; the button stands aside around 03:24 UTC.
-const scheduledEnv = {DB: d1Standin(migrated(110))};
-const press = () => runNow(scheduledEnv, 'posters', {ports: {held: async () => null, run: {posters: async () => assert.fail('the button ran beside the firing')}}, now: Date.now()});
-assert.equal(await scheduledRun(scheduledEnv, 'posters', async () => { assert.equal((await press()).outcome, 'already_running'); return scheduledRun(scheduledEnv, 'posters', async () => 'second'); }), 'second');
-const at = time => Date.parse('2026-12-28T' + time + ':00.000Z');
-assert.equal(postersFiringWindow(at('02:53')), null);
-assert.equal(postersFiringWindow(at('02:54')), at('03:34'));
-assert.equal(postersFiringWindow(at('03:33')), at('03:34'));
-assert.equal(postersFiringWindow(at('03:35')), null);
-assert.match(fs.readFileSync('src/worker.js', 'utf8'), /BackgroundRun\.scheduledRun\(env,'posters',firing\)/);
-
-// A press that finds another writer saves nothing and charges nothing; the firing keeps recording it.
-const Weekly = await import('../src/catalog-poster-weekly.js');
-let saved = 0;
-const store = {BUCKET: {get: async () => null, put: async () => { saved++; return {etag: 'e'}; }}};
-globalThis.catalogPosterRun = async () => ({status: 409, payload: {error: 'Resolver is writing the catalog'}});
-const manual = await Weekly.run(store, {manual: {budgetMs: 15000}});
-assert.deepEqual([manual.state, manual.stop, saved], ['skipped', 'busy', 0]);
-assert.equal((await Weekly.run(store)).state, 'pending');
-assert.ok(saved > 0);
-// the time box: no second batch once it is spent, and no warning Event for it
-let batches = 0;
-globalThis.catalogPosterRun = async () => { batches++; return {status: 200, payload: {processed: 10, nextCursor: 'c' + batches}}; };
-const boxed = await Weekly.run(store, {manual: {budgetMs: 0}});
-assert.deepEqual([boxed.state, boxed.stop, boxed.checkedNow, batches], ['pending', 'budget', 10, 1]);
-delete globalThis.catalogPosterRun;
 
 // Letterboxd: the press is one attempt; the firing keeps its backoff.
 assert.match(fs.readFileSync('src/letterboxd-sync.js', 'utf8'), /if \(!retry \|\| result\.started/);

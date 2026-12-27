@@ -97,7 +97,6 @@ async function dashboardFacts(env,now){
   filmTick:()=>dashboardFirst(env,DASHBOARD_FILM_TICK_SQL,since),
   personTick:()=>dashboardFirst(env,DASHBOARD_PERSON_TICK_SQL,since),
   notifications:()=>dashboardFirst(env,DASHBOARD_NOTIFICATIONS_SQL),
-  posters:async()=>typeof CatalogPosterWeekly==='undefined'?null:CatalogPosterWeekly.readStatus(env,{monitorOn:env.MONITOR==='on',nowMs:now}),
   channels:async()=>{
    const snapshot=await EpgChannelD1.readSnapshot(env.DB);
    if(!snapshot.ok)throw new Error('channels_unavailable');
@@ -141,7 +140,6 @@ function dashboardBuild(facts,env,now){
  const control=value('control')?.state??null,paused=control==='paused';
  const enrichmentState=control==='inactive'?'n':paused?'y':dashboardReadable(control!==null,stream('catalog_enrichment'));
  const personState=stream('person_enrichment');
- const posters=value('posters'),posterState=!posters?'n':posters.state==='healthy_idle'||posters.state==='waiting'?'g':posters.state==='overdue'||posters.state==='stalled'?'y':posters.state==='failed'?'r':'n';
  // Never run or unread is unknown; a late pass is yellow, however late.
  // A resume (its own or «stop all») starts the lateness anew: the hours under a pause are not the pass's delay.
  const notifiedAt=value('notifications')?.at??null;
@@ -169,7 +167,6 @@ function dashboardBuild(facts,env,now){
   dashboardTile('enrichment','Обогащение фильмов',enrichmentState,paused?'на паузе':word(enrichmentState),value('filmTick')?.at?{prefix:'запуск ',at:value('filmTick').at}:''),
   dashboardTile('people','Имена и портреты',personState,word(personState),value('personTick')?.at?{prefix:'запуск ',at:value('personTick').at}:''),
   dashboardTile('producer','Обработка каталога',stream('canonical_producer'),word(stream('canonical_producer'))),
-  ...(typeof CatalogPosterWeekly==='undefined'?[]:[dashboardTile('posters','Постеры',posterState,dashboardTime(posters?.freshnessAt),'раз в неделю')]),
   dashboardTile('predictions','Прогнозы',predictionState,predictionState==='r'&&idleDays>=1?{days:idleDays,prefix:'стоят '}:word(predictionState),predictionAt?{prefix:'последний успех ',at:predictionAt}:''),
   dashboardTile('notifications','Центр уведомлений',notificationState,word(notificationState),notifiedAt?{prefix:'проход ',at:notifiedAt}:''),
   monitoring,
@@ -177,7 +174,7 @@ function dashboardBuild(facts,env,now){
 
  // The time each row was last seen, kept apart from `value` (a pause replaces it). Only facts already read above.
  const lastAt={epg:epgAt,discovery:queue?.lastChunkAt,ratings:ratings.at,watchlist:watchlist.at,enrichment:value('filmTick')?.at,people:value('personTick')?.at,
-  producer:value('clocks')?.canonicalProducer?.progressAt,notifications:notifiedAt,posters:posters?.freshnessAt,predictions:predictionAt,monitoring:monitor?.heartbeatAt};
+  producer:value('clocks')?.canonicalProducer?.progressAt,notifications:notifiedAt,predictions:predictionAt,monitoring:monitor?.heartbeatAt};
  for(const tile of processes)tile.lastAt=lastAt[tile.id]??null;
 
  // AIR-1157 (ADR 0303): a paused process is never green, whatever its last success says; an unread pause takes green away.
@@ -193,7 +190,7 @@ function dashboardBuild(facts,env,now){
  const channels=value('channels'),job=value('archive')?.job??null;
 
  const todo=[];
- const streamsOf={ratings:['letterboxd','ratings'],watchlist:['letterboxd'],enrichment:['catalog_enrichment'],people:['person_enrichment'],producer:['canonical_producer'],posters:['catalog_posters']};
+ const streamsOf={ratings:['letterboxd','ratings'],watchlist:['letterboxd'],enrichment:['catalog_enrichment'],people:['person_enrichment'],producer:['canonical_producer']};
  const covered=new Set();
  if(stoppedAll)todo.push({kind:'stopped',state:'r',title:'Всё фоновое остановлено',since:pauseRows.all.changedAt??null});
  for(const item of processes){

@@ -1,10 +1,10 @@
 // AIR-1085 (ADR 0293): system_info, system_status and automation_status of `/mcp/site`. Read-only: every fact comes from an existing domain reader (the status footer's own assembly and classifier,
 // the stored Monitor verdicts, the executor read models); nothing is judged twice, written, or asked of a provider. Free text of a record is never returned: only codes, times, numbers and booleans.
 // A source that cannot be read is `unknown`, never healthy and never 0. What the Worker does not observe (the external Scheduled Task registry) is `unknown`.
-const COMPONENTS=['epg','discovery','letterboxd_ratings','letterboxd_watchlist','producer','catalog_enrichment','person_enrichment','posters','predictions','recovery','external_tasks'];
+const COMPONENTS=['epg','discovery','letterboxd_ratings','letterboxd_watchlist','producer','catalog_enrichment','person_enrichment','predictions','recovery','external_tasks'];
 // component -> the id of its row in the footer's classification, and the footer sources whose failed read voids a calm verdict of that row.
 const ROWS={epg:['epg',['sync','publication']],discovery:['resolver',['discovery_queue']],letterboxd_ratings:['letterboxd_ratings',['ratings']],letterboxd_watchlist:['letterboxd_watchlist',['watchlist_membership','watchlist_ingest']],
- producer:['canonical_producer',['canonical_producer']],person_enrichment:['person_enrichment',['person_enrichment']],posters:['posters',['posters']],predictions:['predictions',['queue','run','lease','prediction_runs']]};
+ producer:['canonical_producer',['canonical_producer']],person_enrichment:['person_enrichment',['person_enrichment']],predictions:['predictions',['queue','run','lease','prediction_runs']]};
 const CALM=['healthy','running','waiting','off'];
 const CODE=/^[A-Za-z0-9_.:+-]{1,100}$/;
 const code=value=>typeof value==='string'&&CODE.test(value)?value:null;

@@ -1,5 +1,7 @@
 # Events C2 switch: writer, reader and mutation path matrix (AIR-720, offline draft)
 
+> **Stale since 27 December 2026:** the catalog poster writer rows and its cron mentioned below no longer exist ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)). Skip those items; the rest of this page is unchanged.
+
 Status: **work in progress, offline L0/L1 only.** Read against `main` at `b8726e7` plus the AIR-720 wiring on this branch and proves nothing about production. It authorizes no switch, quiescence, import, flag, Task or data write. [ADR 0240 decision 8](../adr/0240-events-are-d1-owned-relational-facts.md) is the contract; this page records what the code actually does today so the wiring and the L3 plan are built from it, not from memory.
 
 ## Wiring state (this branch, offline)

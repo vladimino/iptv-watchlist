@@ -53,3 +53,9 @@ Reversible by a code revert. Before the binding is removed, the switch comes bac
 ## Follow-ups
 
 None outside AIR-228: the binding removal and its readback (decision 6) close that card. AIR-283 builds the admin client on this contract.
+
+## Amendment 2026-12-27: retired with the old poster writer
+
+**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2437#issuecomment-8121196381)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
+
+`POST /api/enrichment/catalog/posters` is no longer a permanent route: it is removed. There is no owner maintenance call for catalog posters.

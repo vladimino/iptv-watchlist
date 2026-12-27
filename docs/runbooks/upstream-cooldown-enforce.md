@@ -1,5 +1,7 @@
 # Shared upstream cooldown: `enforce` for every adopting caller (UC3)
 
+> **Stale since 27 December 2026:** the poster routes as an adopting caller mentioned below no longer exist ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)). Skip those items; the rest of this page is unchanged.
+
 [AIR-610](https://trello.com/c/zM8ZlmaV) · card UC3 of [ADR 0207](../adr/0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 · [ADR 0211](../adr/0211-catalog-enrichment-producer.md) decision 5 · contract: [shared upstream cooldown](../reference/integrations/upstream-cooldown.md) · predecessor: [observe runbook](upstream-cooldown-observe.md) (AIR-609).
 
 **Delivering this page and its operator change authorizes nothing.** Moving `upstream_coordination.mode` from `observe` to `enforce` is an owner production operation (L2/L3) that needs its **own, separate GO** on AIR-610. The GO names the operator digest and the revision `--status` printed. This page is the activation plan that GO approves; it is not the GO.

@@ -35,7 +35,7 @@ Code: `src/upstream-cooldown.js` (scoped as `UpstreamCooldown` in the Worker bun
 
 | Scope | Caller (writer path) | A skip becomes |
 | --- | --- | --- |
-| tmdb | Discovery chunks, the owner poster route and the poster weekly cron, `movieDetail` of the Diary check, the Watchlist admission and the archive step (`tmdbRequest`, `movieDetail`) | Discovery: `error.retryAt = until` (the existing 429 not-now path, no attempt charged); poster cron and route: the same `retryAt` outcome (`rate_limited`, no `retryAttempts` increment); identity checks: transport stop `upstream_cooldown`, no attempt |
+| tmdb | Discovery chunks, `movieDetail` of the Diary check, the Watchlist admission and the archive step (`tmdbRequest`, `movieDetail`) | Discovery: `error.retryAt = until` (the existing 429 not-now path, no attempt charged); identity checks: transport stop `upstream_cooldown`, no attempt |
 | tmdb | `GET /api/integrations/tmdb/status` (**read-only**: `peek`, never writes) | answers `503 {connected:false, stage:'upstream_cooldown'}` without a request; on a 429 of a sent request it reports the status as before and writes nothing |
 | letterboxd | Sync Watchlist scan (`getHTML`), legacy Watchlist sync, metadata-sync film pages | scan: the existing non-charging `rate_limited` outcome, reason `upstream_cooldown`; metadata sync: the film is skipped without a failure and `run.upstreamCooldown` counts it |
 | letterboxd | Diary feed (`syncHistory`) | the existing `rate_limited` Diary outcome, stop reason `upstream_cooldown_page_N`; no ratings attempt. The slot phase reports that as Ratings `rate_limited` with reason `upstream_cooldown`, distinct from an HTTP 429 (`http_429`) |

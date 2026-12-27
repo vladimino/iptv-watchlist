@@ -57,3 +57,9 @@ Owner: paused background work must not run automatically, and the owner must sti
 - A Workflow run started or woken by the press passes pause rows set before the press: a permit in `projection_run` names the instance, and a successor of that instance inherits it. A pause set after the press holds the run again.
 - Claims, leases, cooldowns, budgets, quarantines and idempotency are unchanged.
 - Not covered: Catalog Enrichment's own pause (ADR 0303 keeps it as that process's switch; it also stops people) and predictions.
+
+## Amendment 2 (2026-12-27, AIR-816): there is no `posters` process
+
+**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2437#issuecomment-8121196381)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
+
+The process list no longer has `posters`, and with it go its ten-minute repeat window, time box, `partial` and `schedule_soon` answers and the shared claim with the firing.

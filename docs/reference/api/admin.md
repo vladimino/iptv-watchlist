@@ -781,11 +781,11 @@ Source: `src/admin/film-metadata-client.js`, bundled into `/admin.js` and mounte
 - The catalogue GET routes edit nothing. `POST /api/admin/films/<storedId>/title-review` is the [film title review](#film-title-review-post-apiadminfilmsstoredidtitle-review): one confirmed title, one conditional put of the overlay. The health read suggests actions as the model states them and offers no way to run one.
 - Two admin pages of this list can cause a write. `/admin/limb` calls the reconsideration and identity-correction posts of one observation, each after the owner's confirmation; `/admin/letterboxd` starts the [archive import](#letterboxd-archive-import-post-and-get-apiadminletterboxd-archiveimport) with one press.
 
-Rollback of the read routes removes no R2 object, because they wrote none. Decisions reconsidered or identity-corrected by confirmed actions stay that way, and their action records stay ([runbook](../../runbooks/discovery-ledger.md#one-stuck-observation)). Posters written by the maintenance route stay, as described in the [poster runbook](../../runbooks/catalog-poster-hydration.md#rollback). Facts written by an archive import stay; no operation reverses them. A code revert does not remove them.
+Rollback of the read routes removes no R2 object, because they wrote none. Decisions reconsidered or identity-corrected by confirmed actions stay that way, and their action records stay ([runbook](../../runbooks/discovery-ledger.md#one-stuck-observation)). Posters stored by the retired maintenance route stay ([poster runbook](../../runbooks/catalog-poster-hydration.md)). Facts written by an archive import stay; no operation reverses them. A code revert does not remove them.
 
 ### Catalog posters section
 
-`GET /api/admin/health` also carries `catalogPosters`: the [poster coverage](#poster-coverage) object of the same read, or `null` when the reader is not in the bundle. `sources.posters` is `{key: "film_metadata", evidence, reason, films, observedAt}`; an unreadable coverage has the evidence `unreadable` with its problem code, `films: null`, and the evaluator reports the poster summary as `progress_unknown`. The section no longer projects the weekly writer: its state is in the footer row «Постеры» and in the Events Log ([poster runbook](../../runbooks/catalog-poster-hydration.md#weekly-automatic-retry)).
+`GET /api/admin/health` also carries `catalogPosters`: the [poster coverage](#poster-coverage) object of the same read, or `null` when the reader is not in the bundle. `sources.posters` is `{key: "film_metadata", evidence, reason, films, observedAt}`; an unreadable coverage has the evidence `unreadable` with its problem code, `films: null`, and the evaluator reports the poster summary as `progress_unknown`.
 
 ## Channels: `/api/admin/channels`
 
@@ -934,18 +934,16 @@ The dashboard also reads `background_pause` (at most nine rows, [ADR 0303](../..
 
 ## Run now (`POST /api/admin/background/run`, [ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md))
 
-Request: same-origin, `X-IPTV-Admin-Action: background_run`, `Content-Type: application/json`, Access, owner; body `{"process": name}` and nothing else. `name`: `epg`, `discovery`, `letterboxd`, `enrichment` (catalogue processing), `people`, `producer`, `posters`, `notifications`, `predictions`.
+Request: same-origin, `X-IPTV-Admin-Action: background_run`, `Content-Type: application/json`, Access, owner; body `{"process": name}` and nothing else. `name`: `epg`, `discovery`, `letterboxd`, `enrichment` (catalogue processing), `people`, `producer`, `notifications`, `predictions`.
 
 Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means the request was answered, not that work started: read `outcome`. `text` is the Russian sentence to show; `until` is an ISO time when a later press can matter; `reason` is the internal code of the scheduled path. Errors are the usual `{error}` with `400`, `403`, `405`, `415`, `503`.
 
 | `outcome` | Meaning |
 |---|---|
 | `started` | a new run was started |
-| `done` | the pass ran to its end inside the request (posters, notifications) |
-| `partial` | posters: some Films were checked, the schedule resumes the rest; when none were, the answer is `busy`, `waiting` or `failed` |
+| `done` | the pass ran to its end inside the request (notifications) |
 | `already_running` | running now; nothing second was started |
 | `just_ran` | pressed again within the interval; `until` |
-| `schedule_soon` | posters: from 30 minutes before the daily 03:24 UTC firing until 10 minutes after it; `until` |
 | `already_done` | this period's work is complete |
 | `not_due` | today's guide is not due yet; `until` |
 | `nothing_to_do` | no new work (for the producer this includes a chain that is already running) |
@@ -960,8 +958,8 @@ Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means 
 | `unavailable` | storage or executor unavailable |
 | `external_runner` | predictions: the server cannot start them |
 
-`GET /api/admin/background` also answers `runNow`: `{name: {available: true}}` for each startable process and `{available: false, reason, text}` for `predictions`. A button should confirm, send one request, be disabled while it is in flight (posters and notifications can take a while), show `text`, and re-read the status; on a lost answer it must not resend by itself.
+`GET /api/admin/background` also answers `runNow`: `{name: {available: true}}` for each startable process and `{available: false, reason, text}` for `predictions`. A button should confirm, send one request, be disabled while it is in flight (notifications can take a while), show `text`, and re-read the status; on a lost answer it must not resend by itself.
 
 **Under a pause** ([ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md), amendment 1). A process pause and «stop all» hold the schedule, not the press. The answer then carries `paused: true`, its `text` says the pause stays, and only an unreadable pause refuses (`unavailable`). For the Workflow paths the press stores a permit in `projection_run` (`owner_permit:<process>:<instance id>`, value: the time of the press) for the instance it creates or finds; a successor of that instance inherits it. A permit passes pause rows changed before the press only: pausing again holds the run at its next step boundary. An instance already asleep on the pause takes the permit at its next wake (up to 15 minutes). A People or enrichment run still live from before the pause is permitted as the holder, so it continues. For a sleeping catalogue processing instance the answer is `already_running` with the 15-minute note. Nothing else is permitted: the guide's run does not start catalogue processing, and kicks and schedules stay held. Enrichment retires instead of parking for later work. Enrichment's own pause (`/api/admin/settings/catalog-enrichment`) is not passed: enrichment answers `off` and people do not start.
 
-A button press otherwise differs from the firing only so that it fits a request. Posters take no new batch after 15 seconds; a press that could check nothing because another writer or the shared cooldown holds the source saves no checkpoint and charges no retry attempt. Letterboxd makes one attempt (the cron keeps its 30 s and 90 s retries). The posters firing takes the same claim while it runs. A closed tab does not cancel a pass at once, but the runtime keeps it only for its grace period (`waitUntil`, about 30 seconds); a claim left by a cancelled request expires after two minutes, and an interrupted notification pass is completed by the next one.
+A button press otherwise differs from the firing only so that it fits a request.

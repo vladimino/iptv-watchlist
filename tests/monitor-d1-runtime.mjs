@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
-import * as Posters from '../src/catalog-poster-weekly.js';
 import {attachMonitor,KEY} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
@@ -277,13 +276,6 @@ for(const [name,hourly,failing,fail,ok,sends] of [
  await w.tick(T0);assert.ok(w.store.incidents().some(row=>row.issue_key==='epg_unreadable'));
  w.store.sql("INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-a','published','"+at(T0-30*H)+"','x','"+at(T0-30*H)+"')");
  assert.equal((await epg()).publishedAt,at(T0-30*H),'publication record');
-}
-
-// ---- A14: an absent poster checkpoint reads lost while the Monitor is on and unknown while it is off.
-{
- const absent={status:'absent',checkpoint:null};
- assert.equal(Posters.project({read:absent,monitorOn:true,nowMs:T0}).state,'lost');
- assert.equal(Posters.project({read:absent,monitorOn:false,nowMs:T0}).state,'unknown');
 }
 
 // ---- A15: statements per tick and per footer read, and their plans: primary key or an index; the only scan is the bounded incident table.

@@ -576,362 +576,6 @@ async function saveDiscoveredFilms(env,films,seenRunId,fence=null){
  // AIR-684 (ADR 0219 decision 3): this is the resolver run's own publication of the catalog, the one writer that declares an authoritative origin; every other caller of the catalog writer passes none.
  if(fence)await fence();await saveJSON(env,'epg/discovered-films.json',films,{admission:{origin:'resolver',programmeRunId:seenRunId}});return true;
 }
-// Owner-triggered poster hydration for catalog records that were stored without a poster: a permanent owner-only maintenance
-// route behind the Worker's Cloudflare Access, with no switch of its own (the former CATALOG_POSTER_HYDRATION is retired, ADR
-// 0048; `enabled` stays in the answers and is always true). It touches only the `poster`
-// field of records with a verified TMDB identity, takes the asset from TMDB movie detail by that id (the same w342 form the
-// discovery writer stores), and writes under the resolver lease with a separate compare-and-swap on each catalog copy. A dry run
-// reads and counts only. Identity, aliases, shows, decisions, the generation pointer and every other key stay untouched.
-const CATALOG_POSTER_LIMIT=20,CATALOG_POSTER_DEFAULT_LIMIT=10,CATALOG_POSTER_ID_SAMPLE=50;
-// One compact index of terminal TMDB answers, keyed by the verified numeric TMDB id, not by a catalog id or a generation.
-// A missing object is an empty index. Remembered answers are no_poster_on_tmdb (skipped until nextCheckAt, 90 days after
-// checkedAt) and tmdb_id_mismatch (never returned to the ordinary queue). A mismatch is only a different valid positive
-// numeric movie id. A 200 body with no such id is tmdb_failed. Transient failures are not stored.
-const CATALOG_POSTER_NEGATIVES_KEY='epg/catalog-poster-negatives.json',CATALOG_POSTER_NEGATIVES_MAX=2000,CATALOG_POSTER_NEGATIVE_TTL_MS=90*24*60*60*1000,CATALOG_POSTER_TMDB_ID=/^[1-9]\d{0,11}$/;
-function catalogPosterPresent(value){return typeof value==='string'&&value.startsWith('https://');}
-function catalogPosterVerified(film){return !!film&&typeof film==='object'&&film.tmdbId!=null&&film.tmdbId!==''&&/^\d+$/.test(String(film.tmdbId))&&film.canonicalIdentity==='tmdb:'+String(film.tmdbId);}
-function catalogPosterFromDetail(movie){const path=movie?.poster_path;return typeof path==='string'&&/^\/[A-Za-z0-9._-]+$/.test(path)?'https://image.tmdb.org/t/p/w342'+path:null;}
-function catalogPosterMovieId(movie){
- const id=movie?.id;
- const text=typeof id==='number'&&Number.isSafeInteger(id)?String(id):typeof id==='string'?id:'';
- return CATALOG_POSTER_TMDB_ID.test(text)?text:null;
-}
-async function catalogPosterObject(env,key){const object=await env.BUCKET.get(key);return object?{key,etag:object.etag,films:await object.json()}:{key,etag:null,films:null};}
-function catalogPosterMissing(sources){
- const records=new Map();
- for(const source of sources)for(const [id,film] of Object.entries(source.films||{})){if(!film||typeof film!=='object')continue;const seen=records.get(id);if(!seen)records.set(id,{id,film,missing:!catalogPosterPresent(film.poster)});else if(!catalogPosterPresent(film.poster))seen.missing=true;}
- const all=[...records.values()].sort((a,b)=>a.id.localeCompare(b.id,'en')),missing=all.filter(row=>row.missing);
- return {all,missing,verified:missing.filter(row=>catalogPosterVerified(row.film)),unverified:missing.filter(row=>!catalogPosterVerified(row.film))};
-}
-async function catalogPosterDetail(env,tmdbId){
- let lastError=null;
- for(let attempt=0;attempt<2;attempt++){
-  try{return {movie:await tmdbRequest(env,'movie/'+tmdbId+'?language=ru-RU')};}
-  catch(error){lastError=error;if(error?.retryAt)return {error:String(error.message||error),retryAt:error.retryAt,...(error.upstreamCooldown?{cooldown:true}:{})};}
- }
- return {error:String(lastError?.message||lastError||'TMDB request failed')};
-}
-// Outcomes that end a record's turn in a sweep. Every other outcome is retryable, and the cursor never moves past it.
-const CATALOG_POSTER_TERMINAL=new Set(['hydrated','already_present','no_poster_on_tmdb','tmdb_id_mismatch','not_eligible']);
-// The two catalog copies are separate R2 objects: each write is its own compare-and-swap, and nothing makes them atomic together.
-// The guard runs immediately before every write attempt, including after a lost compare-and-swap: the published generation must
-// still be the one the call started from, and the resolver lease must still be ours (renewed). A failed guard stops all writes.
-async function catalogPosterGuard(env,programmeRunId,lease){
- const generation=await publishedPointer(env);
- const current=generation?.phase==='published'&&generation.programmeRunId?generation.programmeRunId:null;
- if(current!==programmeRunId)return 'generation_changed';
- if(!await renewDiscoveryLease(env,lease))return 'lease_lost';
- return null;
-}
-// Applies the fetched posters to one copy. Per record: `written` (set now), `present` (the copy already has a poster),
-// `changed` (absent, or no longer the same verified id: never written), or the stop reason. Only `poster` is set; a lost
-// compare-and-swap re-reads and retries once, and a second loss leaves the copy unwritten (`catalog_changed`).
-async function catalogPosterApply(env,key,found,guard){
- let status={};
- for(let attempt=0;attempt<2;attempt++){
-  status={};
-  const current=await catalogPosterObject(env,key);
-  if(!current.films){for(const row of found)status[row.id]='changed';return {key,written:false,reason:'absent',status};}
-  const next={...current.films},applied=[];
-  for(const row of found){
-   const film=next[row.id];
-   if(!catalogPosterVerified(film)||String(film.tmdbId)!==row.tmdbId)status[row.id]='changed';
-   else if(catalogPosterPresent(film.poster))status[row.id]='present';
-   else{next[row.id]={...film,poster:row.poster};applied.push(row.id);}
-  }
-  if(!applied.length)return {key,written:false,reason:'nothing_to_apply',status};
-  const stop=await guard();
-  if(stop){for(const id of applied)status[id]=stop;return {key,written:false,reason:stop,status};}
-  if(typeof env.beforeCatalogPosterWrite==='function'){const hook=env.beforeCatalogPosterWrite;env.beforeCatalogPosterWrite=null;await hook(key);}
-  const saved=await env.BUCKET.put(key,JSON.stringify(next),{onlyIf:{etagMatches:current.etag},httpMetadata:{contentType:'application/json'}});
-  if(saved!==null){for(const id of applied)status[id]='written';return {key,written:true,reason:null,status};}
-  for(const id of applied)status[id]='catalog_changed';
- }
- return {key,written:false,reason:'catalog_changed',status};
-}
-// AIR-515. With Discovery on D1 (mode d1, cutover open) the catalog and its posters are the `discovery_admission` rows: reads come from
-// DiscoveryAuthority.routeRead and the one poster write is DiscoveryAuthority.applyPosters. Nothing reads or writes the R2 catalog
-// objects then, and a D1 failure is a failure, never "no poster". The R2 path below exists only for offline stand-ins without DiscoveryAuthority (ADR 0162: no rollback toolchain).
-const CATALOG_POSTER_D1_KEY='discovery_admission';
-// Fail closed: the built Worker always has DiscoveryAuthority, so a missing binding, an absent or old schema or a marker that is not d1/open is an
-// unavailable authority and never a reason to read or write the R2 catalog. The R2 path exists only where the symbol is absent (offline vm stand-ins).
-async function catalogPosterD1Gate(env){
- if(typeof DiscoveryAuthority==='undefined')return {d1:false};
- const gate=await DiscoveryAuthority.readAuthority(env);
- if(!gate.ready)throw Object.assign(new Error('discovery_not_authoritative'),{code:'discovery_not_authoritative'});
- return {d1:true,gate};
-}
-async function catalogPosterD1Source(env,gate,programmeRunId){
- if(gate.transfer==='loading')throw Object.assign(new Error('discovery_incomplete'),{code:'discovery_incomplete'});
- if(programmeRunId&&gate.programmeRunId!==programmeRunId)throw Object.assign(new Error('discovery_fence'),{code:'discovery_fence'});
- const routed=await DiscoveryAuthority.routeRead(env,'epg/discovered-films.json');
- if(!routed.handled||!routed.value||typeof routed.value!=='object')throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
- return {key:CATALOG_POSTER_D1_KEY,etag:'d1:'+gate.generation,films:routed.value};
-}
-async function catalogPosterApplyD1(env,found,programmeRunId,guard){
- const stop=await guard();
- if(stop)return {key:CATALOG_POSTER_D1_KEY,written:false,reason:stop,status:Object.fromEntries(found.map(row=>[row.id,stop]))};
- if(typeof env.beforeCatalogPosterWrite==='function'){const hook=env.beforeCatalogPosterWrite;env.beforeCatalogPosterWrite=null;await hook(CATALOG_POSTER_D1_KEY);}
- let applied;
- try{applied=await DiscoveryAuthority.applyPosters(env,found.map(row=>({filmId:row.id,tmdbId:row.tmdbId,poster:row.poster})),{lease:env.discoveryLease,programmeRunId});}
- catch(error){
-  // A fence or conflict refusal rolled the batch back whole. Any other failure (D1 error, lost response) may or may not have committed: `write_uncertain`.
-  const reason=error?.code==='discovery_fence'||error?.code==='discovery_conflict'?(await guard().catch(()=>'catalog_changed'))||'catalog_changed':'write_uncertain';
-  return {key:CATALOG_POSTER_D1_KEY,written:false,reason,status:Object.fromEntries(found.map(row=>[row.id,reason]))};
- }
- const written=Object.values(applied.status).some(state=>state==='written');
- return {key:CATALOG_POSTER_D1_KEY,written,reason:written?null:'nothing_to_apply',status:applied.status};
-}
-// Display fields of an outcome, from the catalog record this call already read: bounded text and an integer year, never markup.
-function catalogPosterDisplay(film){return {title:typeof film?.title==='string'&&film.title?film.title.slice(0,200):null,year:Number.isInteger(film?.year)?film.year:null};}
-function catalogPosterOutcome(id,writes){
- const states=writes.map(write=>write.status[id]),writtenTo=writes.filter(write=>write.status[id]==='written').map(write=>write.key);
- if(states.includes('changed'))return {outcome:'skipped_changed',writtenTo};
- if(states.every(state=>state==='written'||state==='present'))return {outcome:writtenTo.length?'hydrated':'already_present',writtenTo};
- return {outcome:states.find(state=>state&&state!=='written'&&state!=='present')||'not_written',writtenTo};
-}
-// A present object that is not this schema is unreadable: the queue must not proceed as if no answer were remembered.
-function catalogPosterNegativesParse(body){
- if(!body||typeof body!=='object'||Array.isArray(body)||body.schemaVersion!==1||!body.entries||typeof body.entries!=='object'||Array.isArray(body.entries))return null;
- const ids=Object.keys(body.entries);
- if(ids.length>CATALOG_POSTER_NEGATIVES_MAX)return null;
- const entries={};
- for(const id of ids){
-  if(!CATALOG_POSTER_TMDB_ID.test(id))return null;
-  const entry=body.entries[id];
-  if(!entry||typeof entry!=='object'||Array.isArray(entry)||typeof entry.checkedAt!=='string'||!Number.isFinite(Date.parse(entry.checkedAt)))return null;
-  if(entry.status==='tmdb_id_mismatch'){entries[id]={status:'tmdb_id_mismatch',checkedAt:entry.checkedAt};continue;}
-  if(entry.status!=='no_poster_on_tmdb'||typeof entry.nextCheckAt!=='string'||!Number.isFinite(Date.parse(entry.nextCheckAt)))return null;
-  entries[id]={status:'no_poster_on_tmdb',checkedAt:entry.checkedAt,nextCheckAt:entry.nextCheckAt};
- }
- return entries;
-}
-async function catalogPosterNegativesRead(env){
- const object=await env.BUCKET.get(CATALOG_POSTER_NEGATIVES_KEY);
- if(!object)return {ok:true,etag:null,entries:{}};
- let body=null;
- try{body=await object.json();}catch{return {ok:false,etag:object.etag||null};}
- const entries=catalogPosterNegativesParse(body);
- return entries?{ok:true,etag:object.etag||null,entries}:{ok:false,etag:object.etag||null};
-}
-// `actionable` is requested. `no_poster_held` waits for nextCheckAt. `identity_review` is never requested again by an ordinary call.
-function catalogPosterVerdict(film,entries,nowMs){
- const entry=entries[String(film?.tmdbId)];
- if(!entry)return 'actionable';
- if(entry.status==='tmdb_id_mismatch')return 'identity_review';
- return Date.parse(entry.nextCheckAt)<=nowMs?'actionable':'no_poster_held';
-}
-function catalogPosterPartition(verified,entries,nowMs){
- const actionable=[],held=[],review=[];
- for(const row of verified){
-  const verdict=catalogPosterVerdict(row.film,entries,nowMs);
-  if(verdict==='actionable')actionable.push(row);
-  else if(verdict==='identity_review')review.push(row);
-  else held.push(row);
- }
- return {actionable,held,review};
-}
-function catalogPosterNegativesStale(entries,stillMissing){return Object.keys(entries).some(id=>!stillMissing.has(id));}
-// Merges this call's terminal answers into the index and drops ids that are no longer a verified record without a poster.
-// A lost compare-and-swap retries once from a fresh read. Anything not actually stored comes back in `unsaved`.
-async function catalogPosterNegativesSave(env,current,additions,stillMissing,guard){
- let etag=current.etag,base=current.entries;
- for(let attempt=0;attempt<2;attempt++){
-  if(attempt>0){
-   const again=await catalogPosterNegativesRead(env);
-   if(!again.ok)return {durable:false,unsaved:[...additions.keys()],reason:'unreadable',written:false};
-   etag=again.etag;base=again.entries;
-  }
-  const entries={},unsaved=[];
-  for(const [id,entry] of Object.entries(base))if(stillMissing.has(id))entries[id]=entry;
-  const nowMs=Date.now(),checkedAt=new Date(nowMs).toISOString(),nextCheckAt=new Date(nowMs+CATALOG_POSTER_NEGATIVE_TTL_MS).toISOString();
-  let count=Object.keys(entries).length;
-  for(const [id,status] of additions){
-   if(!entries[id]&&count>=CATALOG_POSTER_NEGATIVES_MAX){unsaved.push(id);continue;}
-   if(!entries[id])count++;
-   entries[id]=status==='no_poster_on_tmdb'?{status,checkedAt,nextCheckAt}:{status,checkedAt};
-  }
-  const ordered={};for(const id of Object.keys(entries).sort())ordered[id]=entries[id];
-  const same=Object.keys(ordered).length===Object.keys(base).length&&Object.keys(ordered).every(id=>base[id]&&base[id].status===ordered[id].status&&base[id].checkedAt===ordered[id].checkedAt&&base[id].nextCheckAt===ordered[id].nextCheckAt);
-  if(same)return {durable:true,unsaved,reason:unsaved.length?'index_full':null,written:false};
-  const stop=await guard();
-  if(stop)return {durable:false,unsaved:[...additions.keys()],reason:stop,written:false};
-  if(typeof env.beforePosterNegativeWrite==='function'){const hook=env.beforePosterNegativeWrite;env.beforePosterNegativeWrite=null;await hook(env);}
-  const options={httpMetadata:{contentType:'application/json'},onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}};
-  const saved=await env.BUCKET.put(CATALOG_POSTER_NEGATIVES_KEY,JSON.stringify({schemaVersion:1,entries:ordered}),options);
-  if(saved!==null)return {durable:true,unsaved,reason:unsaved.length?'index_full':null,written:true};
- }
- return {durable:false,unsaved:[...additions.keys()],reason:'cas_conflict',written:false};
-}
-// ADR 0179 decision 1: a verified admission whose complete TMDB movie detail carries `poster_path: null` is the answer "TMDB has no poster", so it is
-// remembered at once, with no second request. Only that exact shape counts: a missing key, a malformed path, a missing id or title is an incomplete
-// answer and is never recorded. Best effort: the index failing, being unreadable or full never blocks the admission; the film stays for the weekly
-// catch-up. An id this index already knows is left alone (a remembered mismatch or a running hold is not overwritten).
-function catalogPosterSeedable(movie){
- if(!movie||typeof movie!=='object'||Array.isArray(movie))return null;
- const id=catalogPosterMovieId(movie);
- if(!id||typeof movie.title!=='string'||!movie.title)return null;
- if(!Object.prototype.hasOwnProperty.call(movie,'poster_path')||movie.poster_path!==null)return null;
- return id;
-}
-async function catalogPosterSeedNegative(env,movie){
- try{
-  const id=catalogPosterSeedable(movie);
-  if(!id)return {seeded:false,reason:'not_seedable'};
-  const current=await catalogPosterNegativesRead(env);
-  if(!current.ok)return {seeded:false,reason:'unreadable'};
-  if(current.entries[id])return {seeded:false,reason:'known'};
-  const keep=new Set([...Object.keys(current.entries),id]);
-  const saved=await catalogPosterNegativesSave(env,current,new Map([[id,'no_poster_on_tmdb']]),keep,()=>null);
-  return {seeded:saved.durable&&!saved.unsaved.includes(id),reason:saved.reason};
- }catch{return {seeded:false,reason:'error'};}
-}
-// ADR 0179: the route and the weekly automatic path share this one core. It answers {status,payload} and never builds a Response, so the
-// weekly handler reads the same outcomes without an HTTP hop and without Access. The route below only wraps the answer.
-async function catalogPosterHydration(env,body={}){
- const result=await catalogPosterRun(env,body);
- return json(result.payload,result.status);
-}
-async function catalogPosterRun(env,body={},opts={}){
- const json=(payload,status=200)=>({payload,status});
- if(body.dryRun!==undefined&&typeof body.dryRun!=='boolean')return json({error:'Invalid dryRun'},400);
- if(body.limit!==undefined&&(!Number.isInteger(body.limit)||body.limit<1||body.limit>CATALOG_POSTER_LIMIT))return json({error:'Invalid limit'},400);
- if(body.cursor!==undefined&&body.cursor!==null&&(typeof body.cursor!=='string'||body.cursor.length>200))return json({error:'Invalid cursor'},400);
- if(body.expectedProgrammeRunId!==undefined&&(typeof body.expectedProgrammeRunId!=='string'||!body.expectedProgrammeRunId||body.expectedProgrammeRunId.length>200))return json({error:'Invalid expectedProgrammeRunId'},400);
- const dryRun=body.dryRun!==false,limit=body.limit??CATALOG_POSTER_DEFAULT_LIMIT,cursor=body.cursor||null,expected=body.expectedProgrammeRunId??null;
- // An explicit recheck names verified TMDB ids and is the only way past a remembered answer. It is one call, not a sweep.
- let recheckIds=null;
- if(body.recheck!==undefined){
-  if(dryRun||body.cursor!==undefined||!Array.isArray(body.recheck)||body.recheck.length<1||body.recheck.length>limit)return json({error:'Invalid recheck'},400);
-  recheckIds=[];
-  for(const id of body.recheck){if(typeof id!=='string'||!CATALOG_POSTER_TMDB_ID.test(id)||recheckIds.includes(id))return json({error:'Invalid recheck'},400);recheckIds.push(id);}
- }
- const generation=await publishedPointer(env);
- const programmeRunId=generation?.phase==='published'&&generation.programmeRunId?generation.programmeRunId:null;
- // The caller's scope fence: a call bound to one published generation is refused, before any catalog read, lease, TMDB
- // request or write, once another generation (or none) is published.
- const fenced=current=>json({dryRun,enabled:true,error:'Programme generation changed',generationChanged:true,leaseLost:false,expectedProgrammeRunId:expected,programmeRunId:current},409);
- if(expected&&programmeRunId!==expected)return fenced(programmeRunId);
- let posterGate;
- try{posterGate=await catalogPosterD1Gate(env);}catch{return json({dryRun,enabled:true,error:'Discovery authority unavailable',storageUnavailable:true},503);}
- const posterD1=posterGate.d1;
- let sources;
- if(posterD1){
-  try{sources=[await catalogPosterD1Source(env,posterGate.gate,programmeRunId)];}
-  catch(error){
-   if(error?.code==='discovery_fence'&&programmeRunId&&posterGate.gate.programmeRunId!==programmeRunId)return fenced(posterGate.gate.programmeRunId??null);
-   return json({dryRun,enabled:true,error:'Discovery catalog unavailable',storageUnavailable:true},503);
-  }
- }else{
-  sources=[await catalogPosterObject(env,'epg/discovered-films.json')];
-  if(programmeRunId)sources.push(await catalogPosterObject(env,epgGenerationKey(programmeRunId,'discovered-films.json')));
- }
- const counts=catalogPosterMissing(sources);
- const negatives=await catalogPosterNegativesRead(env);
- if(!negatives.ok)return json({dryRun,enabled:true,error:'Poster negatives unreadable',negativesReadable:false},503);
- const part=catalogPosterPartition(counts.verified,negatives.entries,Date.now());
- const summary={programmeRunId,catalogRecords:counts.all.length,missingPoster:counts.missing.length,verifiedMissing:counts.verified.length,unverifiedMissing:counts.unverified.length,actionable:part.actionable.length,noPosterHeld:part.held.length,identityReview:part.review.length};
- if(dryRun)return json({dryRun:true,enabled:true,...summary,ids:part.actionable.slice(0,CATALOG_POSTER_ID_SAMPLE).map(row=>row.id)});
- // ADR 0179 (R1): the weekly path with nothing due asks nobody and takes nothing: no TMDB credential check, no resolver lease, no write of any kind. The owner route
- // keeps its semantics (it still takes the lease and may clean stale remembered answers); only the automatic caller passes `skipWhenNothingDue`.
- if(opts.skipWhenNothingDue&&!recheckIds&&!part.actionable.some(row=>!cursor||row.id.localeCompare(cursor,'en')>0))return json({dryRun:false,enabled:true,...summary,recheck:false,requested:limit,processed:0,hydrated:0,outcomes:[],writes:[],negatives:{persisted:true,reason:null,written:false},retryable:[],generationChanged:false,leaseLost:false,retryAt:null,done:true,nextCursor:null,remainingAfterCursor:0,nothingDue:true});
- if(!env.TMDB_API_READ_ACCESS_TOKEN)return json({error:'TMDB is not configured'},503);
- const takenLease=await takeDiscoveryLease(env),lease=takenLease.lease;
- // ADR 0135: a paused admission keeps the one admin-visible text (`resolver_busy`) and adds the closed reason, so it is a wait and not a fault.
- if(!lease)return json({dryRun:false,enabled:true,error:'Resolver is writing the catalog',...(takenLease.busy?.kind==='epg_priority'?{reason:'epg_priority',nextCatchUpAt:takenLease.busy.nextCatchUpAt??null}:{}),...summary},409);
- try{
-  if(expected){
-   const latest=await publishedPointer(env);
-   const current=latest?.phase==='published'&&latest.programmeRunId?latest.programmeRunId:null;
-   if(current!==expected)return fenced(current);
-  }
-  // The ordinary queue is the actionable part only. A recheck names ids and ignores both the cursor and remembered answers.
-  // Slots keep the owner's order: a named id that is not a verified record without a poster is not_eligible and is not sent to TMDB.
-  let queue,batch,recheckSlots=null;const outcomes=[];
-  if(recheckIds){
-   const verifiedByTmdb=new Map(counts.verified.map(row=>[String(row.film.tmdbId),row]));
-   batch=[];recheckSlots=[];
-   for(const id of recheckIds){
-    const row=verifiedByTmdb.get(id);
-    if(row){batch.push(row);recheckSlots.push(row.id);continue;}
-    const known=counts.all.find(item=>String(item.film?.tmdbId)===id);
-    recheckSlots.push({id:known?known.id:'tmdb:'+id,tmdbId:id,...(known?catalogPosterDisplay(known.film):{title:null,year:null}),outcome:'not_eligible'});
-   }
-   queue=batch;
-  }else{queue=part.actionable.filter(row=>!cursor||row.id.localeCompare(cursor,'en')>0);batch=queue.slice(0,limit);}
-  const found=[];
-  let retryAt=null,retryCooldown=false;
-  for(const row of batch){
-   const tmdbId=String(row.film.tmdbId),shown=catalogPosterDisplay(row.film);
-   if(retryAt){outcomes.push({id:row.id,tmdbId,...shown,outcome:'not_attempted'});continue;}
-   const detail=await catalogPosterDetail(env,tmdbId);
-   if(detail.retryAt){retryAt=detail.retryAt;retryCooldown=detail.cooldown===true;outcomes.push({id:row.id,tmdbId,...shown,outcome:'rate_limited'});continue;}
-   if(detail.error){outcomes.push({id:row.id,tmdbId,...shown,outcome:'tmdb_failed',error:detail.error});continue;}
-   const movieId=catalogPosterMovieId(detail.movie);
-   if(!movieId){outcomes.push({id:row.id,tmdbId,...shown,outcome:'tmdb_failed',error:'TMDB detail has no movie id'});continue;}
-   if(movieId!==tmdbId){outcomes.push({id:row.id,tmdbId,...shown,outcome:'tmdb_id_mismatch'});continue;}
-   const poster=catalogPosterFromDetail(detail.movie);
-   if(!poster){
-    // Only an explicit `poster_path: null` is TMDB saying there is no poster. A missing key, an empty or malformed value is an incomplete answer: retryable, never remembered (ADR 0179 decision 1).
-    if(Object.prototype.hasOwnProperty.call(detail.movie,'poster_path')&&detail.movie.poster_path===null){outcomes.push({id:row.id,tmdbId,...shown,outcome:'no_poster_on_tmdb'});continue;}
-    outcomes.push({id:row.id,tmdbId,...shown,outcome:'tmdb_failed',error:'TMDB detail has no valid poster_path field'});continue;
-   }
-   found.push({id:row.id,tmdbId,poster});outcomes.push({id:row.id,tmdbId,...shown,outcome:'pending',poster});
-  }
-  if(recheckSlots){
-   const byId=new Map(outcomes.map(item=>[item.id,item]));
-   outcomes.length=0;
-   for(const slot of recheckSlots)outcomes.push(typeof slot==='string'?byId.get(slot):slot);
-  }
-  // Generation copy first, then the live catalog. A stop before either write leaves both unwritten; a stop between them leaves
-  // the generation copy written and the live catalog not, which the response reports per copy and per record.
-  const writes=[];
-  if(found.length){
-   const guard=()=>catalogPosterGuard(env,programmeRunId,lease);
-   let stopped=null;
-   if(posterD1)writes.push(await catalogPosterApplyD1(env,found,programmeRunId,guard));
-   else for(const key of programmeRunId?[epgGenerationKey(programmeRunId,'discovered-films.json'),'epg/discovered-films.json']:['epg/discovered-films.json']){
-    if(stopped){writes.push({key,written:false,reason:stopped,status:Object.fromEntries(found.map(row=>[row.id,stopped]))});continue;}
-    const result=await catalogPosterApply(env,key,found,guard);writes.push(result);
-    if(result.reason==='generation_changed'||result.reason==='lease_lost')stopped=result.reason;
-   }
-  }
-  // A D1 batch that failed without a fence refusal is uncertain: stop before judging outcomes or saving remembered answers, and say so.
-  if(writes.some(write=>write.reason==='write_uncertain'))return json({...summary,dryRun:false,enabled:true,error:'Poster write outcome unknown',storageUnavailable:true,writeUncertain:true,retryable:found.map(row=>row.id)},503);
-  for(const item of outcomes)if(item.outcome==='pending'){const result=catalogPosterOutcome(item.id,writes);item.outcome=result.outcome;if(result.writtenTo.length)item.writtenTo=result.writtenTo;if(result.outcome!=='hydrated'&&!result.writtenTo.length)delete item.poster;}
-  // Remember only answers this call actually got from TMDB. A failed write is reported on the outcome and is not treated as stored.
-  const additions=new Map();
-  for(const item of outcomes){
-   if(item.outcome!=='no_poster_on_tmdb'&&item.outcome!=='tmdb_id_mismatch')continue;
-   const id=String(item.tmdbId);
-   if(CATALOG_POSTER_TMDB_ID.test(id))additions.set(id,item.outcome);
-  }
-  const stillMissing=new Set(counts.verified.map(row=>String(row.film.tmdbId)));
-  for(const item of outcomes)if(item.outcome==='hydrated'||item.outcome==='already_present')stillMissing.delete(String(item.tmdbId));
-  const negativeResult=additions.size||catalogPosterNegativesStale(negatives.entries,stillMissing)
-   ?await catalogPosterNegativesSave(env,negatives,additions,stillMissing,()=>catalogPosterGuard(env,programmeRunId,lease))
-   :{durable:true,unsaved:[],reason:null,written:false};
-  for(const item of outcomes)if(item.outcome==='no_poster_on_tmdb'||item.outcome==='tmdb_id_mismatch')item.negativeSaved=CATALOG_POSTER_TMDB_ID.test(String(item.tmdbId))&&negativeResult.durable&&!negativeResult.unsaved.includes(String(item.tmdbId));
-  // Completion invariant: the cursor walks the actionable queue, which already excludes remembered answers. Following
-  // `nextCursor` from no cursor until `done` settles that queue, not every verified record without a poster. `done` is true
-  // only when this batch reached the end of that queue and every outcome in it is terminal. A recheck is not a sweep: its
-  // cursor stays null. An empty actionable queue is `done` and still reports the remembered counts above.
-  const recheckMode=!!recheckIds;
-  const firstOpen=outcomes.findIndex(item=>!CATALOG_POSTER_TERMINAL.has(item.outcome));
-  const settled=firstOpen<0?batch.length:firstOpen;
-  const done=recheckMode?firstOpen<0:batch.length===queue.length&&firstOpen<0;
-  // `null` is reserved for completion; a sweep that has to restart from the first record gets the empty cursor instead.
-  const nextCursor=recheckMode?null:done?null:settled>0?batch[settled-1].id:(cursor||'');
-  const generationChanged=writes.some(write=>write.reason==='generation_changed')||negativeResult.reason==='generation_changed',leaseLost=writes.some(write=>write.reason==='lease_lost')||negativeResult.reason==='lease_lost';
-  const negativeOutcomes=outcomes.filter(item=>item.outcome==='no_poster_on_tmdb'||item.outcome==='tmdb_id_mismatch');
-  const payload={dryRun:false,enabled:true,...summary,recheck:recheckMode,requested:limit,processed:outcomes.filter(item=>item.outcome!=='not_attempted'&&item.outcome!=='not_eligible').length,hydrated:outcomes.filter(item=>item.outcome==='hydrated').length,outcomes,
-   negatives:{persisted:negativeResult.durable&&negativeOutcomes.every(item=>item.negativeSaved===true),reason:negativeResult.reason,written:negativeResult.written},
-   writes:writes.map(write=>({key:write.key,written:write.written,reason:write.reason,records:Object.values(write.status).filter(state=>state==='written').length})),
-   retryable:outcomes.filter(item=>!CATALOG_POSTER_TERMINAL.has(item.outcome)).map(item=>item.id),generationChanged,leaseLost,retryAt,...(retryCooldown?{cooldown:true}:{}),done,nextCursor,remainingAfterCursor:recheckMode?0:Math.max(0,queue.length-settled)};
-  if(leaseLost)return json({...payload,error:'Resolver lease lost; see writes for the copies already written'},409);
-  return json(payload);
- }finally{await releaseDiscoveryLease(env,lease);}
-}
 // ADR 0142 decision 3: Discovery never rewrites the published programme. A verified decision is turned into rows of `published_epg_show` by
 // DiscoveryAuthority.assignObservationSlots, one guarded insert per eligible slot, and never moves the published generation.
 // The durations a verification may anchor: each is scored and gated ALONE, with the TMDB detail already in hand. The accumulated durations of an
@@ -1483,7 +1127,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    const searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
-   let filmEntry=null,newFilm=false,seedMovie=null,namesakes=null;
+   let filmEntry=null,newFilm=false,namesakes=null;
    if(ownerRejected(previous,score.acceptedTmdbId)){
     recordUncertain(decisions,candidate,'no_confident_match',now);
     preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);
@@ -1506,7 +1150,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
      }else{
       await hydrate([id]);
       const old=films[id];
-      films[id]=catalogFilmFromDetail(movie,candidate,old,source.programmeRunId,id,writeAvailability);indexFilm(films[id]);if(!old)seedMovie=movie;
+      films[id]=catalogFilmFromDetail(movie,candidate,old,source.programmeRunId,id,writeAvailability);indexFilm(films[id]);
       filmEntry=[id,films[id]];
       newFilm=!old;
       if(newFilm)added++;
@@ -1526,8 +1170,6 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     break;
    }
    deferredKeys.delete(candidate.key);
-   // ADR 0179 decision 1: only a committed, verified admission may leave a remembered no-poster answer (after the candidate and its film are saved).
-   if(seedMovie&&newFilm)await catalogPosterSeedNegative(env,seedMovie);
    checked++;
    if(decisions[candidate.key]?.status==='verified'&&Date.now()<persistLimit())await assignSlots(candidate.key,'candidate_assignment');
    if(generationCollision)return programmeChanged();
@@ -1739,15 +1381,13 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    else if(gate.outcome==='needs_verification')recordNeedsVerification(decisions,candidate,score,now,POLICY_HOLD_REASONS.has(gate.reason)?gate.reason:null);
    else if(gate.outcome==='detail_verified'){
     const id=knownTmdb.get(String(movie.id))||'tmdb_'+movie.id;
-    let saved=true,seedNew=false;
+    let saved=true;
     if(knownTmdb.has(String(movie.id)))saved=await attachWatchlistShowing(env,source.programmeRunId,id,candidate,fence);
     else{
-     const old=films[id];if(!old)added++;seedNew=!old;
+     const old=films[id];if(!old)added++;
      if(streamed&&!movie.overview&&candidate.description===undefined)candidate.description=await ledgerDescription(pinned,candidate.key)??undefined;
      films[id]=catalogFilmFromDetail(movie,candidate,old,source.programmeRunId,id,writeAvailability);indexFilm(films[id]);saved=await saveDiscoveredFilms(env,films,source.programmeRunId,fence);}
     if(!saved||!await publishedGenerationMatches(env,source.programmeRunId))return {schemaVersion:2,stage:'programme_changed',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched,tmdbCalls,added,remaining:null,hotRemaining:null,error:null,retryAt:null,at:new Date().toISOString(),programmeRunId:source.programmeRunId};
-    // ADR 0179 decision 1: seed only after the film is saved and the generation still matches.
-    if(seedNew)await catalogPosterSeedNegative(env,movie);
     decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(decisions[candidate.key])};
    }
    if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held);

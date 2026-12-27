@@ -10,7 +10,6 @@ flowchart TB
     mcpAccess["Access: IPTV MCP"]
     cron["Cloudflare cron trigger: 8 * * * *"]
     fastCron["Cloudflare cron trigger: 1-59/2 * * * * (recovery paths)"]
-    posterCron["Cloudflare cron trigger: 24 3 * * * (poster retry only)"]
     subgraph worker["Single Worker: iptv"]
         route["src/worker.js HTTP router"]
         mcp["src/mcp.js: JWT and MCP protocol"]
@@ -47,7 +46,6 @@ flowchart TB
     cron -.->|hourly tick| monitor
     fastCron -.->|"minutes 11, 23, 35: repeat a failed hourly run"| monitor
     monitor <-->|control state| d1
-    posterCron -.->|"CatalogPosterWeekly.run: guarded poster updates"| d1
     sync -.->|"D1 metadata cache (v6+) and published EPG/watchlist (v8), both d1"| d1
     sync -.->|canonical Film/Person at open: fenced adapters| d1
     classDef current fill:#edf8ef,stroke:#579266,color:#15361e
@@ -86,6 +84,4 @@ The Ratings Cloudflare Workflow (`iptv-ratings`, binding `RATINGS_WORKFLOW`, cla
 
 One more tick on the existing hourly cron, two D1 tables (`monitor_control`, `monitor_incident`) and, once the owner configures it, one outbound alert channel (the generic HTTPS webhook, or the fixed Telegram Bot API endpoint chosen by `MONITOR_TRANSPORT`) and one dead-man ping. No new Worker, Workflow, trigger or binding. See [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md) and [ADR 0097](../adr/0097-monitor-telegram-bot-api-transport.md).
 
-The Worker declares a third cron entry, `24 3 * * *` UTC, that runs only the automatic catalog-poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)); `src/worker.js` dispatches on the exact `controller.cron` and the poster branch runs none of the EPG, Ratings, Monitor or Discovery recovery work. The entry is declared in `wrangler.jsonc`; it takes effect on a deploy of that configuration, and its production activation is a separate owner decision that has not been taken.
-
-The Worker declares a fifth cron entry, `11-59/15 * * * *` UTC, that runs the Catalog Enrichment reconcile and, since AIR-993, a start-only retry of a missed daily EPG run ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md), [reconcile in the contract](../reference/domain/catalog-enrichment.md), [activation runbook](../runbooks/catalog-enrichment-producer.md#activating-the-rated-scope-c2-air-607)); `src/worker.js` dispatches the exact expression first and the branch runs no other EPG work and none of the Ratings, Monitor, Discovery or poster work. The Catalog Enrichment reconcile is idle while the producer's control is not `active`. The diagram above is not exhaustive and is unchanged. See [scheduling](scheduling-and-orchestration.md#daily-catalog-poster-retry-cron).
+The Worker declares a fourth cron entry, `11-59/15 * * * *` UTC, that runs the Catalog Enrichment reconcile and, since AIR-993, a start-only retry of a missed daily EPG run ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md), [reconcile in the contract](../reference/domain/catalog-enrichment.md), [activation runbook](../runbooks/catalog-enrichment-producer.md#activating-the-rated-scope-c2-air-607)); `src/worker.js` dispatches the exact expression first and the branch runs no other EPG work and none of the Ratings, Monitor or Discovery work. The Catalog Enrichment reconcile is idle while the producer's control is not `active`. The diagram above is not exhaustive and is unchanged.

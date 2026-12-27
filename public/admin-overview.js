@@ -10,7 +10,7 @@ const OVERVIEW_CHATGPT='https://chatgpt.com/tasks';
 const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не работает',n:'нет данных'};
 // Process of the switch -> the dashboard rows that judge it, and the Events type of its runs (none: no link).
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
- enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
+ enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},
  predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:['notifications']},monitor:{tiles:['monitoring']}};
 const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,open:new Set(),running:null,pending:null,notice:'',fades:false};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -114,8 +114,8 @@ function overviewPredictionsRow(item,state,rows){
    +overviewTodo(item.recovered?'ничего: монитор проверит в течение часа.':'проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
   links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
 }
-const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён',posters:'обновлены'};
-const OVERVIEW_MANY=['ratings','people','posters'];
+const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён'};
+const OVERVIEW_MANY=['ratings','people'];
 function overviewProcessItemRow(item,state,rows){
  const info=OVERVIEW_ROWS[item.key]||{},bad=item.state==='r',now=state.data.checkedAt,problems=(item.problems||[]).join('. ');
  const word=bad?'Не работает':OVERVIEW_MANY.includes(item.id)?'Задерживаются':'Задерживается';
@@ -270,7 +270,9 @@ function overviewTodoHtml(state){
 
 // ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
 const OVERVIEW_TYPES=[['all','Все процессы'],['epg','Программа передач'],['discovery','Находки'],['ratings','Оценки Letterboxd'],['watchlist','Watchlist'],['enrichment','Прогнозы'],
- ['catalog_enrichment','Метаданные'],['canonical_producer','Обработка каталога'],['catalog_posters','Постеры']];
+ ['catalog_enrichment','Метаданные'],['canonical_producer','Обработка каталога']];
+// Retired processes: no filter option, but their stored run records keep a title.
+const OVERVIEW_RETIRED_TYPES=[['catalog_posters','Постеры']];
 const OVERVIEW_RESULT={success:['g','успех'],warning:['y','с предупреждением'],interrupted:['y','прервано'],error:['r','ошибка']};
 // Stop and reason codes in plain words; a code that is not here is shown as it is.
 const OVERVIEW_CODES={api_error:'ошибка API на стороне ChatGPT',storage_error:'ошибка хранилища',model_error:'ошибка модели',model_unavailable:'модель недоступна',quota:'кончилась квота',time_budget:'не хватило времени на запуск',
@@ -295,7 +297,7 @@ function overviewRecord(event,now){
  const status=eventPresentationStatus(event),[dot,word]=OVERVIEW_RESULT[status]||['n','без итога'];
  const end=event.finishedAt||event.completedAt||event.at||event.occurredAt,long=overviewDuration(event,end);
  const code=[event.stopReason,event.reason,event.stop,event.counts?.stop].find(value=>typeof value==='string'&&value)||'';
- const name=OVERVIEW_TYPES.find(item=>item[0]===event.type)?.[1]||event.type;
+ const name=[...OVERVIEW_TYPES,...OVERVIEW_RETIRED_TYPES].find(item=>item[0]===event.type)?.[1]||event.type;
  const raw=JSON.stringify(event,null,1),detail=eventToastDetail(event);
  const facts=[['Начало',event.startedAt?overviewDate(event.startedAt,now,true):'не записано'],['Конец',end?overviewDate(end,now,true):'не записано'],['Длительность',long||'не записана'],
   ['Состояние',overviewText(event.stage||event.status||event.outcome)],['Причина',code?code+(OVERVIEW_CODES[code]?': '+OVERVIEW_CODES[code]:''):''],['Запуск',overviewText(event.trigger)],['ID запуска',overviewText(event.runId)],

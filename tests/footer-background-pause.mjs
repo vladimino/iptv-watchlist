@@ -36,7 +36,7 @@ function view(body){
  const page=run(app);assert.deepEqual(run(admin),page,'both pages read the same answer the same way');return page;
 }
 
-const PAUSABLE={letterboxd:['letterboxd_watchlist','letterboxd_ratings'],epg:['epg'],discovery:['resolver'],producer:['canonical_producer'],people:['person_enrichment'],enrichment:['catalog_enrichment'],posters:['posters'],predictions:['predictions']};
+const PAUSABLE={letterboxd:['letterboxd_watchlist','letterboxd_ratings'],epg:['epg'],discovery:['resolver'],producer:['canonical_producer'],people:['person_enrichment'],enrichment:['catalog_enrichment'],predictions:['predictions']};
 const held=body=>body.integrations.sources.filter(item=>item.paused).map(item=>item.id).sort();
 
 const free=await footer();
@@ -82,8 +82,8 @@ assert.deepEqual(held((await footer({paused:['notifications']})).body),[]);
 {const call=(name,...args)=>{free.ctx.args=args;return plain(vm.runInContext(name+'(...args)',free.ctx));};
  const ids=Object.values(PAUSABLE).flat(),rows=state=>({aggregate:'healthy',attentionCount:0,failedCount:0,sources:ids.map(id=>({id,state,code:'own_code',nextAttemptAt:at}))});
  const read=names=>({available:true,rows:Object.fromEntries(names.map(name=>[name,{paused:true}]))});
- const keys=['watchlist','ratings','epg','resolver','producer','metadata','posters'],next=Object.fromEntries(keys.map(key=>[key,at]));
- const DROPPED={letterboxd:['watchlist','ratings'],epg:['epg','producer'],discovery:['resolver'],producer:['producer'],people:['metadata'],enrichment:[],posters:['posters'],predictions:[],notifications:[],all:keys};
+ const keys=['watchlist','ratings','epg','resolver','producer','metadata'],next=Object.fromEntries(keys.map(key=>[key,at]));
+ const DROPPED={letterboxd:['watchlist','ratings'],epg:['epg','producer'],discovery:['resolver'],producer:['producer'],people:['metadata'],enrichment:[],predictions:[],notifications:[],all:keys};
  for(const process of Object.keys(DROPPED)){
   const expected=(process==='all'?ids:PAUSABLE[process]??[]).slice().sort();
   for(const state of ['healthy','running','waiting','failed','degraded','stale','unknown','off']){
@@ -110,8 +110,8 @@ assert.deepEqual(held((await footer({paused:['notifications']})).body),[]);
 // The words and the grouping of the line, on fixed rows.
 {const row=(id,extra={})=>({id,state:'healthy',code:'ok',lastSuccessAt:null,lastFailureAt:null,...extra}),paused={state:'off',code:'background_paused',paused:true};
  const line=sources=>view({integrations:{sources}}).line;
- assert.equal(line([row('posters',paused),row('epg')]).text,'Постеры: на паузе');
- assert.equal(line([row('posters',paused),row('letterboxd_watchlist',paused),row('epg')]).text,'На паузе: Watchlist, Постеры');
+ assert.equal(line([row('resolver',paused),row('epg')]).text,'Находки: на паузе');
+ assert.equal(line([row('resolver',paused),row('letterboxd_watchlist',paused),row('epg')]).text,'На паузе: Watchlist, Находки');
  assert.equal(line([row('epg'),row('canonical_producer',{...paused,coverage:3})]).text,'Каталог: на паузе','open coverage does not hide the pause');
  assert.equal(line([row('person_enrichment',paused),row('catalog_enrichment')]).text,'Метаданные: персоны: на паузе');
  assert.equal(line([row('person_enrichment',paused),row('catalog_enrichment',{state:'degraded',code:'enrichment_attention'})]).text,'Метаданные: дозаполнение фильмов требует внимания · персоны: на паузе');

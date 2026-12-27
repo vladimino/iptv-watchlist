@@ -610,7 +610,7 @@ An instance whose step fails after the platform's retries, with a recognised tra
 
 ## Shared upstream cooldown (AIR-604; mode `enforce` since 29 Nov 2026)
 
-One durable cooldown per upstream scope (`tmdb`, `letterboxd`, `wikidata`), read by the Discovery chunks, the poster route and the weekly poster cron, the Letterboxd Sync phases (Diary page, Watchlist scan, identity checks, removal lookups), metadata sync and EPG localization, and written by the same writer paths on a 429, a Cloudflare challenge or a 403 (`src/upstream-cooldown.js`). It adds no schedule, Workflow or writer. Production mode is `enforce` since 29 Nov 2026 ([AIR-610](../evidence/catalog-enrichment/air-610-enforce-2026-11-29.md)). A fresh install defaults to `off`; `observe` writes without skipping and `enforce` skips, and a skip costs the caller no attempt, failure or quarantine budget. It is not a rate limiter. Each caller's skip path and the fail-safe are in the [contract](../reference/integrations/upstream-cooldown.md); the schema is [migration 0045](../../migrations/0045_upstream_cooldown.sql) (not applied by a deploy). The flow of control between components is unchanged, so no diagram changes. The `off -> observe` change (UC2, [AIR-609](https://trello.com/c/q8XXpWAi), [runbook](../runbooks/upstream-cooldown-observe.md)) and the `observe -> enforce` change (UC3, [AIR-610](https://trello.com/c/zM8ZlmaV), [runbook](../runbooks/upstream-cooldown-enforce.md)) are separate owner production operations through the same operator and add no schedule, Workflow or writer. Each takes effect at the next natural run of each caller. Rollback of either live mode is `off`.
+One durable cooldown per upstream scope (`tmdb`, `letterboxd`, `wikidata`), read by the Discovery chunks, the Letterboxd Sync phases (Diary page, Watchlist scan, identity checks, removal lookups), metadata sync and EPG localization, and written by the same writer paths on a 429, a Cloudflare challenge or a 403 (`src/upstream-cooldown.js`). It adds no schedule, Workflow or writer. Production mode is `enforce` since 29 Nov 2026 ([AIR-610](../evidence/catalog-enrichment/air-610-enforce-2026-11-29.md)). A fresh install defaults to `off`; `observe` writes without skipping and `enforce` skips, and a skip costs the caller no attempt, failure or quarantine budget. It is not a rate limiter. Each caller's skip path and the fail-safe are in the [contract](../reference/integrations/upstream-cooldown.md); the schema is [migration 0045](../../migrations/0045_upstream_cooldown.sql) (not applied by a deploy). The flow of control between components is unchanged, so no diagram changes. The `off -> observe` change (UC2, [AIR-609](https://trello.com/c/q8XXpWAi), [runbook](../runbooks/upstream-cooldown-observe.md)) and the `observe -> enforce` change (UC3, [AIR-610](https://trello.com/c/zM8ZlmaV), [runbook](../runbooks/upstream-cooldown-enforce.md)) are separate owner production operations through the same operator and add no schedule, Workflow or writer. Each takes effect at the next natural run of each caller. Rollback of either live mode is `off`.
 
 ## Catalog Enrichment Producer
 
@@ -679,40 +679,6 @@ No table: nothing is held. A failed read holds new starts; a running instance th
 ## EPG diagnostic canary (retired)
 
 The canary flow (route, Workflow, diagnostic D1 and R2) is gone: [ADR 0159](../adr/0159-detach-epg-diagnostic-runtime.md) detached it and [ADR 0161](../adr/0160-delete-epg-diagnostic-canary-code.md) deleted the code. Its diagram was removed with it; the original design stays in ADR 0121/0124 as history.
-
-## Daily catalog-poster retry cron
-
-The Worker has a third cron trigger, `24 3 * * *` UTC, beside the hourly `0 * * * *` and the fast recovery `1-59/2 * * * *` ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md), Accepted; **live in production**: the read-only preflight of 22 Nov 2026 reads exactly these three expressions). A fourth trigger, `30 * * * *` UTC (AIR-571, [ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md)), is configured by the E activation change and takes effect only when the owner-approved deployment of that commit carries it; the Worker dispatches it only to the Letterboxd `ensure`. `src/worker.js` dispatches on the exact `controller.cron`: the other two expressions are routed exactly as before, asserted by test, and the poster branch runs only `CatalogPosterWeekly.run`, none of EPG, Ratings, Monitor or Discovery recovery.
-
-A firing starts a sweep on the first firing of a new week (weeks start Sunday 00:00 UTC) whose `weekStart` is newer than the checkpoint's, normally the Sunday one; a missed Sunday is caught up by the next firing, and an absent checkpoint bootstraps a sweep on any day. Otherwise it is **pending-only**: it resumes only a run that is `pending` with `nextRetryAt` reached (or `running` past its 2 h budget). A firing with nothing pending, nothing owed and the week's report present is **idle**: one R2 read, no TMDB call, no write, no event. A firing with an undelivered event replays it first and is not idle.
-
-```mermaid
-flowchart TD
-    fire["Cron 24 3 * * * UTC fires"]
-    route{"controller.cron equals<br/>the poster expression?"}
-    other["Other crons: routed as before"]
-    read[("Read R2 checkpoint<br/>epg/catalog-poster-weekly.json")]
-    owed{"Undelivered outbox entry?"}
-    replay["Replay event put<br/>no TMDB call"]
-    plan{"New week, or pending run<br/>with nextRetryAt reached?"}
-    idle["Idle: no write, no event"]
-    core["catalogPosterRun: up to 5 batches of 10<br/>shared with the owner route"]
-    commit["One CAS: result + outbox entry"]
-    put["Put event, CAS deliveredAt"]
-    fire --> route
-    route -->|no| other
-    route -->|yes| read
-    read --> owed
-    owed -->|yes| replay
-    owed -->|no| plan
-    replay --> plan
-    plan -->|no| idle
-    plan -->|yes| core
-    core --> commit
-    commit --> put
-```
-
-The unfinished-run backoff is 30 minutes by default (`Retry-After` is honoured), the retry cap is six attempts, and a busy resolver lease or EPG priority is recorded as `deferredBusy` and resumed on a later firing without holding the lease. A checkpoint write that loses its compare-and-swap leaves the guarded D1 hydration idempotent; the next firing re-reads D1 and the negative index. The R2 checkpoint is one object with version-aware compare-and-swap and needs no D1 migration. Rollback removes the cron entry and its dispatch by pull request; stored posters and index entries stay.
 
 ## Letterboxd Sync: four daily slots ([ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md), Accepted; live since 23 Nov 2026)
 

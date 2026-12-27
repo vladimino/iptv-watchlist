@@ -356,3 +356,15 @@ This amendment authorizes no manual run, production write, flag, migration or R2
 - **Boundary.** A Film with no TMDB movie id (TMDB TV admission, Letterboxd only) has neither fact. No periodic refresh of an observed Film is added. A film merge removes the retired rows with the retired Film (cascade).
 
 Delivery follows the global D1 schema gate: the code is inert until migration 0116 is applied, and the apply, which also starts the background fill, needs its own owner approval. This amendment authorizes no production write.
+
+## Amendment 2026-12-27: the old poster writer is retired
+
+**Accepted** 2026-12-27 (owner decision, option «Убрать целиком»: retire the old poster writer completely; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2437#issuecomment-8121196381)). This replaces the part of the amendment of 2026-12-25 that kept the sweep and said `POST /api/enrichment/catalog/posters` was not affected.
+
+- Removed: the daily cron `24 3 * * *` UTC and its weekly sweep, the owner's run-now of the process `posters`, the footer source `posters`, the dashboard tile and background page row, the MCP status component `posters`, `POST /api/enrichment/catalog/posters`, the negative seed at admission and `DiscoveryAuthority.applyPosters`.
+- Accepted loss: the 90-day recheck of a TMDB "no poster" answer. A poster then arrives only when a source change makes Catalog Enrichment refetch the Film.
+- Kept: the canonical poster coverage and the Monitor stream `catalog_posters`; readers of the stored admission poster for slots without a proved canonical Film and for the Finds fallback; stored `catalog_posters` Events (kept in the list with their titles, without a type filter on the Events screen or in the admin journal); the checkpoint reader of the Events owed census.
+- The value `posters` stays allowed by the `background_pause` table; no code writes it. No migration.
+- R2 `epg/catalog-poster-weekly.json` and `epg/catalog-poster-negatives.json` are not deleted. That needs a separate owner GO.
+
+This amendment authorizes no production write, flag, migration or R2 deletion.

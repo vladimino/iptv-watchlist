@@ -8,6 +8,8 @@
 **Supersedes:** None  
 **Superseded by:** [ADR-0048](0048-permanent-catalog-poster-maintenance-route.md) (Accepted 2026-10-29) in part: the `CATALOG_POSTER_HYDRATION` gate and the one-time framing of the operation; the route, the dry run, the identity rule, the lease, generation and compare-and-swap checks, the batch limit and the per-call owner approval stay. [ADR 0063](0063-catalog-poster-negative-index.md) (Accepted 2026-10-31) in part: the completion invariant that a cursor followed until `done` settles every verified record without a poster
 
+**Retirement note (27 December 2026):** the route and the writer this record describes are retired by [ADR 0244, amendment of 27 December 2026](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired). The text below is historical.
+
 ## Context
 
 The «Находки» section shows catalog-only films from `GET /api/catalog/available`. The owner's production visual QA showed all five finds with the year placeholder. In the Worker the placeholder appears only when `poster` is empty; there is no CSP or image-host restriction, and a broken URL would render a broken image instead. The catalog records of those films therefore carry `poster: null`.

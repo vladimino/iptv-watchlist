@@ -42,18 +42,6 @@ function backgroundRunPorts(){
  const owned=(env,binding,process,at)=>BackgroundPause.ownerRunEnv(env,binding,process,{at});
  return {
   held:(env,process)=>BackgroundPause.backgroundHeld(env,process),
-  // posters: what the weekly firing would do, read first, so an idle week, a cooldown or a failed week is answered without a run
-  before:{posters:async(env,now)=>{
-   const quiet=BackgroundRun.postersFiringWindow(now);
-   if(quiet)return {outcome:'schedule_soon',until:quiet};
-   const read=await CatalogPosterWeekly.readCheckpoint(env);
-   if(read.status==='invalid'||read.status==='unreadable')return {outcome:'unavailable',reason:'checkpoint_'+read.status};
-   const checkpoint=read.checkpoint;
-   if(CatalogPosterWeekly.plan(checkpoint,now)!=='idle'||CatalogPosterWeekly.undelivered(checkpoint).length)return null;
-   if(checkpoint.status==='running')return {outcome:'already_running'};
-   if(checkpoint.status==='pending')return {outcome:'waiting',until:checkpoint.nextRetryAt};
-   return {outcome:checkpoint.status==='failed'?'blocked':'already_done',until:CatalogPosterWeekly.nextFiring(now)};
-  }},
   run:{
    epg:(env,now,at)=>EpgOrchestration.ensure(owned(env,'EPG_WORKFLOW','epg',at),{now,chain:!at}),
    discovery:async(env,now,at)=>{
@@ -68,7 +56,6 @@ function backgroundRunPorts(){
    enrichment:async(env,now,at)=>{const out=await CatalogEnrichmentRunner.reconcile(owned(env,'CATALOG_ENRICHMENT_WORKFLOW','enrichment',at),{ownerAt:at});return out.reconciled===false||out.created===false?{kicked:false,reason:out.reason}:out;},
    people:(env,now,at)=>PersonEnrichmentRunner.reconcilePerson(owned(env,'PERSON_ENRICHMENT_WORKFLOW','people',at),{ownerAt:at}),
    producer:(env,now,at)=>CanonicalProducerWorkflow.reconcileProducerChain(owned(env,'PRODUCER_WORKFLOW','producer',at),{now,wake:Boolean(at)}),
-   posters:(env,now)=>CatalogPosterWeekly.run(env,{now,manual:{budgetMs:BackgroundRun.POSTERS_MANUAL_BUDGET_MS},events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null}),
    notifications:(env,now)=>NotificationReconciler.reconcileNotifications(env,{now,predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}),
   },
  };

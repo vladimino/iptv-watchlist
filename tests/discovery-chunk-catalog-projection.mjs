@@ -110,7 +110,6 @@ const code = error => error?.code ?? null;
     upsertAdmissions: () => Authority.upsertAdmissions(env, {tmdb_3: film}, {lease: impostor}),
     replaceCatalog: () => Authority.replaceCatalog(env, {tmdb_3: film}, {lease: impostor}),
     supersedeAdmissions: () => Authority.supersedeAdmissions(env, ['tmdb_3'], {lease: impostor}),
-    applyPosters: () => Authority.applyPosters(env, [{filmId: 'tmdb_3', tmdbId: '3', poster: 'https://image.example/p.jpg'}], {lease: impostor}),
   };
   for (const [name, attempt] of Object.entries(attempts)) {
     let outcome = null;

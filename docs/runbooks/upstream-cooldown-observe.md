@@ -1,5 +1,7 @@
 # Shared upstream cooldown: `observe` rollout and evidence (UC2)
 
+> **Stale since 27 December 2026:** the poster routes as a natural caller mentioned below no longer exist ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired)). Skip those items; the rest of this page is unchanged.
+
 [AIR-609](https://trello.com/c/q8XXpWAi) · card UC2 of [ADR 0207](../adr/0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 · [ADR 0211](../adr/0211-catalog-enrichment-producer.md) decision 5 · contract: [shared upstream cooldown](../reference/integrations/upstream-cooldown.md).
 
 **Delivering this page and its tooling authorizes nothing.** Moving `upstream_coordination.mode` is an owner production operation (L2/L3) that needs its **own, separate GO** on the card, naming the operator digest and the revision `--status` printed. This page's procedure is the UC2 pair `off -> observe` and its rollback `observe -> off`. The same operator also performs `observe -> enforce` and the enforce rollback `enforce -> off` ([UC3 runbook](upstream-cooldown-enforce.md), AIR-610); it still refuses `off -> enforce` and `enforce -> observe`. No Scheduled Task, flag, Access rule, R2 object, migration or manual upstream request is part of this rollout.

@@ -117,3 +117,9 @@ The implementation PR, not this one, ships and tests the following; this ADR onl
 - **Tests:** deterministic Monitor policy (all states above, including stale or missing schedule and first-run grace), no-poster and no-op, 429/409/backoff, corrupt R2 checkpoint, CAS race, repeated cron, lost event write and replay without a TMDB call, aggregate-footer and Events UI/filter tests, exact cron routing and unchanged existing schedules.
 - **Visual QA:** rendered Mermaid on GitHub and a browser check of the footer and Events Log at desktop and mobile widths, written in the implementation PR (no screenshots).
 - Activation of the new production cron remains a separate explicit owner GO before the implementation PR merges.
+
+## Amendment 2026-12-27: retired with the old poster writer
+
+**Accepted** 2026-12-27 (owner decision: retire the old poster writer completely; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2437#issuecomment-8121196381)). Recorded in full in [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-the-old-poster-writer-is-retired).
+
+The daily cron, the shared hydration core, the admission-time seed, the footer source and the weekly Events are removed. Stored Events stay readable.
