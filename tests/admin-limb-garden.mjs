@@ -33,7 +33,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/discovery-recovery/added-film-remove') { if (remove === 'lost') throw new Error('lost'); return reply(remove || {result: 'removed'}); }
     if (call.path.startsWith('/films/')) return reply({result: 'restored'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
-    if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
+    if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); if (execute === 'hang') return new Promise(() => {}); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
     if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
     if (call.path === '/discovery-recovery/revoke-confirm') return reply({confirmation: {}});
     if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
@@ -384,6 +384,19 @@ for (const [title, warned] of [['Дом 2', true], ['Дом (VOSE)', false], ['�
   assert.doesNotMatch(full.html(), /Читаю/);
   await full.click('data-act', 'marked-close');
   assert.match(full.html(), /Клумба чистая/);
+}
+
+// While a write runs, the pressed button says what it is doing, the others are disabled and a slow request is named; nothing extra is sent.
+for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'], [null, 'Запоминаю…']]) {
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, refusal)])}, execute: 'hang'});
+  await page.click('data-pick', '9');
+  assert.match(page.html(), new RegExp(`data-pick="9" aria-busy="true" disabled><i class="gd-spin" aria-hidden="true"></i>${label}`));
+  assert.match(page.html(), /gd-guess is-chosen[\s\S]*data-act="other" disabled[\s\S]*data-act="notfilm" disabled[\s\S]*class="gd-progress" role="status"/);
+  assert.doesNotMatch(page.html(), /Дольше обычного/);
+  const sent = page.sent.length;
+  await page.timeout();
+  assert.match(page.html(), /Дольше обычного. Запрос ещё идёт/);
+  assert.equal(page.sent.length, sent);
 }
 
 console.log('admin-limb-garden: ok');
