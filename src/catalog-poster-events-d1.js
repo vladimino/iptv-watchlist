@@ -1,6 +1,5 @@
-// AIR-788 / ADR 0240 decision 5 (the `catalog_posters` row of the per-type matrix: class (b), external witness) and follow-up 3. INERT: no Worker path, cron or route imports this module, the daily firing
-// (`run` in src/catalog-poster-weekly.js) and its `deliver` still put every owed Event into the R2 journal and mark it with the checkpoint compare-and-swap, the Worker bundle does not include it, and a deploy
-// applies no migration. Passing the owed outbox to it is the later, separately gated wiring of the Events switch (ADR 0240 decision 8, AIR-720); nothing here activates an authority, a flag, a Task or a schedule.
+// AIR-788 / ADR 0240 decision 5 (the `catalog_posters` row of the per-type matrix: class (b), external witness) and follow-up 3. WIRED (AIR-720): the Worker passes
+// `deliverOwedPosterEvents` to `run` of src/catalog-poster-weekly.js as its delivery port; the route below follows the one Events authority marker. Nothing here activates an authority, a flag, a Task or a schedule.
 //
 // THE WITNESS STAYS WHERE IT IS. The durable witness of a poster Event is the entry of the bounded outbox (<= 8) of the R2 object `epg/catalog-poster-weekly.json`, frozen with its `at` and payload in the same
 // version-aware compare-and-swap that commits the run result (src/catalog-poster-weekly.js). That object keeps its ETag CAS, its oldest-first order, its stop-on-failure rule, its carry-over of an undelivered
