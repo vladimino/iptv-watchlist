@@ -74,13 +74,16 @@ export async function backfillTmdbDetail(env,{fetchDetail,clock=()=>new Date().t
  const busy=await one(db,"SELECT 1 AS x FROM projection_run WHERE projection IN ('catalog_enrichment','person_enrichment') AND lease_id IS NOT NULL AND lease_until>? LIMIT 1",[now]);
  if(busy||(hold&&await hold()))return {state:'yielded'};
  const out={state:'ran',written:0,failed:0};
+ const later=(row,failures,retryAt)=>db.prepare('UPDATE film_tmdb_detail SET failures=?,retry_at=? WHERE film_id=? AND tmdb_id=?').bind(failures,retryAt,row.film_id,row.tmdb_id).run();
  for(const row of rows){
-  const answer=await fetchDetail(env,{id:row.tmdb_id});
-  // an outage, a limit or a cooldown is not this Film's failure: the firing ends and the queue waits
-  if(answer.status==='transport')break;
-  if(answer.status==='ok'&&answer.detail){await writeFilmTmdbDetail(env,{filmId:row.film_id,tmdbId:row.tmdb_id,detail:answer.detail,now:clock()});out.written++;continue;}
   const failures=Number(row.failures)+1;
-  await db.prepare('UPDATE film_tmdb_detail SET failures=?,retry_at=? WHERE film_id=? AND tmdb_id=?').bind(failures,retryAfter(now,failures),row.film_id,row.tmdb_id).run();
+  try{
+   const answer=await fetchDetail(env,{id:row.tmdb_id});
+   // An outage, a limit or a cooldown is not counted against the Film and ends the firing. The row steps aside for an hour, so one record that never answers cannot hold the head of the queue.
+   if(answer.status==='transport'){await later(row,Number(row.failures),new Date(Date.parse(now)+HOUR).toISOString());break;}
+   if(answer.status==='ok'&&answer.detail){await writeFilmTmdbDetail(env,{filmId:row.film_id,tmdbId:row.tmdb_id,detail:answer.detail,now:clock()});out.written++;continue;}
+  }catch(error){console.log(JSON.stringify({event:'film_tmdb_detail_failed',filmId:row.film_id,error:String(error?.message).slice(0,200)}));}
+  await later(row,failures,retryAfter(now,failures));
   out.failed++;
  }
  return out;

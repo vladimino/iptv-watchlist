@@ -12,7 +12,7 @@
 **Amendment:** Accepted 2026-12-22 (Europe/Madrid), decision 5 order only: `retry_at` decides when a Film is eligible again, not its place in the queue (see "Amendment 2026-12-22"). Status remains **Accepted**; the original 2026-12-05 approval is unchanged.
 **Amendment approval source:** [Product Owner decision of 2026-12-22, recorded by the Coordinator on AIR-816](https://trello.com/c/xuJ72JqK#comment-6b2a8c335eec2868898a0f89)
 **Amendment:** Accepted 2026-12-27 (Europe/Madrid): a Film also stores its production countries and the characters its actors played or voiced (see "Amendment 2026-12-27"). Status remains **Accepted**.
-**Amendment approval source:** [Product Owner request of 2026-12-27](APPROVAL_URL)
+**Amendment approval source:** [Product Owner request of 2026-12-27](https://github.com/vladimino/iptv-watchlist/pull/2433#issuecomment-8120286268)
 
 ## Context
 

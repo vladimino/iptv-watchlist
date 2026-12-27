@@ -66,6 +66,14 @@ assert.equal(queue()[1].retry_at, '2026-12-28T10:00:00.000Z');
 assert.deepEqual(await backfillTmdbDetail(env, {fetchDetail, clock: () => NOW}), {state: 'idle'}, 'nothing is asked twice');
 assert.equal(await writeFilmTmdbDetail(env, {filmId: 'film:a', tmdbId: '11', detail, now: NOW}), 'unchanged');
 assert.equal(await writeFilmTmdbDetail(env, {filmId: 'film:a', tmdbId: '99', detail, now: NOW}), 'not_queued', 'an answer for another TMDB id writes nothing');
+// A record that never answers steps aside without a counted failure, and a thrown error does not stop the Films behind it.
+exec(file, "UPDATE film_tmdb_detail SET observed_at=NULL,failures=0,retry_at='';");
+assert.deepEqual(await backfillTmdbDetail(env, {fetchDetail: async () => ({status: 'transport'}), clock: () => NOW}), {state: 'ran', written: 0, failed: 0});
+assert.deepEqual(queue().map(r => [r.failures, r.retry_at]), [[0, '2026-12-27T11:00:00.000Z'], [0, '']], 'the next firing starts with the next Film');
+exec(file, "UPDATE film_tmdb_detail SET retry_at='';");
+assert.deepEqual(await backfillTmdbDetail(env, {fetchDetail: async (_env, {id}) => { if (id === '11') throw new Error('boom'); return {status: 'ok', detail}; }, clock: () => NOW}), {state: 'ran', written: 1, failed: 1});
+assert.equal(queue()[0].failures, 1);
+exec(file, "DELETE FROM film_character WHERE film_id='film:b'; DELETE FROM film_production_country WHERE film_id='film:b';");
 
 // a changed TMDB id drops the facts of the old record and owes a new observation
 exec(file, "UPDATE film_external_id SET value='33' WHERE film_id='film:a' AND scheme='tmdb';");
