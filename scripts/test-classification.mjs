@@ -1559,6 +1559,9 @@ export const FILES={
  "admin-film-metadata-page.mjs": {
   "suite": "core"
  },
+ "d1-pacing.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-workflow.mjs": {
   "suite": "core"
  },
@@ -2956,6 +2959,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-start-setwise-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-start-failure-lib.mjs": {
   "suite": "core"
  },
  "film-prediction-runtime-e2e-lib.mjs": {

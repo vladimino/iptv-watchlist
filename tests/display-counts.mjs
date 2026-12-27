@@ -62,6 +62,15 @@ const counts=Object.fromEntries(CATALOGUE_COUNTS.map((name,i)=>[name,100-i]));
  const bad=await index();
  assert.equal(bad.collection.state,'unknown');assert.equal(bad.collection.total,null);assert.equal(bad.coverage.localPercent,null);assert.deepEqual(bad.degraded,['summary']);
 }
+// The writer waits longer for a source than a visitor's read does: under the hourly tick the view index passes 10 s.
+{
+ const {ctx}=world(true),guard=vm.runInContext('footerGuard',ctx),slow=()=>new Promise(resolve=>setTimeout(()=>resolve('read'),40));
+ assert.ok(vm.runInContext('DISPLAY_SOURCE_TIMEOUT_MS',ctx)>vm.runInContext('FOOTER_SOURCE_TIMEOUT_MS',ctx));
+ if(vm.runInContext('typeof setTimeout',ctx)==='function'){
+  assert.equal(await guard({FOOTER_SOURCE_TIMEOUT_MS:5},[])('index',slow),null);
+  assert.equal(await guard({FOOTER_SOURCE_TIMEOUT_MS:5},[],{},1000)('index',slow),'read');
+ }
+}
 // The writer counts with the footer's own computation: the stored row then answers the same numbers, with stale-only and no-prediction split out.
 {
  const {env,index,refresh,bucket,ctx}=world(true);

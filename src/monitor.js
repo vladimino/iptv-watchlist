@@ -224,7 +224,7 @@ const Monitor=(()=>{
   }
   const [latest,runs,lease]=await Promise.all([
    loadJSON(env,ENRICHMENT_KEY+'latest-run.json').catch(()=>null),
-   diagnosticHistory(env,20).then(history=>history.runs).catch(()=>null),
+   predictionRunHistory(env,20).catch(()=>null),
    loadJSON(env,RUNNER_LEASE_KEY).catch(()=>null)]);
   const shared=computed?predictionProgressFacts({queue:{lastBatch:null,pending:null},runs,latestRun:latest,lease,now,slices:computed.slices}):predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
   const slices=shared.slices;

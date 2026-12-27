@@ -5,6 +5,7 @@
 //   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the EPG publication window (injected predicate).
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
+import {createPacer,PACE_STEP_WAIT_MS} from './d1-pacing.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
@@ -32,8 +33,8 @@ export const rateOf=counter=>({d1Ms:Math.round(counter.ms),msPerStatement:counte
 export function countingEnv(env,{now=Date.now}={}){
  const base=database(env);
  // `ms` is the wall time of the D1 round trips (`calls`; a batch is one): their quotient is the rate the tick records
- const counter={statements:0,failed:0,ms:0,calls:0};
- const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
+ const counter={statements:0,failed:0,ms:0,calls:0,overloaded:0};
+ const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;if(/overloaded/i.test(String(error?.message)+' '+String(error?.cause?.message)))counter.overloaded++;throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
  const wrapStatement=statement=>new Proxy(statement,{get(target,prop){
   if(prop==='run'||prop==='first'||prop==='all')return (...args)=>timed(1,()=>target[prop](...args));
   return target[prop];
@@ -582,11 +583,13 @@ export async function idleProof(env,{now,reader=undefined,scheduling=false}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null,paceMs=0,paceSleep=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
  const {env,counter}=countingEnv(rawEnv);
+ const pace=createPacer({lane:'film',counter,delayMs:paceMs,sleep:paceSleep});
+ let looped=false,waitedMs=0;
  // AIR-688: ONE time-bounded gate scope per drain (see createGateReuse); `gateReuse:false` is the measured baseline. Every batch still asserts the marker in its own transaction.
  if(gateReuse)env.gateReuse=createGateReuse();
  // The background share is measured in COMMITTED units across runs (a handover must not reset it): the recent runs' outbox entries are the baseline.
@@ -597,7 +600,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
- const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
+ const finish=(stop,extra={})=>{
+  if(looped)pace.observe(); // the last item is judged too: the delay is carried to the next step
+  return {stop,occurrenceAfter:occAfter,...extra,...(pace.delayMs?{paceMs:pace.delayMs}:{}),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}};
+ };
  const control=await readControl(env);
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
@@ -647,6 +653,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   for(;;){
    // a step starts only when the remaining budget covers its own work plus the reserve (no whole-Film-fit rule: a Film spans as many steps and runs as it needs)
    if(counter.statements+budget.stepEstimate+budget.reserve>budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return finish('handover');
+   // D1 pacing (`d1-pacing.js`), before the control read and the lease renewal, so both follow the wait
+   if(looped)pace.observe();
+   looped=true;
+   if(waitedMs>=PACE_STEP_WAIT_MS)return finish('handover');
+   waitedMs+=await pace.wait();
    const fresh=await readControl(env);
    if(fresh.state==='paused')return finish('paused');
    if(fresh.state!=='active')return finish('not_active');

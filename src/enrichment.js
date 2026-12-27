@@ -2820,6 +2820,8 @@ function footerPausedSchedule(next,read,sources){
 // the guard one closed source (for example the Discovery ledger while its transfer is `loading`, which fails closed with `discovery_incomplete` by design)
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
+// ADR 0315: the hourly summary writer has no visitor waiting, and its sources take longer while the tick runs. A visitor's limit is unchanged.
+const DISPLAY_SOURCE_TIMEOUT_MS=60000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
 // AIR-993. Why a source failed, as fixed vocabulary only: without it a failed source cannot be told apart from an overloaded D1 or an exhausted
 // per-invocation limit. No text of a message reaches the log (a JSON parse error quotes the stored record): only a class and the first code-like token.
@@ -2841,8 +2843,8 @@ function footerSourceNote(source,kind,started,stage,error){
  const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
  try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now())),...(error?footerFailureCause(error):{})}));}catch{/* a log line is never part of the answer */}
 }
-function footerGuard(env,degraded,stages={}){
- const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
+function footerGuard(env,degraded,stages={},atLeast=0){
+ const limit=Math.max(atLeast,Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS);
  return async(name,load)=>{
   let timer=null;
   const started=Date.now();
@@ -3104,7 +3106,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  if(part==='index'&&!compute&&typeof DisplayCounts!=='undefined'){const stored=await storedFooterIndex(env);if(stored)return stored;}
  const stateRead=!part||part==='state',recognitionRead=!part||part==='recognition',indexRead=!part||part==='index';
  // AIR-993: how long each source of this read took (source names and milliseconds only), so the next saving is chosen by measurement. Sources read together overlap.
- const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages);
+ const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages,compute?DISPLAY_SOURCE_TIMEOUT_MS:0);
  let filmPersonGate=null,filmPersonRefused=false;
  if(indexRead&&typeof CanonicalCatalogReader!=='undefined'){
   const filmPersonStarted=Date.now();
@@ -3134,7 +3136,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   stateRead&&guard('queue',()=>footerQueueLoad(env)),stateRead&&guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),stateRead&&guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),stateRead&&guard('sync',()=>loadJSON(env,'sync.json')),stateRead&&guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   stateRead&&guard('discovery_queue',()=>readDiscoveryQueue(env)),stateRead&&guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
-  stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs),
+  stateRead&&guard('prediction_runs',()=>predictionRunHistory(env,8)),
   stateRead&&typeof BackgroundPause!=='undefined'?guard('background_pause',()=>BackgroundPause.readBackgroundPause(env)):undefined
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
@@ -3326,6 +3328,12 @@ async function settleExpiredDiagnostics(env,now=Date.now()){
   if(next===null&&!state.cursor)return;
   await saveJSON(env,RUN_DIAGNOSTICS_SETTLE_KEY,{cursor:next,at:new Date(now).toISOString()});
  }catch{}
+}
+// The run history `predictionRunEvidence` judges. In D1 authority the run records themselves (every runner writes them; the film_id runner writes no R2
+// diagnostic, so the diagnostics would hide every success but the latest run's). Only the R2 stand-in outside D1 authority still reads the diagnostics.
+async function predictionRunHistory(env,limit){
+ const stored=typeof PredictionD1==='undefined'?null:await PredictionD1.recentRuns(env,limit);
+ return stored?.handled?stored.value:(await diagnosticHistory(env,limit)).runs;
 }
 async function diagnosticHistory(env,limit=10){
  const page=await env.BUCKET.list({prefix:RUN_DIAGNOSTICS_PREFIX,limit}),rows=[];
@@ -4600,12 +4608,30 @@ async function filmModelView(runtime){
   return out;
  };
 }
+// A failed film_id start and the cleanup after it (lease release, gate clear) are one payload-free line each: ids, stage, error name, code and class. Never a message, an argument or a row.
+function filmFailureLog(event,{requestId,runId,stage,error,attempts}){
+ try{
+  const text=String(error?.message??'')+' '+String(error?.cause?.message??''),safe=value=>SAFE_LOG_ID.test(String(value))?String(value):null;
+  console.log(JSON.stringify({event,requestId:safe(requestId),runId:safe(runId),stage,name:safe(error?.name),code:safe(error?.code),class:/overloaded|too many requests|queued for too long/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(text)?'d1_error':'other',...(attempts?{attempts}:{})}));
+ }catch{/* a log never changes the outcome */}
+}
+// One cleanup step of the film_id runner: retried a bounded number of times while it throws or is contended, then logged and left to the TTL. It never throws, so it never replaces the outcome or the error of the call.
+const FILM_CLEANUP_DELAYS_MS=[100,500,1500];
+async function filmCleanup(ids,stage,step){
+ for(let attempt=1;;attempt++){
+  let error;
+  try{const out=await step();if(out?.status!=='busy')return;error={code:'lease_contention'};}catch(caught){error=caught;}
+  if(attempt>FILM_CLEANUP_DELAYS_MS.length){filmFailureLog('film_batch_cleanup_failed',{...ids,stage,error,attempts:attempt});return;}
+  await new Promise(resolve=>setTimeout(resolve,FILM_CLEANUP_DELAYS_MS[attempt-1]));
+ }
+}
 // The lease gate of one hold, submit or complete: the runner's writes are fenced on its token.
 async function filmGated(env,{runId,epoch,requestId},work){
  const token=crypto.randomUUID(),gate=await batchGateSet(env,runId,epoch,token,requestId,'film_id',true);
  if(gate.status!=='owned')return json(leaseRefusalAnswer(gate),409);
  try{return await work({runId,epoch,token});}
- finally{await batchGateClear(env,runId,epoch,token);}
+ // a gate that cannot be cleared expires by itself (BATCH_GATE_TTL_MS): it must not turn a committed call into an error
+ finally{await filmCleanup({requestId,runId},'gate_clear',()=>batchGateClear(env,runId,epoch,token));}
 }
 // The stored manifest of a run, only for the Task label that started it.
 async function filmManifest(env,runId,taskId){
@@ -4638,7 +4664,7 @@ async function filmRejoin(env,ids,{size,envelope}){
  if(!manifest||manifest.keyScheme!=='film_id')return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...scheduledRunFields()});
  return filmStartAnswer(await filmRuntime(env),manifest,{lease:live,size,envelope});
 }
-async function filmBatchStart(env,body){
+async function filmBatchStart(env,body,requestId){
  const bad=validateBatchStartBody(body);if(bad)return bad;
  const notD1=await batchRequiresD1(env);if(notD1)return notD1;
  const sized=resolveManifestSize(body);if(sized.error)return sized.error;
@@ -4658,23 +4684,43 @@ async function filmBatchStart(env,body){
   if(!out.ok)return filmRefusalAnswer(out);
   return json({status:'dry_run',dryRun:true,protocol:BATCH_PROTOCOL,filmsSelected:out.manifest.films.length,films:out.manifest.selectedIds.map(filmId=>({filmId:filmWireId(filmId)})),skipped:out.manifest.skipped.length,ending:out.manifest.ending,...filmUnknownEligibility(out.manifest.selection?.unknownEligibility)});
  }
- const lease=await runnerLease(env,runId,'acquire',ids.keyHash?ids:null);
- if(lease.status!=='owned')return (ids.keyHash&&await filmRejoin(env,ids,{size:sized.size,envelope}))||json(leaseRefusalAnswer(lease),409);
- let started=false;
+ // Every write of this call is fenced on the lease of this fresh run id, so releasing that lease (and only it, at its epoch when known) also stops a late commit of this call.
+ let lease=null,started=false,stage='lease_acquire';
+ const cleanupIds={requestId,runId},release=()=>filmCleanup(cleanupIds,'lease_release',()=>runnerLease(env,runId,'release',null,lease?.epoch??null));
+ // A failed step may still have committed. Only a run record that a repeat of this very start can join (a Task label or an invocation key) keeps the lease. Otherwise it is released: with no run record
+ // there is nothing to hold, and a committed run that nobody can join (or that cannot be read now) is closed by the next start (recoverPredecessor).
+ const abandon=async()=>{
+  let joinable=false;
+  if(ids.keyHash&&(stage==='runner_start'||stage==='answer'))await filmCleanup(cleanupIds,'run_probe',async()=>{joinable=(await runtime.runner.readRun(runId))?.status==='running';});
+  if(!joinable)await release();
+ };
  try{
+  const taken=await runnerLease(env,runId,'acquire',ids.keyHash?ids:null);
+  if(taken.status!=='owned')return (ids.keyHash&&await filmRejoin(env,ids,{size:sized.size,envelope}))||json(leaseRefusalAnswer(taken),409);
+  lease=taken;
   // a correlated acquire is a short claim: it becomes the run's lease (same epoch) before anything is written
-  if(ids.keyHash){const converted=await claimConverted(env,{runId,epoch:lease.epoch});if(converted.status!=='owned')return json(leaseRefusalAnswer(converted),409);lease.expiresAt=Date.now()+RUNNER_LEASE_TTL;}
+  if(ids.keyHash){stage='claim_convert';const converted=await claimConverted(env,{runId,epoch:lease.epoch});if(converted.status!=='owned'){await release();return json(leaseRefusalAnswer(converted),409);}lease.expiresAt=Date.now()+RUNNER_LEASE_TTL;}
+  stage='profile_record';
   const aux=await auxAuthority(env);
   await FilmPredictionRuntime.ensureProfileRecord(repository,profile,{journalActive:aux.journalActive===true});
-  const gated=await filmGated(env,{runId,epoch:lease.epoch,requestId:runId},async held=>{
+  stage='gate_set';
+  let refused=false;
+  const answer=await filmGated(env,{runId,epoch:lease.epoch,requestId:requestId||runId},async held=>{
+   stage='runner_start';
    const out=await runner.start({...args,lease:held});
-   if(!out.ok)return filmRefusalAnswer(out,{runId});
+   // the runner answers a storage failure as a refusal: it is a failed start like a thrown one
+   if(!out.ok){refused=true;filmFailureLog('film_batch_start_failed',{requestId,runId,stage,error:{name:'refusal',code:out.refusal,message:String(out.detail??'')}});return filmRefusalAnswer(out,{runId});}
    if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...filmUnknownEligibility(out.unknownEligibility),...scheduledRunFields()});
-   started=true;
+   started=true;stage='answer';
    return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope});
   });
-  return gated;
- }finally{if(!started)await runnerLease(env,runId,'release');}
+  if(refused)await abandon();else if(!started)await release();
+  return answer;
+ }catch(error){
+  filmFailureLog('film_batch_start_failed',{requestId,runId,stage,error});
+  await abandon();
+  throw error;
+ }
 }
 async function filmManifestPart(env,runId,{part='envelope',filmId,taskId}={}){
  const found=await filmManifest(env,runId,taskId);
@@ -5763,7 +5809,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/batch/hold'&&request.method==='POST')return timedBatchStep(env,'batch_hold',body,requestId,async timed=>(await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchHold(timed,body),()=>filmBatchWrite(timed,body,requestId,'hold')));
  // AIR-1157 (ADR 0303): a paused or unreadable pause refuses a new run before anything is read or taken. A run already started keeps its heartbeat, submit and complete; dryRun writes nothing and stays allowed.
  if(path==='/api/enrichment/batch/start'&&request.method==='POST'&&body?.dryRun!==true&&typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'predictions'))return json({status:'blocked',reason:'background_paused',error:'background_paused',code:'background_paused',recoverable:false,...scheduledRunFields()},409);
- if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchStartRoute(timed,body,requestId),()=>filmBatchStart(timed,body)));
+ if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchStartRoute(timed,body,requestId),()=>filmBatchStart(timed,body,requestId)));
  if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);return json(await diagnosticHistory(env,Number(text)));}
  if(path==='/api/enrichment/queue/reconcile'&&request.method==='POST'){if(await predictionQueueRetired(env))return json({error:'The prediction queue is retired: predictions are selected from the database, there is nothing to reconcile',code:'prediction_queue_retired'},409);const report=await loadJSON(env,'programme.json');let queue;try{queue=await refreshPredictionQueue(env,report,'manual_reconcile');}catch(e){if(e?.name==='PredictionQueueConflictError')return json({error:'Prediction queue changed during write; read it again',code:e.code},409);throw e;}return queue?json(await queueStatus(env)):json({error:'Programme or taste profile unavailable'},409);}
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});

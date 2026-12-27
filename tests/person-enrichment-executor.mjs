@@ -184,11 +184,18 @@ async function starved({history=0,backlog=0,films=[]}={}){
  const pauses=[];let calls=0;
  const step={do:async(name,fn)=>fn(),sleep:async(name,ms)=>{pauses.push(ms);if(++calls===3)throw new Error('stop');}};
  const warn=console.warn;console.warn=()=>{};
- try{await assert.rejects(E.runPersonWorkflow(env,{},step,{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);}finally{console.warn=warn;}
+ try{await assert.rejects(E.runPersonWorkflow(env,{},step,{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP,paceSleep:async()=>{}}),/stop/);}finally{console.warn=warn;}
  assert.deepEqual(pauses,[60e3,120e3,240e3]);
  const healthy=[],w2=await starved({history:150,backlog:300});
- await assert.rejects(E.runPersonWorkflow(w2.env,{},{do:async(name,fn)=>fn(),sleep:async(name,ms)=>{healthy.push(ms);throw new Error('stop');}},{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);
+ await assert.rejects(E.runPersonWorkflow(w2.env,{},{do:async(name,fn)=>fn(),sleep:async(name,ms)=>{healthy.push(ms);throw new Error('stop');}},{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP,paceSleep:async()=>{}}),/stop/);
  assert.ok(healthy[0]>=E.MIN_SLEEP_MS,String(healthy));
+}
+// 14a2. D1 pacing (src/d1-pacing.js): a carried delay is waited before the first unit, the slice still does work, and the delay never passes the cap (the fake clock makes every round trip slow)
+{
+ const w=await starved({history:10});
+ const waits=[];const warn=console.warn;console.warn=()=>{};
+ let out;try{out=await E.drainPerson(w.env,{runId:'paced',clock,fetchImpl:provider(),budget:STEP,paceMs:8000,paceSleep:async ms=>{waits.push(ms);}});}finally{console.warn=warn;}
+ assert.equal(waits[0],8000);assert.ok(waits.every(ms=>ms<=30000),String(waits));assert.ok(out.counts.steps>0,'paced, not paused');assert.ok(out.paceMs>0);
 }
 // 14b. ADR 0290: one live lease admits one instance; the reconcile creates none while it lives, and none while enrichment is paused
 {
