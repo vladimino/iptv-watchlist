@@ -29,6 +29,7 @@
 //    reconciliation row whose relational target exists in the same batch, retry or hold state as the ADR 0152 row. The plan is a list of statements that composes with the P8 apply and acknowledgement in one batch.
 //  * Bounds: a statement carries at most 100 bound parameters and 100 KB (the D1 constraints the existing writers already honour); a payload that does not fit is a typed refusal
 //    `payload_too_large`, never a truncation. There is no row cap, no stop ceiling and no statement count ceiling invented here.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {leaseGuardStatement} from './prediction-d1.js';
@@ -83,10 +84,12 @@ export const VIEW_STATEMENTS=Object.freeze({
 });
 // AIR-919 (P17c part 2): the exact sets of the prediction population, by indexed aggregates over the owning tables (never a key set): `pointers` = Films that have a pointer row, `conflicts` = pointers in state conflict, `designated` = present pointers that
 // designate a current fingerprint generation, `generationFilms` = Films with at least one generation occurrence. None of them is "all canonical Films": a Film with no prediction domain row is in no set, and no consumer may present one of them as the Film population.
-export const POPULATION_STATEMENT='SELECT (SELECT COUNT(*) FROM film_prediction_pointer) AS pointers,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'conflict\') AS conflicts,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'present\' AND current_fingerprint_generation_id IS NOT NULL) AS designated,(SELECT COUNT(DISTINCT film_id) FROM film_prediction_fingerprint_generation) AS generation_films';
+export const POPULATION_STATEMENT='SELECT (SELECT COUNT(*) FROM film_prediction_pointer WHERE '+notRemoved('film_prediction_pointer.film_id')+') AS pointers,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'conflict\' AND '+notRemoved('film_prediction_pointer.film_id')+') AS conflicts,(SELECT COUNT(*) FROM film_prediction_pointer WHERE state=\'present\' AND current_fingerprint_generation_id IS NOT NULL AND '+notRemoved('film_prediction_pointer.film_id')+') AS designated,(SELECT COUNT(DISTINCT film_id) FROM film_prediction_fingerprint_generation WHERE '+notRemoved('film_prediction_fingerprint_generation.film_id')+') AS generation_films';
 // AIR-919 (P17c part 2): the canonical keyset page of the `/api/enrichment/view` traversal. The ids of the page come from the pointer (the owning table, primary-key order), their typed facts from `readViewFacts` (the one field-narrow view read),
 // and the PUBLIC projection keys of each Film from its own trusted, non-conflicting external ids (a Letterboxd id is the lid key, a TMDB id is `tmdb_<n>`): only proven links, no alias guessing, no holder authority. An id that is not trusted or is conflicting is not a key.
-export const VIEW_PAGE_IDS_STATEMENT='SELECT film_id FROM film_prediction_pointer WHERE film_id>? ORDER BY film_id LIMIT ?';
+export const VIEW_PAGE_IDS_STATEMENT='SELECT film_id FROM film_prediction_pointer WHERE film_id>? AND '+notRemoved('film_prediction_pointer.film_id')+' ORDER BY film_id LIMIT ?';
+// AIR-1195 / ADR 0311: the Film rows of a PRESENTATION read (view and state), with `live` 0 for a removed Film. Writers keep `READ_STATEMENTS.films`: removed is never absent to them.
+const PRESENTED_FILMS_SQL='SELECT id,'+notRemoved('film.id')+' AS live FROM film WHERE id IN (SELECT value FROM json_each(?))';
 export const VIEW_PAGE_KEYS_STATEMENT='SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN (\'tmdb\',\'letterboxd\') AND trusted=1 AND conflicting=0';
 const LINEAGE_ORDER='s.replaced_at DESC,s.version_id DESC';
 const GENERATION_ORDER='s.generation_event_id';
@@ -505,11 +508,12 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   for(const chunk of chunksOf(valid)){
    try{
     const json=JSON.stringify(chunk);
-    const [films,redirects,pointers,generations]=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[VIEW_STATEMENTS.prediction,[VIEW_PAYLOAD_MAX_BYTES,json]],[VIEW_STATEMENTS.fingerprint,[VIEW_FEATURES_MAX_BYTES,json]]]);
-    const present=new Set(films.map(row=>row.id)),moved=new Map(redirects.map(row=>[row.from_id,row.to_film_id])),pointer=new Map(pointers.map(row=>[row.film_id,row])),generation=new Map(generations.map(row=>[row.film_id,row]));
+    const [films,redirects,pointers,generations]=await removalAware(sql=>batchRead([[sql(PRESENTED_FILMS_SQL),[json]],[READ_STATEMENTS.redirects,[json]],[VIEW_STATEMENTS.prediction,[VIEW_PAYLOAD_MAX_BYTES,json]],[VIEW_STATEMENTS.fingerprint,[VIEW_FEATURES_MAX_BYTES,json]]]));
+    const removed=new Set(films.filter(row=>Number(row.live)===0).map(row=>row.id)),present=new Set(films.map(row=>row.id)),moved=new Map(redirects.map(row=>[row.from_id,row.to_film_id])),pointer=new Map(pointers.map(row=>[row.film_id,row])),generation=new Map(generations.map(row=>[row.film_id,row]));
     for(const id of chunk){
      if(moved.has(id)){result[id]=empty('redirected',{to:moved.get(id)});continue;}
      if(!present.has(id)){result[id]=empty('unknown_film',{reason:'no_film_row'});continue;}
+     if(removed.has(id)){result[id]=empty('unknown_film',{reason:'film_removed'});continue;}
      result[id]=viewFactsOfRows(id,pointer.get(id),generation.get(id));
     }
    }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]=empty('unknown',{reason:'read_failed',detail:String(error?.message||error).slice(0,160)});}
@@ -549,7 +553,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
  // AIR-919: the canonical POPULATION (see POPULATION_STATEMENT). Exactly ONE row of four nonnegative integers or the read fails closed: a missing result, no row, several rows or a malformed aggregate is never read as zero.
  async function readPopulation(){
-  const rows=strictRowsOf((await db.batch([db.prepare(POPULATION_STATEMENT).bind()]))?.[0]);
+  const rows=strictRowsOf((await removalAware(sql=>db.batch([db.prepare(sql(POPULATION_STATEMENT)).bind()])))?.[0]);
   if(rows.length!==1)throw new FilmPredictionError('population_unreadable','row_count');
   const r=rows[0],count=value=>{if(!Number.isSafeInteger(value)||value<0)throw new FilmPredictionError('population_unreadable','not_a_count');return value;};
   return {pointers:count(r.pointers),conflicts:count(r.conflicts),designated:count(r.designated),generationFilms:count(r.generation_films)};
@@ -563,7 +567,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // labels are kept either way. `next` is the last film id of a full page, null only at a proven end (a missing page result throws).
  async function readMoodPage(after=null,limit=READ_CHUNK,{proveSpelling=null}={}){
   const size=pageLimitOf(limit),cursor=pageCursorOf(after);
-  const idRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_IDS_STATEMENT).bind(cursor,size)]))?.[0]);
+  const idRows=strictRowsOf((await removalAware(sql=>db.batch([db.prepare(sql(VIEW_PAGE_IDS_STATEMENT)).bind(cursor,size)])))?.[0]);
   const ids=idRows.map(r=>r.film_id);
   if(!ids.length)return {items:[],next:null};
   const facts=await readViewFacts(ids);
@@ -596,7 +600,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // and the consumer (P17e) must run it for each candidate before projecting it as a public key; nothing here is a verified alias.
  async function readViewPage(after=null,limit=READ_CHUNK){
   const size=pageLimitOf(limit),cursor=pageCursorOf(after);
-  const idRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_IDS_STATEMENT).bind(cursor,size)]))?.[0]);
+  const idRows=strictRowsOf((await removalAware(sql=>db.batch([db.prepare(sql(VIEW_PAGE_IDS_STATEMENT)).bind(cursor,size)])))?.[0]);
   const ids=idRows.map(r=>r.film_id);
   if(!ids.length)return {items:[],next:null};
   const keyRows=strictRowsOf((await db.batch([db.prepare(VIEW_PAGE_KEYS_STATEMENT).bind(JSON.stringify(ids))]))?.[0]);
@@ -642,7 +646,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   let batch;
   try{
    const json=JSON.stringify([filmId]);
-   batch=await batchRead([[READ_STATEMENTS.films,[json]],[READ_STATEMENTS.redirects,[json]],[READ_STATEMENTS.pointers,[json]],[READ_STATEMENTS.stateVersion,[STATE_PAYLOAD_BYTES,filmId]],[READ_STATEMENTS.stateGenerations,[STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,filmId]]]);
+   batch=await removalAware(sql=>batchRead([[sql(PRESENTED_FILMS_SQL),[json]],[READ_STATEMENTS.redirects,[json]],[READ_STATEMENTS.pointers,[json]],[READ_STATEMENTS.stateVersion,[STATE_PAYLOAD_BYTES,filmId]],[READ_STATEMENTS.stateGenerations,[STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,STATE_PAYLOAD_BYTES,filmId]]]));
   }catch(error){if(isBudgetError(error))throw error;return {filmId,current:{state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)}};}
   const [films,redirects,pointers,versions,generations]=batch;
   // The cost is what was actually materialized (UTF-8 octets of the returned rows); `allowance` is the bound of one stored body and `observedBodyOctets` the octets the stored bodies really hold, reported even when a body was not read.
@@ -650,6 +654,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const cost={statements:5,octets:rowOctets(films)+rowOctets(redirects)+rowOctets(pointers)+rowOctets(versions)+rowOctets(generations),allowance:STATE_PAYLOAD_BYTES,observedBodyOctets:observed};
   if(redirects.length)return {filmId,current:{state:'redirected',to:redirects[0].to_film_id},cost};
   if(!films.length)return {filmId,current:{state:'unknown_film',reason:'no_film_row'},cost};
+  if(Number(films[0].live)===0)return {filmId,current:{state:'unknown_film',reason:'film_removed'},cost};
   if(!pointers.length)return {filmId,current:{state:'absent'},cost};
   const current=outcomeOf(pointers[0]);
   const out={filmId,current,version:null,boundGeneration:null,currentGeneration:null,cost};

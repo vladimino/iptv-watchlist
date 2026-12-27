@@ -3,6 +3,7 @@
 // ONE AUTHORITY PER OPERATION. `operation({legacy, filmId})` reads the route and token, runs exactly one branch, and reads the route again. A moved, re-tokened, unreadable or invalid route throws `ComputedDiagnosticsError` (`route_moved` / `route_unreadable` / `route_branch_unavailable`) and returns nothing. The legacy branch is taken only when the pinned route IS `legacy`. The `film_id` branch never calls the legacy read and never decodes `enrichment/prediction-queue.json` or its R2 mirror.
 //
 // Facts come from the injected P5 planner (`diagnostics`, `inspect`, `page`) and from indexed counts over `film_prediction_retry` (ADR 0152: those diagnostics are counts over failure rows, never a second readiness predicate and never a stored queue). Exact public counts (`hotRemaining`, `coldRemaining`, `pendingCount`, `eligibleNow`) are `missing + provenRefresh` only when that lane's `unclassified` is 0; otherwise they are null and the proven part, the unclassified frontier and the age bound live on `frontier`. Cumulative counters, `refreshedAt`, `lastBatch` and `lastCheckAt` are null on the status document: nothing is persisted here. `healthOverlay` copies an injected run clock when the caller already holds one and does not invent a clock from waiting age. `prediction_hot_parity` on this route is a typed legacy-only cutover classification and reads no queue.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {RETRY_BUDGET, CATEGORY_OF_TIER} from './film-prediction-selection.js';
 import {sha256Hex} from './sha256-sync.js';
 
@@ -98,7 +99,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   });
  }
  async function run(text,binds){
-  const result=await db.prepare(text).bind(...binds).all();
+  const result=await removalAware(sql=>db.prepare(sql(text)).bind(...binds).all());
   if(!result||result.success===false||!Array.isArray(result.results))throw new ComputedDiagnosticsError('read_incomplete');
   return result.results;
  }
@@ -113,12 +114,12 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
     SUM(CASE WHEN attempts>=? THEN 1 ELSE 0 END) AS exhausted,
     SUM(CASE WHEN attempts<? AND retry_at IS NOT NULL AND retry_at>? THEN 1 ELSE 0 END) AS deferred,
     MIN(CASE WHEN attempts<? AND retry_at IS NOT NULL AND retry_at>? THEN retry_at END) AS next_retry_at
-   FROM film_prediction_retry`,[RETRY_BUDGET,RETRY_BUDGET,nowIso,RETRY_BUDGET,nowIso]);
+   FROM film_prediction_retry WHERE ${notRemoved('film_prediction_retry.film_id')}`,[RETRY_BUDGET,RETRY_BUDGET,nowIso,RETRY_BUDGET,nowIso]);
   const row=rows[0]||{};
   return {exhausted:Number(row.exhausted)||0,deferred:Number(row.deferred)||0,nextRetryAt:stamp(row.next_retry_at)};
  }
  async function heldCount(){
-  const rows=await run("SELECT COUNT(*) AS n FROM prediction_batch_stage WHERE film_id LIKE 'film:%'",[]);
+  const rows=await run("SELECT COUNT(*) AS n FROM prediction_batch_stage WHERE film_id LIKE 'film:%' AND "+notRemoved('prediction_batch_stage.film_id'),[]);
   return Number(rows[0]?.n)||0;
  }
  async function picture(caller){
@@ -277,7 +278,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
    const nowIso=iso(ctx.now??nowMs);
    const where=stream==='exhausted'?'attempts>=?':'attempts<? AND retry_at IS NOT NULL AND retry_at>?';
    const binds=stream==='exhausted'?[RETRY_BUDGET]:[RETRY_BUDGET,nowIso];
-   const rows=await run(`SELECT film_id,attempts,retry_at,failed_at,kind,last_run_id FROM film_prediction_retry WHERE ${where} AND (? IS NULL OR film_id>?) ORDER BY film_id LIMIT ?`,[...binds,filmAfter,filmAfter,PAGE]);
+   const rows=await run(`SELECT film_id,attempts,retry_at,failed_at,kind,last_run_id FROM film_prediction_retry WHERE ${where} AND ${notRemoved('film_prediction_retry.film_id')} AND (? IS NULL OR film_id>?) ORDER BY film_id LIMIT ?`,[...binds,filmAfter,filmAfter,PAGE]);
    if(!rows.length){stream=nextStream();tuple=null;filmAfter=null;continue;}
    const inspected=new Map((await planner.inspect(rows.map(row=>row.film_id),ctx)).map(row=>[row.filmId,row]));
    let resumeId=filmAfter;
@@ -331,7 +332,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const nowIso=iso(ctx.now);
   const where=kind==='exhausted'?'attempts>=?':'attempts<? AND retry_at IS NOT NULL AND retry_at>?';
   const binds=kind==='exhausted'?[RETRY_BUDGET]:[RETRY_BUDGET,nowIso];
-  const rows=await run(`SELECT film_id FROM film_prediction_retry WHERE ${where} ORDER BY film_id LIMIT ?`,[...binds,limit]);
+  const rows=await run(`SELECT film_id FROM film_prediction_retry WHERE ${where} AND ${notRemoved('film_prediction_retry.film_id')} ORDER BY film_id LIMIT ?`,[...binds,limit]);
   return rows.map(row=>row.film_id);
  }
  // The two Admin page overlays (health, limbo) never run the whole-catalogue census (`picture`/`planner.diagnostics`) and never walk the catalogue: a page load
@@ -400,7 +401,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
     const nowIso=iso(ctx.now);
     const where=kind==='exhausted'?'attempts>=?':'attempts<? AND retry_at IS NOT NULL AND retry_at>?';
     const binds=kind==='exhausted'?[RETRY_BUDGET]:[RETRY_BUDGET,nowIso];
-    const rows=await run(`SELECT film_id,attempts,retry_at,failed_at,kind,last_run_id FROM film_prediction_retry WHERE ${where} AND (? IS NULL OR film_id>?) ORDER BY film_id LIMIT ?`,[...binds,filmAfter,filmAfter,PAGE]);
+    const rows=await run(`SELECT film_id,attempts,retry_at,failed_at,kind,last_run_id FROM film_prediction_retry WHERE ${where} AND ${notRemoved('film_prediction_retry.film_id')} AND (? IS NULL OR film_id>?) ORDER BY film_id LIMIT ?`,[...binds,filmAfter,filmAfter,PAGE]);
     if(!rows.length)break;
     const pageInspect=await inspectMap(rows.map(row=>row.film_id),ctx);
     for(const row of rows){

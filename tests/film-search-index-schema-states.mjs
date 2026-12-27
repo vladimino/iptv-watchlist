@@ -36,6 +36,9 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
 const T='2026-12-06T10:00:00.000Z';
+// ADR 0311: without the removal view (v59) a read with the removal condition fails once and runs again with `1`; the current chain answers it at once. The same reads, so compared without the condition and the failed attempt.
+const CONDITION=/NOT EXISTS \(SELECT 1 FROM film_removed rm WHERE rm\.film_id=[A-Za-z_.]+\)/g;
+const sameReads=(current,legacy,message)=>assert.deepEqual(current.map(([text,params])=>JSON.stringify([text.replace(CONDITION,'1'),params])).sort(),legacy.filter(([text])=>!text.includes('FROM film_removed ')).map(item=>JSON.stringify(item)).sort(),message);
 const ID='film:tmdb:603';
 const code=expected=>error=>error.code===expected;
 
@@ -153,7 +156,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcome,runs.v59.outcome,label+' '+kind+': the same outcome as the legacy schema');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,label+' '+kind+': the very same bound batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no name or owner evidence read made for the index; the schema probe is common to both runs)');
+  sameReads(runs[kind].reads,runs.v59.reads,label+' '+kind+': the very same bound reads (no name or owner evidence read made for the index; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].revision,runs.v59.revision,label+' '+kind+': the same canonical revision');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,label+' '+kind+': the same canonical rows');
  }
@@ -261,7 +264,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   for(const kind of ['v67absent']){
    assert.deepEqual(runs[kind].outcome,legacy.outcome,name+' '+kind+': the same outcome (receipts, tails and revision semantics)');
    assert.deepEqual(runs[kind].batches,legacy.batches,name+' '+kind+': the very same bound batches');
-   assert.deepEqual(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
+   sameReads(runs[kind].reads,legacy.reads,name+' '+kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
    assert.deepEqual(runs[kind].rows,legacy.rows,name+' '+kind+': the same canonical rows, receipts and revision');
   }
  }
@@ -303,7 +306,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  for(const kind of ['v67absent']){
   assert.deepEqual(runs[kind].outcomes,runs.v59.outcomes,kind+': the same owner outcomes');
   assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the very same owner batches as the legacy schema');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
+  sameReads(runs[kind].reads,runs.v59.reads,kind+': the very same bound reads (no search-only read; the schema probe is common to both runs)');
   assert.deepEqual(runs[kind].owners,runs.v59.owners,kind+': the same owner rows');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the same canonical rows');
  }

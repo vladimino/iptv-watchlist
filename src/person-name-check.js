@@ -2,6 +2,7 @@
 // INERT unless the owner sets `PERSON_NAME_CHECK=on`: nothing is read and no model is called. Without the storage table of the check it is inert too.
 // A pass makes at most ONE model request. It writes verdicts only (`person_name_check`), never a name and never an owner decision.
 // Queue, computed on read: an important Person whose current name is not the owner's and has no finished row for exactly that name.
+import {notRemoved} from './film-removal-sql.js';
 import {database,many,one} from './film-person-authority.js';
 import {controlGuard,personLeaseGuard} from './catalog-enrichment-plan.js';
 import {nameFactOf,preferredName} from './domain/canonical-person-read-model.js';
@@ -21,7 +22,7 @@ export const ALONE_AFTER=2;
 export const nameCheckOn=env=>env?.PERSON_NAME_CHECK==='on';
 const CHUNK=500;
 
-const PROGRAMME_FILMS="SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL) AND kind IN ('programme','watchlist')";
+const PROGRAMME_FILMS="SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL) AND kind IN ('programme','watchlist') AND "+notRemoved('published_epg_member.film_id');
 // ADR 0296 decision 1: every director of a programme Film, and its first LEAD_ACTORS distinct billed actors
 export const IMPORTANT_SQL=`WITH films AS (${PROGRAMME_FILMS}),
  billed AS (SELECT c.person_id,ROW_NUMBER() OVER (PARTITION BY c.film_id ORDER BY MIN(c.source_ordinal),c.person_id) AS place FROM films f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id AND c.role='actor' GROUP BY c.film_id,c.person_id)
