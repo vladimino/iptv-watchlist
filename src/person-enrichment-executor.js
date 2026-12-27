@@ -1,10 +1,11 @@
 // AIR-697 (ADR 0290). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
 // signals, selection order (ADR 0287) and cooldowns are shared with the rest of Catalog Enrichment. It is the only owner of Person work; the Catalog Enrichment control (pause), the owner's pause of people (ADR 0303) and the `person` scope row stop it.
-// Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
+// Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, a delay between units under D1 pressure (`d1-pacing.js`), and no write under an EPG publication hold.
 import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
+import {createPacer,raisedPace,timerSleep,PACE_STEP_WAIT_MS} from './d1-pacing.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
@@ -50,16 +51,22 @@ function logFailure(stage,error){
 const BESIDE_PAGE=5;
 // ---- ONE slice ----
 // opts: {runId, clock:()=>iso, fetchImpl, coordinator, personAi, budget, shouldYield?, leaseId?, release?, gateReuse?} -> {stop, until?, workMs, counts}
-export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true}){
+export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true,paceMs=0,paceSleep=null}){
  const limits={...PERSON_BUDGET,...budget};
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
  const now=()=>Date.parse(clock());
  const {env,counter}=countingEnv(rawEnv,{now});
+ const pace=createPacer({lane:'person',counter,delayMs:paceMs,sleep:paceSleep});
+ // the pacing waits are not work: they are left out of the slice time and of `workMs`
+ let looped=false,waitedMs=0;
  if(gateReuse)env.gateReuse=createGateReuse();
  const startedAt=clock(),startedMs=Date.parse(startedAt);
  const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,committedLive:0,committedBackground:0,personSignalMs:0,personUnitMs:0,steps:0,statements:0,failedStatements:0,requests:0};
- const finish=(stop,extra={})=>({stop,...extra,workMs:Math.max(0,Date.parse(clock())-startedMs),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
+ const finish=(stop,extra={})=>{
+  if(looped)pace.observe();
+  return {stop,...extra,...(pace.delayMs?{paceMs:pace.delayMs}:{}),workMs:Math.max(0,Date.parse(clock())-startedMs-waitedMs),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}};
+ };
  // a stop before the first unit also frees the lease an earlier slice of this instance holds (the release names the lease id, so it frees no other instance's)
  const stopped=async stop=>{try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}return finish(stop);};
  const control=await readControl(env);
@@ -92,7 +99,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
 
  async function work(){
   initPersonTick(counts);
-  const room=()=>counter.statements+limits.reserve<limits.statements&&Date.parse(clock())-startedMs<limits.sliceMs;
+  const room=()=>counter.statements+limits.reserve<limits.statements&&Date.parse(clock())-startedMs-waitedMs<limits.sliceMs;
   const aiCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
   const addAi=ran=>{
    if(ran.unusable)counts.personAiUnusable+=ran.unusableCalls||1;
@@ -158,6 +165,12 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   for(;;){
    if(overloaded)return finish('overloaded');
    if(!room())return finish('budget');
+   // D1 pacing (`d1-pacing.js`), before the guard block: a wait longer than `guardMs` re-reads the controls and renews the lease
+   if(looped)pace.observe();
+   looped=true;
+   if(waitedMs>=PACE_STEP_WAIT_MS)return finish('budget');
+   const waitFrom=now();
+   if(await pace.wait())waitedMs+=Math.max(0,now()-waitFrom);
    if(checkedAt===null||now()-checkedAt>=limits.guardMs){
     checkedAt=now();
     const fresh=await readControl(env);
@@ -282,17 +295,19 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
  const id=String(deps.instanceId??payload?.id??'');
  const clock=deps.clock||(()=>new Date().toISOString());
  env=ownerRunEnv(env,'PERSON_ENRICHMENT_WORKFLOW','people',{parent:id});
- let overloads=0,calls=0,slices=SLICES_PER_INSTANCE;
+ let overloads=0,calls=0,slices=SLICES_PER_INSTANCE,paceMs=0;
  for(let slice=0;slice<SLICES_PER_INSTANCE;slice++){
   const out=await step.do('slice-'+slice,async()=>{
    try{
-    const result=await drainPerson(env,{runId:id+'-'+slice,clock,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,personAi:deps.personAi||null,leaseId:id,release:false,...(deps.budget?{budget:deps.budget}:{}),...(deps.shouldYield?{shouldYield:deps.shouldYield}:{})});
-    return {stop:result.stop,workMs:result.workMs,until:result.until??null,calls:result.counts.statements+result.counts.requests};
+    const result=await drainPerson(env,{runId:id+'-'+slice,clock,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,personAi:deps.personAi||null,leaseId:id,release:false,...(deps.budget?{budget:deps.budget}:{}),...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),paceMs,paceSleep:deps.paceSleep||timerSleep});
+    return {stop:result.stop,...(result.paceMs?{paceMs:result.paceMs}:{}),workMs:result.workMs,until:result.until??null,calls:result.counts.statements+result.counts.requests};
    }catch(error){
     logFailure('workflow',error);
-    return {stop:failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff',workMs:0,until:null};
+    const overloaded=failureClass(error)==='d1_overloaded';
+    return {stop:overloaded?'overloaded':'error_backoff',workMs:0,until:null,...(overloaded?{paceMs:raisedPace(paceMs)}:paceMs?{paceMs}:{})};
    }
   });
+  paceMs=out.paceMs||0; // part of the cached step result, so a replay carries the same delay
   if(['idle','paused','not_active','scope_off','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
   overloads=out.stop==='overloaded'||out.stop==='error_backoff'?overloads+1:0;
   const pause=overloads?OVERLOAD_DELAYS_MS[Math.min(overloads,OVERLOAD_DELAYS_MS.length)-1]
