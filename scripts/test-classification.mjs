@@ -13,6 +13,9 @@ export const FILES={
  "air-946-schema-facts.mjs": {
   "suite": "core"
  },
+ "filter-memory.mjs": {
+  "suite": "core"
+ },
  "display-counts.mjs": {
   "suite": "core"
  },
@@ -2953,6 +2956,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-start-setwise-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-start-failure-lib.mjs": {
   "suite": "core"
  },
  "film-prediction-runtime-e2e-lib.mjs": {

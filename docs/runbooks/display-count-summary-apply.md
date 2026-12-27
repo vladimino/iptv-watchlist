@@ -1,6 +1,6 @@
 # Apply the display count summary (migration 0115)
 
-**Status: not applied.** Design: [ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md). File: [`migrations/0115_display_count_summary.sql`](../../migrations/0115_display_count_summary.sql), pins in the [registry](../../migrations/README.md). The owner assigned number 0115. Assignment, merge and deploy are not an apply GO and change nothing in D1.
+**Status: applied** 2026-12-26 23:10 UTC (owner GO in the Controller session; Time Travel bookmark recorded before the apply; a second session read back version 115 and the table at 23:18:57 UTC). The first hourly write (00:09 UTC on 27 Dec) was skipped because the view index passed the 10 s source limit; the writer now allows 60 s. Design: [ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md). File: [`migrations/0115_display_count_summary.sql`](../../migrations/0115_display_count_summary.sql), pins in the [registry](../../migrations/README.md). The owner assigned number 0115. Assignment, merge and deploy are not an apply GO and change nothing in D1.
 
 Class: compatible additive (one empty STRICT table; no existing object or row changes).
 

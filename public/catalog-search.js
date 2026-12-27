@@ -75,6 +75,15 @@ const CatalogSearch=(()=>{
   return ReturnHome.withReturn(films.pathname+films.search+url.hash,target);
  }
 
+ // AIR-1204: a `/films` address that names no filter, order or search gets the remembered filters and order; a value the page cannot show is dropped.
+ function recalledHref(href){
+  const url=new URL(href,'https://iptv.local');
+  const saved=typeof FilterMemory==='undefined'||!isFilms(url)?'':FilterMemory.recall('films',url.search);
+  if(!saved)return href;
+  const read=readHref('/films?'+saved);
+  return locationFor(href,{sort:read.sort,filters:read.filters});
+ }
+
  // ---- request --------------------------------------------------------------------------------------------------------------------
  // Relevance needs text and «Недавно изменялись» needs a browse (the reader answers 400 otherwise): the default order is one or the other (AIR-1035).
  const trimmed=query=>String(query??'').trim();
@@ -419,15 +428,16 @@ const CatalogSearch=(()=>{
     if(flag){model.phase='idle';paint();load({reset:true});}
     else{clearTimer(model.timer);model.timer=null;model.pending=false;model.controller?.abort?.();model.seq++;model.loading=false;paint();}
    },
+   remember(){if(typeof FilterMemory!=='undefined')FilterMemory.save('films',new URL(locationFor('/films',{sort:model.sort,filters:model.filters}),'https://iptv.local').search);},
    setSort(sort){
     // «Недавно изменялись» is the default state, not a second URL value.
     const next=chosenSort(sort);
     if(next===model.sort)return;
-    model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
+    model.sort=next;this.remember();writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
    setFilters(next){
     if(!setFilters(next))return;
-    writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
+    this.remember();writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
    // Back, forward and a reload restore the mode from the URL; the list itself is kept while the same query, order and filter are still shown.
    // Mode, order, filter and query are restored together from the incoming URL and never written back over it.
@@ -471,7 +481,7 @@ const CatalogSearch=(()=>{
     });
     // A year applies when it is complete or emptied.
     for(const name of ['yearFrom','yearTo'])field(name)?.addEventListener?.('input',event=>{const value=event.target.value;if(!value||year(value))this.setFilters({[name]:value});});
-    panel?.querySelector?.('[data-catalog-filter-reset]')?.addEventListener?.('click',()=>this.setFilters(NO_FILTERS));
+    panel?.querySelector?.('[data-catalog-filter-reset]')?.addEventListener?.('click',()=>{this.setFilters(NO_FILTERS);this.remember();});
     view.more?.addEventListener?.('click',()=>this.loadMore());
     view.retry?.addEventListener?.('click',()=>this.retry());
    },
@@ -484,5 +494,5 @@ const CatalogSearch=(()=>{
   };
  }
 
- return {GENRES,REFUSED_TEXT,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {recalledHref,GENRES,REFUSED_TEXT,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

@@ -61,14 +61,15 @@ const eventOf = (ratings, run) => { try { return typeof ratings.ratingsEventOf =
 // `phase` is 'diary' (stop when the Diary part is done) or 'removal' (run to the end of the run).
 export function ratingsSlotPhase({ratings, fenceGuard, phase}) {
   if (!ratings || typeof fenceGuard !== 'function' || !['diary', 'removal'].includes(phase)) return null;
-  return {
-    async run(ctx) {
+  // `trace` names the pipeline call in progress, so a throw can say which step it was (the slot keeps only that bounded name, never the error text).
+  const act = async (ctx, trace) => {
       const at = () => new Date(ctx.now()).toISOString();
       const now = ctx.now();
       // Ratings documents assert the epoch in their own batch (`ratingsFence.guard`); canonical Film/Person writes the pipeline may make (the rated-only bridge) assert it through the `letterboxd` producer fence.
       const env = {...ctx.env, ratingsFence: {guard: fenceGuard(ctx.epoch), hard: true}, producerFence: {kind: 'letterboxd', epoch: ctx.epoch}};
       let run = await ratings.readRun(env);
       const own = run && run.slotKey === ctx.slotKey ? run : null;
+      trace.runPhase = own?.phase ?? null;
       if (phase === 'removal' && !own) return {done: true, outcome: 'skipped', at: at(), reason: 'no_slot_run'};
       if (own?.state === 'finished') return {done: true, outcome: phase === 'diary' ? 'finished' : 'done', at: at(), counts: countsOf(own), event: eventOf(ratings, own)};
       if (own?.state === 'unknown') return {done: true, ...interruptedOf(own, phase), at: at(), counts: countsOf(own), event: eventOf(ratings, own)};
@@ -83,6 +84,7 @@ export function ratingsSlotPhase({ratings, fenceGuard, phase}) {
       let runId = own?.state === 'running' ? own.runId : inherited ? inherited.runId : null;
       if (!runId) {
         if (phase === 'removal') return {done: true, outcome: 'skipped', at: at(), reason: 'no_running_run'};
+        trace.step = 'run_start';
         const reply = await ratings.start(env, {trigger: 'scheduled', slotKey: ctx.slotKey}, now);
         if (reply.reason === 'storage_unsupported') return {done: true, outcome: 'error', at: at(), reason: 'config_invalid'};
         if (reply.reason === 'isolated') return {done: true, outcome: 'error', at: at(), reason: 'evidence_contradictory'};
@@ -90,6 +92,8 @@ export function ratingsSlotPhase({ratings, fenceGuard, phase}) {
         if (!reply.created) return {done: true, outcome: 'error', at: at(), reason: 'owner_unknown'};
         return {done: false, wakeAt: now + SLEEP_FLOOR_MS};
       }
+      trace.step = 'run_step';
+      trace.runPhase = (own || inherited)?.phase ?? null;
       const reply = await ratings.step(env, {runId}, {now, clock: ctx.clock || (() => Date.now())});
       if (reply.reason === 'busy') { const until = Date.parse(reply.nextCatchUpAt || ''); return {done: false, wakeAt: Number.isFinite(until) ? until : now + BUSY_WAIT_MS}; }
       // AIR-694: a lost lease or a run the pipeline no longer recognises is an INTERRUPTION of the run (outcome unknown), not a confirmed error; the phase and the stored checkpoint stay known facts.
@@ -104,6 +108,15 @@ export function ratingsSlotPhase({ratings, fenceGuard, phase}) {
       }
       if (reply.reason === 'storage_unsupported') return {done: true, outcome: 'error', at: at(), reason: 'storage_unsupported'};
       return {done: false, wakeAt: now + SLEEP_FLOOR_MS};
+  };
+  return {
+    async run(ctx) {
+      const trace = {step: 'run_read', runPhase: null};
+      try { return await act(ctx, trace); }
+      catch (error) {
+        if (error && typeof error === 'object') try { error.slotStep = trace.step; error.slotRunPhase = trace.runPhase; } catch {}
+        throw error;
+      }
     }
   };
 }
