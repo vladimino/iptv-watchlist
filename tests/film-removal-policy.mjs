@@ -142,6 +142,8 @@ await run("adminPolicyPress(host,'continue')");
 assert.deepEqual(sent.map(([id])=>id),['film:0','film:2','film:3','film:4']);
 assert.ok(sent.every(([,body])=>body.action==='remove'&&body.batch===BATCH));
 assert.match(host.innerHTML,/Готово, но не всё[\s\S]*Убрано 3 из 4[\s\S]*не убран: оценка 3 из 5/);
+// Opening the list again is navigation, never a filled button.
+assert.match(host.innerHTML,/class="pc-button is-quiet" data-policy="reload"/);
 // Three lost answers in a row stop «Вернуть все».
 sent.length=0;answers=()=>null;
 run("adminRun=null;screen=true;adminRemovedItems="+JSON.stringify(items(5).map(item=>({...item,bulk:true,removedAt:'2026-12-27T10:00:00.000Z',held:{}}))));

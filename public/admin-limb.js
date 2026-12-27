@@ -734,10 +734,15 @@ function gardenAct(action) {
     }
     if (action === 'other' && gd.card.row.follow && !gd.card.full) {
       Object.assign(gd.card, {view: 'other', full: true, failure: null});
-      return gardenSearch('');
+      const read = gardenSearch('');
+      gardenShowTop();
+      return read;
     }
     Object.assign(gd.card, {view: action === 'other' ? 'other' : 'main', query: '', link: null, failure: null, loading: false, error: null, searchFailed: !!gd.card.ownFailed});
-    return gardenRender();
+    gardenRender();
+    // Both steps of «Другой» open at their header, not at the scroll position of the card.
+    if (action === 'other') gardenShowTop();
+    return;
   }
   if (action === 'bed') { gd.bed = []; return gardenAdvance(); }
   // The postponed rows are behind the cursor of this tab: read the list again from its start.

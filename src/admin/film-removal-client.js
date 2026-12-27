@@ -206,7 +206,7 @@ function adminRunMarkup(){
   +`<p class="pc-note">${run.current?'Сейчас: «'+adminEscape(run.current)+'». ':''}Не закрывай страницу.${removing?'':' Из программы они по-прежнему исключены: возвращается только место в каталоге.'}</p>`
   +`<button type="button" class="pc-button is-quiet" data-policy="stop"${run.stop?' disabled':''}>${run.stop?'Останавливаю…':'Остановить'}</button>`;
  const problems=run.problems.length?`<ul class="pc-removed">${run.problems.map(entry=>`<li><span class="pc-removed-name"><strong>${adminEscape(entry.item.title)}</strong><small>${adminEscape(entry.words)}</small></span>${removing?adminPolicyCard(entry.item):''}</li>`).join('')}</ul>`:'';
- const reload=`<button type="button" class="pc-button${left?' is-quiet':''}" data-policy="reload">Открыть список заново</button>`;
+ const reload=`<button type="button" class="pc-button is-quiet" data-policy="reload">Открыть список заново</button>`;
  const other=removing?`<a class="pc-link" href="${ADMIN_REMOVED_HREF}">Убранные</a>`:`<a class="pc-link" href="${ADMIN_POLICY_HREF}">Документалки и концерты</a>`;
  const head=left?`<h2>Остановлено</h2><p class="pc-error" role="alert">${count} Остальные ${left} не тронуты.${run.problems.length?' Не получилось: '+run.problems.length+'.':''}</p>`
   :`<h2>${run.problems.length?'Готово, но не всё':'Готово'}</h2><p class="pc-ok" role="status">${count}</p>`;
