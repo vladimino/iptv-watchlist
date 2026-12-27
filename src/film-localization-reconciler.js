@@ -29,6 +29,7 @@
 // paths, so AIR-663/AIR-664 artifacts stay resumable and restorable. `diagnoseFilmSearchParity` is the read-only, resumable, counted full-catalog comparison (`zeroDifferences` only on a
 // complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant in the Worker until the S4 operator is called under its own GO: no route, cron or Workflow calls the new entries, and nothing here activates maintenance.
 // The candidate census (`diagnoseFilmRussianFirstCensus`) is the same read-only walk: per Film it compares the current-policy unit, the candidate unit and the stored projection/index, and reports counts and ids only. The Worker still calls only `diagnoseLocalizationCohort`; MCP tools stay on the active policy.
+import {notRemoved} from './film-removal-sql.js';
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
@@ -188,7 +189,7 @@ async function readIndexAssessment(env,id,{snapshot,token,plan,policy=ACTIVE_FIL
  try{[aliases,terms,sort]=await readBatch(db,[[FILM_ALIAS_SQL,[id],'many'],['SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[id],'many'],['SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[id],'one']]);}
  catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
  const dimension=snapshot.dimensions.localization;
- const facts={originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row})),storedUnit:{terms,sort:sort?{sortKey:sort.sort_key,unnamed:Number(sort.unnamed)}:null}};
+ const facts={removed:Number(snapshot.film?.live)===0,originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row})),storedUnit:{terms,sort:sort?{sortKey:sort.sort_key,unnamed:Number(sort.unnamed)}:null}};
  const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan),facts,schemaState:state,policy});
  if(!unit)return null;
  const stored=storedIndexImage(terms,sort),expected=indexImageFromRows(unit.rows);
@@ -227,8 +228,10 @@ export function planLocalizationReconcile(snapshot,token,input){
  const id=fenced.filmId(input?.id),at=fenced.text(input.at);
  if(!plain(token)||!Array.isArray(token.values))throw failed('film_person_invalid');
  if(snapshot.redirect||!snapshot.film)return {state:'absent',id,statements:[],changes:[]};
- const projection=projectionOf(snapshot,token,[],at,id,input.policy??ACTIVE_FILM_TITLE_POLICY);
  const preImage=imageOf(snapshot.dimensions.localization);
+ // AIR-1195 / ADR 0311: nothing is projected for a removed Film; its stored values stay.
+ if(Number(snapshot.film.live)===0)return {state:'held',reason:'film_removed',id,effective:null,preImage,statements:[],changes:[]};
+ const projection=projectionOf(snapshot,token,[],at,id,input.policy??ACTIVE_FILM_TITLE_POLICY);
  const base={id,effective:projection.effective,preImage,statements:[],changes:[]};
  if(projection.kind==='match')return {...base,state:'noop'};
  if(projection.kind==='held')return {...base,state:'held',reason:projection.reason};
@@ -529,7 +532,7 @@ const cursorOf=value=>{if(value===undefined||value===null||value==='')return '';
 // One keyset page of RAW Film ids in id order (limit + 1 to learn whether more follow). The scan is bounded by `limit` whatever the candidates are; classification (candidate or not, redirect,
 // owner entries linked to a merged ancestor) is the ancestry-aware reader's job per Film, never an SQL guess here. No new index is needed (the primary key of film).
 async function filmPage(env,{after,limit}){
- try{return (await many(database(env),'SELECT id FROM film WHERE id>? ORDER BY id LIMIT ?',[after,limit+1])).map(row=>row.id);}
+ try{return (await many(database(env),'SELECT id FROM film WHERE id>? AND '+notRemoved('film.id')+' ORDER BY id LIMIT ?',[after,limit+1])).map(row=>row.id);}
  catch(error){throw failed('film_person_unavailable',error);}
 }
 
