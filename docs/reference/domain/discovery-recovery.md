@@ -92,10 +92,10 @@ Errors return `{error}` and nothing else: `invalid_input` (not an object), `inva
 | `resolved` | The decision is `verified` | `no` | `none` |
 | `excluded_nonfilm` | The title is screened as not a film and the identity is not confirmed | `no` | `none` |
 | `not_current` | `historical` or `expired`: the resolver does not look at it | `no` | `new_epg_evidence` |
-| `queued` | The next chunk may look it up: no decision, retry due, new evidence, a non-film exclusion the screening no longer reproduces, or a known alias the cheap pass verifies | per series, below | per series, below |
+| `queued` | The next chunk may look it up: no decision, retry due (including a given-up decision whose 30-day re-check is due, `retry_due`), new evidence (title, year or durations; airing times are not), a non-film exclusion the screening no longer reproduces, or a known alias the cheap pass verifies | per series, below | per series, below |
 | `identity_conflict` | `ambiguous` on unchanged evidence, due or in backoff | `unlikely` (review) | the automatic re-check: its retry time, or per series when due |
 | `backoff` | A future retry time on unchanged evidence | `no` (backoff is policy) | `scheduled_step` at the retry time |
-| `no_more_evidence` | A terminal reason (`repeated_uncertain_match`, `awaiting_confirmation`) on unchanged evidence | `unlikely` (review) | `new_epg_evidence`: a new airing resets the attempts |
+| `no_more_evidence` | A terminal reason (`repeated_uncertain_match`, `awaiting_confirmation`) on unchanged evidence, its re-check not yet due | `unlikely` (review) | `new_epg_evidence`: a changed title, year or duration reopens it; a shifted or added airing does not. It is also [re-checked on the 30th following daily pass](scored-resolution.md) |
 | `stale_generation` | The observation belongs to another generation than the published one | `unknown` | `reread` |
 | `not_found` | The ledger has no candidate for the key | `unknown` | `none` |
 | `unknown` | A required part is missing or malformed | `unknown` | `reread` |

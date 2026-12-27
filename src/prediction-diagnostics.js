@@ -211,7 +211,8 @@ async function predictionDiagnosticComputedOverview(env,options){
  if(!reader)return predictionDiagnosticRefusedOverview('reader_unavailable');
  try{
   return await reader.operation({
-   legacy:()=>predictionDiagnosticLegacySnapshot(env,null,options),
+   // AIR-892: the `legacy` route reads no queue document for the overview.
+   legacy:async()=>({...await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true}),queueStatus:'not_recorded'}),
    filmId:async()=>{
     const snap=await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true});
     const summary=typeof queueSummaryForStatus==='function'?await queueSummaryForStatus(env):null;
@@ -260,10 +261,7 @@ async function predictionDiagnosticLegacySnapshot(env,filmId,options=null){
   completedOnly:pinned?.epgPin?.authority==='d1',
  };
 }
-// AIR-579. The stored queue and nothing else, for the one diagnostic that reads nothing else: `predictionPendingPage` takes only `queue` and `queueStatus` of a snapshot (every
-// helper it calls is a function of the queue and the clock). The full snapshot above also reads the profile, the view index, the programme, the whole Discovery catalog
-// (`readCatalog`, a 12 k-row read of every admission payload) and the published generation, none of which a pending page consumes. The queue is read the same way as in the full
-// snapshot (the same pin, the same key, the same `recorded` / `not_recorded` / `unavailable` status), so the page is identical for the same stored queue.
+// AIR-579 / AIR-892. A pending page takes only queue facts: the computed reader, or nothing. The stored queue document is not read on any route.
 async function loadPredictionQueueSnapshot(env){
  if(typeof PredictionComputedDiagnostics!=='undefined'){
   const reader=PredictionComputedDiagnostics.readerFor(env);
@@ -271,13 +269,7 @@ async function loadPredictionQueueSnapshot(env){
   // The page itself opens the pin. A route read here would close before the planner and retry reads.
   return {queue:null,queueStatus:'computed',reader,env};
  }
- return loadPredictionQueueSnapshotLegacy(env);
-}
-async function loadPredictionQueueSnapshotLegacy(env){
- let pinned=env;
- try{pinned=await pinEpg(env);}catch{pinned=env;}
- try{const value=await loadJSON(pinned,predictionQueueKey);return {queue:value,queueStatus:value==null?'not_recorded':'recorded'};}
- catch{return {queue:null,queueStatus:'unavailable'};}
+ return {queue:null,queueStatus:'not_recorded'};
 }
 function predictionDiagnosticOutstanding(queue){
  if(!Array.isArray(queue?.hotPending)||!Array.isArray(queue?.coldPending))return null;
@@ -642,7 +634,7 @@ async function predictionPendingPageComputed(snapshot,query,now){
   return await reader.operation({
    legacy:async()=>{
     if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd2.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
-    return predictionPendingPage(await loadPredictionQueueSnapshotLegacy(snapshot.env),query,now);
+    return predictionPendingPage({queue:null,queueStatus:'not_recorded'},query,now);
    },
    filmId:async pin=>{
     if(typeof parsed.cursor==='string'&&parsed.cursor.startsWith('pd1.'))return {atomic:false,status:'snapshot_changed',cause:'snapshot_changed',filter:parsed.filter,items:[],nextCursor:null};
