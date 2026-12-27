@@ -11,6 +11,8 @@
 **Amended by ADR 0269:** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted** 2026-12-21, option C + C-gap; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290)) replaces the D8b credits-parity gate with C1 lifecycle transfer and EPG `film_credits` child retirement. This record stays **Accepted**. Metadata D8c stays AIR-818. Recovery step 2 sets `EPG_FILM_CREDITS_RETIRED=true` so the EPG credits child is not emitted and is not required.
 **Amendment:** Accepted 2026-12-22 (Europe/Madrid), decision 5 order only: `retry_at` decides when a Film is eligible again, not its place in the queue (see "Amendment 2026-12-22"). Status remains **Accepted**; the original 2026-12-05 approval is unchanged.
 **Amendment approval source:** [Product Owner decision of 2026-12-22, recorded by the Coordinator on AIR-816](https://trello.com/c/xuJ72JqK#comment-6b2a8c335eec2868898a0f89)
+**Amendment:** Accepted 2026-12-27 (Europe/Madrid): a Film also stores its production countries and the characters its actors played or voiced (see "Amendment 2026-12-27"). Status remains **Accepted**.
+**Amendment approval source:** [Product Owner request of 2026-12-27](APPROVAL_URL)
 
 ## Context
 
@@ -340,3 +342,17 @@ This amendment authorizes no manual run, production write, flag, migration or R2
 
 **Accepted** 2026-12-25 (owner decision: remove the admin page only; poster coverage, sweep and monitoring stay; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2307#issuecomment-8075100346)). The page `/admin/posters` and the HTTP route `GET /api/admin/posters` are deleted, together with the unbundled page runner `src/admin/posters-run.js`. Node D8a's coverage derivation is unchanged: Admin health, the Monitor stream `catalog_posters` and the `posters` view of the MCP tool `admin_inventory` still read it. `POST /api/enrichment/catalog/posters` (ADR 0048) is not affected. Mentions of the page or its GET route in this and earlier ADRs are history.
 
+
+## Amendment 2026-12-27: production countries and characters of a Film
+
+**Decision.** Catalog Enrichment also owns two facts of a Film, both as TMDB states them: its production countries and the characters its actors played or voiced. Newly enriched Films get them with their enrichment; Films enriched earlier get them gradually in the background at low priority, with no operator run.
+
+- **Relations, one row per value** (migration 0116): `film_production_country(film_id, country_code)`, ISO 3166-1 alpha-2, indexed by country; `film_character(film_id, record_id, position, character_name, voice)`, keyed by the TMDB actor record `person:tmdb_actor/<id>`. A Person merge or split therefore moves nothing: readers reach the canonical Person through `person_record`. Country and character names are not translated; TMDB states character names in one language whatever the request language.
+- **Splitting.** TMDB's ` / ` separates characters. `(voice)` becomes the `voice` mark (a closing one speaks for the whole list) and `(uncredited)` is dropped.
+- **Not the credit record.** `film_person_credit_record.character` holds one string for a credit of one source and stays unused: it cannot hold several characters, and the facts of TMDB must not depend on which source gave the credits of a Film.
+- **Queue.** `film_tmdb_detail` is the observation state: one row per Film with a trusted TMDB movie id, `observed_at` NULL while owed. The migration seeds it; triggers on `film_external_id` queue a new or changed id and drop the facts of the previous record. It is persisted rather than computed because "asked and there is nothing" and the retry time cannot be derived from the facts.
+- **Writers.** The enrichment step writes from the TMDB detail answer it already has; no extra request. The background fill takes a few queued Films per firing of the existing two-minute cron, under the owner's pause of enrichment, only while neither the Film nor the Person run holds its lease, outside an EPG publication window, through the shared upstream cooldown. Both write one guarded batch pinned to the queued TMDB id; an unchanged observation writes nothing. These are source observations: no `canonical_revision` bump and no operation receipt.
+- **Failures** back off (one day, doubling, at most 30 days) and never affect the enrichment parts or their counters.
+- **Boundary.** A Film with no TMDB movie id (TMDB TV admission, Letterboxd only) has neither fact. No periodic refresh of an observed Film is added. A film merge removes the retired rows with the retired Film (cascade).
+
+Delivery follows the global D1 schema gate: the code is inert until migration 0116 is applied, and the apply, which also starts the background fill, needs its own owner approval. This amendment authorizes no production write.

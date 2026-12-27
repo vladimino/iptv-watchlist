@@ -575,9 +575,11 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-export.js','LetterboxdExport'),
  scoped('src/letterboxd-match.js','LetterboxdMatch'),
  scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),
+ scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\n'),
  scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\n'+
   'const {UpstreamCooldownSkip}=UpstreamCooldown;\n'+
-  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'),
+  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'+
+  'const {tmdbDetailOf}=FilmTmdbDetail;\n'),
  scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\n'+
   'const {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\n'+
   'const {database,failed,many,one}=FilmPersonAuthority;\n'),
@@ -602,6 +604,7 @@ writeAtomic('dist/server/index.js',[
  'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
+  'const {writeFilmTmdbDetail,missingSchema}=FilmTmdbDetail;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
  scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
@@ -816,7 +819,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  // AIR-1121 (ADR 0300): «Это не тот фильм», one Film checked on the owner's press.
  scopedImports('src/film-letterboxd-check.js','FilmLetterboxdCheck','const {removedFilmIds}=FilmRemoval;\nconst {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {STAGE_OPEN_SQL,markerState,compareObservations,rowObservation,KINDS}=PersonalFacts;\nconst {letterboxdClaimMoveStatements}=CanonicalMutations;const {displayTitles}=CanonicalReadModel;\nconst {classifyRatedArchiveCheck}=LetterboxdRatedArchiveUnified;const {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;'),
  // AIR-1190 (ADR 0305): the owner's replacement of the TMDB id of one stopped Film.
- scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {removedFilmIds}=FilmRemoval;\n'+'const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
+ scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {removedFilmIds}=FilmRemoval;\n'+'const {readProductionCountries}=FilmTmdbDetail;\n'+'const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
  // AIR-1195 (ADR 0311): the owner's removal and restore.
  scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),

@@ -2,6 +2,7 @@
 // row in `active` every call answers `not_active` before any request. It never creates, merges or redirects a Film and never writes a claim, an alias or `canonical_identity`.
 //   anchors -> applicable sources -> (one request round per applicable source, in parallel) -> decideCore / localization / credits (pure planner) -> receipted units (fill-only, add-only, every guard inside the batch) -> state.
 // Every state write asserts the lease and the control generation; the units additionally assert the anchor set, the plan epoch and the metadata lock. A stale plan therefore writes nothing and is replanned.
+import {writeFilmTmdbDetail,missingSchema} from './film-tmdb-detail.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
@@ -436,6 +437,11 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   report.disagreement={reasons:disagreement.reasons,hints:disagreement.hints};
   await putRow(env,ctx,{...filmRow,status:'identity_disagreement',planEpoch:filmRow.planEpoch,film:{...known,disagreement:{reasons:disagreement.reasons,at:now,source:'letterboxd'}}},{expectEpoch:filmRow.planEpoch});
   return {state:'blocked',reason:'identity_disagreement',report};
+ }
+ // ADR 0244 amendment: countries and characters of the answer already in hand. A failure or a held write leaves the Film queued for the background fill and never stops the step.
+ if(answers.tmdb?.status==='ok'&&answers.tmdb.detail&&!await mayWrite()){
+  try{await writeFilmTmdbDetail(env,{filmId,tmdbId:tmdbAnchor.value,detail:answers.tmdb.detail,now});}
+  catch(error){if(!missingSchema(error))logFilmFailure(filmId,filmFailure(error,'core'),{part:'tmdb_detail'});}
  }
  progress.stage='core';
  const letterboxdAnswer=answers.letterboxd;

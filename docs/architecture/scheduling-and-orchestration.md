@@ -626,6 +626,18 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 **Person name check (AIR-1117, off by default).** With [`PERSON_NAME_CHECK`](../reference/feature-flags.md) `on`, the Person executor adds one bounded pass, at most one Workers AI request, per slice. It has no scheduler of its own: its backlog moves while the executor runs. [Contract](../reference/domain/person-name-review.md#platform-name-check).
 
+## Background fill of countries and characters
+
+The same `1-59/2 * * * *` firing starts `backfillTmdbDetail` ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film)) as one more independent promise. It takes at most 10 queued Films of `film_tmdb_detail`, one TMDB request each. It does nothing before migration 0116, while enrichment is paused or not active, while a Film or Person enrichment run holds its lease, or during an EPG publication window. A transport outcome ends the firing.
+
+```mermaid
+flowchart LR
+    tick["Cron 1-59/2: one firing"] --> gate{"queue owed, enrichment idle,<br/>not paused, no EPG publication?"}
+    gate -- no --> stop["nothing"]
+    gate -- yes --> fetch["TMDB movie detail with credits<br/>(at most 10 Films)"]
+    fetch --> write["one batch per Film:<br/>countries, characters, observed_at"]
+```
+
 ## Monitor tick (AIR-349)
 
 The hourly cron also calls `Monitor.run`, which does nothing unless `MONITOR` is `on` (`off` is a permanent emergency gate that also stops the dead-man heartbeat). It reads status records the domains keep, never calls `ensure`, `reconcile` or a resolver, and writes only its own D1 control tables. Recovery stays with the domain executors ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md)). See [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md).

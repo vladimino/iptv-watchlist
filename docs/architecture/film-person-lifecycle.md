@@ -671,3 +671,14 @@ flowchart LR
   right -->|Вернуть как было| batch
 ```
 
+
+## Countries and characters of a Film ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film), Accepted; migration 0116 not applied)
+
+```mermaid
+erDiagram
+    film ||--o| film_tmdb_detail : "owes or holds one observation"
+    film ||--o{ film_production_country : "is produced in"
+    film ||--o{ film_character : "has characters"
+    person_record ||..o{ film_character : "record_id (no foreign key)"
+    person ||--o{ person_record : "owns"
+```
