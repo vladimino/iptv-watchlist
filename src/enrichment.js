@@ -1272,17 +1272,19 @@ async function auxPark(env,aux,kind,identity,event,runId){
 }
 // The legacy record shape of a stop row (`{event, delivered, superseded}`): a settled row whose payload was compacted never rebuilds an Event, the run keeps its own.
 const auxStopRecord=(row,run)=>row?{event:row.event||run?.event||null,delivered:row.state==='delivered'||row.state==='superseded',superseded:row.state==='superseded',row}:null;
-async function auxDeliverPending(env,aux,now=Date.now()){
+// `outboxOnly` (the `film_id` route): every run record and its outbox row commit in one batch there, so a pending row is only published as it is stored. The legacy parking of the latest run's Event and
+// the legacy stop recorder (which settles into the retired queue and rewrites the run record) are never run for it.
+async function auxDeliverPending(env,aux,now=Date.now(),{outboxOnly=false}={}){
  const report={checked:0,delivered:0,failed:0,quarantined:0};
  try{
-  const latest=await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');
+  const latest=outboxOnly?null:await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');
   // A batch_v2 stop whose record was never parked (the process ended between the run record and the park) is admitted from the run's own event; an existing identity is a no-op.
   if(isBatchV2Run(latest)&&isText(latest?.runId,100)&&latest.event&&['complete','partial'].includes(latest.status)&&!runHasNoNews(latest))await auxPark(env,aux,'stop',latest.runId,latest.event,latest.runId);
   const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:isText(latest?.runId,100)?latest.runId:null,limit:PredictionAux.AUX_LIMITS.drainLimit});
   for(const row of snapshot.pending){
    report.checked++;let result='failed';
    try{
-    if(row.kind==='stop'&&row.event&&!(row.event.presentation===BATCH_V2_SKIPPED||row.event.stage==='complete')){const stop=await recordRunStop(env,row.event.runId,row.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
+    if(!outboxOnly&&row.kind==='stop'&&row.event&&!(row.event.presentation===BATCH_V2_SKIPPED||row.event.stage==='complete')){const stop=await recordRunStop(env,row.event.runId,row.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
     else result=await auxFlushRow(env,aux,row)?'delivered':'failed';
    }catch{}
    if(result==='delivered')report.delivered++;
@@ -4661,6 +4663,10 @@ async function filmGated(env,{runId,epoch,requestId},work){
  // a gate that cannot be cleared expires by itself (BATCH_GATE_TTL_MS): it must not turn a committed call into an error
  finally{await filmCleanup({requestId,runId},'gate_clear',()=>batchGateClear(env,runId,epoch,token));}
 }
+// AIR-416 at `film_id`: an authorized start delivers the Events an earlier call could not (the same bounded drain and quarantine as the legacy start). It never fails the start.
+async function filmDeliverPending(env){
+ try{await auxDeliverPending(env,await auxAuthority(env),Date.now(),{outboxOnly:true});}catch{/* the rows stay pending for the next start */}
+}
 // The stored manifest of a run, only for the Task label that started it.
 async function filmManifest(env,runId,taskId){
  if(taskId!==undefined&&!isTaskId(taskId))return {refused:json({error:'Invalid taskId',code:'invalid_task_id'},400)};
@@ -4755,7 +4761,9 @@ async function filmBatchStart(env,body,requestId){
   let refused=false;
   const answer=await filmGated(env,{runId,epoch:lease.epoch,requestId:requestId||runId},async held=>{
    stage='runner_start';
-   const out=await runner.start({...args,lease:held});
+   let out;
+   // after the runner's start, so the close of a dead run it has just recovered goes out with this same start
+   try{out=await runner.start({...args,lease:held});}finally{await filmDeliverPending(env);}
    // the runner answers a storage failure as a refusal: it is a failed start like a thrown one
    if(!out.ok){refused=true;filmFailureLog('film_batch_start_failed',{requestId,runId,stage,error:{name:'refusal',code:out.refusal,message:String(out.detail??'')}});return filmRefusalAnswer(out,{runId});}
    if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...filmUnknownEligibility(out.unknownEligibility),...scheduledRunFields()});
