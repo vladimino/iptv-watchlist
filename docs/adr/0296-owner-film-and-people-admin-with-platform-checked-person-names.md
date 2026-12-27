@@ -109,7 +109,7 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Amendment 2026-12-27 (3): a name DeepSeek wrote is checked by gemma, then qwen
 
-**Accepted** 2026-12-27 by the Product Owner (option: «Да, поправить», amend this record so that for a name written by DeepSeek the check starts with gemma and the second voice is qwen), approval source: APPROVAL_URL. Where the text above differs, this section applies.
+**Accepted** 2026-12-27 by the Product Owner (option: «Да, поправить», amend this record so that for a name written by DeepSeek the check starts with gemma and the second voice is qwen), approval source: https://github.com/vladimino/iptv-watchlist/pull/2428#issuecomment-8117884852. Where the text above differs, this section applies.
 
 **Problem.** Since the [ADR 0236 amendment of 2026-12-25](0236-canonical-person-lifecycle-and-person-enrichment.md#amendment-accepted-2026-12-25-a-stronger-model-after-one-refusal) DeepSeek, the first voice of the check, also writes names. Asking it first about its own name spends a call that can never confirm (no self-confirmation).
 
