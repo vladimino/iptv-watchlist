@@ -80,7 +80,8 @@ async function limbSearch(env,query){
 function limbCandidate(id,movie,hit){
  const source=movie||hit||{},names=list=>(list||[]).map(person=>person.name).filter(Boolean);
  return {tmdbId:id,title:source.title||source.original_title||'',original:source.original_title||null,year:Number(String(source.release_date||'').slice(0,4))||null,
-  runtime:movie?.runtime||null,countries:(movie?.production_countries||[]).map(country=>country.iso_3166_1).filter(Boolean).slice(0,4),
+  // 0: the detail was read and TMDB names no length; null: the detail was not read, so nothing is claimed.
+  runtime:movie?movie.runtime||0:null,countries:(movie?.production_countries||[]).map(country=>country.iso_3166_1).filter(Boolean).slice(0,4),
   directors:names((movie?.credits?.crew||[]).filter(person=>person.job==='Director')).slice(0,3),cast:names(movie?.credits?.cast).slice(0,4),
   overview:String(source.overview||'').slice(0,400)||null,poster:source.poster_path?'https://image.tmdb.org/t/p/w185'+source.poster_path:null};
 }
