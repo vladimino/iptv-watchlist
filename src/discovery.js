@@ -70,8 +70,9 @@ const budgetExhaustedError=()=>Object.assign(new Error('chunk wall budget exhaus
 function budgetDeferDecision(previous,candidate,now){
  const evidenceKey=candidateEvidence(candidate);
  const base=previous&&typeof previous==='object'&&!Array.isArray(previous)?{...previous}:{};
- // A give-up on other title, year or durations does not survive the fence: the fence writes the new key, and the detail gate would read it as a give-up on this evidence.
- if(base.terminalReason&&!sameObserved(base.evidenceKey,candidate))base.terminalReason=null;
+ // Other title, year or durations start a new attempt series. The fence writes the new key, so what was counted on the old one must not survive it: the next outcome
+ // would add to the old attempts, and the detail gate would read an old give-up as one on this evidence.
+ if(!sameObserved(base.evidenceKey,candidate)){delete base.attempts;if(base.terminalReason)base.terminalReason=null;}
  return {...base,...ownerMarkerCarry(previous),evidenceKey,lastAttemptAt:new Date(now).toISOString(),retryAt:new Date(now+PAGED_BUDGET_BACKOFF_MS).toISOString(),deferReason:'wall_budget'};
 }
 function candidateEvidence(candidate){const shows=[...(candidate.shows||[])].map(show=>`${show.channelId||''}:${show.start}`).sort(),durations=[...(candidate.durations||[])].filter(Number.isFinite).sort((a,b)=>a-b);return [candidate.normalizedTitle||'',candidate.year||'',durations.join(','),shows.join(',')].join('|');}

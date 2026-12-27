@@ -177,8 +177,43 @@ for(const decision of [gaveUp('later',31*DAY),gaveUp('later',DAY,{evidenceKey:ol
  assert.ok(result.error);
  const after=stored(file,'later');
  assert.equal(after.terminalReason,null);
- assert.equal(after.attempts,5);
+ assert.equal(after.attempts,undefined);
  assert.equal(after.deferReason,'wall_budget');
+}
+
+// 6a. Changed durations start a new attempt series: one miss is the first attempt, whether the row had given up or was one short of it.
+for(const decision of [gaveUp('later',DAY,{evidenceKey:oldKey('later',{duration:55})}),waiting('later',{attempts:4,evidenceKey:oldKey('later',{duration:55})})]){
+ const {file,env}=await fixture([{item:obs('later'),decision}]);
+ const {context}=resolver(()=>[200,{results:[]}]);
+ await chunk(env,context);
+ const after=stored(file,'later');
+ assert.deepEqual([after.attempts,after.terminalReason],[1,null]);
+}
+
+// 6b. The SQL comparison is `sameObserved` of the resolver, for any title text, empty segments and stored keys of another shape.
+{
+ const {context}=resolver(()=>[200,{results:[]}]);
+ const shows=[[],[{channelId:'c',start:1}],[{channelId:'c',start:2},{channelId:'д',start:3}]];
+ const observations=[];
+ for(const normalizedTitle of ['', 'a','a|b','a|2001|100','богатыри','фильм 🎬'])for(const year of [null,2001,2002])for(const durations of [[],[100],[100,120]])for(const list of shows)observations.push({normalizedTitle,year,durations,shows:list});
+ const picked=observations.filter((item,index)=>index%3===0);
+ const stored=[null,'other','a|b','',...observations.filter((item,index)=>index%2===0).map(item=>Authority.evidenceKey(item))];
+ const quote=value=>value==null?'NULL':"'"+value.replaceAll("'","''")+"'";
+ const file=path.join(root,'parity.sqlite');
+ const rows=sql(file,`CREATE TABLE o(n INTEGER,normalized_title TEXT,evidence_key TEXT);CREATE TABLE d(m INTEGER,evidence_key TEXT);
+INSERT INTO o VALUES ${picked.map((item,n)=>`(${n},${quote(item.normalizedTitle)},${quote(Authority.evidenceKey(item))})`).join(',')};
+INSERT INTO d VALUES ${stored.map((value,m)=>`(${m},${quote(value)})`).join(',')};
+SELECT o.n AS n,d.m AS m,IFNULL(${Authority.ACTIONABLE_SAME},0) AS same FROM o,d`);
+ assert.equal(rows.length,picked.length*stored.length);
+ let matched=0;
+ for(const row of rows){
+  // A stored empty key is "no key" in JavaScript only; no writer stores one.
+  if(stored[row.m]==='')continue;
+  const expected=context.sameObserved(stored[row.m],picked[row.n]);
+  assert.equal(!!row.same,expected,JSON.stringify([picked[row.n],stored[row.m]]));
+  if(expected)matched++;
+ }
+ assert.ok(matched>picked.length);
 }
 
 // 7. A re-check the gate refuses without a decision (another identity holds that id) is closed for 30 days too.

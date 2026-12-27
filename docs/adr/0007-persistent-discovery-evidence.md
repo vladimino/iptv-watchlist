@@ -50,7 +50,7 @@ Do not clear retry states or replay production discovery when restructuring evid
 
 **Decision.** This replaces, for retry and stop rules only, the sentence of this ADR that changed show evidence prompts reevaluation.
 
-- A shift or addition of airings does not reopen an observation. A changed title, year or set of durations does.
+- A shift or addition of airings does not reopen an observation. A changed title, year or set of durations does, and starts a new attempt series.
 - The 1, 2, 4 and 7 day backoff stays, counted in daily passes. Airing shifts used to bring a row back early; without them an exact N-day due time would often be met only by pass N+1, so the due time is N days less 12 hours. The 30-day re-check uses the same grace. Retry times stored before the change keep their exact value, so their next wait can be one pass longer, once.
 - An observation that gave up after five attempts is checked again once per 30 days. A failed re-check keeps it given up for another 30 days.
 - The exact evidence key and the write fences on it do not change. Stored decisions are compared without the airing segment, so no migration or rewrite is needed.

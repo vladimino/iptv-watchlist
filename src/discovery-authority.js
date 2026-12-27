@@ -1198,10 +1198,14 @@ export async function walkObservationPages(env,options={}){
 // Mirrors resolutionActionability except the title non-film screen (JavaScript only). Same-evidence
 // excluded_nonfilm rows stay out: a screen-rule change without an evidence_key change is a follow-up.
 // A missing decision evidence_key is "same", as in JS. Verified rows are never TMDB-actionable.
-// The retry and terminal rules compare `observedEvidence` of the resolver: the key without its last segment, the airing list (rtrim by every other character stops
-// at the last separator). A stored exclusion is still reopened by the exact key: that is not a retry rule.
-const OBSERVED=column=>`CASE WHEN instr(${column},'|')=0 THEN ${column} ELSE rtrim(${column},replace(${column},'|','')) END`;
-const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR ${OBSERVED('d.evidence_key')}=${OBSERVED('o.evidence_key')})`;
+// The retry and terminal rules compare `observedEvidence` of the resolver: the key without its last segment, the airing list. The observation's prefix is located
+// forward, in linear time: the title ends where `normalized_title` does (it may hold separators), then the year and the durations end at the next two. The decision
+// has the same evidence when it starts with that prefix and holds no further separator. A stored exclusion is still reopened by the exact key: that is not a retry rule.
+const TITLE_END=`(length(IFNULL(o.normalized_title,''))+1)`;
+const YEAR_END=`(${TITLE_END}+instr(substr(o.evidence_key,${TITLE_END}+1),'|'))`;
+const PREFIX_END=`(${YEAR_END}+instr(substr(o.evidence_key,${YEAR_END}+1),'|'))`;
+export const ACTIONABLE_SAME=`(d.evidence_key IS NULL OR d.evidence_key=o.evidence_key OR (${YEAR_END}>${TITLE_END} AND ${PREFIX_END}>${YEAR_END}
+  AND substr(d.evidence_key,1,${PREFIX_END})=substr(o.evidence_key,1,${PREFIX_END}) AND instr(substr(d.evidence_key,${PREFIX_END}+1),'|')=0))`;
 // `terminalRecheckDue` of the resolver: a given-up row is selected again 30 days (less the half day of pass grace) after its last check. Bound: that instant.
 export const TERMINAL_RECHECK_MS=30*86400000-12*3600000;
 const TERMINAL_DUE=`json_extract(d.payload_json,'$.checkedAt')<=?`;
@@ -1239,11 +1243,11 @@ WHERE o.source_key='active' AND o.residence='active'
  AND o.seen_in_latest=1
  AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND s.start_ms>=? AND s.start_ms<?)
  AND IFNULL(d.status,'')<>'verified'
- AND ${ACTIONABLE_SAME}
  AND IFNULL(d.status,'')<>'excluded_nonfilm'
  AND (d.terminal_reason IS NULL OR d.terminal_reason='')
  AND d.retry_at IS NOT NULL AND d.retry_at>?
- AND json_extract(d.payload_json,'$.deferReason')='wall_budget'`;
+ AND json_extract(d.payload_json,'$.deferReason')='wall_budget'
+ AND ${ACTIONABLE_SAME}`;
 export const WAITING_RETRY_SQL='SELECT COUNT(*) AS n, MIN(d.retry_at) AS next_retry '+WAITING_RETRY_FROM;
 export const TOUCH_PAGE_SQL='SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json '+TOUCH_FROM+' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?';
 // ADR 0301: unresolved active rows whose title may match the series rule, whatever their retry or window state. SQL only narrows

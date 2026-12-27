@@ -339,7 +339,7 @@ Whether a retry of one observation would help follows from the resolver's own ru
 
 - An actionable observation (no decision, retry due, or new evidence) is already taken by the next chunk.
 - A future per-observation `retryAt` is policy and is never bypassed.
-- A terminal decision on unchanged evidence would repeat the same search; a new airing resets its attempts on its own.
+- A terminal decision on unchanged evidence would repeat the same search; a changed title, year or duration reopens it on its own, and so does the [30-day re-check](../domain/scored-resolution.md). A shifted or added airing does not.
 - An `ambiguous` decision needs identity review rather than another attempt.
 - A candidate outside the current EPG window is not looked up at all.
 - A series gate (TMDB or storage backoff, the chunk budget, an error delay) and a live resolver lease hold every observation back, and a retry must respect them too.
