@@ -49,7 +49,7 @@ The film_id cutover marker is the one row of migration 0109 (`createServingCutov
 
 ## Seams and what is not delivered
 
-`src/film-prediction-runner-providers.js` supplies the input reader, the compatibility verdict and the observation seam; `src/film-prediction-runtime.js` composes it.
+`src/film-prediction-runner-providers.js` supplies the input reader, the compatibility verdict and the observation seam; `src/film-prediction-runtime.js` composes it. **Recovery facts are loaded on demand (AIR-946).** `canonicalRecoveryProvider` reads one pass over every predicted Film, and only the compatibility verdict of `start` and `submit` consults it, so the runtime loads it before those two runner methods only; `prediction_batch_manifest`, `prediction_heartbeat`, `prediction_batch_hold`, `prediction_complete` and the dry run of a submit do not. An unreadable recovery still fails a start or a submit (it never reads as an unknown verdict).
 
 Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the owner facts behind the planner (P8 re-key), reader integration (P17e), retirement of the legacy runner and queue (P12) and any live activation. Nothing here authorizes a production operation.
 

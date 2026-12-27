@@ -168,6 +168,9 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const noName=async url=>{if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res({id:62,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}});throw new Error('unexpected '+url);};
  let asked=0;const nullRunner=async(model,body)=>{asked++;const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:null,confidence:'high'}))),usage:{prompt_tokens:100,completion_tokens:20}};};
  await run(w,noName,{personAi:nullRunner});
+ // the page taken beside the lookups completed the (short) pass, so the walk rests before it asks
+ let pause=PStore.AI_REST_MS;
+ await run(w,noName,{personAi:nullRunner,clock:()=>new Date(Date.parse(clock())+pause).toISOString()});
  assert.ok(asked>=1,'the first pass asked the model once');
  // a null of the cheap model is a retry, not a verdict: after the backoff the stronger model is asked and its null is final
  await run(w,noName,{personAi:nullRunner,clock:()=>new Date(Date.parse(T)+3600e3+(tick++)*1000).toISOString()});
@@ -201,7 +204,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
 }
 
 // AIR-1003: the AI page cursor is durable. Persons that stay selectable and are never answered (here: no readable original) fill many pages ahead of an eligible Person; steps too small to walk them all still reach it,
-// and after the end of the list the walk starts again, so a Person that appears behind the cursor is found
+// and after the end of the list and its rest the walk starts again, so a Person that appears behind the cursor is found
 {
  const w=await world();
  sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
@@ -213,20 +216,22 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const asked=[];
  const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
  const small={statements:300,reserve:100,sliceMs:1e9};
- const step=()=>run(w,fetchImpl,{personAi:runner,budget:small});
+ // a finished pass rests, so the steps are spaced a rest apart
+ let later=0;
+ const step=()=>{later+=PStore.AI_REST_MS;return run(w,fetchImpl,{personAi:runner,budget:small,clock:()=>new Date(Date.parse(clock())+later).toISOString()});};
  const first=await step();
  assert.equal(first.counts.personErrors,0,String(first.counts.lastError));assert.deepEqual(asked,[],'one step does not get past the Persons ahead');
  for(let i=0;i<40&&!asked.includes(PID);i++)await step();
  assert.ok(asked.includes(PID),'later steps continue from the stored cursor and reach the Person behind them');
  const cursor=()=>JSON.parse(rows(w.file,"SELECT summary_json FROM projection_run WHERE projection='person_enrichment_ai_cursor'")[0].summary_json);
- // a Person behind the cursor (ahead of every filler) is found after the walk wraps
+ // a Person behind the cursor (ahead of every filler) is found by the next pass
  sqlite(w.file,`DELETE FROM person_enrichment_state WHERE person_id='${PID}' AND source='ai';DELETE FROM person_localization_source WHERE person_id='${PID}' AND source='ai'`);
  const before=asked.length;
  for(let i=0;i<60&&asked.length===before;i++)await step();
- assert.equal(asked.length,before+1,'the walk wraps around');
+ assert.equal(asked.length,before+1,'the next pass finds them');
 }
 
-// AIR-1003: one step walks the list once; a whole pass that asked nothing rests for an hour; a Person with a verified name is not selected at all
+// AIR-1003: one step walks the list once; every completed pass rests for an hour; a Person with a verified name is not selected at all
 {
  const w=await world();
  sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
@@ -243,9 +248,10 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(await step(),0,'a pass that asked nothing rests');
  now+=PStore.AI_REST_MS;
  assert.equal(await step(),6,'and starts again after the pause');
- // from a stored middle position: to the end, then from the head up to it
+ // from a stored middle position: to the end, then the pass rests; no wrap to the head
  sqlite(w.file,`UPDATE projection_run SET summary_json='{"ordinary":{"after":"person:actor/c049","asked":true}}' WHERE projection='person_enrichment_ai_cursor'`);
- const wrapped=await step();assert.ok(wrapped>=6&&wrapped<=7,'one walk from the middle: '+wrapped);
+ assert.equal(await step(),3,'the rest of the pass from the middle');
+ assert.equal(await step(),0,'then it rests');
  // a verified Russian name takes a Person off the page; an unverified one does not
  const listed=async()=>(await Lane.aiPage(w.env,{now:new Date(now).toISOString(),after:'person:t',limit:5})).persons.map(person=>person.personId);
  sqlite(w.file,`DELETE FROM person_enrichment_state WHERE person_id='${PID}' AND source='ai'`);
@@ -268,7 +274,6 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const page=(after,over={})=>Lane.aiPage(w.env,{now:T,after,window:3,...over}).then(r=>({ids:r.persons.map(p=>p.personId),next:r.next}));
  assert.deepEqual(await page(null),{ids:[],next:'person:actor/a2'});
  assert.deepEqual(await page('person:actor/a2',{window:4}),{ids:[PID],next:null},'the last window reaches the end of the list');
- assert.deepEqual(await page(null,{until:'person:actor/a1'}),{ids:[],next:null},'until ends the wrapped part');
 }
 
 // Owner decision (2026-12-25): an overdue AI name retry of a history Person goes ahead of the ordinary history rows, which have no retry time and therefore sorted before it for ever.
@@ -345,7 +350,9 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  };
  let answer='not json at all';let asked=0;
  const runner=async(model,body)=>{asked++;const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return answer==='ok'?{response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан',confidence:'high'}))),usage:{prompt_tokens:100,completion_tokens:20}}:{response:answer,usage:{prompt_tokens:100,completion_tokens:20}};};
- const first=await run(w,impl,{personAi:runner});
+ await run(w,impl,{personAi:runner});
+ // the page taken beside the lookups completed the (short) pass: the walk asks after its rest
+ const first=await run(w,impl,{personAi:runner,clock:()=>new Date(Date.parse(clock())+PStore.AI_REST_MS).toISOString()});
  assert.ok(asked>=1,'the model was asked');assert.equal(names(w.file).some(r=>r.source==='ai'),false,'a malformed answer writes no name');
  const aiRow=()=>rows(w.file,"SELECT person_id,status,reason,failures,retry_at FROM person_enrichment_state WHERE source='ai' ORDER BY person_id");
  assert.ok(aiRow().length>=1&&aiRow().every(r=>r.status==='due'&&Number(r.failures)>=1&&r.retry_at),'the AI rows are due with a retry time');
