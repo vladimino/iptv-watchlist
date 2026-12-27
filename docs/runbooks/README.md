@@ -121,6 +121,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd Diary viewing history: activation, observation and rollback (owner approval required to switch on)](letterboxd-diary-history.md)
 - [Finds display-only title exclusion: build, placement and switch (owner approval required)](finds-display-exclusion.md)
 - [Immutable prediction versions: the writer and the completed historical materialization](prediction-versions.md)
+- [EPG Film metadata input retirement: prepared operation and rollback (AIR-818, ADR 0244 D8c; not performed, owner GO required)](epg-film-metadata-retirement.md)
 - [Catalog poster hydration (retired)](catalog-poster-hydration.md)
 - [D1 backfill execution and recovery (retired executor; historical procedure)](d1-backfill.md)
 - [TMDB credits for watchlist Films in D1 (owner approval required)](tmdb-watchlist-credits.md)
