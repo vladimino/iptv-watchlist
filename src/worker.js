@@ -3217,7 +3217,7 @@ async function publishGenerationWithLedger(env,runId,discovery,meta,files,watchl
 // AIR-353: the budget is counted from the request's entry, not from the start of the step, and no unit of work starts
 // after it. The shortest MCP client waits about 60 s; the units in flight at the deadline are the margin.
 const SEAL_REQUEST_BUDGET_MS=32000;
-// The publication's units are large (the pointer, the mirrors, the queue refresh run for seconds each), so its phases use a
+// The publication's units are large (the pointer, the mirrors run for seconds each), so its phases use a
 // shorter budget: the worst case of a step is this budget plus the longest unit that started before it.
 const SEAL_PUBLICATION_BUDGET_MS=20000;
 // AIR-420: a flush hands sealWrite more than one batch can hold, so every batch is as full as its statement cap allows.
@@ -3506,7 +3506,7 @@ async function sealFinalizeStep(env,run,deadline=Infinity){
  sealAdvance(run,'queue');await saveJSON(env,'sync.json',run);
  return sealResponse(run,{},{seal:{persisted:true}});
 }
-// `queue`: the prediction queue refresh, then the run is complete. A failed refresh is recorded and does not hold the run.
+// `queue`: the persisted name of the last seal unit; the run is completed here. It writes no prediction queue (AIR-892).
 // ADR 0175 decision 4. One fenced D1 batch writes the run's completion certificate and clears the EPG-priority pause. It runs under the step lease the seal step holds
 // (`env.epgStep`, `env.epgFence`); with no lease it writes nothing. The Madrid day is the run's frozen day (`publicationRunKey`), as for the pointer. An absent
 // certificate column certifies nothing (today's behaviour). Never throws: the outcome is `certified`, `absent`, `skipped` (no lease, no pause table or no day) or `owed`.
@@ -3529,7 +3529,7 @@ async function certifyCompletedRun(env,run){
  }
 }
 // ADR 0185 decision 4. In `d1` mode this is the ONLY way a run reaches `complete`, for both routes (sealQueueStep and finishSync), and both call it after the
-// queue refresh was attempted. One D1 batch completes the checkpoint, removes the film rows and, when the certificate column and the pause table exist, certifies
+// last seal unit ran. One D1 batch completes the checkpoint, removes the film rows and, when the certificate column and the pause table exist, certifies
 // the run and clears the pause (a conditional update: a non-matching certificate still lets the run complete). Never throws for the certificate: the outcome is
 // `certified`, `absent` (no certificate column), `skipped` (no pause table or no frozen day) or `owed`. A refused or failed completion throws, as a failed save does.
 async function completeCheckpointRun(env,run){
@@ -3937,7 +3937,6 @@ export default {
 // AIR-308 (ADR 0155): the cron trigger does not call the D1 enrichment projector. D1_ENRICHMENT_WRITE is ignored.
 // AIR-580: the firing no longer calls the legacy Ratings executor's `ensure` (the Letterboxd Sync owns the Ratings phase, cron `:30`); the Workflow body and its binding stay until the owner-approved L3 slice.
 // AIR-324 (ADR 0093): the same firing also calls reconcileDiscoveryWorkflow; it creates instances only while the admission gate passes.
-// AIR-588 (ADR 0204): the hourly tick also runs the Prediction ordering writer, which rebuilds the queue only for ordering drift of its own generation and only while no start or commit holds the runner lease.
 async scheduled(controller,env,execution){const at=controller.scheduledTime||Date.now();
 // AIR-1157 (ADR 0303): every branch below asks the owner's pause first (one two-row read per branch). The Monitor alone never asks.
 const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());

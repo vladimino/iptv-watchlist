@@ -234,7 +234,7 @@ export async function saveRun(source,run,ctx){
 
 // ADR 0185 decision 4. The one operation that completes a run: stage `complete`, queue_attempted 1, completion time, the film rows removed and
 // the caller's certificate statements (a non-aborting conditional update and the pause clear; the caller builds them with PublishedEpg), all in one batch.
-// `queueAttempted` must be true: the caller has already attempted the queue refresh (the seal route and the single-call route both do).
+// `queueAttempted` must be true (the stored column name is historical): the seal route and the single-call route both pass it.
 export async function completeRun(source,run,ctx){
  const db=database(source);
  const base=run&&typeof run==='object'?bases.get(run):null;
