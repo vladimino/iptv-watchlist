@@ -1167,7 +1167,7 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 .gd-spin{display:inline-block;width:15px;height:15px;margin-right:8px;vertical-align:-2px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;box-sizing:border-box;flex:none;animation:prspin .9s linear infinite}
 .gd .pc-button[aria-busy=true],.gd .pc-link[aria-busy=true]{opacity:1}
 .gd .pc-button.is-quiet[aria-busy=true]{border-color:var(--lime);color:var(--lime)}
-.gd .gd-pick .pc-button[aria-busy=true]{font-size:13px;white-space:nowrap}.gd-pick .pc-button .gd-spin{width:13px;height:13px;margin-right:5px}
+.gd .gd-pick .pc-button[aria-busy=true]{font-size:13px;white-space:normal;line-height:1.2}.gd-pick .pc-button .gd-spin{width:13px;height:13px;margin-right:5px}
 .gd-guess.is-chosen,.gd-pick.is-chosen{border-color:var(--lime);box-shadow:0 0 0 2px var(--lime)}
 .gd-progress{position:fixed;z-index:60;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;padding:12px 16px;border:1px solid var(--lime);border-radius:12px;background:#1c251a;box-shadow:0 8px 24px #000a;color:var(--text);font-size:15px;line-height:1.35;pointer-events:none}
 .gd-progress>.gd-spin{color:var(--lime)}.gd-progress span{min-width:0;overflow-wrap:anywhere}.gd-progress small{display:block;margin-top:2px;color:var(--muted);font-size:13px}
