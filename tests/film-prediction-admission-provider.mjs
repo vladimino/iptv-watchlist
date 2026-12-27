@@ -241,4 +241,11 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   const decided = S.createSelectionPlanner(d1Standin(file), {providers: {admission: {sql: `SELECT film_id, discovered_ms, CASE WHEN eligible IS NULL THEN 0 ELSE eligible END AS eligible, 0 AS eligibility_unknown, model_input_ready, input_available_ms, admitted_ms FROM (${provider.sql})`, binds: []}}, verdictOf, pageSize: 3});
   assert.equal((await decided.select({size: 500, context})).outcome, 'exhausted');
 }
+// ADR 0311: a removed Film is a known exclusion (not selected, and its submit is refused); another Film is not affected.
+film('film:gone', 5); claim('film:gone', 'tmdb', '77', 1, 0); sql(file, "INSERT INTO film_removed VALUES ('film:gone')");
+{
+  const rows = run(admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR}));
+  assert.deepEqual([rows['film:gone'].eligible, rows['film:gone'].eligibility_unknown], [0, 0]);
+  assert.equal(rows['film:ok'].eligibility_unknown, 1);
+}
 console.log('film-prediction-admission-provider: ok');

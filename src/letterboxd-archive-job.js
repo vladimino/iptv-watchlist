@@ -345,7 +345,7 @@ export const DETAIL_TEXT=Object.freeze({
 });
 const UNREADABLE_ROW='Строку файла не удалось прочитать.';
 // ADR 0311 decision 14: the Films of this archive that are removed now (their facts are stored, they stay hidden), apart from «Не удалось распознать». One statement with that list, so no read is added.
-const LISTED_SQL="SELECT reason,file,record,code,name,year,item_key FROM letterboxd_import_unrecognised WHERE job_id=? UNION ALL SELECT 'removed_film',NULL,NULL,f.code,f.name,f.year,f.code FROM letterboxd_import_film f WHERE f.job_id=? AND f.film_id IS NOT NULL AND NOT "+notRemoved('f.film_id')+' ORDER BY reason,name,item_key';
+export const LISTED_SQL="SELECT reason,file,record,code,name,year,item_key FROM letterboxd_import_unrecognised WHERE job_id=? UNION ALL SELECT 'removed_film',NULL,NULL,f.code,f.name,f.year,f.code FROM letterboxd_import_film f WHERE f.job_id=? AND f.film_id IS NOT NULL AND NOT "+notRemoved('f.film_id')+' ORDER BY reason,name,item_key';
 // One stored row of the list. A link only where the archive gave the film's own boxd.it code.
 function listedRow({code,reason,...row}){
  const [coarse,detail]=String(reason).split(':');

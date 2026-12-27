@@ -160,4 +160,17 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  assert.ok(whole[id(129)].prediction&&whole[id(149)].fingerprintHash!==undefined);
 }
 
+// ADR 0311: a forecast stored under a claim of a removed Film is not served; another Film's is.
+{
+ const {db,env}=await start();
+ fill(db,{fingerprints:3,pointers:3});
+ db.sql('CREATE VIEW film_removed AS SELECT '+q('film:gone')+' AS film_id');
+ db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:gone',1,'t')");
+ db.sql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:gone','letterboxd',"+q(id(1))+",1,0)");
+ const out=await projectItems(env,[id(0),id(1),id(2)],{},null);
+ assert.ok(out[id(0)].prediction&&out[id(2)].prediction);
+ assert.equal(out[id(1)].prediction,undefined);
+ assert.equal(out[id(1)].fingerprintHash,undefined);
+}
+
 console.log('prediction overlay index tests passed');

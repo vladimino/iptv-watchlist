@@ -18,3 +18,21 @@ export async function removedFilmIds(env,ids){
   throw error;
  }
 }
+
+// The list «Убранные» (decision 14): each removed Film with what it holds now, read at the time of the request. Newest removal first. Empty while the schema is absent.
+export const REMOVED_LIST_SQL="SELECT rm.film_id AS filmId,rm.removed_at AS removedAt,f.original_title AS originalTitle,m.year AS year,"
+ +"EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=rm.film_id) AS watchlist,"
+ +"(SELECT p.value FROM personal_fact p WHERE p.film_id=rm.film_id AND p.kind='rating' AND p.value IS NOT NULL) AS rating,"
+ +"EXISTS (SELECT 1 FROM personal_fact x WHERE x.film_id=rm.film_id AND ((x.kind='watched' AND CAST(x.value AS INTEGER)=1) OR (x.kind='rating' AND x.value IS NOT NULL))) AS watched"
+ +" FROM film_removed rm CROSS JOIN film f ON f.id=rm.film_id LEFT JOIN film_metadata m ON m.film_id=f.id ORDER BY rm.removed_at DESC,rm.film_id";
+export async function listRemovedFilms(env){
+ const db=database(env);
+ if(!db)return [];
+ let rows;
+ try{rows=await many(db,REMOVED_LIST_SQL,[]);}
+ catch(error){
+  if(ABSENT.test(String(error?.message)+' '+String(error?.cause?.message)))return [];
+  throw error;
+ }
+ return rows.map(row=>({filmId:row.filmId,removedAt:row.removedAt,originalTitle:row.originalTitle??null,year:row.year??null,watchlist:Boolean(row.watchlist),rating:row.rating==null?null:Number(row.rating),watched:Boolean(row.watched)}));
+}
