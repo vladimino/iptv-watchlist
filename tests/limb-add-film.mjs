@@ -189,17 +189,30 @@ await undo(island,later.requestId);
 assert.equal((await removeAdded(island,later.requestId)).body.refusal,'not_added');
 assert.equal(removed('950'),0);
 
-// AIR-1187: a failure to attach never fails or undoes the answer; the next chunk's replay repairs the rows.
+// AIR-1187: a failure to attach never fails or undoes the answer, and repeating the same confirmation attaches, once.
 sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEGIN SELECT RAISE(ABORT,'fault'); END;");
-await pick(field,'900');
+const unattached=await pick(field,'900');
 assert.equal(attached(field),0);
 sqlite(file,'DROP TRIGGER attach_fault');
+for(let turn=0;turn<2;turn++){
+ assert.equal((await execute(unattached.confirmed)).body.replayed,true);
+ assert.equal(attached(field),1);
+}
 assert.equal(count(`SELECT COUNT(*) AS n FROM discovery_decision WHERE observation_key='${field}' AND status='verified' AND tmdb_id='900'`),1);
 // The group answer attaches through the same owner write.
 const group=await call('/api/admin/discovery-recovery/group-preview?tmdbId=900');
 const grouped=await post('group-confirm',{tmdbId:'900',pin:group.body.pin,keys:[hill],idempotencyKey:'add-film-group-0001',basis:'Группа',accepted:true});
 assert.equal(grouped.status,200,JSON.stringify(grouped.body));
+sqlite(file,"CREATE TRIGGER attach_fault BEFORE INSERT ON published_epg_show BEGIN SELECT RAISE(ABORT,'fault'); END;");
 const ran=await post('group-execute',{confirmation:grouped.body.confirmation});
 assert.equal(ran.body.state,'applied',JSON.stringify(ran.body));
+assert.equal(attached(hill),0);
+sqlite(file,'DROP TRIGGER attach_fault');
+assert.equal((await post('group-execute',{confirmation:grouped.body.confirmation})).body.replayed,true);
 assert.equal(attached(hill),1);
+// Revoke removes only its own observation's rows, and a repeat of the revoked confirmation attaches nothing.
+await undo(field,unattached.requestId);
+assert.deepEqual([attached(field),attached(hill)],[0,1]);
+await execute(unattached.confirmed);
+assert.equal(attached(field),0);
 console.log('limb-add-film: ok');

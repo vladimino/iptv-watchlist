@@ -178,6 +178,7 @@ async function igExecuteApply(env,body){
  const pending=children.filter(child=>child.state==='approved');
  if(!pending.length){
   if(!bound.ok&&bound.refusal!=='confirmation_expired')return drRefused(bound.refusal,409);
+  for(const child of children)await diReattach(env,child);
   return json({replayed:true,state:'applied',group:{id:groupId,size:ids.length,tmdbId:group.tmdbId},outcomes:children.map((child,index)=>({key:child.observationKey,index:index+1,outcome:'applied',replayed:true,receipt:child.receipt}))});
  }
  if(!bound.ok)return drRefused(bound.refusal,409);
@@ -195,7 +196,7 @@ async function igExecuteApply(env,body){
   for(let index=0;index<ids.length;index++){
    const child=children[index],key=ids[index];
    const at={key,index:index+1};
-   if(child.state==='receipt'){outcomes.push({...at,outcome:'applied',replayed:true,receipt:child.receipt});continue;}
+   if(child.state==='receipt'){await diReattach(env,child,lease);outcomes.push({...at,outcome:'applied',replayed:true,receipt:child.receipt});continue;}
    if(stop){outcomes.push({...at,outcome:'not_attempted',reason:stop});continue;}
    if(Date.now()-startedAt>DiscoveryIdentityGroup.GROUP_RUN_BUDGET_MS){stop='budget_exhausted';outcomes.push({...at,outcome:'not_attempted',reason:stop});continue;}
    if(child.expiresAt!=null&&child.expiresAt<=Date.now()){outcomes.push({...at,outcome:'expired',reason:'expired'});continue;}
