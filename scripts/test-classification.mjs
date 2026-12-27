@@ -34,6 +34,10 @@ export const FILES={
   "suite": "core",
   "note": "ADR 0315. Numbered 0115 display count summary: refusals, one empty table, two groups, no downgrade."
  },
+ "watchlist-cache-alias-copy.mjs": {
+  "suite": "core",
+  "note": "One-time reviewed copy of cache-only search titles into film_alias: dry run, confirm digest, idempotent."
+ },
  "film-tmdb-detail.mjs": {
   "suite": "core",
   "note": "ADR 0244 amendment. Numbered 0116: countries and characters, inert before apply, background fill."
