@@ -9,7 +9,7 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
-**Amendment 1:** Accepted 2026-12-27 (below): close on fresh progress and alert by time while the eligible count is unknown. [Approval source](APPROVAL_URL).  
+**Amendment 1:** Accepted 2026-12-27 (below): close on fresh progress and alert by time while the eligible count is unknown. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).  
 
 ## Context
 
@@ -73,7 +73,7 @@ None required by this ADR.
 
 ## Amendment 1: with an unknown eligible count, fresh progress closes the incident and a time limit alone opens one
 
-**Status:** Accepted (2026-12-27). **Selected option:** accept the closure and add a time-based alert. **Approval source:** [Product Owner decision](APPROVAL_URL).
+**Status:** Accepted (2026-12-27). **Selected option:** accept the closure and add a time-based alert. **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2420#issuecomment-8115833564).
 
 **Context.** The computed `film_id` queue does not count eligible work while any Film is unclassified. Under decision 4 every such tick holds an open `predictions_no_progress` with `split_unknown`, so the incident opened on 2 December 2026 cannot close although runs create predictions. Closing it alone would leave the Monitor unable to report a new stop while the count stays unknown.
 
