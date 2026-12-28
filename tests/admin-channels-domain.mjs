@@ -56,3 +56,24 @@ const preview = A.buildPreview({categories: cats, channels: stored}, {categories
 assert.equal(preview.totals.unlisted, 450); assert.equal(preview.items.unlisted.length, A.PREVIEW_ITEM_CAP); assert.equal(preview.capped, true);
 assert.deepEqual(preview.categories.removed.map(c => c.name), ['B']);
 console.log('Channel admin domain: M3U parse keeps no stream URL, validator, filters, bounded preview.');
+
+// The orders of the list: by name (Cyrillic first), by category (playlist order, the owner category wins, «Без категории» last) and by policy.
+{
+ const categories = new Map([['1. a/кино', {position: 1}], ['0. z/спорт', {position: 0}]]);
+ const row = (channelId, name, category, policy, owner = null) => ({channelId, name, category: category && {key: category}, ownerCategory: owner && {key: owner}, effective: {policy}});
+ const rows = [row('ch001', 'Saga', '1. a/кино', 'deny_all'), row('ch002', 'Яблоко', null, 'discover'), row('ch003', 'Бокс 10', '0. z/спорт', 'known_only'), row('ch004', 'Бокс 2', '1. a/кино', 'discover', '0. z/спорт')];
+ const ids = sorted => sorted.rows.map(r => r.channelId).join();
+ assert.equal(ids(A.sortChannels(rows, 'name', categories)), 'ch004,ch003,ch002,ch001');
+ assert.deepEqual(A.sortChannels(rows, 'name', categories).groups, []);
+ const byCategory = A.sortChannels(rows, 'category', categories);
+ assert.equal(ids(byCategory), 'ch004,ch003,ch001,ch002');
+ assert.deepEqual(byCategory.groups, [{key: '0. z/спорт', total: 2}, {key: '1. a/кино', total: 1}, {key: '', total: 1}]);
+ const byPolicy = A.sortChannels(rows, 'policy', categories);
+ assert.equal(ids(byPolicy), 'ch004,ch002,ch003,ch001');
+ assert.deepEqual(byPolicy.groups, [{key: 'discover', total: 2}, {key: 'known_only', total: 1}, {key: 'deny_all', total: 1}]);
+ assert.equal(A.sortChannels(rows, '', categories).rows, rows, 'no sort asked: the stored order');
+ assert.equal(A.categoryLabel('1. Federal/Федеральные'), 'Федеральные');
+ assert.equal(A.categoryLabel('14. Deutschland'), 'Deutschland');
+ assert.equal(A.categoryLabel('Кино'), 'Кино');
+}
+console.log('Channel list order: name, category, policy, group totals and readable category labels.');

@@ -296,6 +296,12 @@ const batchesOf = db => db.calls.batches;
   assert.equal(all.ids.length, 250, 'every matched id, not only the page'); assert.equal(all.channels.length, 2);
   assert.equal((await call(env, '?limit=2')).body.ids, undefined);
   assert.deepEqual((await call(env, '?ids=1&policy=deny_all')).body.ids, ['ch001'], 'the ids follow the filters');
+  // the order is made before the page is cut: the next page continues it, and the group counts cover the whole filtered list
+  const sorted = (await call(env, '?sort=policy&limit=2')).body;
+  assert.deepEqual([sorted.sort, sorted.channels.map(c => c.channelId), sorted.groups], ['policy', ['ch002', 'ch003'], [{key: 'known_only', total: 249}, {key: 'deny_all', total: 1}]]);
+  assert.deepEqual((await call(env, '?sort=name&limit=2&offset=2')).body.channels.map(c => c.name), ['C3', 'C4'], 'numbers sort as numbers');
+  assert.deepEqual((await call(env, '?sort=policy&offset=249')).body.channels.map(c => c.channelId), ['ch001']);
+  assert.deepEqual([(await call(env, '?sort=nope&limit=1')).body.sort, (await call(env, '?limit=1')).body.groups], ['', []]);
 
   const batches = batchesOf(db);
   let r = await post(env, '/bulk-preview', {channelIds: all.ids, policy: 'deny_all'});

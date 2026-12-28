@@ -15,7 +15,7 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const css = fs.readFileSync('public/admin.css', 'utf8');
 const bundle = bundleAdmin([scoped('src/domain/epg-channel-admin.js', 'EpgChannelAdmin'), client, page]);
 
-for (const id of ['channels-loading', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-unclassified', 'channels-unlisted', 'channels-all', 'channels-items', 'channels-more', 'channels-bulk']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['channels-loading', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-unclassified', 'channels-unlisted', 'channels-all', 'channels-items', 'channels-more', 'channels-bulk', 'channels-sort']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<a href="\/admin\/channels" aria-current="page" data-return-carry>Каналы<\/a>/);
 assert.match(html, /<script src="\/admin-channels\.js"><\/script>/);
 assert.match(html, /href="\/filters\.css"/, 'the shared filter controls');
@@ -233,6 +233,41 @@ for (const scenario of ['pruned', 'failed', 'overtaken', 'same']) {
  }
  if (scenario === 'pruned') assert.deepEqual(run('[...channelsState.selected].join()'), 'c');
  assert.equal(run('channelsState.busy'), false);
+}
+
+// The order: asked from the server, headings between groups with the counts of the whole filtered list; changing it keeps the selection and the loaded rows.
+{
+ const asked = [], nodes = new Map();
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute() {}, focus() {}, querySelectorAll: () => []});
+  return nodes.get(selector);
+ };
+ const row = (channelId, group, owner) => ({channelId, name: channelId, listed: true, category: group && {key: group.toLowerCase(), name: group}, ownerCategory: owner ? {key: owner.toLowerCase(), name: owner} : null, overridePolicy: null, effective: {policy: 'known_only'}});
+ const channels = [row('a', '1. Federal/Федеральные'), row('b', '1. Federal/Федеральные', '3. Movies/Кино'), row('c', null)];
+ const fetch = async url => {
+  const sort = new URLSearchParams(url.split('?')[1]).get('sort');
+  asked.push(sort);
+  const groups = sort === 'category' ? [{key: '1. federal/федеральные', total: 68}, {key: '3. movies/кино', total: 1}, {key: '', total: 41}] : [];
+  return new Response(JSON.stringify({available: true, revision: 1, sort, groups, channels, ids: ['a', 'b', 'c'], categories: [], totals: {channels: 3, unclassified: 0, unlisted: 0, byPolicy: {}}, page: {next: null}}));
+ };
+ const context = vm.createContext({document: {querySelector: node}, fetch, crypto, TextEncoder, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+ const list = () => node('#channels-items').innerHTML;
+ await settle();
+ assert.doesNotMatch(list(), /ch-group/, 'no headings in the alphabetical list');
+ assert.match(list(), /<span class="ch-cat">Федеральные<\/span>/);
+ assert.match(list(), /<span class="ch-cat">Кино<\/span>/, 'the owner category wins');
+ assert.match(list(), /<span class="ch-cat is-none">Без категории<\/span>/);
+ node('#channels-all').on.change({target: {checked: true}});
+ node('#channels-sort').on.click({target: {closest: () => ({dataset: {sort: 'category'}})}});
+ assert.equal(run('channelsState.pending'), true);
+ await settle();
+ assert.deepEqual(asked, ['name', 'category']);
+ assert.equal(run('channelsState.selected.size'), 3, 'another order keeps the selection');
+ assert.deepEqual([...list().matchAll(/<h2>([^<]+)<small>(\d+)/g)].map(m => m[1] + ' ' + m[2]), ['Федеральные 68', 'Кино 1', 'Без категории 41']);
+ assert.equal(node('#channels-items').className, 'pl-list ch-list sort-category');
 }
 
 // The served page is the one built from these files.

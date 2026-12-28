@@ -144,6 +144,26 @@ export function filterChannels(rows,{q='',category='',policy='',source='',queue=
  });
 }
 
+// ---- order --------------------------------------------------------------------------------------------------------------------------------------------
+export const CHANNEL_SORTS=['name','category','policy'];
+const SORT_POLICIES=['discover','known_only','deny_all'];
+// A playlist group as a readable category: «1. Federal/Федеральные» -> «Федеральные». Display only, the stored name and key are unchanged.
+export function categoryLabel(name){const full=String(name??'');return full.replace(/^\s*\d+\.\s*/,'').split('/').pop().trim()||full;}
+// The group a row belongs to under a grouping sort: the owner category wins over the playlist one; '' is «Без категории».
+export function groupKeyOf(row,sort){return sort==='policy'?row.effective.policy:row.ownerCategory?.key??row.category?.key??'';}
+// rows: channelView results (already filtered). -> {rows, groups}: rows in the asked order, groups [{key,total}] in that order (none for 'name').
+// Category groups follow the playlist order, «Без категории» last; inside a group, and for 'name', the channel name decides. Any other `sort` changes nothing.
+export function sortChannels(rows,sort,categories){
+ if(!CHANNEL_SORTS.includes(sort))return {rows,groups:[]};
+ const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
+ const rank=key=>sort==='policy'?SORT_POLICIES.indexOf(key):key===''?Number.MAX_SAFE_INTEGER:categories.get(key)?.position??Number.MAX_SAFE_INTEGER-1;
+ const group=sort==='name'?()=>0:row=>rank(groupKeyOf(row,sort));
+ const sorted=[...rows].sort((a,b)=>group(a)-group(b)||collator.compare(a.name||a.channelId,b.name||b.channelId)||(a.channelId<b.channelId?-1:a.channelId>b.channelId?1:0));
+ const totals=new Map();
+ if(sort!=='name')for(const row of sorted){const key=groupKeyOf(row,sort);totals.set(key,(totals.get(key)||0)+1);}
+ return {rows:sorted,groups:[...totals].map(([key,total])=>({key,total}))};
+}
+
 // ---- bulk override --------------------------------------------------------------------------------------------------------------------------------
 // What setting `policy` (null clears the override) on these channels would do. `writes`: rows whose override differs; `changes`: channels whose effective
 // policy differs; `pinned`: rows written whose effective policy stays the same (the decision becomes the owner's). Nothing is written here.
