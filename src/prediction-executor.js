@@ -11,7 +11,8 @@ import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,r
 
 export const EXECUTOR_PROMPT_VERSION='px-1';
 export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
-export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=200;
+// A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
+export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
 // The tick starts at most one instance per bucket, and waits after a portion that stopped abnormally. No stored state: the lease and the latest run record say the rest.
 export const KICK_BUCKET_MS=10*60000,BACKOFF_MS=60*60000;
 const BACKOFF_STOPS=new Set(['quota','runner_aborted','storage_error']);
@@ -21,6 +22,9 @@ const STORAGE_FAULT=/D1_|\bD1\b|overloaded|network|connection|timed? ?out|subreq
 // Charged when the provider reports no usage, so an unmeasured call still counts against the limit.
 const HEADROOM_USD=0.01,MODEL_TIMEOUT_MS=90000;
 
+// An unread pause holds like a pause (src/background-pause.js), and is reported as what it is.
+const heldReason=held=>held==='unreadable'?'pause_unreadable':'background_paused';
+const PAUSE_STOPS=new Set(['background_paused','pause_unreadable']);
 export const executorMode=env=>env?.PREDICTION_EXECUTOR==='on'||env?.PREDICTION_EXECUTOR==='shadow'?env.PREDICTION_EXECUTOR:'off';
 const limitOf=spend=>spend.firstMonth===null||spend.firstMonth===spend.month?FIRST_MONTH_LIMIT_USD:MONTH_LIMIT_USD;
 export async function spendState(env,now){
@@ -112,7 +116,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  const mode=executorMode(env);
  if(mode==='off')return {status:'off'};
  const write=mode==='on';
- if(await step.do('pause',STEP,async()=>!!await backgroundHeld(env,'predictions')))return {status:'paused',reason:'background_paused'};
+ const held=await step.do('pause',STEP,()=>backgroundHeld(env,'predictions'));
+ if(held)return {status:'paused',reason:heldReason(held)};
  const money=await step.do('spend',STEP,()=>spendState(env,now()));
  if(!money.allowed)return {status:'paused',reason:money.reason};
  const size=Number.isInteger(payload?.size)&&payload.size>=1&&payload.size<=MAX_SIZE?payload.size:payload?.continuous?PORTION_SIZE:DEFAULT_SIZE;
@@ -142,7 +147,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
   for(const [index,film] of plan.films.entries()){
    const out=await step.do('film-'+index,FILM_STEP,async()=>{
     const alive=async()=>{
-     if(await backgroundHeld(env,'predictions'))throw new SourceStop('background_paused');
+     const paused=await backgroundHeld(env,'predictions');
+     if(paused)throw new SourceStop(heldReason(paused));
      if(!(await spendState(env,now())).allowed)throw new SourceStop('quota');
      if(!write)return;
      const beat=await ports.post('/api/enrichment/heartbeat',{runId:run.runId});
@@ -174,7 +180,7 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
    if(out.stop){stop=out.stop;break;}
   }
  }catch{stop='runner_aborted';}
- if(run)await complete(stop&&stop!=='background_paused'?stop:null);
+ if(run)await complete(stop&&!PAUSE_STOPS.has(stop)?stop:null);
  // work was done and nothing stopped: the next portion starts now, not at the next tick
  if(run&&payload?.continuous&&!stop&&results.length)await step.do('next',STEP,()=>startInstance(env,'px-next-'+run.runId));
  return {status:stop?'stopped':'done',mode,...(stop?{reason:stop}:{}),...(run?{runId:run.runId}:{}),results};
@@ -185,12 +191,14 @@ export async function backfillCollections(env,payload,step,{fetchImpl=fetch,now=
  if(env?.PREDICTION_COLLECTION_BACKFILL!=='on')return {status:'off'};
  const limit=Number.isInteger(payload.limit)&&payload.limit>=1&&payload.limit<=COLLECTION_PAGE?payload.limit:COLLECTION_PAGE;
  return step.do('collections',STEP,async()=>{
-  if(await backgroundHeld(env,'predictions'))return {status:'paused',reason:'background_paused'};
+  const held=await backgroundHeld(env,'predictions');
+  if(held)return {status:'paused',reason:heldReason(held)};
   if(!await readSpend(env,now()))return {status:'paused',reason:'schema_missing'};
   const rows=await readCollectionBacklog(env,{after:typeof payload.after==='string'?payload.after:'',limit});
   let written=0,unknown=0,after=null;
-  for(const row of rows){
-   if(await backgroundHeld(env,'predictions'))return {status:'paused',reason:'background_paused',written,unknown,after};
+  for(const [index,row] of rows.entries()){
+   const paused=index&&index%PAUSE_EVERY===0?await backgroundHeld(env,'predictions'):null;
+   if(paused)return {status:'paused',reason:heldReason(paused),written,unknown,after};
    const movie=/^\d+$/.test(row.tmdb_id)?await readTmdbMovie(env,row.tmdb_id,fetchImpl):{known:false};
    // a rate limit ends the page before this Film; anything else unobserved is skipped and left for a later pass
    if(movie.status===429)return {status:'rate_limited',written,unknown,after};

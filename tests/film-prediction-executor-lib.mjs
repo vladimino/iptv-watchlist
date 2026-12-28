@@ -86,6 +86,10 @@ export async function executorCase({file,profileHash}){
    assert.equal(prompts.length+searches,calls);
    env.PREDICTION_COLLECTION_BACKFILL='on';
    assert.equal((await run({task:'collections'})).status,'paused','the backfill honours the pause');
+   // a pause that cannot be read holds, under its own name
+   const db=env.DB;env.DB={...db,prepare:text=>{if(text.includes('FROM background_pause'))throw new Error('Too many subrequests.');return db.prepare(text);},batch:list=>db.batch(list)};
+   for(const payload of [{},{task:'collections'}])assert.deepEqual(await run(payload),{status:'paused',reason:'pause_unreadable'});
+   env.DB=db;
    delete env.PREDICTION_COLLECTION_BACKFILL;pause(0);
    const search=env.AI.websearch,model=env.AI.run;
    env.AI.websearch=async input=>{pause(1);return search(input);};
