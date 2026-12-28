@@ -71,10 +71,11 @@ const started=await runner.start({runId:'run1',size:5,context:CONTEXT,profile:PR
 assert.equal(started.ok,true,JSON.stringify(started));
 assert.equal(started.manifest.films[0].fingerprintMode,'generate');
 assert.match(started.manifest.recoveryRevision,/^recovery:\d+$/);
-const execution=Object.fromEntries(Object.entries(plain(legacy('EXECUTION'))).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
+const execution=Object.fromEntries(Object.entries(plain(legacy('EXECUTION'))).map(([key,values])=>[key,values[0]]));
+const SEEN={basis:'web_research',refs:['https://example.org/a'],confidence:'medium'};
 const item={filmId:id,inputDigest:started.manifest.films[0].inputDigest,
  prediction:{predictedRating:3.5,probability4Plus:0.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']},
- fingerprint:{fingerprintSchemaVersion:target.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']}};
+ fingerprint:{fingerprintSchemaVersion:target.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',evidence:{plotMechanics:Object.fromEntries(['heist','investigation'].map(name=>[name,[SEEN]])),execution:Object.fromEntries(Object.entries(execution).filter(([,value])=>value!=='unknown'&&value!=='not_applicable').map(([name])=>[name,[SEEN]]))}}};
 const done=await runner.submit({runId:'run1',lease:first,items:[item]});
 assert.equal(done.results[id].status,'created',JSON.stringify(done));
 assert.equal((await runner.complete({runId:'run1',lease:first})).ok,true);
@@ -89,6 +90,28 @@ assert.equal((await verdictOf({pointer:{state:'unknown'}})).verdict,'unknown');
 assert.equal((await verdictOf({pointer:{state:'conflict'}})).verdict,'generate');
 assert.equal((await verdictOf({pointer:{...pointer,currentGenerationId:'absent-event'}})).reason,'generation_unreadable');
 assert.equal((await P.createCompatibilityProvider({db,repository,rule,recovery:{deniesFingerprint:()=>null}})({filmId:id,pointer,record,context:CONTEXT})).reason,'recovery_unproven');
+
+// 2b. AIR-1233: a thin stored fingerprint is not reused. Declared low is weak; a legacy record without evidence is judged by its declared level only.
+assert.equal((await rule()).weak({confidence:'low'}),true);
+assert.equal((await rule()).weak({confidence:'medium',fingerprintHash:'c'.repeat(64)}),true);   // no evidence derives low
+assert.equal((await rule()).weak({...item.fingerprint,fingerprintHash:'c'.repeat(64)}),false);
+assert.equal((await rule()).weak({...item.fingerprint,evidence:{plotMechanics:{},execution:{}},fingerprintHash:'c'.repeat(64)}),true);
+let asked;
+const thin=P.createCompatibilityProvider({db,repository,recovery,rule:async()=>({...await rule(),weak:fingerprint=>{asked=fingerprint;return true;}})});
+assert.deepEqual(await thin({filmId:id,pointer,record,context:CONTEXT}),{verdict:'generate',reason:'weak_fingerprint'});
+assert.match(asked.fingerprintHash,/^[0-9a-f]{64}$/);assert.equal(asked.confidence,'medium');
+
+// 2c. a held reuse row whose fingerprint turns out thin is dropped, not drained and refused forever
+const heldLease=lease('runH',2);
+const heldRun=await runner.start({runId:'runH',size:5,context:CONTEXT,profile:PROFILE,lease:heldLease,invocation:INVOCATION});
+assert.equal(heldRun.ok,true,JSON.stringify(heldRun));
+assert.equal(heldRun.manifest.films[0].fingerprintMode,'reuse');
+const held=await runner.hold({runId:'runH',lease:heldLease,items:[{filmId:id,inputDigest:heldRun.manifest.films[0].inputDigest,prediction:item.prediction}]});
+assert.equal(held.results[0].status,'held',JSON.stringify(held));
+const strict=Run.createFilmPredictionRunner({db,repository,planner,readInputs,contracts,compat:thin,cutover:{read:async()=>({state:'open',keyScheme:'film_id',generation:1}),guard:()=>({condition:'SELECT 1',binds:[]})},observation,now:()=>NOW});
+const drained=await strict.submit({runId:'runH',lease:heldLease,useHeld:true});
+assert.equal(drained.results[id].detail,'reuse_weak',JSON.stringify(drained));
+assert.equal(sql(file,"SELECT COUNT(*) n FROM prediction_batch_stage")[0].n,0);
 
 // 3. a recovery denial, a material change and an invalidation each force a new fingerprint
 denied=true;assert.equal(await modeOf(),'generate');denied=false;
@@ -106,7 +129,7 @@ const before=await observation.read(pins);
 tokens.membership='m2';
 const after=await observation.read(pins);
 assert.equal(after.recoveryRevision,before.recoveryRevision);assert.notEqual(after.providerRevision,before.providerRevision);
-const second=lease('run2',2);
+const second=lease('run2',3);
 const next=await runner.start({runId:'run2',size:5,context:CONTEXT,profile:PROFILE,lease:second,invocation:INVOCATION});
 assert.equal(next.ok,true,JSON.stringify(next));
 tokens.watched='w2';

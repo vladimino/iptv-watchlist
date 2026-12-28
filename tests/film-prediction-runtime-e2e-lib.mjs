@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {sql} from './prediction-d1-flow-lib.mjs';
+import {fingerprintFixture} from './prediction-p0/assessor.mjs';
 
 const TEAM='https://team.cloudflareaccess.com',AUD='e2e-audience-0123456789',SITE='https://iptv.example';
 const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
@@ -137,7 +138,7 @@ async function scenario({file,tool,env,worker,jwt,site}){
  assert.equal(versions(),before+2,used.text);
  assert.deepEqual(sql(file,'SELECT film_id,assessment_json FROM film_prediction_assessment ORDER BY film_id').map(row=>[row.film_id,JSON.parse(row.assessment_json)]),[['film:1',assessment],['film:2',assessment]],'the submitted assessment is stored, on a direct submit and through hold/useHeld');
  const document=(await tool('enrichment_schema',{})).data;
- const fingerprint={fingerprintSchemaVersion:start.data.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(document.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
+ const {fingerprintHash:_hash,sourceBasis:_basis,...fingerprint}={...fingerprintFixture({label:'stored',supported:13}),fingerprintSchemaVersion:start.data.contract.fingerprintSchemaVersion,moodLabels:['мрачный','напряжённый']};   // evidence-backed, so it is reusable
  const full=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',items:[{filmId:'film--9',fingerprint,prediction}]});
  assert.equal(versions(),before+3,full.text);
  material=0;
