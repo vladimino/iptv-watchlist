@@ -1656,16 +1656,10 @@ function characterLine(person){
  if(named.every(item=>item.voice))return `${named.map(item=>item.name).join(' / ')} · голос`;
  return [...named.map(item=>item.voice?`${item.name} · голос`:item.name),...(list.some(item=>!item.name&&item.voice)?['голос']:[])].join(' / ');
 }
-// The production countries as TMDB states them, named in Russian; a code the runtime cannot name stays a code.
-// Codes of states that no longer exist, or that the runtime names after a successor (SU as «Россия») or not at all.
-const HISTORICAL_COUNTRIES={SU:'СССР',YU:'Югославия',CS:'Сербия и Черногория',XC:'Чехословакия',DD:'ГДР',XG:'ГДР',XI:'Северная Ирландия'};
-let regionNames;
-function countryNames(codes){
- if(regionNames===undefined){try{regionNames=new Intl.DisplayNames(['ru'],{type:'region'});}catch{regionNames=null;}}
- return (codes||[]).map(code=>{try{return HISTORICAL_COUNTRIES[code]||regionNames?.of(code)||code;}catch{return code;}}).join(', ');
-}
+// The production countries, named by the one helper of public/countries.js.
+const cardCountries=film=>typeof Countries==='undefined'?'':Countries.short(film?.countries);
 function fillFilmCountries(film){
- const node=$('#film-screen-countries'),names=countryNames(film?.countries);
+ const node=$('#film-screen-countries'),names=typeof Countries==='undefined'?'':Countries.all(film?.countries);
  if(node)setFilmHtml('film-screen-countries',names?`<span class="film-countries-label">Производство:</span> ${escapeHTML(names)}`:'');
 }
 let castOpenFor=null;
@@ -2193,7 +2187,7 @@ function cardShell(film,{item=filmEnrichmentItem(film),classes='',badges='',titl
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||filmTitleView(film).text)}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||"Кино"}</div>`;
  const view=filmTitleView(film),originalLine=film.original&&film.original!==view.text?film.original:'';
  const route=filmPermalinkId(film);
- return `<article class="movie-card${classes}" data-film-id="${escapeHTML(film.id)}"${route?` data-film-route="${escapeHTML(route)}"`:''}>${recommendation(film,item)}<div class="film-head">${posterFrame(poster,badges)}<div class="film-info"><h3>${titleLink}${letterboxdLink(film,{catalog:!!film.catalogOnly})}</h3>${originalLine?`<p class="original">${escapeHTML(originalLine)}</p>`:''}<span class="film-year">${film.year||''}${film.runtime?` · ${Math.round(film.runtime)} мин`:''}</span><div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div>${flags}</div></div>${moodTags(film,item)}${synopsis(film)}${credits(film,filterableCredits)}${tail}</article>`;
+ return `<article class="movie-card${classes}" data-film-id="${escapeHTML(film.id)}"${route?` data-film-route="${escapeHTML(route)}"`:''}>${recommendation(film,item)}<div class="film-head">${posterFrame(poster,badges)}<div class="film-info"><h3>${titleLink}${letterboxdLink(film,{catalog:!!film.catalogOnly})}</h3>${originalLine?`<p class="original">${escapeHTML(originalLine)}</p>`:''}<span class="film-year">${escapeHTML([film.year,cardCountries(film),film.runtime?`${Math.round(film.runtime)} мин`:''].filter(Boolean).join(' · '))}</span><div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div>${flags}</div></div>${moodTags(film,item)}${synopsis(film)}${credits(film,filterableCredits)}${tail}</article>`;
 }
 function card(film){
  const item=filmEnrichmentItem(film),hasScore=item.actualRating!==null&&item.actualRating!==undefined||!!item.prediction;
@@ -2223,7 +2217,7 @@ function guideCard(data,show,now){
  if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
- const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show.runtime,genres:data.genres||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
+ const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
@@ -2237,7 +2231,7 @@ function guideCard(data,show,now){
  const note=!value?'':prediction.stale?'ждёт пересчёта':sure?`уверенность ${sure}`:'';
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
- const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,film.genres.join(', ')].filter(Boolean).join(' · ');
+ const facts=[film.year,cardCountries(film),film.runtime?`${Math.round(film.runtime)} мин`:null,film.genres.join(', ')].filter(Boolean).join(' · ');
  const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const text=String(film.synopsis).trim();
@@ -2301,7 +2295,7 @@ function shortlistAvailabilityText(item){
 const SHORTLIST_EMPTY={available:'Нет подходящих вариантов с готовым архивом, оценкой или прогнозом. Измени фильтры или выбери «Скоро». Границы фильтров сохранены.',soon:'Сейчас нет подходящих вариантов «Скоро»: фильмов без готового архива, которые идут в эфире или начнутся в ближайшие 24 часа, с оценкой или прогнозом. Измени фильтры или выбери «Доступно». Границы фильтров сохранены.'};
 // A period that holds only the other group leaves this one empty by construction: say so instead of a generic empty state.
 const SHORTLIST_CONFLICT={'available:soon':'Период «Скоро» оставил только фильмы без готового архива. Выбери период «Все показы» или «Архив», чтобы увидеть «Доступно».','soon:archive':'Период «Архив» оставил только фильмы с готовым архивом. Выбери период «Все показы» или «Скоро», чтобы увидеть «Скоро».'};
-function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node)return;const mode=normalizeShortlistMode(state.shortlistMode),list=valid?buildShortlist(visible,mode):[];$('#shortlist-cards').innerHTML=list.map(item=>{const f=item.film;return `<article class="shortlist-card" data-shortlist-state="${item.availability.state}"><h3><button type="button" data-shortlist-film="${escapeHTML(f.id)}">${escapeHTML(filmTitleView(f).text)}</button>${letterboxdLink(f)}</h3><p class="shortlist-meta">${escapeHTML(f.year||'Год не указан')} · ${Number(f.runtime)>0?Math.round(f.runtime)+' мин':'Длительность неизвестна'}</p><p class="shortlist-score">${item.score.actual?'Твоя оценка':'Прогноз'} <strong>${item.score.rating.toFixed(1)} ★</strong></p><p class="shortlist-availability">${escapeHTML(shortlistAvailabilityText(item))}</p><div class="shortlist-reasons">${item.reasons.map(reason=>`<span>${escapeHTML(reason)}</span>`).join('')}</div></article>`;}).join('');$('#shortlist-empty').hidden=list.length>0;$('#shortlist-empty').textContent=!valid?'Проверь значения фильтров.':!ratingsLoaded?'Загружаем оценки и прогнозы…':SHORTLIST_CONFLICT[mode+':'+normalizePeriod(state.period)]||SHORTLIST_EMPTY[mode];$('#shortlist-caption').textContent='Из твоей выборки · только актуальное окно показов';document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.shortlistMode===mode)));}
+function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node)return;const mode=normalizeShortlistMode(state.shortlistMode),list=valid?buildShortlist(visible,mode):[];$('#shortlist-cards').innerHTML=list.map(item=>{const f=item.film;return `<article class="shortlist-card" data-shortlist-state="${item.availability.state}"><h3><button type="button" data-shortlist-film="${escapeHTML(f.id)}">${escapeHTML(filmTitleView(f).text)}</button>${letterboxdLink(f)}</h3><p class="shortlist-meta">${escapeHTML([f.year||'Год не указан',cardCountries(f)].filter(Boolean).join(' · '))} · ${Number(f.runtime)>0?Math.round(f.runtime)+' мин':'Длительность неизвестна'}</p><p class="shortlist-score">${item.score.actual?'Твоя оценка':'Прогноз'} <strong>${item.score.rating.toFixed(1)} ★</strong></p><p class="shortlist-availability">${escapeHTML(shortlistAvailabilityText(item))}</p><div class="shortlist-reasons">${item.reasons.map(reason=>`<span>${escapeHTML(reason)}</span>`).join('')}</div></article>`;}).join('');$('#shortlist-empty').hidden=list.length>0;$('#shortlist-empty').textContent=!valid?'Проверь значения фильтров.':!ratingsLoaded?'Загружаем оценки и прогнозы…':SHORTLIST_CONFLICT[mode+':'+normalizePeriod(state.period)]||SHORTLIST_EMPTY[mode];$('#shortlist-caption').textContent='Из твоей выборки · только актуальное окно показов';document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.shortlistMode===mode)));}
 
 // Finds: strong catalog films outside the watchlist, read from GET /api/catalog/available. The route decides eligibility, applies the page filter query, sorts by rating and pages; this block re-checks the returned page against the loaded watchlist and clock.
 // With a channel filter the section becomes channel-scoped: only shows on a selected channel (OR across channels) inside the selected period of the
@@ -2916,7 +2910,7 @@ function similarScoreBadges(row){
 }
 function similarCard(row,now){
  const film=row.film,catalog=row.source==='catalog',scores=similarScoreBadges(row),airing=findsAiring(film,now,null);
- const year=film.year?String(film.year):'Год не указан',runtime=Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:'';
+ const year=[film.year?String(film.year):'Год не указан',cardCountries(film)].filter(Boolean).join(' · '),runtime=Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:'';
  const original=film.original&&film.original!==film.title?`<p class="original">${escapeHTML(film.original)}</p>`:'';
  const genres=(film.genres||[]).filter(Boolean);
  const both=scores.includes('score-actual')&&scores.includes('score-predicted');
@@ -2938,7 +2932,7 @@ function findsCard(film,now=nowMs(),scope=findsScope(),context=null){
  const p=film.prediction,scores=scoreBadgesHTML(ownRatingOf(film),p?.predictedRating,chance4Plus(p)),airing=findsAiring(film,now,scope),labels=findsLabels(film),match=findsMatchText(film,context),chance=chance4Plus(p),view=filmTitleView(film),original=film.original&&film.original!==view.text?film.original:'';
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${escapeHTML(String(film.year||'Кино'))}</div>`;
  const title=filmLinkHTML(film,filmTitleHTML(film));
- return `<article class="finds-card${scores.includes('score-actual')&&scores.includes('score-predicted')?' has-both-scores':''}" data-finds-film="${escapeHTML(film.id)}">${scores}<div class="film-head"><div class="finds-poster">${catalogIsDiscoveryNew(film)?'<span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW</span>':''}${airing.availability?.state==='soon'?soonBadge(film,{now,shows:findsWindowShows(film,now,scope)}):''}${poster}</div><div class="film-info"><h3>${title}${letterboxdLink(film,{catalog:true})}</h3>${original?`<p class="original">${escapeHTML(original)}</p>`:''}<span class="film-year">${escapeHTML(String(film.year||'Год не указан'))}${Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:''}</span><div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div></div></div>${labels.length?`<div class="film-moods finds-labels">${labels.map(label=>`<span>${escapeHTML(label)}</span>`).join('')}</div>`:''}${match?`<p class="finds-match">Совпадает с фильтрами: ${escapeHTML(match)}</p>`:''}<p class="finds-airing" data-airing="${airing.kind}">${escapeHTML(airing.text)}</p>${findsMarkAction(film)}</article>`;
+ return `<article class="finds-card${scores.includes('score-actual')&&scores.includes('score-predicted')?' has-both-scores':''}" data-finds-film="${escapeHTML(film.id)}">${scores}<div class="film-head"><div class="finds-poster">${catalogIsDiscoveryNew(film)?'<span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW</span>':''}${airing.availability?.state==='soon'?soonBadge(film,{now,shows:findsWindowShows(film,now,scope)}):''}${poster}</div><div class="film-info"><h3>${title}${letterboxdLink(film,{catalog:true})}</h3>${original?`<p class="original">${escapeHTML(original)}</p>`:''}<span class="film-year">${escapeHTML([String(film.year||'Год не указан'),cardCountries(film)].filter(Boolean).join(' · '))}${Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:''}</span><div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div></div></div>${labels.length?`<div class="film-moods finds-labels">${labels.map(label=>`<span>${escapeHTML(label)}</span>`).join('')}</div>`:''}${match?`<p class="finds-match">Совпадает с фильтрами: ${escapeHTML(match)}</p>`:''}<p class="finds-airing" data-airing="${airing.kind}">${escapeHTML(airing.text)}</p>${findsMarkAction(film)}</article>`;
 }
 function findsMarkAction(film){
  const bell=startedButton(film)+bellHTML(film);
@@ -3740,7 +3734,9 @@ function footerRemainder(key,facts,sources,level,now,last){
  const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra,note:''});
  const waiting=value=>value===null?'':value?n(value):empty;
  if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return left(total===null||current===null||current>total?'':waiting(total-current));}
- if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready);return left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):empty);}
+ // A kept Finds count is dated like a kept people count, and a kept zero does not call the queue empty.
+ if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready),kept=facts.recognition?.keptAt?.finds;
+  return {...left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):kept?'':empty),note:ready&&kept?`замер ${footerWhen(new Date(kept).toISOString(),now)}`:''};}
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
   if(open>0)return left('',`не закрыто: ${n(open)}`);
   return left(total===null||done===null||done>total?'':waiting(total-done));}
@@ -3786,7 +3782,7 @@ function footerView(facts,now=Date.now()){
  const finds=facts.recognition?.epgTmdb?.finds||{};
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'muted');add(view.finds,'не найдены после 5 попыток',finds.notFound,'muted');
- const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
+ const read=footerWhen(facts.recognition?.keptAt?.finds?new Date(facts.recognition.keptAt.finds).toISOString():facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
  // ADR 0315: stored counts carry their time; without `summary` the numbers were computed on read and nothing is said.
  const summary=index?.summary,summed=footerWhen(summary?.computedAt,now);view.asOfStale=!!summed&&summary.stale===true;
  view.asOf=summed?[footerNowrap(`Цифры на ${summed}`),view.asOfStale?'устарели':'',summary.previousProfile===true?'прогнозы по прошлой версии модели вкуса':''].filter(Boolean).join(' · '):'';
@@ -3819,7 +3815,7 @@ const FOOTER_STORE='iptv.footer.2',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
 function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?{...kept,data:dropExpiredFooter(kept.data)}:null;}
 // A block kept from an earlier read ages from that read, not from the copy that carries it.
-function dropExpiredFooter(data,now=Date.now()){const expired=Object.entries(data.keptAt||{}).filter(([,at])=>!(now-at<FOOTER_KEEP_MS));if(!expired.length)return data;const fresh={...data,keptAt:{...data.keptAt}};for(const [key] of expired){fresh[key]=null;delete fresh.keptAt[key];}return fresh;}
+function dropExpiredFooter(data,now=Date.now()){const expired=Object.entries(data.keptAt||{}).filter(([,at])=>!(now-at<FOOTER_KEEP_MS));if(!expired.length)return data;const fresh={...data,keptAt:{...data.keptAt}};for(const [key] of expired){if(key==='finds')fresh.epgTmdb={...fresh.epgTmdb,finds:null};else fresh[key]=null;delete fresh.keptAt[key];}return fresh;}
 function footerDataAt(data,at){return Math.min(at,...Object.values(data?.keptAt||{}));}
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
 // AIR-993: a block the server could not read this time keeps the last read one (under a day old) with the time it was read; it never overwrites a number with «нет данных».
@@ -3831,6 +3827,11 @@ function footerKeepKnown(data,now=Date.now()){
   const at=previous?.keptAt?.[key]??kept?.at;
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
   merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
+ }
+ // The «Находки» counts sit one level down (`epgTmdb.finds`) and are kept the same way.
+ if(data.part==='recognition'&&footerInt(data.epgTmdb?.finds?.active)===null){
+  const last=previous?.epgTmdb?.finds,at=previous?.keptAt?.finds??kept?.at;
+  if(footerInt(last?.active)!==null&&now-at<FOOTER_KEEP_MS){merged.epgTmdb={...merged.epgTmdb,finds:last};merged.keptAt={...merged.keptAt,finds:at};times.push(at);}
  }
  // An unread stored row has no time of its own: kept numbers keep theirs.
  if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;

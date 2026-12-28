@@ -1829,6 +1829,13 @@ async function presentSurfaceTitles(env,films){
  const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
  if(!model||typeof model.displayTitles!=='function')return;
  await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env),canonicalOwnerAliasReader(env));
+ await presentSurfaceCountries(env,films);
+}
+// The production countries of the rows the titles just proved (ADR 0244 amendment), one bulk read for the whole list.
+async function presentSurfaceCountries(env,films){
+ if(typeof FilmTmdbDetail==='undefined')return;
+ const countries=await FilmTmdbDetail.readCountriesByFilm(env,films.map(film=>film?.filmId));
+ for(const film of films){const codes=film&&countries.get(film.filmId);if(codes)film.countries=codes;}
 }
 function recountCanonicalPosterCoverage(answer){
  if(!answer||!Array.isArray(answer.films)||!answer.posterCoverage)return;

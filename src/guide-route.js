@@ -83,7 +83,7 @@ function wireCard(card){
  const {state:markState,...value}=prediction.mark;
  const {state:chipState,...chips}=presentation;
  return {filmId:card.filmId,title:title.value,titleState:title.titleState,
-  originalTitle:metadata.originalTitle??null,year:metadata.year??null,runtime:metadata.runtime??null,genres:metadata.genres??[],synopsis:metadata.synopsis??null,poster:metadata.poster??null,
+  originalTitle:metadata.originalTitle??null,year:metadata.year??null,runtime:metadata.runtime??null,genres:metadata.genres??[],...(metadata.countries?{countries:metadata.countries}:{}),synopsis:metadata.synopsis??null,poster:metadata.poster??null,
   metadata:{state:metadata.state},
   links:{state:links.state,...(links.letterboxdLid?{letterboxdLid:links.letterboxdLid}:{}),...(links.tmdbId?{tmdbId:links.tmdbId}:{})},
   credits,

@@ -401,6 +401,20 @@ The stored facts of migration 0116 ([schema](../data/d1-schema.md#production-cou
 
 Without the schema the base batch is repeated without these statements and the answer is as before; on the separate readers a failed read leaves both out.
 
+### Countries on the list cards
+
+Every Film card shows the production countries beside the year (`1995 · США · 170 мин`): Russian names by `public/countries.js` (the Film page uses the same helper; the card line alone shortens `US` to «США»), stored order, the first two and then `+N`, nothing without data. The answers carry an additive `countries` field (ISO 3166-1 codes, all of them) only for a Film with a stored row:
+
+| Read | Field | Films keyed by |
+| --- | --- | --- |
+| `GET /api/programme` `films`, `GET /api/watchlist`, `GET /api/catalog/available` | `films[].countries` | the `filmId` the title read proved (open Film/Person marker only; `catalogFilms` carry none) |
+| `GET /api/catalog/film-cards` (the `/films` catalog) | `films[].countries` | the requested ids |
+| `GET /api/catalog/person/<id>/filmography` | `films[].countries` | the page Films |
+| `GET /api/guide/cards` and the guide search cards | `metadata.countries`, wire card `countries` | the card Films |
+| `GET /api/notifications` page rows (not `brief=1`, so not the header popup) | `film.countries` | the survivor Film |
+
+Home, «Что посмотреть», Finds and Similar films draw the rows of the first three reads. Of the MCP tools only `person_filmography` passes the field through. One statement per answer (`readCountriesByFilm`, one bind, the primary key of `film_production_country`), no write; before migration 0116 the field is absent. Event lines, the compare picker, the header popup and Admin do not show countries.
+
 ### Film detail credits (AIR-997)
 
 `sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. The Film page People block reads this section for every overlaid row ([states](../../architecture/ui-and-read-models.md#film-page-people-block-air-1000)); `roleId` is the id of the programme filter, never a Person link.
