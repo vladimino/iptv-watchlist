@@ -201,7 +201,9 @@ async function adminPersonSearch(env,url){
 }
 async function adminPersonDetail(env,segment,url,filmography){
  if(typeof PersonDetailRoute==='undefined')return json({contract:filmography?'admin-person-filmography/1':'admin-person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
- const verdict=filmography?await PersonDetailRoute.personFilmographyResponse(env,segment,url.searchParams,{requireCanonical:true}):await PersonDetailRoute.personDetailVerdict(env,segment,{requireCanonical:true});
+ let verdict=filmography?await PersonDetailRoute.personFilmographyResponse(env,segment,url.searchParams,{requireCanonical:true}):await PersonDetailRoute.personDetailVerdict(env,segment,{requireCanonical:true});
+ // The counts beside the portrait, by the counter of the public Person page. Unreadable counts are null and have no row.
+ if(!filmography&&verdict.person&&typeof PersonPageRoute!=='undefined')verdict={...verdict,person:{...verdict.person,counters:await PersonPageRoute.readPersonCounters(env,verdict.person.personId).catch(()=>({films:null,watched:null}))}};
  const {apiStatus,...body}=verdict;
  return json(body,apiStatus);
 }

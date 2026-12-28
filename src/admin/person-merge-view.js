@@ -89,13 +89,15 @@ function adminMergeSide(side, survivor) {
   const photo = side.portrait ? `<img src="${adminEscape(side.portrait)}" alt="" referrerpolicy="no-referrer" width="84" height="126">` : '<span class="pc-nophoto">Нет фото</span>';
   return `<div class="pc-side">${photo}<b>${adminEscape(side.name)}</b>${side.original && side.original !== side.name ? `<span>${adminEscape(side.original)}</span>` : ''}<span>${adminPersonRoles(side.roles)}</span>${films}${survivor ? '<span class="pc-keeps">эта карточка останется</span>' : ''}</div>`;
 }
+// A spelling that can stand for a Person. A nickname (TMDB «also known as», a Wikidata alias) cannot: it would label Joe Russo's duplicate «Gozie Agbo».
+const ADMIN_MERGE_NICKNAME_TYPES = ['aka', 'tmdb_aka', 'alias', 'unverified'];
 // Who sets of merged-in records were: after a merge their names are among the aliases of the Person that stayed. A name two People share is listed once, so those without one of their own are told as people of the same name.
 function adminMergeWho(person, groups) {
   const names = [];
   let same = 0;
   for (const recordIds of groups) {
     const ids = new Set(recordIds || []);
-    const own = (person.aliases || []).filter(item => item && item.kind !== 'original_credit' && ids.has(item.recordId));
+    const own = (person.aliases || []).filter(item => item && item.kind !== 'original_credit' && ids.has(item.recordId) && !ADMIN_MERGE_NICKNAME_TYPES.includes(item.type));
     const found = own.find(item => item.accepted) || own.find(item => !adminPersonCyrillic(item.value)) || own[0];
     const match = [...ids].map(id => /^person:(?:tmdb_)?(actor|director)\//.exec(String(id))).find(Boolean);
     const role = match ? ' (' + ADMIN_PERSON_ROLE_TEXT[match[1]] + ')' : '';
@@ -106,9 +108,15 @@ function adminMergeWho(person, groups) {
   if (same) names.push((same > 1 ? adminMergePeople(same) : 'человек') + (kept ? ' с тем же именем, что «' + kept + '»' : ''));
   return names.join('; ');
 }
+// The duplicate a journal row names: its own spelling, else the name it shares with the Person that stayed.
+function adminMergeDouble(person, recordIds) {
+  const who = adminMergeWho(person, [recordIds]);
+  const own = /^«(.*)»(?: \([^)]*\))?$/.exec(who);
+  return own ? own[1] : (person.name && person.name.value) || person.originalName || 'без имени';
+}
 function adminMergeWhen(at) {
   const date = new Date(at);
-  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}).format(date);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric'}).format(date);
 }
 function adminMergePreviewPanel(state, person) {
   const p = state.preview, e = p.effects || {}, sides = state.sides || [];
@@ -121,11 +129,26 @@ function adminMergePreviewPanel(state, person) {
   const who = adminMergeWho(person, (e.restored || []).map(group => group.recordIds));
   return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">Отменить объединение?</h4><p>Вернутся отдельно: ${adminEscape(who)}.</p>${adminMergeButtons('Отменить объединение', 'Оставить как есть')}</div>`;
 }
-// Past merges of this Person, only when there are any.
+// The name changes the stored names still prove: variants the owner added, and the last switch of the main name (the replaced one is stored at the same moment).
+function adminPersonNameEvents(person) {
+  const items = (person.aliases || []).filter(Boolean);
+  const events = items.filter(item => item.addedAt).map(item => ({at: item.addedAt, text: 'Добавлено имя «' + item.value + '»'}));
+  const current = items.find(item => item.preferred && item.namedAt);
+  if (current) {
+    const before = items.find(item => item !== current && item.previousAt === current.namedAt);
+    events.push({at: current.namedAt, text: 'Имя: ' + (before ? before.value + ' → ' : '') + current.value});
+  }
+  return events;
+}
+// «Журнал»: one row per stored change, the newest first, with its date; a merge can be undone from its row.
 function adminMergeLedger(ledger, person) {
-  if (ledger && ledger.state === 'error') return '<p class="pl-note" data-merge-ledger="error">Прежние объединения не прочитаны.</p>';
-  if (!ledger || ledger.state !== 'ready' || !ledger.items.length) return `<span hidden data-merge-ledger="${ledger && ledger.state === 'ready' ? 'empty' : 'loading'}"></span>`;
-  return '<ul class="pc-ledger" data-merge-ledger="ready">' + ledger.items.map(item => `<li data-merge-id="${adminEscape(item.mergeId)}">Объединено ${adminEscape(adminMergeWhen(item.at))}: ${adminEscape(adminMergeWho(person, [item.recordIds]))} <button type="button" class="pc-link" data-merge-act="undo" data-merge-id="${adminEscape(item.mergeId)}">Отменить</button></li>`).join('') + '</ul>';
+  const ready = ledger && ledger.state === 'ready';
+  const merges = ready ? ledger.items.map(item => ({at: item.at, mergeId: item.mergeId, text: 'Объединён дубль «' + adminMergeDouble(person, item.recordIds) + '»'})) : [];
+  const rows = [...adminPersonNameEvents(person), ...merges].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const failed = ledger && ledger.state === 'error' ? '<p class="pl-note">Прежние объединения не прочитаны.</p>' : '';
+  const mark = ledger && ledger.state === 'error' ? 'error' : ready ? (ledger.items.length ? 'ready' : 'empty') : 'loading';
+  const list = rows.map(row => `<li${row.mergeId ? ` data-merge-id="${adminEscape(row.mergeId)}"` : ''}><time>${adminEscape(adminMergeWhen(row.at))}</time><span>${adminEscape(row.text)}</span>${row.mergeId ? `<button type="button" class="pc-link" data-merge-act="undo" data-merge-id="${adminEscape(row.mergeId)}">Отменить</button>` : ''}</li>`).join('');
+  return `<section class="fc-log pj-log" data-merge-ledger="${mark}"${list || failed ? '' : ' hidden'}>${list || failed ? `<h3>Журнал</h3>${list ? `<ol>${list}</ol>` : ''}${failed}` : ''}</section>`;
 }
 // The People found for the second half of a merge. `found`: null (nothing typed yet) | {state: busy|ready|error, rows}.
 function adminMergeFound(found) {
@@ -142,6 +165,7 @@ function adminMergeSidesMatch(state) {
   return (state.sides || []).map(side => side.id).sort().join('\n') === wanted;
 }
 // state: {phase: idle|busy|preview|result|refused, open?, query?, found?, sides?, preview?, result?, error?: {code, status, bound?, blockers?, progress?, conflict?}, ledger}.
+const ADMIN_ICON_MERGE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v2.5c0 4 6 5 6 9.5v4"/><path d="M18 4v2.5c0 4-6 5-6 9.5"/><path d="m9 17 3 3 3-3"/></svg>';
 function adminPersonMergeEditor(person, state) {
   const st = state || {phase: 'idle', ledger: {state: 'loading'}};
   let panel = '';
@@ -156,6 +180,6 @@ function adminPersonMergeEditor(person, state) {
   // The search stays under the confirmation's place: it is hidden once a second Person is chosen.
   const search = st.open && (st.phase === 'idle' || st.phase === 'refused')
     ? `<div class="pc-find"><div class="pc-field"><input class="pc-input" type="search" maxlength="200" autocomplete="off" placeholder="Имя второго человека" aria-label="Объединить с: имя второго человека" data-merge-query value="${adminEscape(st.query || '')}"><button type="button" class="pc-link" data-merge-act="close">Отмена</button></div><div data-merge-found aria-live="polite">${adminMergeFound(st.found)}</div></div>` : '';
-  const open = !st.open && st.phase === 'idle' ? '<button type="button" class="pc-link pc-dupe" data-merge-act="open">Это дубль? Объединить с…</button>' : '';
-  return `<section class="admin-merge-editor pc-merge" data-merge-editor data-merge-person="${adminEscape(person.personId)}" data-merge-revision="${adminEscape(person.revision)}"><div data-merge-ledger-slot>${adminMergeLedger(st.ledger, person)}</div>${open}${search}<div aria-live="polite" data-merge-panel>${panel}</div></section>`;
+  const open = `<div class="fc-actions"><button type="button" class="fc-act is-wrong" data-merge-act="open" aria-expanded="${Boolean(search)}"${st.phase === 'busy' ? ' disabled' : ''}>${ADMIN_ICON_MERGE}Это дубль? Объединить с…</button></div>`;
+  return `<section class="admin-merge-editor" data-merge-editor data-merge-person="${adminEscape(person.personId)}" data-merge-revision="${adminEscape(person.revision)}"><div data-merge-ledger-slot>${adminMergeLedger(st.ledger, person)}</div>${open}${search}<div aria-live="polite" data-merge-panel>${panel}</div></section>`;
 }

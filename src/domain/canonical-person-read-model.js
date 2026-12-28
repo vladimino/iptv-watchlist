@@ -111,6 +111,15 @@ export function projectAliases({aliases, facts, preferred}) {
   // The owner's mark of any contributor of a value survives the choice of the listed one.
   const marks = new Map();
   for (const item of items) if (item.source === 'owner' || item.source === 'previous') { const key = foldName(item.value); if (marks.get(key) !== 'owner') marks.set(key, item.source); }
+  // When the owner added a value, named the Person with it, or replaced it: the card's journal is derived from these stored times.
+  const times = new Map();
+  for (const item of items) {
+    const field = item.source === 'previous' ? 'previousAt' : item.source === 'owner' ? (item.accepted ? 'namedAt' : 'addedAt') : null;
+    if (!field || !item.observedAt) continue;
+    const key = foldName(item.value), own = times.get(key) || {};
+    if (!own[field] || own[field] < item.observedAt) own[field] = item.observedAt;
+    times.set(key, own);
+  }
   const seen = new Set();
   const out = [];
   for (const item of items) {
@@ -118,7 +127,7 @@ export function projectAliases({aliases, facts, preferred}) {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const mark = marks.get(key);
-    out.push({...item, ...(mark && mark !== item.source ? {mark} : {}), preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
+    out.push({...item, ...times.get(key), ...(mark && mark !== item.source ? {mark} : {}), preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
   }
   return out;
 }
