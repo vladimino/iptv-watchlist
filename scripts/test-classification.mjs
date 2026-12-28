@@ -41,6 +41,10 @@ export const FILES={
  "display-counts.mjs": {
   "suite": "core"
  },
+ "cast-facts-statement.mjs": {
+  "suite": "core",
+  "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
+ },
  "migration-0118-person-alias-original-index.mjs": {
   "suite": "core",
   "note": "Numbered 0118 original-name index: refusals, one index, same names, planner and rows read on local D1."
