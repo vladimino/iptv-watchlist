@@ -73,7 +73,7 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
 }
 // `ids`: the same selection over these Persons only (ADR 0287 priority).
 // A Person with a sufficient external name is left out in SQL (the producer would refuse them every time, `sufficient_name`). The predicate is deliberately no wider than the shared name policy: a Russian, value-bound,
-// verified TMDB or Wikidata source row of a member record. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer.
+// verified TMDB or Wikidata source row of a member record. It is asked LAST: it reads every member record's sources, and the typed-state tests (a due lookup, which almost every historical Person has) are a key seek. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer.
 const proofText=path=>`json_type(l.provenance_json,'${path}')='text' AND trim(json_extract(l.provenance_json,'${path}'))<>''`;
 const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localization_source l ON l.person_id=r.record_id WHERE r.person_id=p.person_id AND l.source IN ('tmdb','wikidata')
   AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))
@@ -89,9 +89,9 @@ export async function aiPage(env,{now,after=null,limit=AI_PAGE,ids=null,window=A
  const bounded=edge!==null,upper=edge;
  const only=ids?' AND p.person_id IN (SELECT value FROM json_each(?))':'';
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${upper===null?'':' AND p.person_id<=?'}
-  AND NOT ${NAMED_SQL}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
-  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND ((a.status IN ('complete','complete_with_gaps','not_applicable') AND NOT ${NOT_YET_STRONG}) OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
+  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND ((a.status IN ('complete','complete_with_gaps','not_applicable') AND NOT ${NOT_YET_STRONG}) OR COALESCE(a.retry_at,'')>? OR a.status='due'))
+  AND NOT ${NAMED_SQL}${only}
   ORDER BY p.person_id LIMIT ?`,[after??'',...(upper===null?[]:[upper]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
  for(const row of rows){
