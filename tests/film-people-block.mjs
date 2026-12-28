@@ -239,4 +239,24 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  w.window.history.back();
  assert.equal(w.window.scrollY,300);assert.equal(w.query('#person-screen').hidden,false);assert.equal(w.log.at(-1),'person:show:pop:person:actor/1');
 }
+// ---- 7. countries under the facts line, characters under the actor (migration 0116) ------------------------------------------------
+{
+ const cast=[person('director',1,'Режиссёр',{characters:undefined}),...Array.from({length:11},(_,i)=>person('actor',i+2,'Актёр '+(i+2),{characters:[{name:'Роль '+(i+2),voice:false}]}))];
+ cast[1].characters=[{name:'Shrek',voice:true},{name:'<b>Мышь</b>',voice:true}];
+ cast[2].characters=[{name:null,voice:true}];
+ cast[3].characters=[{name:'A',voice:false},{name:'B',voice:true}];
+ delete cast[4].characters;
+ const w=world(),body=answer(section(cast));
+ body.sections.metadata={state:'resolved',countries:['US','DE']};
+ w.answers.set(DETAIL,async()=>body);
+ w.run("openFilm('tmdb_7')");await settle();
+ assert.equal(w.query('#film-screen-countries').innerHTML,'<span class="film-countries-label">Производство:</span> Соединенные Штаты, Германия'.replace('Соединенные Штаты',new Intl.DisplayNames(['ru'],{type:'region'}).of('US')),'stored order, Russian names');
+ const notes=()=>[...w.people().matchAll(/<span class="person-card-note">(.*?)<\/span>/g)].map(match=>match[1]);
+ assert.deepEqual(notes().slice(0,3),['Shrek / &lt;b&gt;Мышь&lt;/b&gt; · голос','голос','A / B · голос']);
+ assert.equal(notes().length,9,'ten actors shown, one of them without data');
+ w.click('[data-cast-toggle]',{});
+ assert.deepEqual([notes().length,notes().at(-1)],[10,'Роль 12'],'the unfolded cast keeps the lines');
+ assert.doesNotMatch(block(w.people(),'directors'),/person-card-note/);
+ assert.equal((await page(section(cast.slice(0,1),role(),role('empty')),undefined,{check:false})).query('#film-screen-countries').innerHTML,'','no data, no line');
+}
 console.log('Film people block: names, states, overlays, repeat, Person links, the filter and the way back');

@@ -422,7 +422,7 @@ function typedCredits(body,refreshing=false){
  const canonical=section.authority==='canonical';
  const role=name=>{
   const own=section.people.filter(person=>person?.role===name),summary=section.roles?.[name];
-  const people=namedCredits(own).map(person=>({id:String(person.roleId||''),name:creditName(person),...(canonical&&person.personId?{holder:person.personId}:{}),portrait:person.portrait||null}));
+  const people=namedCredits(own).map(person=>({id:String(person.roleId||''),name:creditName(person),...(canonical&&person.personId?{holder:person.personId}:{}),portrait:person.portrait||null,...(Array.isArray(person.characters)&&person.characters.length?{characters:person.characters}:{})}));
   const unnamed=(Number.isInteger(summary?.unnamed)?summary.unnamed:0)+own.length-people.length,truncated=summary?.truncated===true;
   return {state:unnamed||truncated?'partial':people.length?'ready':summary?'empty':'unavailable',people,unnamed,truncated};
  };
@@ -436,7 +436,7 @@ function pageFromTyped(body,refreshing=false){
  // `id` is the key the stored facts of this page lie under (history, the started mark, ratings): the Film's one trusted movie id or Letterboxd id.
  // `filmId` is the Film itself and the only thing a link is built from.
  const movie=claimedMovie(body).tmdbId,stored=movie?'tmdb_'+movie:claimedLetterboxd(body).letterboxdLid;
- return {id:stored||body?.filmId||body?.requested?.value||'',filmId:body?.filmId||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null,otherTitles:meta?.otherTitles||[]};
+ return {id:stored||body?.filmId||body?.requested?.value||'',filmId:body?.filmId||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],countries:Array.isArray(meta?.countries)?meta.countries:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null,otherTitles:meta?.otherTitles||[]};
 }
 const TMDB_ROUTE_ID=/^[1-9]\d{0,11}$/;
 // The one trusted movie id of the verdict, so the page can link Letterboxd through TMDB and tell similar films apart from this one.
@@ -1648,6 +1648,23 @@ function filmScore(film){
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>';}
 const PEOPLE_BLOCKS=[{key:'directors',label:'Режиссёр',plural:'Режиссёры',empty:'Режиссёр пока неизвестен'},{key:'actors',label:'В ролях',plural:'В ролях',empty:'Актёры пока неизвестны'}];
 const CAST_VISIBLE=10;
+// The line under an actor of this Film: the characters as stored, «· голос» for a voiced one, «голос» alone when TMDB names none.
+function characterLine(person){
+ const list=Array.isArray(person?.characters)?person.characters:[],named=list.filter(item=>item?.name);
+ if(!named.length)return list.some(item=>item?.voice)?'голос':'';
+ if(named.every(item=>item.voice))return `${named.map(item=>item.name).join(' / ')} · голос`;
+ return [...named.map(item=>item.voice?`${item.name} · голос`:item.name),...(list.some(item=>!item.name&&item.voice)?['голос']:[])].join(' / ');
+}
+// The production countries as TMDB states them, named in Russian; a code the runtime cannot name stays a code.
+let regionNames;
+function countryNames(codes){
+ if(regionNames===undefined){try{regionNames=new Intl.DisplayNames(['ru'],{type:'region'});}catch{regionNames=null;}}
+ return (codes||[]).map(code=>{try{return regionNames?.of(code)||code;}catch{return code;}}).join(', ');
+}
+function fillFilmCountries(film){
+ const node=$('#film-screen-countries'),names=countryNames(film?.countries);
+ if(node)setFilmHtml('film-screen-countries',names?`<span class="film-countries-label">Производство:</span> ${escapeHTML(names)}`:'');
+}
 let castOpenFor=null;
 function toggleFilmCast(){const film=currentFilm();if(!film)return;castOpenFor=castOpenFor===String(film.id)?null:String(film.id);renderFilmPeople(film);$('#film-screen-credits [data-cast-toggle]')?.focus?.({preventScroll:true});}
 // Without the section the names of the loaded row stay as plain text: the row does not confirm who they are.
@@ -1664,7 +1681,7 @@ function filmPeopleBlock(film,block){
  const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
  const folds=block.key==='actors'&&people.length>CAST_VISIBLE,open=folds&&castOpenFor===String(film.id),shown=folds&&!open?people.slice(0,CAST_VISIBLE):people;
  // The folded cards are not in the page at all, so their portraits are not asked for; unfolding draws from the answer already held.
- const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
+ const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait,note:characterLine(person)},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
  return {state:blockState,html:`<div class="film-people" data-people-role="${block.key}" data-people-state="${blockState}"><h3>${people.length>1?block.plural:block.label}</h3>${list}${notes.map(note=>`<p class="film-missing">${note}</p>`).join('')}</div>`};
 }
 // Both blocks unread is one fact, so it is said once. The repeat asks the same detail read again; a page without that read has nothing to repeat.
@@ -2045,7 +2062,7 @@ function fillFilmPage(film){
   for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');
   renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
   const none=$('#film-screen-other');if(none)none.textContent='';
-  if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;
+  if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';fillFilmCountries(null);return;
  }
  setFilmHtml('film-poster',filmPosterHTML(film));
  if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
@@ -2053,6 +2070,7 @@ function fillFilmPage(film){
  if(other)other.textContent=variants.length?`Другие названия: ${variants.join(' · ')}`:'';
  const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
  if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
+ fillFilmCountries(film);
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;
  setFilmHtml('film-screen-actions',filmActions(film));
  setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));

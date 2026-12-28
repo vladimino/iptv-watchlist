@@ -682,3 +682,5 @@ erDiagram
     person_record ||..o{ film_character : "record_id (no foreign key)"
     person ||--o{ person_record : "owns"
 ```
+
+The Film page reads both facts in its detail batch: countries by Film, and characters mapped to the canonical Person through the holder of the record's `tmdb_person` key ([read contract](../reference/api/catalog.md#film-detail-countries-and-characters)). It writes nothing.

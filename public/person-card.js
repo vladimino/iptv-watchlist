@@ -38,11 +38,12 @@ const PersonCard=(()=>{
  function card(person,control=''){
   const title=name(person),original=originalLine(person),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
-  const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
+  const note=text(person?.note)?`<span class="person-card-note">${escape(person.note)}</span>`:'';
+  const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${note}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
   const link=text(person?.personId)?href(person.personId):null;
   if(control){
    const anchor=(content,attributes='')=>link?`<a data-person-link href="${escape(link)}"${attributes}>${content}</a>`:`<span>${content}</span>`;
-   return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}</span>${control}</span>`;
+   return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${note}</span>${control}</span>`;
   }
   return link?`<a class="person-card" data-person-link href="${escape(link)}">${body}</a>`:`<span class="person-card">${body}</span>`;
  }

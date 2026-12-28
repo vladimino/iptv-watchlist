@@ -386,9 +386,18 @@ A `found` or `redirected` `GET /api/catalog/film-id/<segment>` costs three D1 ro
 
 1. One batch: the Film/Person authority gate, the Person authority mode and one statement that proposes the identity keys (the single trusted owner of the requested claim, its redirect chain and claims, and the other Films that claim those values). The proposal decides nothing: the verdict still comes from the snapshot, and a missed key is found by a further identity round.
 2. The identity snapshot statement.
-3. One batch, that is one snapshot: the closing identity fence, the display title with its owner evidence, metadata and credits. With `?sections=` the fence is left to the domain batch, the fourth round trip.
+3. One batch, that is one snapshot: the closing identity fence, the display title with its owner evidence, metadata, credits, and the production countries and characters ([below](#film-detail-countries-and-characters)). With `?sections=` the fence is left to the domain batch, the fourth round trip.
 
 The answer is byte for byte that of the separate readers. If the base batch fails, or finds something the separate readers treat specially (a moved Film or Person authority, a too deep or too wide set of retired ids), those readers run one by one as before, so an unreadable part is still `unavailable` on its own and the other parts are served. That path costs more statements. `tests/film-detail-base-read.mjs` pins the budget and the equivalence. The Admin Film detail injects its own readers and keeps the separate reads.
+
+### Film detail countries and characters
+
+The stored facts of migration 0116 ([schema](../data/d1-schema.md#production-countries-and-characters-migration-0116-not-applied)), read with the base part, adding no round trip. Both are added only when stored; nothing is fetched or written.
+
+- `sections.metadata.countries`: ISO 3166-1 codes in the stored order. The page names them in Russian.
+- `sections.credits.people[].characters` (canonical Person authority, actor entries only): `[{name, voice}]`, `name` as stored or `null` for an unnamed voice role. A stored row is keyed by the TMDB actor record; its Person is the holder of that record's `tmdb_person` key (the native actor or director record, else the one Person with trusted evidence), so it follows merge and split and never compares names. Several records of one Person are one list, one entry per character name.
+
+Without the schema the base batch is repeated without these statements and the answer is as before; on the separate readers a failed read leaves both out.
 
 ### Film detail credits (AIR-997)
 

@@ -35,6 +35,7 @@ import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIden
 import {database,readBatch} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
 import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
+import {filmPageDetailSpecs,missingSchema,withFilmPageDetail} from './film-tmdb-detail.js';
 import {removedFilmIds} from './film-removal.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
@@ -137,7 +138,16 @@ function storedCredits(item){
 async function detailSections(env,filmId,readFilms=canonicalReadFilms){
  const canonical=await catalogFilmCredits(env,filmId);
  const read=await readFilms(env,[filmId],{withCredits:canonical.state==='legacy'});
- return sectionsOf(filmId,read?.items?.get?.(filmId),canonical);
+ const sections=sectionsOf(filmId,read?.items?.get?.(filmId),canonical);
+ // Countries and characters are optional facts: a failed read (or a schema without them) leaves the answer as it is without them.
+ try{
+  const db=database(env);
+  if(!db)return sections;
+  return withFilmPageDetail(sections,await readBatch(db,filmPageDetailSpecs(filmId,{characters:canonical.authority==='canonical'})));
+ }catch(error){
+  if(!missingSchema(error))console.warn(JSON.stringify({event:'film_page_detail_unavailable',reason:String(error?.message||'unknown').slice(0,200)}));
+  return sections;
+ }
 }
 function sectionsOf(filmId,item,canonical){
  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
@@ -150,20 +160,23 @@ function sectionsOf(filmId,item,canonical){
 // The base part of a found verdict in ONE round trip: title, metadata, credits and, unless the domain batch carries it, the closing identity fence, all one snapshot.
 // null: something is not ordinary (a statement failed, the Film or the Person authority moved, a chain the readers refuse); the caller then runs those readers one by one,
 // which keeps each part's own failure to itself.
-async function detailBase(env,result,fence){
+async function detailBase(env,result,fence,extra=true){
  try{
   const credits=filmCreditsRead(result.filmId,result.seedAnswers?.[0]?.mode);
   const base=filmDetailRead(result.filmId,{withCredits:result.seedAnswers[0].mode==='legacy'});
-  const specs=[...(fence?[[fence.sql,fence.params,'many']]:[]),...credits.specs,...base.specs];
+  const added=extra?filmPageDetailSpecs(result.filmId,{characters:result.seedAnswers[0].mode==='canonical'}):[];
+  const specs=[...(fence?[[fence.sql,fence.params,'many']]:[]),...credits.specs,...base.specs,...added];
   const answers=await readBatch(database(env),specs);
   if(fence){
    const checked=fence.check(answers.shift());
    if(!checked.ok)return {refused:checked.reason};
   }
   const canonical=credits.assemble(answers.slice(0,credits.specs.length));
-  const {title,item}=base.assemble(answers.slice(credits.specs.length));
-  return {display:displayState(title),sections:sectionsOf(result.filmId,item,canonical)};
- }catch(error){console.warn(JSON.stringify({event:'film_base_read_fallback',reason:String(error?.code||error?.message||'unknown').slice(0,200)}));return null;}
+  const {title,item}=base.assemble(answers.slice(credits.specs.length,credits.specs.length+base.specs.length));
+  return {display:displayState(title),sections:withFilmPageDetail(sectionsOf(result.filmId,item,canonical),answers.slice(credits.specs.length+base.specs.length))};
+ }catch(error){
+  if(extra&&missingSchema(error))return detailBase(env,result,fence,false);// before the countries and characters schema, the batch without them
+ console.warn(JSON.stringify({event:'film_base_read_fallback',reason:String(error?.code||error?.message||'unknown').slice(0,200)}));return null;}
 }
 
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);

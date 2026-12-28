@@ -2,6 +2,7 @@
 // Two writers of the same batch: the Catalog Enrichment step, from the detail answer it already has, and the background fill of the queue `film_tmdb_detail` (observed_at NULL).
 // Before the schema exists every entry point here does nothing.
 import {database,many,one} from './film-person-authority.js';
+import {holderSql} from './canonical-person-key.js';
 
 const NO_SCHEMA=/no such table: (main\.)?film_(tmdb_detail|production_country|character)\b/;
 export const missingSchema=error=>NO_SCHEMA.test(String(error?.message)+' '+String(error?.cause?.message));
@@ -50,6 +51,29 @@ export async function writeFilmTmdbDetail(env,{filmId,tmdbId,detail,now}){
   db.prepare("UPDATE film_tmdb_detail SET observed_at=?,failures=0,retry_at='' WHERE film_id=? AND tmdb_id=?").bind(now,filmId,id),
  ]);
  return 'written';
+}
+
+// The Film page reads (ADR 0244 amendment). A character row is keyed by the TMDB actor record; its canonical Person is the holder of that record's `tmdb_person` key, the same rule that
+// claims a key (ADR 0242): the Person holding the native actor or director record, else the one Person with trusted evidence of it. It follows merge and split, and no name is compared.
+export const FILM_PAGE_CHARACTER_LIMIT=2000;
+const COUNTRIES_SQL='SELECT country_code FROM film_production_country WHERE film_id=? ORDER BY position LIMIT 100';
+const CHARACTERS_SQL='SELECT '+holderSql('k')+" AS person_id,k.character_name,k.voice FROM (SELECT 'tmdb_person' AS scheme,substr(record_id,19) AS value,record_id,position,character_name,voice FROM film_character WHERE film_id=? ORDER BY record_id,position LIMIT "+FILM_PAGE_CHARACTER_LIMIT+') k ORDER BY k.record_id,k.position';
+// Statements for the caller's one batch. Characters are read only under the canonical Person authority: no other answer has a Person to attach them to.
+export const filmPageDetailSpecs=(filmId,{characters})=>[[COUNTRIES_SQL,[filmId],'many'],...(characters?[[CHARACTERS_SQL,[filmId],'many']]:[])];
+// The answers of those statements laid over the typed sections: `metadata.countries` (stored order) and `characters` of an actor credit. Nothing stored: nothing added.
+export function withFilmPageDetail(sections,[countries=[],characters=[]]){
+ const out={...sections};
+ if(countries.length&&sections.metadata?.reason!=='survivor_moved')out.metadata={...sections.metadata,countries:countries.map(row=>row.country_code)};
+ const byPerson=new Map();
+ for(const row of characters){
+  if(!row.person_id)continue;
+  const list=byPerson.get(row.person_id)||byPerson.set(row.person_id,[]).get(row.person_id);
+  const name=row.character_name??null,same=list.find(item=>(item.name??'').toLowerCase()===(name??'').toLowerCase());
+  if(same)same.voice=same.voice||Number(row.voice)===1;else list.push({name,voice:Number(row.voice)===1});
+ }
+ if(byPerson.size&&sections.credits?.authority==='canonical')
+  out.credits={...sections.credits,people:sections.credits.people.map(person=>person.role==='actor'&&byPerson.has(person.personId)?{...person,characters:byPerson.get(person.personId)}:person)};
+ return out;
 }
 
 export async function readProductionCountries(env,filmId){
