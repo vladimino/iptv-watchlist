@@ -4820,13 +4820,13 @@ function predictionExecutorPorts(env){
   const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
   return response.json();
  };
- const shadowPlan=async size=>{
+ const shadowPlan=async(size,offset=0)=>{
   const serving=await filmServing(env);
   if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
   const runtime=await filmRuntime(env),{runner,context,profile}=runtime;
-  const out=await runner.start({runId:crypto.randomUUID(),size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
+  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
   if(!out.ok)return {status:'blocked',reason:out.refusal};
-  const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.map(entry=>part(out.manifest,'film',entry.filmId)));
+  const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.slice(offset,offset+size).map(entry=>part(out.manifest,'film',entry.filmId)));
   return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};
  };
  const validate=(item,film)=>[
@@ -4835,7 +4835,13 @@ function predictionExecutorPorts(env){
  // whether a run holds the lease, and how the latest run ended: what the executor's tick needs, from records that already exist
  const activity=async now=>{
   const [lease,[latest]]=await Promise.all([loadJSON(env,RUNNER_LEASE_KEY),predictionRunHistory(env,1)]);
-  return {busy:!!lease?.runId&&Number(lease.expiresAt)>now,stop:latest?.reason??null,endedAt:latest?.endedAt??null};
+  const busy=!!lease?.runId&&Number(lease.expiresAt)>now;
+  // a run still open without a live lease: its instance died; it ended when its lease ran out
+  if(!busy&&(latest?.status??latest?.state)==='running'){
+   const expired=lease?.runId===latest.runId&&Number(lease.expiresAt)>0?Number(lease.expiresAt):Date.parse(latest.createdAt??latest.startedAt)+RUNNER_LEASE_TTL;
+   return {busy,stop:'crashed',endedAt:Number.isFinite(expired)?new Date(expired).toISOString():null};
+  }
+  return {busy,stop:latest?.stopReason??latest?.reason??null,endedAt:latest?.completedAt??latest?.endedAt??null};
  };
  return {post,shadowPlan,validate,activity};
 }

@@ -61,6 +61,10 @@ export async function executorCase({file,profileHash}){
    const spent=sql(copy,'SELECT service,calls FROM prediction_spend ORDER BY service').map(row=>[row.service,Number(row.calls)]);
    assert.deepEqual(spent,[['model',6],['search',3]],'what a shadow run costs is recorded');
    assert.ok(agents.length&&agents.every(agent=>agent.includes('github.com/vladimino/iptv-watchlist')&&!agent.includes('@')),'a generic User-Agent');
+   // a shadow run can skip the first Films of the queue; an offset outside the bound is ignored
+   const ids=async payload=>(await run(payload)).results.map(result=>result.filmId),first=await ids({size:1});
+   assert.deepEqual(await ids({size:1,offset:1}),[shadow.results[1].filmId]);
+   assert.deepEqual(await ids({size:1,offset:81}),first);
    assert.ok(!prompts.some(messages=>/predictedRating":3\b/.test(messages[1].content)),'no stored prediction of the target in the prompt');
 
    env.PREDICTION_EXECUTOR='on';
@@ -131,13 +135,34 @@ export async function executorCase({file,profileHash}){
    assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true}}]);
    const worker=(await import(pathToFileURL(workerBundle().index).href)).default,pending=[];
    sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
+   const tick=async()=>{created.length=0;pending.length=0;await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:Date.now()},env,{waitUntil:work=>pending.push(work)});await Promise.allSettled(pending);return created.length;};
+   const latest=change=>sql(copy,'UPDATE prediction_run SET document_json=json_set(document_json,'+change+') WHERE latest=1');
+   assert.equal(await tick(),0,'the stored run record of an abnormal stop holds the tick');
+   latest("'$.completedAt','2000-01-01T00:00:00.000Z'");
+   assert.equal(await tick(),1,'the fast cron starts the executor');
+   // an instance that died leaves its run open: the wait counts from the end of its lease
+   latest("'$.status','running','$.createdAt','"+new Date().toISOString()+"'");
+   assert.equal(await tick(),0,'no restart right after a crash');
+   latest("'$.createdAt','2000-01-01T00:00:00.000Z'");
+   assert.equal(await tick(),1);
+   latest("'$.status','partial'");
+   for(const stop of ['api_error','model_unavailable','crashed'])assert.equal((await ensurePredictionExecutor(env,ports({stop,endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff',stop);
+   // an outage of the search: the stored reason holds the next start
+   addFilms(21,22);
+   env.AI.websearch=async()=>new Response('',{status:500});
+   const outage=await run({continuous:true,key:'instance-outage'});
+   assert.deepEqual([outage.status,outage.reason],['stopped','api_error'],JSON.stringify(outage));
+   assert.equal(await tick(),0,'no paid portion during an outage');
+   // every Film moved while it was computed: nothing committed or failed, so no successor
+   env.AI.websearch=async input=>{sql(copy,"UPDATE film_metadata SET synopsis=synopsis||' moved',updated_at='2026-12-28T00:00:00.000Z'");return search(input);};
    created.length=0;
-   await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:at},env,{waitUntil:work=>pending.push(work)});
-   await Promise.allSettled(pending);
-   assert.equal(created.length,1,'the fast cron starts the executor');
+   const moved=await run({continuous:true,key:'instance-moved'});
+   assert.equal(moved.status,'done',JSON.stringify(moved));assert.ok(moved.results.length>0&&moved.results.every(row=>row.status!=='created'&&row.status!=='validation_failure'),JSON.stringify(moved));
+   assert.equal(created.length,0,'no successor without progress');
+   env.AI.websearch=search;
    // a portion with progress starts its successor; an empty or stopped one does not
    created.length=0;
-   addFilms(21,22);
+   addFilms(23,24);
    const portion=await run({continuous:true,key:'instance-7'});
    assert.equal(portion.status,'done',JSON.stringify(portion));assert.ok(portion.results.length>0);
    assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true}}]);

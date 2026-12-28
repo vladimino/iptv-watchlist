@@ -504,12 +504,12 @@ flowchart TD
   G -->|no| X[nothing]
   G -->|yes| I[create instance, one id per 10 minutes]
   I --> P[one portion: batch start of up to 20 Films, compute, submit, complete]
-  P -->|progress and no stop| N[create successor instance]
+  P -->|Film committed or recorded failed, no stop| N[create successor instance]
   N --> P
   P -->|empty, paused or stopped| X
 ```
 
-No new state: the runner lease gives single flight, the instance id gives one start per bucket and per predecessor, and the latest run record gives the 60-minute wait after a `quota`, `runner_aborted` or `storage_error` stop. Each portion is an ordinary batch run, so it has its own Event, and the «Прогнозы» row and the Monitor judge it from the same run records as before; at the monthly limit the row is `waiting` (`prediction_spend_limit`). The external Scheduled Tasks share the lease: they are switched off by their owner when the executor is switched on.
+No new state: the runner lease gives single flight, the instance id gives one start per bucket and per predecessor, and the latest run record gives the 60-minute wait after a `quota`, `runner_aborted`, `storage_error`, `api_error` or `model_unavailable` stop, and after an instance that died with its run open (counted from the end of its lease). On an empty queue the tick still creates one instance per 10 minutes, which calls batch start and gets no Films: no paid call, run record or Event. Each portion is an ordinary batch run, so it has its own Event, and the «Прогнозы» row and the Monitor judge it from the same run records as before; at the monthly limit the row is `waiting` (`prediction_spend_limit`). The external Scheduled Tasks share the lease: they are switched off by their owner when the executor is switched on.
 
 ## Timing and authority
 

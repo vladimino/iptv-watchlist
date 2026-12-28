@@ -15,7 +15,10 @@ export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
 // The tick starts at most one instance per bucket, and waits after a portion that stopped abnormally. No stored state: the lease and the latest run record say the rest.
 export const KICK_BUCKET_MS=10*60000,BACKOFF_MS=60*60000;
-const BACKOFF_STOPS=new Set(['quota','runner_aborted','storage_error']);
+// `crashed` and `lease_expired`: an instance died with its run open. `api_error` and `model_unavailable`: an outage that would repeat the paid calls.
+const BACKOFF_STOPS=new Set(['quota','runner_aborted','storage_error','api_error','model_unavailable','crashed','lease_expired']);
+// A shadow run may skip the first Films of the queue, so that different Films can be sampled; with the portion size this stays within the manifest ceiling.
+export const MAX_SHADOW_OFFSET=80;
 // This many unexpected Film failures in a row are a fault of the executor or its storage, not of the Films.
 const MAX_UNEXPECTED=3,COMPLETE_ATTEMPTS=3;
 const STORAGE_FAULT=/D1_|\bD1\b|overloaded|network|connection|timed? ?out|subrequest|too many requests|storage/i;
@@ -124,13 +127,13 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  // one key per instance, so a later instance never rejoins an earlier, finished run
  const own=payload?.key?String(payload.key):await step.do('key',STEP,async()=>crypto.randomUUID());
  const key=('executor-'+own.replace(/[^A-Za-z0-9._:-]/g,'-')).slice(0,100).padEnd(16,'0');
- const plan=await step.do('start',STEP,()=>write?ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key}):ports.shadowPlan(size));
+ const plan=await step.do('start',STEP,()=>write?ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key}):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
  const run=write&&plan.status==='running'?{runId:plan.runId,epoch:plan.lease.epoch}:null;
  // Retried, so one failed answer does not leave the lease held until its TTL.
  const complete=async reason=>{
   for(let attempt=0;attempt<COMPLETE_ATTEMPTS;attempt++){
    const out=await step.do('complete-'+attempt,STEP,async()=>{
-    try{const answer=await ports.post('/api/enrichment/complete',{runId:run.runId,...(reason?{reason}:{})});return {status:answer.status??answer.code??'unknown',done:!!answer.counts||answer.status==='lease_lost'};}
+    try{const answer=await ports.post('/api/enrichment/complete',{runId:run.runId,...(reason?{reason}:{})});return {status:answer.status??answer.code??'unknown',done:!!answer.counts||answer.status==='lease_lost',...(answer.counts?{counts:answer.counts}:{})};}
     catch{return {status:'complete_failed',done:false};}
    });
    if(out.done)return out;
@@ -180,9 +183,10 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
    if(out.stop){stop=out.stop;break;}
   }
  }catch{stop='runner_aborted';}
- if(run)await complete(stop&&!PAUSE_STOPS.has(stop)?stop:null);
- // work was done and nothing stopped: the next portion starts now, not at the next tick
- if(run&&payload?.continuous&&!stop&&results.length)await step.do('next',STEP,()=>startInstance(env,'px-next-'+run.runId));
+ const closed=run?await complete(stop&&!PAUSE_STOPS.has(stop)?stop:null):null;
+ // a Film was committed or recorded failed and nothing stopped: the next portion starts now, not at the next tick
+ const progressed=(closed?.counts?.created??0)+(closed?.counts?.recalculated??0)+(closed?.counts?.failed??0)>0;
+ if(run&&payload?.continuous&&!stop&&progressed)await step.do('next',STEP,()=>startInstance(env,'px-next-'+run.runId));
  return {status:stop?'stopped':'done',mode,...(stop?{reason:stop}:{}),...(run?{runId:run.runId}:{}),results};
 }
 
