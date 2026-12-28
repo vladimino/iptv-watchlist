@@ -36,12 +36,15 @@ async function getJson(fetchImpl,url,headers){
 }
 export const tmdbIdOf=metadata=>/themoviedb\.org\/movie\/(\d+)/.exec(String(metadata?.tmdbUri??''))?.[1]??null;
 
-// One request answers both the Wikidata id and the series of a movie. `known:false`: nothing was observed, so nothing may be stored.
+// TMDB marks black-and-white films with a keyword. The keyword is often missing on lesser-known films, so its absence is unknown, never "colour".
+const BLACK_AND_WHITE=/^black[ -](and|&)[ -]white$/i;
+// One request answers the Wikidata id, the series and the black-and-white keyword of a movie. `known:false`: nothing was observed, so nothing may be stored.
 export async function readTmdbMovie(env,tmdbId,fetchImpl=fetch){
  if(!tmdbId||!env.TMDB_API_READ_ACCESS_TOKEN)return {known:false};
- const {status,body}=await getJson(fetchImpl,'https://api.themoviedb.org/3/movie/'+tmdbId+'?append_to_response=external_ids',{Authorization:'Bearer '+env.TMDB_API_READ_ACCESS_TOKEN,Accept:'application/json'});
+ const {status,body}=await getJson(fetchImpl,'https://api.themoviedb.org/3/movie/'+tmdbId+'?append_to_response=external_ids,keywords',{Authorization:'Bearer '+env.TMDB_API_READ_ACCESS_TOKEN,Accept:'application/json'});
  if(!body)return {known:false,status};
- return {known:true,wikidataId:body.external_ids?.wikidata_id||null,language:body.original_language||null,collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null};
+ return {known:true,wikidataId:body.external_ids?.wikidata_id||null,language:body.original_language||null,collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null,
+  ...(body.keywords?.keywords?.some?.(keyword=>BLACK_AND_WHITE.test(String(keyword?.name??'').trim()))?{blackAndWhite:true}:{})};
 }
 
 // en, ru and the original language; the longest article wins. A refusal by Wikimedia skips Wikipedia for this Film (no retry loop).

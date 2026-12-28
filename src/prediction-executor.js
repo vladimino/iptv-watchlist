@@ -114,7 +114,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  const {read,...facts}=research.facts,sources={...read,web:research.sources.filter(url=>url!==read?.wiki)},built=buildFingerprint(facts,sources),reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:built;
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const body={...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,metadata,filmId)};
- const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics};
+ const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
  const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ПОХОЖИХ ФИЛЬМОВ:\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient);
  const predicted=buildPrediction(answer,{facts,sources,confidence:built.confidence,model:EXECUTOR_MODEL});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};

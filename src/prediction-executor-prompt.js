@@ -16,6 +16,7 @@ export const FACTS_SYSTEM=`Извлеки из metadata, статьи Викип
 export const PREDICT_SYSTEM=`Ты предсказываешь личную оценку фильма одним конкретным зрителем (шкала 0.5-5, шаг 0.5). Он этот фильм ещё не оценил.
 О вкусе: профиль, его инструкция (predictionInstruction) и оценки похожих фильмов и других частей серии. О фильме: metadata и извлечённые факты. Не используй память о чьих-либо личных оценках этого фильма.
 Порядок оценки: premise → execution → decision logic → payoff. Подтверждённым считается только конкретный факт; unknown никогда не превращай в минус. Используй всю шкалу.
+Поле color «чёрно-белый» в фактах означает, что фильм чёрно-белый: учти это так, как велит профиль. Нет поля color — цвет неизвестен, выводов о нём не делай.
 Ответь ОДНИМ компактным JSON без markdown, по-русски, ключи ровно такие:
 {"ratingBasis":"","probability4PlusBasis":"","probability4Plus":0.0,"predictedRating":0.0,"matchSignals":["до 3"],"mainRisk":"","moodLabels":["2-4"],"tasteSignals":[{"direction":"supports|against|neutral","signal":""}],"risks":[{"risk":"","severity":"low|medium|high"}],"uncertainties":["до 2"]}`;
 
