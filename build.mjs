@@ -870,13 +870,14 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scoped('src/prediction-executor-prompt.js','PredictionExecutorPrompt'),
  scopedImports('src/prediction-executor-sources.js','PredictionExecutorSources','const {database,many}=FilmPersonAuthority;'),
  scopedImports('src/prediction-executor.js','PredictionExecutor','const {backgroundHeld}=BackgroundPause;\n'+
+  'const {d1ErrorClass}=D1Cost;\n'+
   'const {costOf,readReply}=PersonEnrichmentAi;\n'+
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
   'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget}=PredictionExecutorPrompt;\n'+
   'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
- 'async function runPredictionExecutorWorkflow(env,payload,step){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env));}\n'+
+ 'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
   'async function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\n'+
