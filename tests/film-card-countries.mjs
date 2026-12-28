@@ -35,6 +35,7 @@ assert.equal(line(['FR', 'US']), ru('FR') + ', США');
 assert.equal(line(['US', 'FR', 'DE', 'IT']), 'США, ' + ru('FR') + ' +2');
 assert.equal(vm.runInContext("Countries.all(['US'])", context), 'США', 'the Film page writes the same short name');
 assert.equal(line(['SU', 'CS']), 'СССР, Сербия и Черногория');
+assert.equal(vm.runInContext("Countries.all(['US','FR','DE'])", context), 'США, ' + ru('FR') + ', ' + ru('DE'), 'the filmography list is not cut');
 assert.equal(line([]), '');
 assert.equal(line(undefined), '');
 

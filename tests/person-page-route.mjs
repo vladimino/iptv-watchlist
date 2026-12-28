@@ -454,6 +454,7 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  assert.deepEqual(card.map(film=>film.countries),[['FR','US'],undefined]);
  const row=(await list(env,SURVIVOR,{limit:50})).body.films.find(film=>film.filmId===F[50]);
  assert.deepEqual(row.countries,['FR','US']);
+ assert.deepEqual([row.runtime,card[0].runtime],[100,100],'the duration of the same metadata row');
  assert.deepEqual((await guideFilmCards(env,[F[50]])).films[F[50]].metadata.countries,['FR','US']);
 }
 

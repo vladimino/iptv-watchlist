@@ -56,8 +56,8 @@
 .notify-title{color:var(--text);font-weight:500;font-size:15px;text-decoration:none}
 a.notify-title:hover{color:var(--lime)}
 .notify-item.is-unread .notify-title{font-weight:700}
-.notify-year,.notify-note,.notify-sub,.notify-added{color:var(--muted);font-weight:400}
-.notify-note,.notify-sub{display:block;font-size:12px}
+.notify-year,.notify-countries,.notify-note,.notify-sub,.notify-added{color:var(--muted);font-weight:400}
+.notify-countries,.notify-note,.notify-sub{display:block;font-size:12px}
 .notify-sub em{font-style:normal}
 .notify-sub a{color:inherit;text-underline-offset:2px}.notify-sub a:hover{color:var(--lime)}
 .notify-show{grid-area:show;margin:0;font-size:14px;overflow-wrap:anywhere}
