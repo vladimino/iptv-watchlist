@@ -22,6 +22,9 @@ assert.equal(statements.length, 1, 'one statement for any number of Films');
 assert.equal((await readCountriesByFilm(env, [])).size, 0);
 assert.equal(statements.length, 1, 'no Film, no read');
 
+// any other failed read leaves the line out instead of failing the list
+assert.deepEqual(await readCountriesByFilm({DB: {prepare() { throw new Error('D1_ERROR: overloaded'); }}}, ['film:a']), new Map());
+
 // the card line
 const context = vm.createContext({Intl});
 vm.runInContext(fs.readFileSync('public/countries.js', 'utf8'), context);

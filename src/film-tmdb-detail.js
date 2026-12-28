@@ -81,13 +81,13 @@ export async function readProductionCountries(env,filmId){
  catch(error){if(missingSchema(error))return [];throw error;}
 }
 
-// The countries of many Films in ONE statement with one bind, for the card lists. filmId -> codes in the stored order; a Film without any is absent. No table yet: empty.
+// The countries of many Films in ONE statement with one bind, for the card lists. filmId -> codes in the stored order; a Film without any is absent. The line is decorative: a failed read (or no table yet) is logged and leaves it out, never failing the list.
 export async function readCountriesByFilm(env,filmIds){
  const ids=[...new Set((filmIds||[]).filter(Boolean))],found=new Map();
  if(!ids.length||!database(env))return found;
  let rows;
  try{rows=await many(database(env),'SELECT film_id,country_code FROM film_production_country WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,position',[JSON.stringify(ids)]);}
- catch(error){if(missingSchema(error))return found;throw error;}
+ catch(error){if(!missingSchema(error))console.warn(JSON.stringify({event:'film_countries_read_failed',reason:String(error?.code||'unknown').slice(0,80)}));return found;}
  for(const row of rows)(found.get(row.film_id)??found.set(row.film_id,[]).get(row.film_id)).push(row.country_code);
  return found;
 }
