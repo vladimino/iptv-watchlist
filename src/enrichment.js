@@ -4835,7 +4835,7 @@ function predictionExecutorPorts(env){
  const shadowFilms=async ids=>{
   const serving=await filmServing(env);
   if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
-  const {profile}=await filmRuntime(env),canonical=ids.map(filmCanonicalId),records=await FilmPredictionRunnerProviders.createInputReader(env.DB)(canonical),films=[],skipped=[];
+  const {profile}=await filmRuntime(env),canonical=ids.map(filmCanonicalId),records=await FilmPredictionRunnerProviders.createInputReader(auxDb(env))(canonical),films=[],skipped=[];
   for(const id of canonical){
    const record=records.get(id),filmId=filmWireId(id);
    if(record?.state!=='ready'){skipped.push({filmId,failed:'input_unavailable'});continue;}
