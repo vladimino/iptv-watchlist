@@ -140,6 +140,12 @@ function resolutionActionability(candidate,decision,now=Date.now()){
  return false;
 }
 function discoveryReady(candidate,decision,now){return resolutionActionability(candidate,decision,now);}
+// AIR-1187: whether a pass started now would take at least one row. It reads the pass's own SQL set and applies the pass's own rule (the cheap pass
+// stores a new exclusion for a screened row; every other row is taken when it is actionable), so rows the pass leaves alone never start one.
+async function discoveryDueWork(env,now=Date.now()){
+ const rows=await DiscoveryAuthority.selectDueObservations(env,{now});
+ return rows.some(({candidate,decision})=>screenedNonfilmReason(candidate,decision)?decision?.status!=='excluded_nonfilm':resolutionActionability(candidate,decision,now));
+}
 // An owner rejection or assignment stays on the decision when a later chunk rewrites the uncertain fields. Scoring is
 // not carried: the next attempt scores again. A rejected accepted id is searched again so a different id can be
 // evaluated, and that rejected id is not fetched as movie detail. The rejection does not apply to any other observation.
@@ -670,7 +676,7 @@ async function resolveDiscoveryBatch(env,report,limit=24){
 // very next durable write after the status; see advanceDiscovery.
 // A ledger above the in-memory cap is a cursor, not an array. One page is resident at a time, and only the
 // next `limit` actionable observations are kept for the TMDB calls.
-async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
+async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS,dayPass=false){
  const writeAvailability=pinned?.epgPin?.authority!=='d1';
  const last=await loadJSON(env,'epg/discovery-status.json');
  const t0=Date.parse(startedAt)||Date.now();
@@ -792,11 +798,14 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const sameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
  const replayAfter=sameRun&&typeof last?.replayAfter==='string'?last.replayAfter:'';
  const replayLapAt=sameRun&&typeof last?.replayLapAt==='string'&&Number.isFinite(Date.parse(last.replayLapAt))?last.replayLapAt:null;
- const replayResting=!replayAfter&&!!replayLapAt&&Date.now()-Date.parse(replayLapAt)<PAGED_REPLAY_RELAP_MS;
+ // AIR-1187: a daytime series (`due_work`, carried by the status to its later chunks) exists to check what came due. It does not start another lap of
+ // work this run has already finished once (replay, binder, legacy sweep); a lap that is unfinished or never ran goes on as usual.
+ const daytime=dayPass||sameRun&&last?.dayPass===true;
+ const replayResting=!replayAfter&&!!replayLapAt&&(daytime||Date.now()-Date.parse(replayLapAt)<PAGED_REPLAY_RELAP_MS);
  // AIR-503: the legacy alias cohort has its own cursor and lap clock, independent of the touch and replay pages.
  const legacyAfter=sameRun&&typeof last?.legacyAfter==='string'?last.legacyAfter:'';
  const legacyLapAt=sameRun&&typeof last?.legacyLapAt==='string'&&Number.isFinite(Date.parse(last.legacyLapAt))?last.legacyLapAt:null;
- const legacyResting=!legacyAfter&&!!legacyLapAt&&Date.now()-Date.parse(legacyLapAt)<PAGED_LEGACY_RELAP_MS;
+ const legacyResting=!legacyAfter&&!!legacyLapAt&&(daytime||Date.now()-Date.parse(legacyLapAt)<PAGED_LEGACY_RELAP_MS);
  const legacyTotals=sameRun&&last?.legacyRevalidation?.totals&&typeof last.legacyRevalidation.totals==='object'?last.legacyRevalidation.totals:{};
  const watchlist=report.films||[],knownTmdb=new Map(watchlist.filter(f=>f.tmdbId).map(f=>[String(f.tmdbId),String(f.id)])),aliasIndex=new Map();
  const indexFilm=film=>{if(!film?.tmdbId)return;for(const alias of new Set([film.title,film.original,...(film.aliases||[])])){const key=epgTitleParts(alias).normalizedTitle;if(!key)continue;const entries=aliasIndex.get(key)||new Map();entries.set(String(film.tmdbId),film);aliasIndex.set(key,entries);}};
@@ -824,7 +833,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // the binding module is in scope. It has its own keyset cursor and lap clock; it never reassigns, unbinds, schedules or creates a Film.
  const bindAfter=sameRun&&typeof last?.bindAfter==='string'?last.bindAfter:'';
  const bindLapAt=sameRun&&typeof last?.bindLapAt==='string'&&Number.isFinite(Date.parse(last.bindLapAt))?last.bindLapAt:null;
- const bindResting=!bindAfter&&!!bindLapAt&&Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS;
+ const bindResting=!bindAfter&&!!bindLapAt&&(daytime||Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS);
  let bindRun=null;
  if(source.programmeRunId&&!bindResting&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
   const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,...lapPace},{lease})));
@@ -1322,7 +1331,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,...(daytime?{dayPass:true}:{}),maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1374,7 +1383,7 @@ async function ledgerDescription(pinned,key){
 }
 // AIR-353: `entryAt` is when advanceDiscovery began. The gap to the chunk's own clock is `preChunkMs`: the preflight reads
 // (continuation, lease, generation, programme) that `totalMs` does not cover.
-async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
+async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS,dayPass=false){
  const startedAt=new Date().toISOString(),deadline=Date.now()+22000,pinned=await pinEpg(env),writeAvailability=pinned?.epgPin?.authority!=='d1',hopId=lease?.id??null;
  const inPhase=async(name,fn)=>{try{return await fn();}catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;throw e;}};
  // Every durable write below, including those inside helpers, is preceded by a lease renewal; a lost lease aborts the chunk before the write.
@@ -1390,13 +1399,13 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
   if(e?.message!=='Discovery ledger JSON is incomplete')throw e;
   streamed=false;source=await loadJSON(pinned,'epg/discovery-latest.json');
  }
- if(source?.paged)return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs);
+ if(source?.paged)return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs,dayPass);
  // AIR-426. Under D1 authority a ledger of READ_CAP rows or fewer is read whole, which sends the chunk down the whole-ledger path below. That path
  // saves the whole decision map, and a whole-map save fails closed (`discovery_bounded` above READ_CAP decisions, `discovery_fence` for any decision
  // whose observation is not in the active ledger). A frozen production ledger never gets there (47,059 rows), but a bounded one has the size of
  // one scan (20,568 rows on 10 November, 19,821 and 20,506 earlier), against 32,530 stored decisions of which 4,995 have no active observation. The D1 chunk is
  // the paged one whatever the size; this is the same descriptor the reader gives above READ_CAP.
- if(Array.isArray(source?.items)&&source.archive?.source==='d1')return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,{...source,paged:true,itemCount:source.items.length,items:null},startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs);
+ if(Array.isArray(source?.items)&&source.archive?.source==='d1')return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,{...source,paged:true,itemCount:source.items.length,items:null},startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs,dayPass);
  if(!source?.items)return {stage:'awaiting_epg_discovery',checked:0,remaining:null};
  const last=await loadJSON(pinned,'epg/discovery-status.json');
  if(last?.retryAt&&Date.parse(last.retryAt)>Date.now())return {...last,stage:'backoff',checked:0};
@@ -1566,7 +1575,7 @@ const DIAGNOSTIC_VOCABULARY={
  runStage:['metadata','epg','seal','complete'],
  stage:['idle','paused','running','complete','error','busy','partial','programme_changed','awaiting_epg_discovery','backoff','missing_secret'],
  nextAction:['continue','wait','stop'],
- reason:['ledger_seal','epg_committed','scan_committed','busy','chunk_budget','backoff','programme_changed','idle','missing_secret','error','discovery_failed','orphaned','interrupted','delegated','discovery_conflict','discovery_fence','discovery_lease','discovery_unavailable','discovery_bounded','discovery_not_authoritative','discovery_incomplete'],
+ reason:['ledger_seal','epg_committed','due_work','scan_committed','busy','chunk_budget','backoff','programme_changed','idle','missing_secret','error','discovery_failed','orphaned','interrupted','delegated','discovery_conflict','discovery_fence','discovery_lease','discovery_unavailable','discovery_bounded','discovery_not_authoritative','discovery_incomplete'],
  errorName:['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError'],
 };
 function diagnosticCode(list,value,fallback='other'){return value==null?null:list.includes(value)?value:fallback;}
@@ -2296,7 +2305,7 @@ async function advanceDiscovery(env,body={}){
  const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
-  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
+  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS,current?.reason==='due_work'):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{

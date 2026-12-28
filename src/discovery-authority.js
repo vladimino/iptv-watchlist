@@ -1277,6 +1277,20 @@ export const SELECT_QUERIES=6;
 // `remaining` is that SQL set's size at selection time. `touches` are a keyset page of current
 // verified rows so the cheap pass can copy airings without walking every verified observation.
 // `touchAfter` is the last key of that page (wraps once). The same generation fence as the full walk.
+// AIR-1187: the first page of the same actionable set, read only, for the daytime due-work check of the hourly reconcile. It takes no lease and writes nothing:
+// the caller judges the rows with the resolver's own rule, and whatever it then does is fenced by its own writes.
+export async function selectDueObservations(env,options={}){
+ const gate=await readAuthority(env);
+ if(!gate.ready||gate.transfer==='loading')return [];
+ const now=Number.isFinite(options.now)?options.now:Date.now();
+ const params=[now-72*3600000,now+24*3600000,new Date(now-TERMINAL_RECHECK_MS).toISOString(),new Date(now).toISOString()];
+ const db=database(env);
+ const rows=await many(db,ACTIONABLE_PAGE_SQL,[...params,'',SELECT_PAGE]);
+ if(!rows.length)return [];
+ const shows=await loadPageShows(env,'',rows[rows.length-1].observation_key,pageKeySet(rows));
+ return rows.map(row=>({candidate:observationFromRow(row,shows.get(row.observation_key)||[]),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null}));
+}
+
 export async function selectActionableObservations(env,options={}){
  const opened=await readAuthority(env);
  if(!opened.ready)throw failed('discovery_not_authoritative');
