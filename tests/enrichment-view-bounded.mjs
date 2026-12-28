@@ -214,4 +214,7 @@ assert.equal(empty.films.w1.actualRating,1,'startedOnly still overlays current W
  context.PredictionD1.projectItems=savedProject;
 }
 
+// Read cost: the film_id view classifies identity set-wise (one batch), not one snapshot statement per few keys and again at the closing fence.
+assert.ok(enrichmentSrc.includes('scope.read(keys,canonicalMoodFacet,null,{setWise:true})'),'the film_id view resolves identity set-wise');
+
 console.log('enrichment view bounded: Finds page UNION current lids, current filters, no programme dump, no overlayFactView');
