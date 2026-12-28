@@ -1668,13 +1668,6 @@ function filmScore(film){
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>';}
 const PEOPLE_BLOCKS=[{key:'directors',label:'Режиссёр',plural:'Режиссёры',empty:'Режиссёр пока неизвестен'},{key:'actors',label:'В ролях',plural:'В ролях',empty:'Актёры пока неизвестны'}];
 const CAST_VISIBLE=10;
-// The line under an actor of this Film: the characters as stored, «· голос» for a voiced one, «голос» alone when TMDB names none.
-function characterLine(person){
- const list=Array.isArray(person?.characters)?person.characters:[],named=list.filter(item=>item?.name);
- if(!named.length)return list.some(item=>item?.voice)?'голос':'';
- if(named.every(item=>item.voice))return `${named.map(item=>item.name).join(' / ')} · голос`;
- return [...named.map(item=>item.voice?`${item.name} · голос`:item.name),...(list.some(item=>!item.name&&item.voice)?['голос']:[])].join(' / ');
-}
 // The production countries, named by the one helper of public/countries.js.
 const cardCountries=film=>typeof Countries==='undefined'?'':Countries.short(film?.countries);
 // The countries on their own line under the year line of a card; nothing without data.
@@ -1699,7 +1692,7 @@ function filmPeopleBlock(film,block){
  const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
  const folds=block.key==='actors'&&people.length>CAST_VISIBLE,open=folds&&castOpenFor===String(film.id),shown=folds&&!open?people.slice(0,CAST_VISIBLE):people;
  // The folded cards are not in the page at all, so their portraits are not asked for; unfolding draws from the answer already held.
- const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait,note:characterLine(person)},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
+ const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait,note:PersonCard.characterLine(person)},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
  return {state:blockState,html:`<div class="film-people" data-people-role="${block.key}" data-people-state="${blockState}"><h3>${people.length>1?block.plural:block.label}</h3>${list}${notes.map(note=>`<p class="film-missing">${note}</p>`).join('')}</div>`};
 }
 // Both blocks unread is one fact, so it is said once. The repeat asks the same detail read again; a page without that read has nothing to repeat.

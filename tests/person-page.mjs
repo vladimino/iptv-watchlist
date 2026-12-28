@@ -291,6 +291,10 @@ for(const films of [[null],[{...film('a'),roles:null}]]){
 
 // ---- the role control is decided by the whole filmography (the header), never by the loaded page --------------------------------------------
 {
+ const voiced=await opened([film('a',{roles:['director','actor'],characters:[{name:'William Munny',voice:false},{name:'Narrator',voice:true}]})]);
+ assert.equal(voiced.root.querySelector('.person-film-roles').textContent,'Режиссёр, актёр · William Munny / Narrator · голос');
+}
+{
  const roles=page=>page.panel.querySelector('div[data-person-roles]');
  const both=await opened([film('a',{roles:['actor']})],{next:'c1'});
  assert.equal(roles(both).hidden,false,'a loaded page with one role does not hide the control');

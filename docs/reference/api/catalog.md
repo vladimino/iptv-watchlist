@@ -527,8 +527,10 @@ Film {filmId, roles, title, titleState:'resolved'|'title_conflict'|'title_missin
       watched:{mark:'watched'|'unmarked'|'unavailable', coverage:'complete'|'partial'|'conflict'|'unavailable'},
       rating:{state:'rated'|'none'|'unavailable', value},
       prediction:{state:'current'|'stale'|'none'|'unavailable', predictedRating, probability4Plus, confidence},
-      watchlist:true|false|null, programme:'archive'|'soon'|null}
+      watchlist:true|false|null, programme:'archive'|'soon'|null, characters?:[{name:string|null, voice}]}
 ```
+
+`characters` are those this Person played in the Film ([stored facts](#film-detail-countries-and-characters), one statement for the page, same holder rule as the Film page). Present only when stored; the row shows them after its roles, like the Film page tile.
 
 `programme:null` on a film is proof of absence only when the response `programme.state` is `complete`.
 
