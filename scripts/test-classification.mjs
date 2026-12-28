@@ -2512,6 +2512,9 @@ export const FILES={
  "event-film-titles-ui.mjs": {
   "suite": "core"
  },
+ "event-rating-zones-ui.mjs": {
+  "suite": "core"
+ },
  "event-reference-d1.mjs": {
   "suite": "core"
  },

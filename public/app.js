@@ -3945,7 +3945,9 @@ const eventCount=(v,unknown='неизвестно')=>eventInt(v)?String(v):unkno
 function pluralRu(n,one,few,many){return n%10===1&&n%100!==11?one:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?few:many;}
 const countRu=(n,one,few,many)=>`${n} ${pluralRu(n,one,few,many)}`;
 const eventRating=value=>typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?String(value).replace('.',','):null;
-const eventStars=(value,what='оценка')=>{const r=eventRating(value);return r?`<span class="event-stars" aria-label="${what} ${r} из 5">${r} ★</span>`:'';};
+// Prediction events mark the zone of a rating: below 3, 3–3.5, 4 and up. Drawn at render time, so stored events get it too.
+const ratingZone=value=>value<3?'low':value<4?'mid':'high';
+const eventStars=(value,what='оценка',zone='')=>{const r=eventRating(value);return r?`<span class="event-stars${zone&&` is-${zone}`}" aria-label="${what} ${r} из 5">${r} ★</span>`:'';};
 function eventFilmList(title,items){return items.length?`${title?`<p class="event-group-title">${title}</p>`:''}<ul class="event-films">${items.map(([label,mark])=>`<li><span>${label}</span>${mark||''}</li>`).join('')}</ul>`:'';}
 function eventStamp(value,options={day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}){const t=Date.parse(value);return Number.isFinite(t)?madridStamp(t,options):null;}
 function eventRestLine(n){return eventInt(n)&&n>0?`<p class="event-line">ещё ${n} без детализации</p>`:'';}
@@ -4021,7 +4023,7 @@ function ratingsCard(event){
 }
 function predictionSuccess(details){return Array.isArray(details?.success)?details.success.filter(f=>f&&typeof f==='object'):[];}
 function predictionFailure(details){return Array.isArray(details?.failure)?details.failure.filter(f=>f&&typeof f==='object'):[];}
-function predictionDetailsHTML(details){return eventFilmList('',predictionSuccess(details).map(f=>[predictionEventFilmLabel(f),eventStars(f.rating,'прогноз')]));}
+function predictionDetailsHTML(details){return eventFilmList('',predictionSuccess(details).map(f=>[predictionEventFilmLabel(f),eventStars(f.rating,'прогноз',ratingZone(f.rating))]));}
 // Sources and recorded failures of the run: kept, folded.
 function predictionTechnicalHTML(details){
  const success=predictionSuccess(details),failure=predictionFailure(details);
