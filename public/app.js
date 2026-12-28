@@ -1658,7 +1658,7 @@ function characterLine(person){
 }
 // The production countries as TMDB states them, named in Russian; a code the runtime cannot name stays a code.
 // Codes of states that no longer exist, or that the runtime names after a successor (SU as «Россия») or not at all.
-const HISTORICAL_COUNTRIES={SU:'СССР',YU:'Югославия',CS:'Чехословакия',XC:'Чехословакия',DD:'ГДР',XG:'ГДР',XI:'Северная Ирландия'};
+const HISTORICAL_COUNTRIES={SU:'СССР',YU:'Югославия',CS:'Сербия и Черногория',XC:'Чехословакия',DD:'ГДР',XG:'ГДР',XI:'Северная Ирландия'};
 let regionNames;
 function countryNames(codes){
  if(regionNames===undefined){try{regionNames=new Intl.DisplayNames(['ru'],{type:'region'});}catch{regionNames=null;}}

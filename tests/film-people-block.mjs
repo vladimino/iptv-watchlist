@@ -261,7 +261,7 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  // A Film with a loaded programme, Watchlist or Finds row keeps the line; states that no longer exist keep their own names.
  const rowed=world(),past=answer(section(cast.slice(0,1),role(),role('empty')));
  rowed.run(watchlistRow);
- past.body=past.sections.metadata={state:'resolved',countries:['SU','YU','XC','XG','CS','DD']};
+ past.sections.metadata={state:'resolved',countries:['SU','YU','XC','XG','CS','DD']};
  rowed.answers.set(DETAIL,async()=>past);
  rowed.run("openFilm('tmdb_7')");await settle();
  assert.match(rowed.query('#film-screen-countries').innerHTML,/СССР, Югославия, Чехословакия, ГДР, Чехословакия, ГДР$/);
