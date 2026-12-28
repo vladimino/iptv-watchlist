@@ -11,7 +11,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {migratedCopy} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {groupsSql,groupPageSql,showingOf,readNotificationGroups,READ_GROUP_SQL,UNREAD_SQL,TOTAL_SQL,NOTIFICATION_LIFETIME_MS,NOTIFICATION_AVAILABILITY_CHUNK} from '../src/notification-api.js';
+import {groupsSql,groupPageSql,showingOf,readNotificationGroups,readNotificationGroup,readGroupSql,UNREAD_SQL,TOTAL_SQL,cutoffsOf,NOTIFICATION_LIFETIME_MS,NOTIFICATION_AVAILABILITY_CHUNK} from '../src/notification-api.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-notification-api-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -42,7 +42,7 @@ const note=(id,filmId,createdAt,reasons,readAt=null)=>exec(insert('notification'
 // 22 notifications: two pages; 1 and 2 share created_at, so the id breaks the tie.
 const stamp=n=>iso(Date.parse(T)+n*H);
 note(1,'film:a',stamp(1),[['find',stamp(1),{predictedRating:4.5,confidence:'medium'}]]);
-note(2,'film:b',stamp(1),[['anticipated',stamp(1)]],stamp(2));
+note(2,'film:b',stamp(1),[['anticipated',stamp(1)]],iso(now-H));
 for(let n=3;n<=20;n++)note(n,'film:b',stamp(n),[['find',stamp(n)]]);
 note(21,'film:old',stamp(21),[['find',stamp(21)]]);
 note(22,'film:a',stamp(22),[['find',stamp(22)],['anticipated',stamp(23)]]);
@@ -177,7 +177,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  add(3,'film:b',[['person',EVA,stamp(9)],['person',BRUCE,stamp(3)]]); // the earlier reason decides
  add(4,'film:b',[['person',EVA],['person',BRUCE]]);                  // same moment: the smaller stored id
  add(5,'film:c',[['person',BRUCE],['anticipated','']]);              // «Особо жду» outranks a Person
- add(6,'film:c',[['find','']],stamp(7));
+ add(6,'film:c',[['find','']],iso(now-H));
  const feed=await get('/api/notifications');
  assert.deepEqual(shape(feed),[['find',1,0],['anticipated',1,1],[EVA,3,3],[BRUCE,1,1]]);
  assert.equal(feed.groups.reduce((sum,group)=>sum+group.count,0),feed.total);
@@ -214,6 +214,43 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.equal(one.groups.length+two.groups.length,16);
 }
 
+// ---- the type filter (AIR-1251): a row matches every type it has a reason of, is grouped by that type, and a filtered mark covers nothing else ----
+{
+ const copy=path.join(root,'types.sqlite');
+ fs.copyFileSync(file,copy);
+ const run=text=>{const r=sqliteSync(['-bail',copy],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
+ const read=text=>{const r=sqliteSync(['-json',copy],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+ const environment={BUCKET:bucket,DB:d1Standin(copy,{maxBinds:100,exprDepth:100,compoundSelect:5})};
+ const get=async query=>(await call('/api/notifications?'+query,{environment})).body;
+ const post=async body=>call('/api/notifications/read-all',{method:'POST',body,environment});
+ run('DELETE FROM notification_reason;DELETE FROM notification;');
+ const ANNA='person:tmdb_actor/91',BOB='person:tmdb_actor/92';
+ const add=(id,days,reasons)=>run(insert('notification',{id,film_id:'film:b',episode_at:iso(now-days*24*H-id),created_at:iso(now-days*24*H-id),read_at:null})
+  +reasons.map(([kind,subject])=>insert('notification_reason',{notification_id:id,kind,subject_id:subject,added_at:iso(now-days*24*H),details_json:'{}'})).join(''));
+ add(1,30,[['anticipated',''],['person',ANNA],['find','']]);   // old, held by «Особо жду»: in all three types
+ add(2,3,[['person',BOB],['find','']]);
+ add(3,2,[['find','']]);
+ add(4,1,[['anticipated','']]);
+ const all=await get('');
+ assert.deepEqual(all.types,{person:{total:2,unread:2},anticipated:{total:2,unread:2},find:{total:3,unread:3}});
+ assert.deepEqual([all.total,shape(all)],[4,[['anticipated',2,2],['find',1,1],[BOB,1,1]]]);
+ assert.deepEqual(shape(await get('type=person')),[[BOB,1,1],[ANNA,1,1]]);
+ for(const unread of ['','&unread=1']){
+  const find=await get('type=find'+unread);
+  assert.deepEqual([shape(find),find.groups.map(rowIds),find.total],[[['find',3,3]],[[3,2,1]],4],'totals stay those of the whole feed');
+  assert.deepEqual((await get('type=find&group=find'+unread)).items.map(item=>item.id),[3,2,1]);
+  assert.deepEqual((await get('type=person&group='+encodeURIComponent(ANNA)+unread)).items.map(item=>item.id),[1]);
+ }
+ assert.deepEqual((await get('type=anticipated&group=anticipated')).items.map(item=>item.id),[4,1]);
+ for(const query of ['type=rare','type=find&brief=1'])assert.equal((await call('/api/notifications?'+query,{environment})).status,400,query);
+ assert.equal((await post({upTo:4,type:'rare'})).status,400);
+ // A person group under «Персоны» takes the rows it shows, including the one that is «Особо жду» without the filter.
+ assert.equal((await post({upTo:4,group:ANNA,type:'person'})).status,200);
+ assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[2,3,4]);
+ assert.deepEqual((await post({upTo:4,type:'find'})).body,{unread:1});
+ assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[4]);
+}
+
 // ---- indexed plans of the real statements, and their cost over 10,000 notifications ----
 {
  const copy=path.join(root,'large.sqlite');
@@ -222,32 +259,33 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  run('DELETE FROM notification_reason;DELETE FROM notification;'
   +"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO notification (id,film_id,episode_at,created_at) SELECT i,'film:'||i,'2026-12-01T00:00:00.000Z',strftime('%Y-%m-%dT%H:%M:%S.000Z',"+(Math.floor(now/1000)-86400)+"+i,'unixepoch') FROM n;"
   +"INSERT INTO notification_reason (notification_id,kind,subject_id,added_at,details_json) SELECT id,CASE id%3 WHEN 0 THEN 'find' ELSE 'person' END,CASE id%3 WHEN 0 THEN '' ELSE 'person:p'||(id%40) END,created_at,'{}' FROM notification;");
- const db=d1Standin(copy),cut=iso(now-NOTIFICATION_LIFETIME_MS);
+ const db=d1Standin(copy),cuts=cutoffsOf(now),cut=cuts.unread;
  const plan=async(text,binds)=>(await db.prepare('EXPLAIN QUERY PLAN '+text).bind(...binds).all()).results.map(row=>row.detail).join(' | ');
  const reasons=/SEARCH r USING (COVERING )?(INDEX sqlite_autoindex_notification_reason_1|PRIMARY KEY)/;
- const all=await plan(groupsSql(false,false),[cut,cut,11,3]);
+ const all=await plan(groupsSql(false,false),[cut,cuts.read,11,3]);
  assert.match(all,reasons);assert.match(all,/SEARCH o USING INTEGER PRIMARY KEY/);
  const unread=await plan(groupsSql(true,false),[cut,11,3]);
  assert.match(unread,/notification_unread/);assert.match(unread,reasons);
- const page=await plan(groupPageSql('find',false,true),['find',cut,'x',1,21]);
- assert.match(page,/SEARCH n USING INDEX notification_feed \(created_at>\? AND created_at<\?\)/);assert.match(page,reasons);assert.match(page,/person_redirect_by_target/);
+ const page=await plan(groupPageSql('find',false,true),['find',cuts.range,'x',cut,cuts.read,1,21]);
+ assert.match(page,/SEARCH n USING INDEX notification_feed \(created_at>\?/);assert.match(page,reasons);assert.match(page,/person_redirect_by_target/);
  // The only sort is of one notification's reasons: the page itself comes off the index in order.
  assert.equal(page.match(/TEMP B-TREE/g).length,1);
- assert.match(await plan(groupPageSql('anticipated',true,false),['anticipated',cut,21,cut,21,21]),/notification_unread/);
- assert.match(await plan(READ_GROUP_SQL,['find','x',1]),/SEARCH notification USING/);
+ assert.match(await plan(groupPageSql('anticipated',true,false),['anticipated',cuts.range,cut,21,cuts.range,cut,21,21]),/notification_unread/);
+ assert.match(await plan(readGroupSql(),['find','x',1]),/SEARCH notification USING/);
  assert.match(await plan(UNREAD_SQL,[cut]),/notification_unread/);
- assert.match(await plan(TOTAL_SQL,[cut,cut]),/INDEX notification_feed \(created_at>\?\)/);
+ // A read «Особо жду» row may be of any age and no index holds `read_at`: the total (and the all view) scans the table (AIR-1251, API reference «Cost»).
+ assert.match(await plan(TOTAL_SQL,[cut,cuts.read]),/SCAN n\b/);
  // Statements are a fixed number whatever the history holds, and the answer stays a page.
  statements=[];
  let asked=0;
  const answer=await readNotificationGroups({DB:d1Standin(copy,{maxBinds:100,onQuery:text=>{statements.push(text);}})},{displayTitles:async()=>({titles:{}}),readAvailability:async()=>{asked++;return {status:'ok',films:[]};}});
  assert.deepEqual([answer.total,answer.unread,answer.groups.length,answer.groups.every(group=>group.items.length<=3),answer.groups.reduce((sum,group)=>sum+group.count,0)<=10000],[10000,10000,10,true,true]);
  assert.ok(statements.length<=12&&asked<=3,statements.length+' statements, '+asked+' availability reads');
- const bound={groups:await db.prepare(groupsSql(false,false)).bind(cut,cut,11,3).all()};
+ const bound={groups:await db.prepare(groupsSql(false,false)).bind(cut,cuts.read,11,3).all()};
  assert.equal(bound.groups.results.length,33,"ten groups and the one that proves a next page, three rows each");
 }
 
-// ---- the 14-day lifetime (AIR-1150): derived at read time, nothing deleted; an unread «Особо жду» stays until read ----
+// ---- the 14-day lifetime (AIR-1150): derived at read time, nothing deleted; an unread «Особо жду» stays until read; a read one is shown for 24 hours (AIR-1251) ----
 {
  const copy=path.join(root,'lifetime.sqlite');
  fs.copyFileSync(file,copy);
@@ -262,9 +300,9 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
   +kinds.map(kind=>insert('notification_reason',{notification_id:id,kind,subject_id:'',added_at:createdAt,details_json:'{}'})).join(''));
  add(1,ago(40),['find']);                        // old unread find: gone
  add(2,ago(30),['find','anticipated']);          // old unread «Особо жду»: stays
- add(3,ago(20),['anticipated'],ago(19));         // old read «Особо жду»: gone
+ add(3,ago(20),['anticipated'],ago(19));         // read more than 24 hours ago: gone
  add(4,ago(15),['find']);                        // gone
- add(5,ago(13),['find'],ago(12));                // read, inside 14 days
+ add(5,ago(13),['find'],ago(0.5));               // read 12 hours ago: shown
  add(6,ago(1),['find']);
  add(7,ago(2),['anticipated']);
  const all=await get('/api/notifications');
@@ -297,17 +335,32 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  add(8,iso(at-NOTIFICATION_LIFETIME_MS),['find']);add(9,iso(at-NOTIFICATION_LIFETIME_MS+1),['find']);
  assert.deepEqual((await readNotificationGroups(env3,{...nothing,nowMs:at})).groups.find(group=>group.key==='find').items.map(item=>item.id),[6,5,9]);
  run('DELETE FROM notification_reason WHERE notification_id IN (8,9);DELETE FROM notification WHERE id IN (8,9);');
- // Reading an old «Особо жду» row ends it; unread again brings it back. An expired row of another kind stays hidden either way.
- assert.deepEqual(await post('/api/notifications/2/read',{read:true}).then(body=>[body.visible,body.unread]),[false,3]);
+ // Read: 24 hours from `read_at`, whatever the age of the row; nothing expired unread comes back by being marked.
+ {
+  const at=Date.now(),env4={DB:d1Standin(copy,{maxBinds:100})},none={displayTitles:async()=>({titles:{}}),readAvailability:async()=>({status:'ok',films:[]})};
+  const before=(await readNotificationGroups(env4,{...none,nowMs:at})).total,when=hours=>iso(at-hours*H);
+  add(10,ago(3.001),['find'],when(24));add(11,ago(3.002),['find'],when(23));add(12,ago(14.5),['find'],when(23));   // exactly 24 h: gone; the last was read on its 14th day
+  add(13,ago(20.5),['find'],when(1));                                                                      // marked after it had expired: stays gone
+  add(14,ago(60),['anticipated'],when(1));                                                                 // a long held «Особо жду», just read
+  const groups=(await readNotificationGroups(env4,{...none,nowMs:at}));
+  assert.deepEqual([groups.total-before,groups.groups.find(group=>group.key==='find').items.map(item=>item.id)],[3,[6,11,5]]);
+  assert.deepEqual((await readNotificationGroup(env4,'find',{...none,nowMs:at})).items.map(item=>item.id),[6,11,5,12]);
+  assert.deepEqual((await readNotificationGroup(env4,'anticipated',{...none,nowMs:at})).items.map(item=>item.id),[7,4,2,14]);
+  assert.equal((await readNotificationGroups(env4,{...none,unreadOnly:true,nowMs:at})).unread,4);
+  run('DELETE FROM notification_reason WHERE notification_id>=10;DELETE FROM notification WHERE id>=10;');
+ }
+ // Reading an old «Особо жду» row keeps it for 24 hours; unread again it is held as before. An expired row of another kind stays hidden either way.
+ assert.deepEqual(await post('/api/notifications/2/read',{read:true}).then(body=>[body.visible,body.unread]),[true,3]);
+ assert.deepEqual(await post('/api/notifications/1/read',{read:true}).then(body=>[body.visible,body.unread]),[false,3]);
  assert.deepEqual(await post('/api/notifications/2/read',{read:false}).then(body=>[body.visible,body.unread]),[true,4]);
  assert.deepEqual(await post('/api/notifications/1/read',{read:false}).then(body=>[body.visible,body.unread]),[false,4]);
  // The group mark and "mark all" answer with what is still shown; no row is ever deleted.
  assert.deepEqual(await post('/api/notifications/read-all',{upTo:7,group:'anticipated'}),{unread:1});
- assert.deepEqual([(await get('/api/notifications')).total,(await get('/api/notifications?group=anticipated')).items.map(item=>item.id)],[3,[7]]);
+ assert.deepEqual([(await get('/api/notifications')).total,(await get('/api/notifications?group=anticipated')).items.map(item=>item.id)],[5,[7,4,2]]);
  assert.deepEqual(await post('/api/notifications/read-all',{upTo:7}),{unread:0});
  assert.equal(read('SELECT COUNT(*) AS n FROM notification')[0].n,7);
 
- // A long expired history: the group pages and the total walk only the last 14 days; old unread «Особо жду» rows are still paged to the end.
+ // A long expired history: the group pages walk only the last 15 days; old unread «Особо жду» rows are still paged to the end.
  run('DELETE FROM notification_reason;DELETE FROM notification;'
   +"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO notification (id,film_id,episode_at,created_at,read_at) SELECT i,'film:'||i,'2026-01-01T00:00:00.000Z',strftime('%Y-%m-%dT%H:%M:%S.000Z',"+(Math.floor(now/1000)-100*86400)+"+i,'unixepoch'),CASE WHEN i>30 THEN '2026-01-01T00:00:00.000Z' END FROM n;"
   +"INSERT INTO notification_reason (notification_id,kind,subject_id,added_at,details_json) SELECT id,'anticipated','',created_at,'{}' FROM notification;");
@@ -343,7 +396,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.equal((await set(999,true)).status,404);
  note(23,'film:b',stamp(30),[['find',stamp(30)]]); // arrives after the client read latestId 22
  assert.deepEqual((await call('/api/notifications/read-all',{method:'POST',body:{upTo:22}})).body,{unread:1});
- assert.equal(sql('SELECT read_at FROM notification WHERE id=2')[0].read_at,stamp(2),'an earlier read time is kept');
+ assert.equal(sql('SELECT read_at FROM notification WHERE id=2')[0].read_at,iso(now-H),'an earlier read time is kept');
  assert.equal(sql('SELECT read_at FROM notification WHERE id=23')[0].read_at,null);
 }
 
