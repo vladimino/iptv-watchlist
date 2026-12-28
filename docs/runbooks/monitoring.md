@@ -109,6 +109,19 @@ Two structured log lines let a read of the Worker logs attribute D1 load to its 
 
 A third line serves the user reads of the page (AIR-586): `{"event":"user_read_refused","path":"<one of the four user GETs or one of the two film labels>","status":503,"code","reason","error","notReady","retryAfter"}`, one per 503 the Worker answers itself on `/api/programme`, `/api/enrichment/view`, `/api/catalog/available` or `/api/enrichment/footer/status`, and (AIR-649) on the single-film read, written as the fixed label `/api/catalog/film-id/:id`, never with the requested id. Each code field is the body's value only when it has the shape of an internal code, else `null`; `notReady` is the programme's own first-update answer. An isolate that ran out of memory writes no such line (its 503 is Cloudflare's, outcome `exceededMemory`).
 
+A refusal line also carries `d1Error` when a D1 call of that request failed: `queued_too_long` ("Requests queued for too long" or too many requests queued), `window_limit` (too many resources within a 10 second window), `reset` (the database was reset) or `other`. It is absent when no D1 call failed; a probe of an absent table or column is not counted. A `d1_pacing` line caused by overload carries the same field.
+
+### `d1_cost`: what a request or a slice cost D1
+
+`{"event":"d1_cost","scope","path"|"stop","status","startedAt","calls","durationMs","rowsRead","rowsWritten","top","topRows","noMeta","failed","d1Error"}`, to attribute a D1 overload burst. One line per GET of `/api/programme`, `/api/enrichment/view`, `/api/catalog/available` and `/api/enrichment/footer/status` (`scope` `request`), and one per run of the Film drain (`film_slice`, one Workflow step) and of the Person drain (`person_slice`). It is written on a failure too (`threw`).
+
+- `startedAt` is the start of the request or slice (UTC). `calls` is D1 round trips (a batch is one). `failed` is failed statements (absent when none).
+- `durationMs`, `rowsRead`, `rowsWritten` are the sums of the D1 `meta` of the answers. `first()` and `raw()` answer no `meta`, and a failed call has none: `noMeta` counts the answered statements without it, so the three sums are a **lower bound** whenever `noMeta` or `failed` is not zero.
+- `top` is the statement family that read plus wrote most rows, as `<verb>:<table>` (the first table of the statement), and `topRows` its rows. No SQL text, literal or id is logged.
+- Work a request leaves in `waitUntil` after its answer is not in its line. The single read of the recent ticks at the start of a Film drain is not counted.
+
+To read a burst: take the lines whose `startedAt` falls in the minute before it and compare `rowsRead` and `top` by `scope` and `path`.
+
 When a refusal names `prediction_view_route_unreadable` or `prediction_route_unreadable`, the same request writes `{"event":"prediction_route_read_failed","class":"d1_overloaded"|"d1_error"|"other"}`: the class of the error the serving-marker read threw. It carries no message text.
 
 A 503 of the sections read of `GET /api/catalog/film-id/<segment>` whose error object is at hand also writes `{"event":"film_read_refusal_cause","path":"/api/catalog/film-id/:id","reason","class","temporary"}`. `class` is the fixed vocabulary of `published_epg_refusal_cause` (`none`, `other`, `d1_overloaded`, `timeout`, `connection`, `structural`), read from the cause chain of the refusal; no message text is logged. Other 503s of the read write only `user_read_refused`.

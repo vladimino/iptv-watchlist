@@ -3,6 +3,7 @@
 // Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, a delay between units under D1 pressure (`d1-pacing.js`), and no write under an EPG publication hold.
 import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
+import {withD1Cost} from './d1-cost.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
 import {createPacer,raisedPace,timerSleep,PACE_STEP_WAIT_MS} from './d1-pacing.js';
@@ -51,12 +52,16 @@ function logFailure(stage,error){
 const BESIDE_PAGE=5;
 // ---- ONE slice ----
 // opts: {runId, clock:()=>iso, fetchImpl, coordinator, personAi, budget, shouldYield?, leaseId?, release?, gateReuse?} -> {stop, until?, workMs, counts}
-export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true,paceMs=0,paceSleep=null}){
+export async function drainPerson(rawEnv,opts){
+ const clock=opts.clock||(()=>new Date().toISOString());
+ const counted=countingEnv(rawEnv,{now:()=>Date.parse(clock())});
+ return withD1Cost({scope:'person_slice'},counted.counter,()=>personSlice(rawEnv,{...opts,clock},counted),result=>({stop:result?.stop}));
+}
+async function personSlice(rawEnv,{runId,clock,fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true,paceMs=0,paceSleep=null},{env,counter}){
  const limits={...PERSON_BUDGET,...budget};
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
  const now=()=>Date.parse(clock());
- const {env,counter}=countingEnv(rawEnv,{now});
  const pace=createPacer({lane:'person',counter,delayMs:paceMs,sleep:paceSleep});
  // the pacing waits are not work: they are left out of the slice time and of `workMs`
  let looped=false,waitedMs=0;

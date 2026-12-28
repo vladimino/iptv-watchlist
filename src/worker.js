@@ -1480,11 +1480,11 @@ const EPG_CHECKPOINT_KEYS=new Set(['sync.json','watchlist-ingest.json']);
 const checkpointMarks=new WeakMap();
 async function epgCheckpointState(env){
  if(typeof EpgCheckpointD1==='undefined')return {state:'r2',writes:'open'};
- const binding=EpgCheckpointD1.bindingOf(env),db=binding&&typeof binding==='object'?binding:null,now=Date.now(),cached=db?checkpointMarks.get(db):null;
+ const binding=EpgCheckpointD1.bindingOf(env),db=binding&&typeof binding==='object'?binding:null,now=Date.now(),key=db?.[Symbol.for('iptv.d1.binding')]??db,cached=db?checkpointMarks.get(key):null;
  if(cached&&now-cached.at<2000)return cached.value;
  const gate=await EpgCheckpointD1.readAuthority(env);
  const value=gate.state==='d1'?{state:'d1',writes:gate.writes}:gate.state==='r2'?{state:'r2',writes:gate.writes}:gate.state==='legacy'?{state:'r2',writes:'open'}:{state:'closed'};
- if(db)checkpointMarks.set(db,{at:now,value});
+ if(db)checkpointMarks.set(key,{at:now,value});
  return value;
 }
 function checkpointError(reason){const error=new Error('epg_checkpoint_'+reason);error.code='epg_checkpoint_'+reason;return error;}
@@ -4033,7 +4033,7 @@ const counted=hourly.catch(()=>{}).then(()=>typeof refreshDisplayCounts==='funct
 // AIR-594 / ADR 0208 (amendment of 2026-12-26): the retry of undelivered Producer outcome Events. It asks no pause: the Producer reconcile may be skipped, a recorded fact is still published.
 execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.deliverProducerOutcomes==='function'?CanonicalProducerWorkflow.deliverProducerOutcomes(env):undefined).catch(()=>{}));
 execution.waitUntil(counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
-async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
+async fetch(request,env,execution){return observeUserReadCost(request,env,execution);}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
 // out of memory) writes one line naming its refusal: the path and the codes of its JSON body, each only when it has the shape of an internal code (lower-case
@@ -4042,14 +4042,24 @@ async fetch(request,env,execution){return observeUserRead(request,await routeReq
 const USER_READ_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status','/api/guide/index','/api/guide/cards']);
 const USER_READ_FILM_PATHS=[[/^\/api\/catalog\/film-id\/[^/]+$/,'/api/catalog/film-id/:id']];
 const userReadLabel=pathname=>USER_READ_PATHS.has(pathname)?pathname:USER_READ_FILM_PATHS.find(([shape])=>shape.test(pathname))?.[1]??null;
-async function observeUserRead(request,response){
+// The user reads are answered over a counting D1 binding: the four reads of the page write one `d1_cost` line each (on a throw too), and a refusal line names the class of a failed D1 call.
+const D1_COST_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
+async function observeUserReadCost(request,env,execution){
+ const path=request.method==='GET'?userReadLabel(new URL(request.url).pathname):null;
+ const metered=path&&typeof CatalogEnrichmentDrain!=='undefined'?CatalogEnrichmentDrain.countingRequestEnv(env):null;
+ if(!metered)return observeUserRead(request,await routeRequest(request,env,execution));
+ const {env:counted,counter}=metered;
+ const answer=async()=>observeUserRead(request,await routeRequest(request,counted,execution),counter);
+ return D1_COST_PATHS.has(path)?D1Cost.withD1Cost({scope:'request',path},counter,answer,response=>({status:response?.status})):answer();
+}
+async function observeUserRead(request,response,counter){
  try{
   if(response?.status!==503||request.method!=='GET')return response;
   const path=userReadLabel(new URL(request.url).pathname);
   if(!path)return response;
   let body=null;try{body=await response.clone().json();}catch{body=null;}
   const code=value=>typeof value==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(value)?value:null;
-  console.log(JSON.stringify({event:'user_read_refused',path,status:503,code:code(body?.code),reason:code(body?.reason),error:code(body?.error),notReady:body?.error==='Первое обновление ещё выполняется',retryAfter:response.headers.get('Retry-After')!==null}));
+  console.log(JSON.stringify({event:'user_read_refused',path,status:503,code:code(body?.code),reason:code(body?.reason),error:code(body?.error),notReady:body?.error==='Первое обновление ещё выполняется',retryAfter:response.headers.get('Retry-After')!==null,...(counter?.d1Error?{d1Error:counter.d1Error}:{})}));
  }catch{/* a log line is never part of the answer */}
  return response;
 }
