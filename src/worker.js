@@ -796,7 +796,7 @@ async function personSubscriptionRoute(request,env,url,execution){
   if(text.length>1024)return json({error:'Request too large'},400);
   try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
   const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
-  if(keys!=='personId,subscribed'||typeof body.personId!=='string'||!/^person:[^\s]{1,293}$/.test(body.personId)||typeof body.subscribed!=='boolean')return json({error:'Expected exactly personId and subscribed (boolean)',code:'invalid_request'},400);
+  if(keys!=='personId,subscribed'||typeof body.personId!=='string'||!PersonIdRule.isPersonId(body.personId)||typeof body.subscribed!=='boolean')return json({error:'Expected exactly personId and subscribed (boolean)',code:'invalid_request'},400);
  }
  let answer;
  try{

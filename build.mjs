@@ -393,8 +393,9 @@ writeAtomic('dist/server/index.js',[
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {listAnticipated}=FilmAnticipation;'),
  scoped('src/domain/person-search-names.js','PersonSearchNames'),
+ scoped('src/domain/person-id-rule.js','PersonIdRule'),
  scoped('src/person-search-index-access.js','PersonSearchIndexAccess'),
- scopedImports('src/person-search-reader.js','PersonSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
+ scopedImports('src/person-search-reader.js','PersonSearchReader','const {isPersonId}=PersonIdRule;\n'+'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName}=PersonSearchNames;\n'+
   'const {database,many}=FilmPersonAuthority;\n'+
   'const {readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
@@ -486,7 +487,7 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
-  'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
+  'const {readCountriesByFilm,readPersonCharacters}=FilmTmdbDetail;\n'+
   'const {listAnticipated}=FilmAnticipation;\n'+
   'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
@@ -526,7 +527,7 @@ writeAtomic('dist/server/index.js',[
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
- scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-api.js','NotificationApi','const {isPersonId}=PersonIdRule;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\n'+

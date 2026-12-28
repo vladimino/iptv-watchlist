@@ -18,7 +18,7 @@ import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {listAnticipated} from './film-anticipation.js';
-import {readCountriesByFilm} from './film-tmdb-detail.js';
+import {readCountriesByFilm,readPersonCharacters} from './film-tmdb-detail.js';
 import {compareFilmSearchText,genreKey,genresOf as genreNamesOf,startedFilmsStatement} from './film-search-reader.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReaderMode} from './canonical-read-model.js';
@@ -325,12 +325,13 @@ export async function personPageFilmography(rawEnv,segment,params,{predictions=n
   const page=await readPersonFilmsByYear(env,{personId:who.personId,role:query.role,order:query.order,limit:query.limit,cursor:query.cursor,scope:query.scope,filters:facts.filters,arrange});
   if(!page.found||page.moved||page.id!==who.personId)throw refuse('unavailable','person_moved');
   if(page.tooLarge)throw refuse('unavailable','person_filmography_too_large');
-  const {films,programme}=await filmsOf(env,page.films,{...facts,nowMs,predictions});
+  const [{films,programme},characters]=await Promise.all([filmsOf(env,page.films,{...facts,nowMs,predictions}),
+   readPersonCharacters(env,who.personId,page.films.filter(film=>film.roles.includes('actor')).map(film=>film.filmId))]);
   // Both closing fences run after the last content read; they do not depend on each other.
   const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(gate).then(()=>null,error=>error)]);
   if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(person)throw person;
-  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme),...outcome}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films:films.map(film=>characters.has(film.filmId)?{...film,characters:characters.get(film.filmId)}:film),...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme),...outcome}));
  }catch(error){return refusalOf(contract,error);}
 }
 

@@ -102,7 +102,7 @@ const PersonPage=(()=>{
  function filmHTML(film){
   const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster),watched=watchedMark(film.watched);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
-  const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', ');
+  const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', '),characters=PersonCard.characterLine(film);
   const programme={archive:'В архиве',soon:'Скоро'}[film.programme],note=noteText(film.watched,film.rating),prediction=predictionText(film.prediction);
   const tags=[programme?`<span class="catalog-tag person-film-now is-${film.programme}" title="В текущей программе">${programme}</span>`:'',
    film.watchlist===true?'<span class="catalog-tag person-film-listed">Watchlist</span>':film.watchlist===false?'':`<span class="person-film-note">Watchlist: ${NO_DATA}</span>`,
@@ -111,7 +111,7 @@ const PersonPage=(()=>{
    +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}${letterboxdHTML(film)}</h4>`
    +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):'',Number(film.runtime)>0?`${Math.round(film.runtime)} мин`:''].filter(Boolean).map(esc).join(' · ')}</p>`
    +`<p class="person-film-meta film-countries">${esc(typeof Countries==='undefined'?'':Countries.all(film.countries))}</p>`
-   +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${creditsHTML(film)}</p><p class="person-film-tags">${tags}</p></div>`
+   +`<p class="person-film-roles">${esc([roles,characters].filter(Boolean).join(' · '))}</p><p class="person-film-credits">${creditsHTML(film)}</p><p class="person-film-tags">${tags}</p></div>`
    +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }
  // The server orders the films; the year orders are only grouped by year here, the others are one list.

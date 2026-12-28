@@ -271,4 +271,28 @@ api.adminDuplicates.deps.fetch = fetch;
   assert.equal(most, 2);
 }
 
+// A legacy record id holds the spaces of the name (`person:director/Joe Russo`): its card is read, so its pair is shown (the whole block read «Имена не прочитаны» when the pairs on screen were all of such ids).
+{
+  const SPACED = 'person:director/Joe Russo', KEYED = 'person:tmdb_director/19272';
+  for (const id of [SPACED, KEYED]) exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'2026-01-01T00:00:00.000Z'); INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${id}','${id}','letterboxd','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');`);
+  const spaced = await fetch('/api/admin/person-id/' + encodeURIComponent(SPACED));
+  assert.equal(spaced.status, 200, 'the card of a Person with a space in its id');
+  api.adminDuplicates.people = new Map();
+  api.adminDuplicates.status = 'ready';
+  api.adminDuplicates.shown = 5;
+  api.adminDuplicates.deps.fetch = (path, init) => (String(path) === '/api/admin/people/duplicates' ? Promise.resolve({ok: true, status: 200, json: async () => ({pairs: [[SPACED, KEYED]], dismissed: []})}) : fetch(path, init));
+  await api.adminDuplicatesRefresh();
+  assert.match(listHost.innerHTML, /data-duplicate="person:director\/Joe Russo"/);
+  assert.doesNotMatch(listHost.innerHTML, /Имена не прочитаны/);
+  api.adminDuplicates.deps.fetch = fetch;
+  // «Это разные люди», «Вернуть» and the merge ledger of the card accept the same ids.
+  assert.equal((await post({action: 'dismiss', personIds: [SPACED, KEYED]})).status, 200);
+  assert.deepEqual(stored(), [[SPACED, KEYED].sort()]);
+  assert.equal((await post({action: 'restore', personIds: [KEYED, SPACED]})).status, 200);
+  assert.deepEqual(stored(), []);
+  const ledger = await fetch('/api/admin/people/' + encodeURIComponent(SPACED) + '/name-review', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-IPTV-Admin-Action': 'person_name_review'}, body: JSON.stringify({personId: SPACED, ownerLedger: true})});
+  assert.equal(ledger.status, 200, 'the merge ledger of a Person with a space in its id');
+  assert.equal((await ledger.json()).ok, true);
+}
+
 console.log('admin person duplicates OK');
