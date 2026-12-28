@@ -14,6 +14,7 @@ import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.
 import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
 import {createGateReuse,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
+import {carryRunSql} from './published-epg.js';
 export const planRevalidation=revalidationPlan;
 export const REVALIDATION_LIMIT=SLOT_REVALIDATION_LIMIT;
 export const decisionAfterRevalidation=revalidatedDecision;
@@ -31,8 +32,17 @@ const GENERATION_FENCE_PATTERN=/^UPDATE discovery_authority SET generation\s*=\s
 // ADR 0142 decision 4: an assigned row (`basis = 'discovery'`, `match_reason` = the observation key) of the published run lives only while the stored
 // decision of its observation is `verified` with the TMDB identity of the Film the row names. A decision write that changes that identity (the status
 // leaves `verified`, the TMDB id or the Film changes) ends its batch with this statement, so the rows go in the same batch as the decision and a batch
-// that fails as a whole removes nothing. Rows of any other EPG run are historical and stay.
+// that fails as a whole removes nothing. Rows of any other EPG run are historical and stay, except as below for an owner write.
 const ASSIGNED_ROWS_DELETE="DELETE FROM published_epg_show WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND basis='discovery' AND match_reason=?";
+// ADR 0267: until the pinned run is replayed the readers also serve the previous run's rows, so an owner write deletes there too the rows of its observation that
+// name another Film than the decision now verifies; otherwise a rejected or replaced Film would keep showing. One run by its primary-key prefix; no carry run, no row.
+const CARRY_COLUMN_SQL="SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'";
+async function carriedRowsDelete(db,key,next){
+ const carry=carryRunSql('(SELECT programme_run_id FROM published_epg_authority WHERE id=1)');
+ if(!carry||Number((await one(db,CARRY_COLUMN_SQL))?.n)!==1)return [];
+ const kept=assignedIdentity(next)===null?'':String(next.filmId??'');
+ return [["DELETE FROM published_epg_show WHERE programme_run_id="+carry+" AND basis='discovery' AND match_reason=? AND film_id<>?",[key,kept]]];
+}
 function assignedIdentity(decision){
  if(!decision||typeof decision!=='object'||decision.status!=='verified'||decision.tmdbId==null||mediaKind(decision)!=='movie')return null;
  return String(decision.tmdbId)+'|'+String(decision.filmId??'');
@@ -3325,6 +3335,7 @@ async function commitOwnerWrite(env,spec,previous){
  const nextHash=await decisionHash(spec.next);
  const kind=mediaKind(spec.next);
  const receipt=spec.receipt||{state:'applied',decisionHash:nextHash};
+ const carried=await carriedRowsDelete(database(env),spec.key,spec.next);
  await commit(database(env),[
   fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?) AND EXISTS (SELECT 1 FROM discovery_intent WHERE idempotency_key=? AND state=\'running\')',[spec.key,spec.expectedHash,spec.idempotencyKey]),
   [FENCE_SQL,[]],
@@ -3334,6 +3345,7 @@ async function commitOwnerWrite(env,spec,previous){
   [FENCE_SQL,[]],
   ...(spec.evidence?.after||[]),
   ...assignedRowsDelete(spec.key,previous,spec.next),
+  ...carried,
   ['UPDATE discovery_intent SET state=\'receipt\', receipt_json=?, generation=? WHERE idempotency_key=? AND state=\'running\'',[JSON.stringify(receipt),gate.generation+1,spec.idempotencyKey]],
   [FENCE_SQL,[]],
  ]);

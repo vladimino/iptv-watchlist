@@ -9,6 +9,7 @@ const Countries=(()=>{
  };
  const list=codes=>Array.isArray(codes)?codes:[];
  return {
+  name,
   // Every country, in the stored order.
   all:codes=>list(codes).map(name).join(', '),
   // The card line: the first two, then «+N»; empty without data.

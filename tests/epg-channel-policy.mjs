@@ -281,5 +281,6 @@ assert.deepEqual(plain(eventFields({stats:{scanned:1}})),{},'a legacy scan adds 
  assert.ok(/регистрация новых каналов не удалась/.test(render({...failedRegistration,type:'epg'})));
  for(const href of ['https://evil.example/x','//evil.example','javascript:alert(1)','/a"b'])assert.ok(!render({channels:{total:1},policy:{href}}).includes('<a '),'only a same-origin path becomes a link: '+href);
  assert.ok(!/<script|onerror/i.test(render({channels:{total:1},warning:{code:'channel_policy_degraded',reason:'<script>x</script>'},policy:{mode:'degraded'}})),'the reason is escaped');
- assert.ok(!/\/admin/.test(app),'the public bundle names no admin path');}
+ // «Не тот фильм» on the Film page (ADR 0306 amendment) is the one admin link of the public bundle; nothing else there names an admin path.
+ assert.ok(!/\/admin/.test(app.replace('href="/admin/limb?','')),'the public bundle names no admin path besides that link');}
 console.log('EPG channel policy: legacy/filtered/degraded modes, deny_all/known_only/discover per slot, declaration-boundary registration in one pass, mode-based continuity without a coefficient, immutable event with warnings, flag-gated.');

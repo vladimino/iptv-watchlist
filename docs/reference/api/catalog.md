@@ -394,6 +394,19 @@ The `/films` and filmography duration is `runtime` (minutes, only when known) in
 
 Home, «Что посмотреть», Finds and Similar films draw the rows of the first three reads. Of the MCP tools only `person_filmography` passes the field through. One statement per answer (`readCountriesByFilm`, one bind, the primary key of `film_production_country`), no write; before migration 0116 the field is absent. Event lines, the compare picker, the header popup and Admin do not show countries.
 
+### Country filter (AIR-1236)
+
+«Страны» is a multi-select of production countries on the main page and on `/films`. It is **OR**: a Film passes when it has any selected country, then AND with every other filter. A Film without stored countries (`film_production_country`, still being backfilled) matches no selected country.
+
+| Surface | Parameter | Where it is applied |
+| --- | --- | --- |
+| Main page list, shortlist, period counters | address `country=<ISO code>`, repeated | browser, over `films[].countries`; the option counts ignore the country selection itself |
+| Finds, `GET /api/catalog/available` | `country`, repeated | the page statement, before its `LIMIT` (one `json_each` bind, primary key of `film_production_country`); re-checked by the browser. Without the D1 page path the answer is empty |
+| `GET /api/catalog/search` | `country=US,FR`, at most 50 codes, else `400` `invalid_country` | the reader: per-candidate probes, narrowing, and a candidate source over `film_production_country_by_code`. An unreadable table refuses the facet `country` (`countries_unavailable`), never an empty or unfiltered result |
+| `/films` address | `ccountry=US,FR` | the parameter above |
+
+`GET`/`HEAD /api/catalog/countries` (`film-countries/1`, `{countries:[code]}`) lists the codes stored in the catalog, the most frequent first, without counts, like the other `/films` filters. One covering-index aggregate, kept in the isolate for an hour (an empty list is not kept); `503` `countries_unavailable` when unreadable. `/films` asks for it when the owner first opens the group. The main page builds its own options from the loaded Films. Scenarios and the filter memory keep the selection. The MCP tools `film_search` (`countries`, comma list) and `finds_search` (`countries`, array) pass it through.
+
 ### Film detail credits (AIR-997)
 
 `sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. The Film page People block reads this section for every overlaid row ([states](../../architecture/ui-and-read-models.md#film-page-people-block-air-1000)); `roleId` is the id of the programme filter, never a Person link.
@@ -428,7 +441,7 @@ In canonical authority the section is the bounded cast selection of the embedded
 | Section | Fields |
 | --- | --- |
 | `watchlist` | `state`, `member` (`true`, `false` or `"unknown"`), `reason?` |
-| `availability` | `state`, `coverage` (`known_only` or `incomplete`), `coverageReasons?` (only with `incomplete`), `programmeRunId`, `generation`, `carryRunId?` (ADR 0267), `shows[]`, `lifecycle` (`availableNow`, `availableUntil`, `nextStart`, `availability`), `reason?` |
+| `availability` | `state`, `coverage` (`known_only` or `incomplete`), `coverageReasons?` (only with `incomplete`), `programmeRunId`, `generation`, `carryRunId?` (ADR 0267), `shows[]`, `records?` (the Discovery observation keys behind the served shows that have a correctable record; absent when none, as for shows matched by title alone), `lifecycle` (`availableNow`, `availableUntil`, `nextStart`, `availability`), `reason?` |
 | `personal` | `state`, `watched` and `rating` as `{state, value?}`, `coverage` `{state, reason?}`, `reason?` |
 | `predictions` | `state`, `route` (`legacy`, `film_id` or `unknown`), `prediction`, `fingerprint`, `freshness` `{state, reason?}`, `candidates?`, `reason?` |
 

@@ -111,6 +111,18 @@ sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_
  +`('tmdb_4002','4002','movie','tmdb:4002',NULL,${q(G1)},1,'current',${q(JSON.stringify({id:'tmdb_4002',tmdbId:'4002',actors:[{id:'tmdb_actor/special',name:'Special'}],directors:[{id:'tmdb_director/1',name:'Director'}],genres:['Драма']}))})`);
 const actorPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,actorNeedles:['tmdb_actor/special','person:tmdb_actor/special'],minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(actorPage.tmdbIds,['4002'],'actor credit is applied in SQL before LIMIT');
+// AIR-1236: countries are OR and cut before the LIMIT; a Film without stored countries matches none. tmdb_1030..1032 sit below the first page.
+for(const [n,codes] of [[1030,['US']],[1031,['FR','GB']],[1032,['DE']]]){
+ const id='film:country-'+n;
+ sql(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${q(id)},1,NULL,'2026-12-20T00:00:00.000Z')`);
+ sql(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},'tmdb',${q(String(n))},1,0)`);
+ codes.forEach((code,position)=>sql(file,`INSERT INTO film_production_country (film_id,country_code,position) VALUES (${q(id)},${q(code)},${position})`));
+}
+const byCountries=async countries=>(await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,countries,minRating:4,minProbability:.7,limit:16})).tmdbIds;
+assert.deepEqual(await byCountries(['US']),['1030'],'a find below the first page is not lost behind the LIMIT');
+assert.deepEqual(await byCountries(['GB','US']),['1030','1031'],'any selected country');
+assert.deepEqual(await byCountries(['JP']),[],'no stored country, no match');
+assert.equal((await byCountries([])).length,16,'an empty selection is no filter');
 const byGenres=async genreNeedles=>(await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,genreNeedles,minRating:4,minProbability:.7,limit:16})).tmdbIds;
 assert.deepEqual(await byGenres([['Драма','драма']]),['4002'],'a genre is applied in SQL before LIMIT');
 assert.deepEqual(await byGenres([['Драма','драма'],['Комедия','комедия']]),[],'genres are AND in SQL: every selected genre is asked for');

@@ -430,8 +430,8 @@ const nextRevision=key=>count("SELECT COALESCE(MAX(revision),0)+1 AS n FROM disc
   const h=await hash(await read('obs-d'));
   return doAssign('obs-d','112',{command:{supersedes:{requestId:first.requestId,decisionHash:h}}});
  })();
- assert.ok(one.statements>=12&&one.statements<=13,'one row: the 7-8 of the domain batch, 2 for the row, 1 for the order assertion, 2 for the commit witness and its consume assertion (ADR 0227): '+one.statements);
- assert.ok(replacement.statements>=14&&replacement.statements<=15,'a replacement carries two more: '+replacement.statements);
+ assert.ok(one.statements>=13&&one.statements<=14,'one row: the 7-8 of the domain batch, 2 for the row, 1 for the order assertion, 2 for the commit witness and its consume assertion (ADR 0227), 1 for the carried rows of ADR 0267: '+one.statements);
+ assert.ok(replacement.statements>=15&&replacement.statements<=16,'a replacement carries two more: '+replacement.statements);
  assert.ok(Math.max(...batches)<=Authority.STATEMENT_CAP);
 }
 
