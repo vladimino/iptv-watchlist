@@ -17,6 +17,7 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=68).sort();
 // The numbered availability migration is applied explicitly on the <=68 prefix (its guard requires v68).
 const NUMBERED=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8');
+const generations=file=>String(sqliteSync([file],{input:'SELECT group_concat(n) FROM generation_log;',encoding:'utf8'}).stdout).trim();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const plan=(file,query)=>{const r=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+query+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout).replace(/\s+/g,' ');};
@@ -287,13 +288,17 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  show(file,{filmId:'AAA1',start:NOW-H,end:NOW,canon:'film:a',lid:'AAA1',tmdb:'202',channelId:'c2'}); // lid contradicts B: stays
  show(file,{filmId:'AAA1',start:NOW-3*H,end:NOW-2*H,canon:'film:a',channelId:'c3'});            // reference-less: stays
  show(file,{filmId:'AAA1',start:NOW-4*H,end:NOW-3*H,canon:'film:a',tmdb:'202',channelId:'c4',run:'run-old'}); // earlier generation: stays
+ // The moved rows move the Discovery generation, so the kept Finds candidate set is read again (read cost programme).
+ sqlite(file,"UPDATE discovery_authority SET mode='d1',cutover='open',generation=5 WHERE id=1;CREATE TABLE IF NOT EXISTS generation_log (n INTEGER);CREATE TRIGGER generation_seen AFTER UPDATE OF generation ON discovery_authority BEGIN INSERT INTO generation_log VALUES (NEW.generation); END");
  const corr=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.deepEqual([corr.moved,corr.survivor],[1,'film:b'],'only the current-run row whose every reference is B\'s moves');
+ assert.equal(generations(file),'6','the correction moved the Discovery generation once');
  const after=canonOf(file);
  assert.deepEqual(after.map(r=>r.canonical_film_id),['film:a','film:b','film:a'],'coordinates and the other rows are preserved');
  assert.equal(canonOf(file,'run-old')[0].canonical_film_id,'film:a','earlier generations are not rewritten');
  const again=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.equal(again.moved,0,'a repeated correction is idempotent');
+ assert.equal(generations(file),'6','nothing moved, the generation stays');
  const already=await Binding.correctAvailabilityBinding(envOn(file),{oldFilmId:'film:b',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE});
  assert.deepEqual([already.moved,already.reason],[0,'already_current']);
  // the corrected read now shows the moved row under B and stale-excludes it under A

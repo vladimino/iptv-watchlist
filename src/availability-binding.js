@@ -183,6 +183,7 @@ export const AVAILABILITY_CORRECTION_SQL='UPDATE published_epg_show SET canonica
  +'AND (source_tmdb IS NULL OR source_tmdb IN (SELECT value FROM json_each(?))) '
  +'AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) '
  +'AND '+singlePlanValiditySql('?')+' RETURNING canonical_film_id';
+const CORRECTION_GENERATION_SQL="UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) RETURNING generation";
 const validPin=pin=>pin&&typeof pin.programmeRunId==='string'&&pin.programmeRunId.length>0&&Number.isSafeInteger(pin.generation);
 const validLease=lease=>lease&&typeof lease.id==='string'&&lease.id.length>0;
 export function correctionStatement(oldFilmId,item,{pin,lease,nowMs=Date.now()}={}){
@@ -215,12 +216,14 @@ export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,lease
  if(survivors.size>1)return {moved:0,survivor:null,reason:'reference_disagreement'};
  const survivor=attached[0].survivor;
  if(survivor===oldFilmId)return {moved:0,survivor,reason:'already_current'};
- let moved=0,skipped=0;
+ let moved=0,skipped=0,failure=null;
  for(const item of attached){
   const statement=correctionStatement(oldFilmId,item,{pin,lease,nowMs});
   if(statement===null){skipped++;continue;}
   try{moved+=(await many(db,statement[0],statement[1])).length;}
-  catch{return {moved,survivor,reason:'correction_failed',skipped};}
+  catch{failure='correction_failed';break;}
  }
- return {moved,survivor,skipped};
+ // A moved row moves the Discovery generation too, after the rows, so a reader that keeps a derived set by it (the Finds candidates) reads again. A failure here leaves the correction applied.
+ if(moved){try{await many(db,CORRECTION_GENERATION_SQL,[lease.id,nowMs??Date.now()]);}catch{console.log(JSON.stringify({event:'availability_correction_generation_failed'}));}}
+ return failure?{moved,survivor,reason:failure,skipped}:{moved,survivor,skipped};
 }

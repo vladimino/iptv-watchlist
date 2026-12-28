@@ -380,12 +380,14 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  if(gate.state!=='open')return refuse(gate.state==='held'?'film_person_held':'film_person_unavailable');
  // AIR-1155 (the «Программа» form only): `only` narrows the rows ({sql, params} appended to their predicate over `s`), `also` is one more statement of the same batch, so the same snapshot.
  const range=[fromMs,toMs],narrow=guide&&only?only.sql:'',scope=narrow?[...range,...only.params]:range;
+ // A narrowing that names Films also names the by-film index, so the window of the whole run is not scanned for a page of Films.
+ const seek=sql=>narrow&&only.index?sql.replace('INDEXED BY published_epg_show_by_generation','INDEXED BY '+only.index):sql;
  try{
   answers=await readBatch(db,[
    [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
-   [guide?GUIDE_ROWS_SQL.replace(' LIMIT ?',narrow+' LIMIT ?'):ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...scope,rowMax+1],'many'],
+   [guide?seek(GUIDE_ROWS_SQL).replace(' LIMIT ?',narrow+' LIMIT ?'):ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...scope,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
-   ...identitySetSpecs(guide?GUIDE_STORED+narrow:WINDOW_STORED,scope,rowMax),
+   ...identitySetSpecs(guide?seek(GUIDE_STORED)+narrow:WINDOW_STORED,scope,rowMax),
    ...(also?[[also.sql,also.params,'many']]:[]),
   ]);
  }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable',{cause:error});}
