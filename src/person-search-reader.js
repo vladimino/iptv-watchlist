@@ -72,7 +72,8 @@ const charCount=text=>{let n=0;for(const _ of text)n++;return n;};
 const clamp=(value,low)=>Math.max(low,value);
 
 // ---- typed input (pure) ------------------------------------------------------------------------------------------------------------
-const PERSON_ID=/^person:[^\s\u0000-\u001f\u007f]{1,290}$/u;
+// A legacy record id is built from the person's name (`person:director/Joe Russo`): after its role prefix it may hold spaces. Any other `person:` text with a space is a name query.
+const PERSON_ID=/^person:(?:[^\s\u0000-\u001f\u007f]{1,290}|(?=[^]{1,290}$)(?:actor|director|tmdb_actor|tmdb_director|role)\/[^\u0000-\u001f\u007f]+)$/u;
 const TMDB_PERSON=/^tmdb_person[_:]([1-9]\d{0,11})$/i;
 const LB_PERSON=/^letterboxd_person[_:]([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/i;
 const WIKIDATA=/^wikidata[_:](Q[1-9]\d{0,11})$/i;

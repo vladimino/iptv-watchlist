@@ -109,7 +109,8 @@ export function parseNotificationCursor(value){
  const found=CURSOR.exec(value);
  return found&&Number.isSafeInteger(Number(found[2]))?[found[1],Number(found[2])]:null;
 }
-const GROUP_KEY=/^(anticipated|find|person:[\x21-\x7e]{1,300})$/;
+// A Person id may hold spaces and non-ASCII letters after its role prefix (`person:director/Joe Russo`).
+const GROUP_KEY=/^(anticipated|find|person:(?:[\x21-\x7e]{1,300}|(?:actor|director|tmdb_actor|tmdb_director|role)\/[^\u0000-\u001f\u007f]{1,290}))$/u;
 export const isNotificationGroup=value=>typeof value==='string'&&GROUP_KEY.test(value);
 const kindOf=key=>key==='anticipated'||key==='find'?key:'person';
 
