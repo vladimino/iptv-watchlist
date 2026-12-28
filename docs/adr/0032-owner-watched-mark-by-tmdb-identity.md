@@ -159,7 +159,7 @@ Today's facts code cannot record that statement. `linkFilm` refuses a record wit
 ## Amendment 2026-12-28: the manual mark is removed
 
 **Status:** Accepted 2026-12-28 (owner decision).
-**Approval source:** pending; the Delivery Controller records the owner's decision link before merge.
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2473#issuecomment-8151266090
 
 **Decision (owner, 2026-12-28, verbatim):** «да, конечно убирай, это было временное решение до починки импорта, чтоб в качестве находок не подсказывали хорошие, но известные мне фильмы».
 
