@@ -178,7 +178,7 @@ An `already_running` from an overlap is a normal lost slot, not an incident, and
 
 ## One film without a current prediction
 
-Open `/admin/limb`, find the film among the prediction or fingerprint items and press «Разобрать прогноз» (or read `GET /api/admin/prediction-recovery?film=<storedId>`, [contract](../reference/api/admin.md#prediction-recovery-get-apiadminprediction-recovery)). The read writes nothing and starts nothing. There is no targeted retry or requeue of one film ([why](../reference/api/admin-actions.md#prediction-recovery)); act on the verdict instead:
+Read `GET /api/admin/prediction-recovery?film=<storedId>` ([contract](../reference/api/admin.md#prediction-recovery-get-apiadminprediction-recovery)); `GET /api/admin/limbo` lists the films with a prediction or fingerprint cause. The read writes nothing and starts nothing. There is no targeted retry or requeue of one film ([why](../reference/api/admin-actions.md#prediction-recovery)); act on the verdict instead:
 
 | Verdict | What to do |
 | --- | --- |

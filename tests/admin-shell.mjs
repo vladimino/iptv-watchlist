@@ -62,21 +62,21 @@ assert.doesNotMatch(movieHtml, /id="admin-search"|admin-query/);
 assert.match(worker, /const filmDocument=\/\^\\\/film\\\/\(\[\^\/\]\{1,1024\}\)\$\/\.exec\(url\.pathname\);\s*const page=url\.pathname==='\/events'\?'\/':filmDocument\?'\/':url\.pathname/);
 assert.match(worker, /\/api\/admin\//);
 assert.doesNotMatch(worker, /pathname==='\/admin'\?'\/'/);
-assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url\.pathname==='\/admin\/limbo'/);
+assert.match(worker, /\['\/admin\/limbo','\/admin\/limb\/all','\/admin\/identity\/revoke'\]\.includes\(url\.pathname\)\)return adminPageRedirect\(url,'\/admin\/limb'\)/);
 assert.match(build, /assets\['\/admin'\]=\{body:fs\.readFileSync\('public\/admin-overview\.html'/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
 assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-tmdb-replace-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-removal-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
-const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
+const limbHtml = fs.readFileSync('public/admin-limb.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const expectedNav = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limboHtml]]) {
+for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limbHtml]]) {
   const nav = source.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
   assert.ok(nav, name);
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);
   assert.deepEqual(links, expectedNav, name);
   assert.equal((source.match(/<nav class="admin-views"/g) || []).length, 1, name);
-  assert.ok(source.indexOf('class="admin-workspace"') < source.indexOf('<nav class="admin-views"') && source.indexOf('<nav class="admin-views"') < source.indexOf('class="admin-main"'), name);
+  assert.ok(source.indexOf('class="admin-workspace"') < source.indexOf('<nav class="admin-views"') && source.indexOf('<nav class="admin-views"') < source.indexOf('class="admin-main'), name);
   assert.doesNotMatch(source, /Лимбо|view=health|href="\/admin\/limbo"/, name);
   assert.match(source, /<script src="\/status-footer\.js"><\/script>/, name);
   assert.doesNotMatch(source, /src="\/app\.js"/, name);
@@ -221,7 +221,7 @@ workerContext.AdminLiveReader = {
   async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
 };
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
-workerContext.ASSETS['/admin/limb/all'] = {body: limboHtml, type: 'text/html'};
+workerContext.ASSETS['/admin/limb'] = {body: limbHtml, type: 'text/html'};
 const aliasBucket = {async get() {throw new Error('the page alias reads nothing');}, async put() {throw new Error('the page alias writes nothing');}, async list() {throw new Error('the page alias lists nothing');}};
 const aliasExecution = {waitUntil() {throw new Error('the page alias does no background work');}};
 const pageResponse = (path, method = 'GET') => workerContext.worker.fetch(new Request('https://iptv.example' + path, {method}), {BUCKET: aliasBucket}, aliasExecution);
@@ -233,31 +233,18 @@ for (const [from, to] of [['/admin?q=мост', '/admin/films?q=%D0%BC%D0%BE%D1%
 const home = await pageResponse('/admin');
 assert.equal(home.status, 200);
 assert.equal(await home.text(), html, 'the admin home is served as its own asset');
-// ADR 0306: a filtered Limb link moves to the queues page with its filter.
-const filtered = await pageResponse('/admin/limb?cause=stalled');
-assert.equal(filtered.status, 302);
-assert.equal(filtered.headers.get('location'), '/admin/limb/all?cause=stalled');
-const limbPage = await pageResponse('/admin/limb/all?cause=stalled');
-assert.equal(limbPage.status, 200);
-assert.equal(limbPage.headers.get('location'), null);
-assert.equal(await limbPage.text(), limboHtml);
-const alias = await pageResponse('/admin/limbo?kind=observation&cause=stalled&age=14');
-assert.equal(alias.status, 302);
-assert.equal(alias.headers.get('location'), '/admin/limb/all?kind=observation&cause=stalled&age=14');
-assert.equal(alias.headers.get('cache-control'), 'no-store');
-const followed = await pageResponse(alias.headers.get('location'));
-assert.equal(followed.status, 200);
-assert.equal(followed.headers.get('location'), null, 'the canonical path does not redirect again');
-assert.equal(await followed.text(), limboHtml);
-const headAlias = await pageResponse('/admin/limbo?kind=film', 'HEAD');
-assert.equal(headAlias.status, 302);
-assert.equal(headAlias.headers.get('location'), '/admin/limb/all?kind=film');
-const headFollowed = await pageResponse(headAlias.headers.get('location'), 'HEAD');
-assert.equal(headFollowed.status, 200, 'HEAD of the canonical page is not a 404');
-assert.equal(headFollowed.headers.get('location'), null);
-assert.match(headFollowed.headers.get('content-type'), /text\/html/);
-assert.equal(headFollowed.headers.get('cache-control'), 'no-cache');
-assert.equal(await headFollowed.text(), '', 'HEAD carries the content type and an empty body');
+// ADR 0306: the retired queue and revoke pages lead to the Limb.
+for (const from of ['/admin/limbo?kind=observation', '/admin/limb/all?cause=stalled', '/admin/identity/revoke?key=a']) {
+  for (const method of ['GET', 'HEAD']) {
+    const moved = await pageResponse(from, method);
+    assert.equal(moved.status, 302, from);
+    assert.equal(moved.headers.get('location'), '/admin/limb' + from.slice(from.indexOf('?')), from);
+    const followed = await pageResponse(moved.headers.get('location'), method);
+    assert.equal(followed.status, 200, from);
+    assert.equal(followed.headers.get('location'), null, 'the Limb does not redirect again');
+    assert.equal(await followed.text(), method === 'HEAD' ? '' : limbHtml);
+  }
+}
 const postedAlias = await pageResponse('/admin/limbo?kind=film', 'POST');
 assert.equal(postedAlias.status, 404);
 assert.equal(postedAlias.headers.get('location'), null, 'a POST to the page alias is not redirected');

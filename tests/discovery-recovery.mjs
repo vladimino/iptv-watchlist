@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {
-  DISCOVERY_NEXT_ACTORS, DISCOVERY_RECONSIDER_EFFECTS, DISCOVERY_RECONSIDER_REASONS, DISCOVERY_RECOVERY_VERDICTS, DISCOVERY_RETRY_HELPS, DISCOVERY_SERIES_STATES,
+  DISCOVERY_NEXT_ACTORS, DISCOVERY_RECONSIDER_EFFECTS, DISCOVERY_RECOVERY_VERDICTS, DISCOVERY_RETRY_HELPS, DISCOVERY_SERIES_STATES,
   assessObservationRecovery, discoverySeriesState, observationActionable, observationActivity, observationEvidenceKey, reconsiderIssue, reconsideredDecision,
 } from '../src/domain/discovery-recovery.js';
-import {OBS_GATE_COPY} from '../src/admin/discovery-recovery-view.js';
 
 // Pure and offline. In the Worker it is consumed only by the discovery recovery adapter, scoped; no other read wires it.
 const source = fs.readFileSync('src/domain/discovery-recovery.js', 'utf8');
@@ -418,8 +417,7 @@ for (const [fields, reason] of [
   assert.equal(execute.reason, reason, JSON.stringify(fields));
   assert.deepEqual(execute.effect, {when: 'none', at: null});
 }
-// The closed vocabularies, and Russian copy for every reason the gate can give.
-assert.deepEqual(Object.keys(OBS_GATE_COPY).sort(), [...DISCOVERY_RECONSIDER_REASONS].sort());
+// The closed vocabularies.
 assert.deepEqual(DISCOVERY_RECONSIDER_EFFECTS, ['next_ordinary_chunk', 'after_series_wait', 'next_series', 'none']);
 
 // The issue the action contract judges by: eligible, ineligible, or unknown when the evidence cannot tell.

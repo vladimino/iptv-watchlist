@@ -1,7 +1,6 @@
-// The owner page /admin/limb/all, on the code the Worker actually serves. Its page script is an asset of the built Worker (the file build.mjs makes, run after
+// The owner page /admin/limb, on the code the Worker actually serves. Its page script is an asset of the built Worker (the file build.mjs makes, run after
 // `return-home.js` as the page loads it) and runs in a vm over a generic DOM stand-in: it starts only its own script, sends exactly one initial GET to its own route
-// and throws nothing. It also reads the nav of every owner page. The identity queue page /admin/identity is gone (AIR-1208): no nav link and no served asset; its
-// read API stays and is covered by tests/admin-identity-work-api.mjs.
+// and throws nothing. It also reads the nav of every owner page. The retired queue, revoke and identity pages are not served.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -18,12 +17,12 @@ assert.ok(start >= 'const ASSETS='.length && end > start, 'the served assets are
 const ASSETS = JSON.parse(bundleText.slice(start, end));
 const returnHome = ASSETS['/return-home.js'].body;
 const PAGES = {
-  limb: {route: '/admin/limb/all', script: '/admin-limbo.js', own: 'limbo', ownPath: /^\/api\/admin\/limbo\?/},
+  limb: {route: '/admin/limb', script: '/admin-limb.js', own: 'limb', ownPath: /^\/api\/admin\/limb\/stuck/},
 };
 
 // ---- the served pages: routes, nav, no identity queue on the Limb page ----
 const NAV = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb', '/admin/limb/all', '/admin/channels']) {
+for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb', '/admin/channels']) {
   const asset = ASSETS[route];
   assert.ok(asset, route + ' is a served page');
   const nav = asset.body.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
@@ -31,29 +30,25 @@ for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);
   assert.deepEqual(links, NAV, route + ': the same tabs in the same order');
   const current = [...nav[0].matchAll(/<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/g)].map(match => match[1].match(/href="([^"]+)"/)[1]);
-  assert.deepEqual(current, [route.replace('/limb/all', '/limb')], route + ': exactly its own tab is current');
+  assert.deepEqual(current, [route], route + ': exactly its own tab is current');
 }
-{
-  const limb = ASSETS['/admin/limb/all'].body;
-  assert.doesNotMatch(limb, /iw-section|id="iw-|Единая очередь идентификации|admin-identity\.js/, 'the Limb page holds no identity queue, nested or linked');
-  assert.match(limb, /<script src="\/admin-limbo\.js"><\/script>/);
-  const limboJs = ASSETS['/admin-limbo.js'].body;
-  assert.doesNotMatch(limboJs, /iwLive|startIdentityWork|loadIdentityWork|identity-work|iwIdle|iwAfterLimbo/, 'the Limb bundle holds no identity code');
-  assert.ok(limboJs.includes('function startLimbo()'));
-  assert.equal((limboJs.match(/\bstartLimbo\(\);/g) || []).length, 1, 'one start of the Limb page, at the end of its own script');
-  assert.equal(ASSETS['/admin/identity'], undefined, 'the identity page is not served');
-  assert.equal(ASSETS['/admin-identity.js'], undefined, 'nor its script');
-}
+for (const gone of ['/admin/limb/all', '/admin-limbo.js', '/admin/identity', '/admin-identity.js', '/admin/identity/revoke', '/admin-identity-revoke.js']) assert.equal(ASSETS[gone], undefined, gone + ' is not served');
 
-// ---- the built Worker serves both routes, owner pages only through the same Access application ----
+// ---- the built Worker serves the page; the retired addresses lead to it ----
 {
   const worker = (await import(pathToFileURL(WB.index).href + '?startup=' + process.pid)).default;
-  for (const [route, key] of [['/admin/limb', '/admin/limb'], ['/admin/limb/all', '/admin/limb/all']]) {
+  for (const [route, key] of [['/admin/limb', '/admin/limb']]) {
     for (const method of ['GET', 'HEAD']) {
       const response = await worker.fetch(new Request('https://iptv.example' + route, {method}), {BUCKET: {}}, {waitUntil() {}});
       assert.equal(response.status, 200, method + ' ' + route);
       assert.match(response.headers.get('Content-Type'), /^text\/html/);
       assert.equal(await response.text(), method === 'HEAD' ? '' : ASSETS[key].body);
+    }
+  }
+  for (const gone of ['/admin/limbo', '/admin/limb/all', '/admin/identity/revoke']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await worker.fetch(new Request('https://iptv.example' + gone + '?cause=stalled', {method}), {BUCKET: {}}, {waitUntil() {}});
+      assert.deepEqual([response.status, response.headers.get('Location')], [302, '/admin/limb?cause=stalled'], method + ' ' + gone);
     }
   }
 }
@@ -80,7 +75,7 @@ function node(name, registry) {
   return proxy;
 }
 
-const LIMBO_BODY = {pin: 'L2|x', snapshot: {}, items: [], nextCursor: null, total: 0, counts: {total: 0, byCause: {}, bySubsystem: {}, byKind: {}, actionNow: 0, actionNowByCause: {}}, filmStates: {comparable: true, count: 0, films: [], programmeRunId: 'r'}, coverage: {films: 'partial', filmsObserved: 0, observations: {available: false, reason: 'index_unavailable'}, observationsObserved: 0}, context: [], unread: [], thresholds: {}, attention: {mode: 'now', checked: true, reason: null, now: 0}};
+const LIMB_BODY = {rows: [], next: null, hold: null};
 
 async function boot(page, {fail = false, hold = false} = {}) {
   const spec = PAGES[page], registry = {listeners: []}, nodes = new Map();
@@ -90,11 +85,11 @@ async function boot(page, {fail = false, hold = false} = {}) {
   const gate = hold ? new Promise(resolve => {release = resolve;}) : null;
   const fetchImpl = async input => {
     const path = String(input);
-    const name = path.startsWith('/api/admin/limbo') ? 'limbo' : 'other';
+    const name = path.startsWith('/api/admin/limb/') ? 'limb' : 'other';
     sent.push({name, path});
     if (name === 'other') throw new Error('unexpected request ' + path);
     if (gate) await gate;
-    return fail ? {ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})} : {ok: true, status: 200, json: async () => LIMBO_BODY};
+    return fail ? {ok: false, status: 503, json: async () => ({error: 'storage_unavailable'})} : {ok: true, status: 200, json: async () => LIMB_BODY};
   };
   const location = {href: 'http://127.0.0.1' + spec.route, search: '', pathname: spec.route, origin: 'http://127.0.0.1'};
   const windowObject = {addEventListener(type, fn) {registry.listeners.push({name: 'window', type, fn});}, location, history: {pushState() {}, replaceState() {}, back() {}}};
@@ -122,7 +117,7 @@ for (const page of ['limb']) {
     assert.equal(own(p).length, 1, page + ': exactly one initial GET to its own route');
     assert.match(own(p)[0].path, p.spec.ownPath);
     assert.deepEqual(foreign(p), [], page + ': no request at all to the other page\'s route');
-    assert.ok(wired(p, '#limbo-refresh', 'click'), 'the Limb refresh button is wired');
+    assert.ok(wired(p, '#garden', 'click'), 'the Limb buttons are wired');
     await p.settle();
     assert.equal(own(p).length, 1, page + ': still one GET after settling (no automatic repeat)');
     assert.deepEqual(foreign(p), []);

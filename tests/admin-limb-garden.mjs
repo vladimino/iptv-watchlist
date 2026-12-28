@@ -14,7 +14,7 @@ const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, 
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
 const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
-async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar, confirm, remove} = {}) {
+async function boot({answers, rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked, similar, confirm, remove} = {}) {
   const sent = [], listeners = {};
   const scrolled = [];
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: selector => ({scrollIntoView: options => scrolled.push(`${selector} ${options.block}`)})};
@@ -25,6 +25,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     const call = {path: url.pathname.replace('/api/admin', ''), method: init.method || 'GET', params: url.searchParams, body: init.body && JSON.parse(init.body)};
     sent.push(call);
     if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
+    if (call.path === '/limb/answers') return answers ? reply(structuredClone(answers)) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery/not-film') { if (execute === 'lost') throw new Error('lost'); return reply({key: call.body.key, notFilm: call.body.notFilm, changed: true, decisionHash: 'hash-marked'}); }
     if (call.path === '/limb/not-film') return reply(marked || {rows: [{key: 'd|', title: 'Шоу', year: null, decisionHash: 'hash-d'}], next: null});
@@ -498,6 +499,50 @@ for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'
   assert.equal(page.sent.length, sent);
 }
 
+// «Мои ответы»: one read, day groups, «Показать ещё» and search without requests, revoke confirmed and answered in the same row.
+{
+  const at = days => new Date(Date.now() - days * 86400000).toISOString();
+  const list = Array.from({length: 25}, (_, index) => ({key: `k${index}|2001`, requestId: 'request-' + String(index).padStart(12, '0'), tmdbId: String(index + 1), at: at(index < 2 ? 0 : 1),
+    filmAdded: index === 0, title: `Передача ${index}`, film: index === 1 ? null : {title: `Фильм ${index}`, year: 2001}}));
+  const reads = {answers: {answers: list, truncated: false, hold: null}, rows, cards};
+  const open = async extra => { const page = await boot({...reads, ...extra}); await page.click('data-act', 'answers'); return page; };
+  const page = await open();
+  let html = page.html();
+  assert.deepEqual([page.count('/limb/answers'), page.writes().length], [1, 0]);
+  assert.match(html, /Мои ответы<\/h2><span class="gd-ans-count">25</);
+  assert.ok(html.indexOf('Сегодня') < html.indexOf('Передача 1<') && html.indexOf('Передача 1<') < html.indexOf('Вчера'));
+  assert.match(html, /TMDB 2</, 'a film outside the catalogue is named by its id');
+  assert.match(html, /Показать ещё 5/);
+  assert.doesNotMatch(html, /Передача 20<|Отмеченные «не фильм»/);
+  await page.click('data-act', 'answers-more');
+  assert.match(page.html(), /Передача 24</);
+  // Asked first; «Нет» writes nothing; then the existing preview, confirm and execute, and the added film is removed.
+  await page.click('data-ask', list[0].requestId);
+  assert.match(page.html(), /Связь снимется, а добавленный фильм уберётся из каталога/);
+  await page.click('data-act', 'answer-no');
+  await page.click('data-ask', list[0].requestId);
+  assert.equal(page.writes().length, 0);
+  await page.click('data-revoke', list[0].requestId);
+  assert.deepEqual(page.writes().map(call => call.path), ['/discovery-recovery/revoke-confirm', '/discovery-recovery/revoke-execute', '/discovery-recovery/added-film-remove']);
+  assert.match(page.html(), /✓ Отозвано, фильм убран из каталога/);
+  assert.doesNotMatch(page.html(), new RegExp(`data-ask="${list[0].requestId}"`));
+  assert.equal(page.count('/limb/answers'), 1);
+  await page.click('data-act', 'answers-close');
+  assert.match(page.html(), /data-act="answers"/);
+
+  const kept = await open({remove: {result: 'refused', reasons: ['rating']}});
+  await kept.click('data-ask', list[0].requestId);
+  await kept.click('data-revoke', list[0].requestId);
+  assert.match(kept.html(), /✓ Связь снята, но фильм остался в каталоге: у него есть твоя оценка/);
+
+  // A paused programme refuses the button, as every other write of the page.
+  const paused = await open({answers: {answers: list, truncated: false, hold: {kind: 'epg'}}});
+  assert.match(paused.html(), /Обновляется программа передач/);
+  assert.match(paused.html(), new RegExp(`data-ask="${list[0].requestId}" disabled`));
+
+  const failed = await open({answers: null});
+  assert.match(failed.html(), /Не удалось прочитать список/);
+}
 console.log('admin-limb-garden: ok');
 // The EPG-priority pause (ADR 0135): said before anything is pressed, the writing buttons off, looking and «Позже» still work, and the line leaves by itself.
 {

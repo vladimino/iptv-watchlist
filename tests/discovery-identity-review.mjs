@@ -8,11 +8,9 @@ import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Identity from '../src/domain/discovery-identity-review.js';
 import * as DI from '../src/domain/discovery-observation-index.js';
-import {OBS_IDENTITY_REASON_COPY, obsIdentityBlocked, obsIdentityPreviewText} from '../src/admin/discovery-recovery-view.js';
 
 const source = fs.readFileSync('src/domain/discovery-identity-review.js', 'utf8');
 assert.doesNotMatch(source, /\bfetch\b|BUCKET|Date\.now|new Date\(/, 'the identity module is pure');
-for (const reason of Identity.DISCOVERY_IDENTITY_REASONS) assert.equal(typeof OBS_IDENTITY_REASON_COPY[reason], 'string', reason);
 assert.deepEqual(Identity.identityFromTitle(), {ok: false, reason: 'title_only', tmdbId: null});
 assert.equal(Identity.identityMovieId('11'), '11');
 assert.equal(Identity.identityMovieId('0'), null);
@@ -74,10 +72,6 @@ assert.equal(rejected.retryAt, null);
 assert.deepEqual(rejected.rejectedTmdbIds, ['11']);
 assert.equal(rejected.evidenceKey, 'ev');
 assert.equal(Identity.identityCommand({...record, decision: rejected}, {effect: 'reject', tmdbId: '11', basis: 'не тот'}, null).reason, 'already_current');
-const shown = {identity: offer, observation: {title: 'Тихий', key: 'тихий|2001'}, index: {programmeRunId: 'run-1'}};
-assert.equal(obsIdentityPreviewText(shown, {identityEffect: 'reject', identityTarget: '11'}), 'Сейчас: гипотеза 11 → Станет: id 11 заблокирован только у наблюдения «Тихий».');
-assert.equal(obsIdentityPreviewText(shown, {identityEffect: 'assign', identityTarget: ''}), '');
-assert.match(obsIdentityBlocked(shown, {identityEffect: 'reject', identityTarget: '99', identityBasis: 'не тот'}), /уже стоит на этом решении/);
 
 const sha = text => createHash('sha256').update(text).digest('hex');
 const memory = new MemoryBucket();

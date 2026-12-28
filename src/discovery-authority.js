@@ -1726,6 +1726,21 @@ export async function readStuckWindow(env,{after='',limit}){
  }
  return {handled:true,gate,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
 }
+// «Мои ответы» of the Limb (ADR 0306): the owner's applied assigns that the current decision still carries, newest first. `discovery_intent` holds only owner
+// actions, so its scan is bounded by the owner's own presses; each row then takes one decision by primary key and one observation by (residence, key).
+export const OWNER_ANSWERS_SQL="SELECT i.idempotency_key AS request_id, i.observation_key, json_extract(i.issued_json,'$.confirmedAt') AS answered_at, json_extract(i.command_json,'$.tmdbId') AS tmdb_id, json_extract(i.receipt_json,'$.filmAdded') AS film_added, (SELECT o.payload_json FROM discovery_observation o WHERE o.residence IN ('active','archive','retiring','unreferenced') AND o.observation_key=i.observation_key ORDER BY o.residence LIMIT 1) AS observation_json FROM discovery_intent i CROSS JOIN discovery_decision d ON d.observation_key=i.observation_key WHERE i.kind='identity_assign' AND i.state='receipt' AND json_extract(d.payload_json,'$.ownerIdentity.requestId')=i.idempotency_key ORDER BY answered_at DESC LIMIT ?";
+// The current title and year of catalogue Films by TMDB movie id, through `film_external_id(scheme, value)`.
+export const OWNER_ANSWER_FILMS_SQL="SELECT x.value AS tmdb_id, f.original_title AS original_title, m.year AS year, (SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film_external_id x JOIN film f ON f.id=x.film_id LEFT JOIN film_metadata m ON m.film_id=f.id WHERE x.scheme='tmdb' AND x.value IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)";
+export async function readOwnerAnswers(env,{limit}){
+ const gate=await readAuthority(env);
+ if(!gate.ready)return {handled:false};
+ assertOpen(gate);
+ const db=database(env),rows=await many(db,OWNER_ANSWERS_SQL,[limit+1]);
+ const films=new Map();
+ const ids=[...new Set(rows.slice(0,limit).map(row=>String(row.tmdb_id)))];
+ if(ids.length)for(const film of await many(db,OWNER_ANSWER_FILMS_SQL,[JSON.stringify(ids)]))films.set(String(film.tmdb_id),{title:film.title||film.original_title||null,year:film.year??null});
+ return {handled:true,gate,films,rows:rows.slice(0,limit),truncated:rows.length>limit};
+}
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');

@@ -108,7 +108,7 @@ Lane order is `film`, `epg_observation`, `watchlist_admission`, `letterboxd_rate
 
 ## Consumers
 
-There is no owner page for this read: AIR-1208 removed `/admin/identity` with its script and navigation tab. The route is unchanged. It is read by the MCP `identity_work` read of `/mcp/site`; it has no browser consumer. The older queues stay on `/admin/limb/all`, with the revoke of old assignments.
+There is no owner page for this read: AIR-1208 removed `/admin/identity` with its script and navigation tab. The route is unchanged. It is read by the MCP `identity_work` read of `/mcp/site`; it has no browser consumer. The older queue pages are removed; `/admin/limb` lists past assignments for revoke under «Мои ответы».
 
 ## Registry
 

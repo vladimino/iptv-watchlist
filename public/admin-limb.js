@@ -45,7 +45,7 @@ const GARDEN_KEPT = {
 };
 const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
 const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
-const gd = {notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set()};
+const gd = {answers: null, notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set()};
 
 const gardenEl = () => document.querySelector('#garden');
 function gardenEscape(value) {
@@ -85,7 +85,7 @@ const gardenShowError = () => gardenEl().querySelector?.('[role="alert"]')?.scro
 // The inside of a button: its own words, or the spinner and what it is doing now.
 const gardenLabel = (kind, id, text) => gardenIs(kind, id) ? GARDEN_SPIN + gd.pending.label : text;
 // The buttons a hold refuses. «Позже», search and «Выбрать» write nothing on the server and stay.
-const gardenWrites = (kind, id) => kind === 'pick' || kind === 'restore' || (kind === 'undo' && !gd.bed.find(item => item.key === id)?.later) || (kind === 'act' && id === 'notfilm');
+const gardenWrites = (kind, id) => kind === 'pick' || kind === 'restore' || kind === 'revoke' || (kind === 'undo' && !gd.bed.find(item => item.key === id)?.later) || (kind === 'act' && id === 'notfilm');
 const gardenState = (kind, id) => `${gardenIs(kind, id) ? ' aria-busy="true"' : ''}${gd.busy || (gd.hold && gardenWrites(kind, id)) ? ' disabled' : ''}`;
 // Every read of this page brings the state along; a refusal text that the hold caused leaves with it.
 function gardenHeld(body) {
@@ -96,7 +96,7 @@ function gardenHeld(body) {
   const caused = text => [...gd.refusals].some(refusal => text?.includes(refusal));
   if (caused(gd.card?.failure)) gd.card.failure = null;
   if (caused(gd.notice)) gd.notice = null;
-  for (const item of [...gd.bed, ...(gd.marked?.rows || [])]) if (caused(item.note)) item.note = null;
+  for (const item of [...gd.bed, ...(gd.marked?.rows || []), ...(gd.answers?.rows || [])]) if (caused(item.note)) item.note = null;
 }
 async function gardenReadHold() {
   const result = await adminCall('/limb/stuck', {state: 1});
@@ -426,15 +426,18 @@ function gardenEndHtml() {
 function gardenRender() {
   let html;
   // The two steps of «Другой» have their own header, with the place in the bed.
-  const wizard = !gd.marked && !!gd.card?.programme && !gd.card.unknown && gd.card.view !== 'main';
-  if (gd.marked) html = gardenMarkedHtml();
+  const listed = !!gd.marked || !!gd.answers;
+  const wizard = !listed && !!gd.card?.programme && !gd.card.unknown && gd.card.view !== 'main';
+  if (gd.answers) html = gardenAnswersHtml();
+  else if (gd.marked) html = gardenMarkedHtml();
   else if (gd.card || gd.finding) {
     const last = gd.bed[gd.bed.length - 1];
     html = (wizard ? '' : gardenBed()) + (gd.card ? gardenCardHtml() : gardenWait('Ищу похожие записи…')) + (last ? `<div class="gd-toast" role="status"><span>${gardenEscape(last.note || `✓ ${last.title} → ${last.text}`)}</span>${gardenUndoButton(last)}</div>` : '');
   } else if (gd.bed.length >= GARDEN_BED || gd.stop) html = gardenEndHtml();
   else html = gardenWait('Читаю…');
-  if (!gd.marked && gd.notice) html = `<p class="admin-note is-failed" role="alert">${gardenEscape(gd.notice)}</p>` + html;
-  const open = !gd.marked && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p><button type="button" class="pc-link" data-act="marked"${gd.busy ? ' disabled' : ''}>Отмеченные «не фильм»</button></p>` : '';
+  if (!listed && gd.notice) html = `<p class="admin-note is-failed" role="alert">${gardenEscape(gd.notice)}</p>` + html;
+  const link = (act, text) => `<button type="button" class="pc-link" data-act="${act}"${gd.busy ? ' disabled' : ''}>${text}</button>`;
+  const open = !listed && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p class="gd-lists">${link('answers', 'Мои ответы')}${link('marked', 'Отмеченные «не фильм»')}</p>` : '';
   // Fixed to the top of the screen: seen wherever the pressed button is, and nothing on the page moves.
   const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? `<small>Дольше обычного. ${gardenWrites(gd.pending.kind, gd.pending.id) ? 'Жду, пока освободится запись' : 'Запрос ещё идёт'}: не закрывай страницу.</small>` : ''}</span></div>` : '';
   gardenEl().innerHTML = (wizard ? '' : gardenHoldLine()) + html + open + progress;
@@ -524,7 +527,7 @@ async function gardenPick(tmdbId) {
   if (!await gardenSimilar(card.row, film.tmdbId)) return;
   gd.finding = false;
   // The marked list is open: its read goes on, and «Назад» brings the next card.
-  return gd.marked ? undefined : gardenAdvance();
+  return gd.marked || gd.answers ? undefined : gardenAdvance();
 }
 // One owner write of this page. No readable answer, or a 5xx: it may have happened.
 async function gardenPost(path, action, body) {
@@ -593,6 +596,13 @@ function gardenLater() {
   gardenSaveLater();
   return gardenDone({later: true, text: 'отложено'});
 }
+// The existing preview, confirm and execute of one saved answer. Only a lost execute can have saved something; it is not offered again.
+async function gardenRevoke(key, requestId) {
+  const preview = await revokePreviewGet(key, requestId);
+  const confirmed = preview.ok ? await revokeConfirmPost({key, requestId, pin: preview.body.pin, basis: GARDEN_BASIS}) : preview;
+  const done = confirmed.ok ? await revokeExecutePost(confirmed.body.confirmation) : confirmed;
+  return {done, lost: confirmed.ok && gardenLost(done)};
+}
 // Undo: «Позже» is forgotten here; an assignment is revoked. The row comes back as the current card.
 async function gardenUndo(key) {
   if (gd.busy) return;
@@ -623,11 +633,7 @@ async function gardenUndo(key) {
     gardenRender();
     let undone = false;
     try {
-      const preview = await revokePreviewGet(key, item.requestId);
-      const confirmed = preview.ok ? await revokeConfirmPost({key, requestId: item.requestId, pin: preview.body.pin, basis: GARDEN_BASIS}) : preview;
-      const done = confirmed.ok ? await revokeExecutePost(confirmed.body.confirmation) : confirmed;
-      // Only a lost execute can have saved something; it is not offered again.
-      const lost = confirmed.ok && gardenLost(done);
+      const {done, lost} = await gardenRevoke(key, item.requestId);
       undone = done.ok && !lost;
       item.unknown = lost;
       if (!undone) item.note = `${item.title}: ` + (lost ? GARDEN_UNKNOWN : await gardenRefused(done.error, 'не получилось отменить.'));
@@ -696,6 +702,109 @@ function gardenMarkedHtml() {
     : marked.next ? (rows ? '' : '<p class="pl-note">Пока ничего не нашлось.</p>') + gardenButton('marked-more', 'Показать ещё') : rows ? '' : '<p class="pl-note">Отмеченных нет.</p>';
   return `<div class="gd-clean"><h2>Отмечены «не фильм»</h2>${rows ? `<ul class="gd-done">${rows}</ul>` : ''}${state}${gardenButton('marked-close', 'Назад', true)}</div>`;
 }
+// «Мои ответы»: one read of every «Это он» answer that still holds; search and «Показать ещё» work on what was read.
+const GARDEN_ANSWERS_STEP = 20;
+const gardenFilmName = row => row.film?.title ? row.film.title + (row.film.year ? ` (${row.film.year})` : '') : 'TMDB ' + row.tmdbId;
+function gardenDay(at) {
+  const date = new Date(at || NaN);
+  if (Number.isNaN(date.getTime())) return 'Без даты';
+  const now = new Date();
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(date.getFullYear(), date.getMonth(), date.getDate())) / 86400000);
+  if (days === 0) return 'Сегодня';
+  if (days === 1) return 'Вчера';
+  return new Intl.DateTimeFormat('ru', {day: 'numeric', month: 'long', ...(date.getFullYear() === now.getFullYear() ? {} : {year: 'numeric'})}).format(date);
+}
+function gardenFound() {
+  const query = gardenFold(gd.answers.query);
+  return query ? gd.answers.rows.filter(row => gardenFold(`${row.title} ${row.film?.title || ''}`).includes(query)) : gd.answers.rows;
+}
+function gardenAnswerRow(row) {
+  const id = row.requestId;
+  const asked = gd.answers.asked === id;
+  let side = '';
+  if (asked) side = `<div class="gd-ask"><button type="button" class="pc-button is-main" data-revoke="${gardenEscape(id)}"${gardenState('revoke', id)}>${gardenLabel('revoke', id, 'Отозвать')}</button><button type="button" class="pc-button is-quiet" data-act="answer-no"${gd.busy ? ' disabled' : ''}>Нет</button></div>`;
+  else if (!row.done && !row.unknown) side = `<button type="button" class="pc-link" data-ask="${gardenEscape(id)}"${gd.busy || gd.hold ? ' disabled' : ''}>Отозвать</button>`;
+  const line = row.note ? `<em class="${row.done ? 'is-done' : ''}"${row.done ? ' role="status"' : ' role="alert"'}>${gardenEscape(row.note)}</em>`
+    : asked ? `<em>Связь снимется${row.filmAdded ? ', а добавленный фильм уберётся из каталога' : ''}</em>` : '';
+  return `<li${row.done ? ' class="is-gone"' : ''}><div class="gd-answer"><b>${gardenEscape(row.title)}</b><span><span aria-hidden="true">→</span> <a href="https://www.themoviedb.org/movie/${gardenEscape(row.tmdbId)}" target="_blank" rel="noopener">${gardenEscape(gardenFilmName(row))}</a></span>${line}</div>${side}</li>`;
+}
+function gardenAnswersList() {
+  const answers = gd.answers;
+  if (answers.loading) return gardenWait('Читаю…');
+  if (answers.failed) return '<p class="pl-note" role="alert">Не удалось прочитать список.</p>' + gardenButton('answers-read', 'Ещё раз');
+  const found = gardenFound();
+  if (!found.length) return `<p class="pl-note" role="status">${answers.rows.length ? 'Ничего не нашлось.' : 'Ответов пока нет.'}</p>`;
+  const days = [];
+  for (const row of found.slice(0, answers.shown)) {
+    const day = gardenDay(row.at);
+    if (days.at(-1)?.day !== day) days.push({day, rows: []});
+    days.at(-1).rows.push(row);
+  }
+  const rest = found.length - answers.shown;
+  const more = rest > 0 ? `<p class="gd-more">${gardenButton('answers-more', `Показать ещё ${Math.min(rest, GARDEN_ANSWERS_STEP)}`)}</p>`
+    : answers.truncated ? '<p class="pl-note">Показаны только самые новые ответы.</p>' : '';
+  return days.map(group => `<h3 class="gd-day">${gardenEscape(group.day)}</h3><ul class="gd-answers">${group.rows.map(gardenAnswerRow).join('')}</ul>`).join('') + more;
+}
+const gardenAnswersCount = () => gd.answers.loading || gd.answers.failed ? '' : String(gardenFound().length);
+function gardenAnswersHtml() {
+  return `<div class="gd-ans-top"><button type="button" class="wz-back" data-act="answers-close"${gd.busy ? ' disabled' : ''}>← Назад</button><h2>Мои ответы</h2><span class="gd-ans-count">${gardenAnswersCount()}</span></div>`
+    + `<input class="gd-ans-find" type="search" value="${gardenEscape(gd.answers.query)}" placeholder="Название" aria-label="Название" autocomplete="off" maxlength="200">`
+    + `<div class="gd-ans-list">${gardenAnswersList()}</div>`;
+}
+async function gardenAnswers() {
+  const turn = ++gd.turn;
+  const answers = gd.answers;
+  Object.assign(answers, {loading: true, failed: false});
+  gardenRender();
+  const result = await adminCall('/limb/answers');
+  if (turn !== gd.turn || gd.answers !== answers) return;
+  answers.loading = false;
+  answers.failed = !result.ok;
+  if (result.ok) {
+    gardenHeld(result.body);
+    answers.rows = result.body.answers;
+    answers.truncated = result.body.truncated;
+  }
+  gardenRender();
+}
+// Only the list and the count are redrawn: the field being typed in stays.
+function gardenAnswersFind(query) {
+  if (!gd.answers) return;
+  Object.assign(gd.answers, {query, shown: GARDEN_ANSWERS_STEP});
+  gardenEl().querySelector('.gd-ans-list').innerHTML = gardenAnswersList();
+  gardenEl().querySelector('.gd-ans-count').textContent = gardenAnswersCount();
+}
+// Revoke of one past answer, its outcome said in the same row.
+async function gardenAnswerRevoke(requestId) {
+  const row = gd.answers?.rows.find(item => item.requestId === requestId);
+  if (gd.busy || !row || row.done || row.unknown) return;
+  gardenBegin('revoke', requestId, 'Отзываю…', 'Отзываю ответ…');
+  row.note = null;
+  gardenRender();
+  try {
+    const {done, lost} = await gardenRevoke(row.key, row.requestId);
+    if (lost) { row.unknown = true; row.note = GARDEN_UNKNOWN; }
+    else if (!done.ok) row.note = await gardenRefused(done.error, 'Не получилось отозвать.');
+    else {
+      row.done = true;
+      gd.revoked.add(row.key + ' ' + row.tmdbId);
+      // The answer of this visit is taken back here too: its «Отменить» has nothing left to do.
+      gd.bed = gd.bed.filter(item => item.requestId !== row.requestId);
+      row.note = '✓ Отозвано';
+      if (row.filmAdded) {
+        gardenEnd();
+        gardenBegin('revoke', requestId, 'Убираю фильм…', 'Убираю добавленный фильм из каталога…');
+        gardenRender();
+        const kept = await gardenRemoveAdded(row);
+        row.note = kept ? '✓ ' + kept.slice(row.title.length + 2).replace(/^с/, 'С') : '✓ Отозвано, фильм убран из каталога';
+      }
+    }
+  } finally {
+    gardenEnd();
+    gd.answers.asked = null;
+    gardenRender();
+  }
+}
 // The first step ends here: no request, the second step shows what will be written.
 function gardenChoose(tmdbId) {
   const film = gd.busy || !gd.card?.programme ? null : gardenKnown(tmdbId);
@@ -711,8 +820,13 @@ function gardenAct(action) {
   gd.notice = null;
   if (action === 'marked') { gd.marked = {rows: [], next: null}; return gardenMarked(); }
   if (action === 'marked-more') return gardenMarked();
-  if (action === 'marked-close') {
+  if (action === 'answers') { gd.answers = {rows: [], query: '', shown: GARDEN_ANSWERS_STEP, asked: null}; return gardenAnswers(); }
+  if (action === 'answers-read') return gardenAnswers();
+  if (action === 'answers-more') { gd.answers.shown += GARDEN_ANSWERS_STEP; return gardenRender(); }
+  if (action === 'answer-no') { gd.answers.asked = null; return gardenRender(); }
+  if (action === 'marked-close' || action === 'answers-close') {
     gd.marked = null;
+    gd.answers = null;
     if (gd.finding) return gardenRender();
     // A card whose outcome is unknown leaves the queue, as with «Дальше»: rebuilt, it would offer the write again.
     return gd.card?.unknown ? gardenDone(null) : gardenAdvance();
@@ -771,9 +885,14 @@ gardenEl().addEventListener('click', event => {
     button.closest('.wz-prog')?.classList.add('is-open');
     return button.remove();
   }
+  if (target('data-ask')) { if (gd.busy) return; gd.answers.asked = target('data-ask'); return gardenRender(); }
+  if (target('data-revoke')) return gardenAnswerRevoke(target('data-revoke'));
   if (target('data-undo')) return gardenUndo(target('data-undo'));
   if (target('data-restore')) return gardenRestore(target('data-restore'));
   if (target('data-act')) return gardenAct(target('data-act'));
+});
+gardenEl().addEventListener('input', event => {
+  if (event.target.classList?.contains('gd-ans-find')) gardenAnswersFind(event.target.value);
 });
 gardenEl().addEventListener('submit', event => {
   event.preventDefault();

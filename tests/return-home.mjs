@@ -95,7 +95,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
 
 // 6. Markup: every page, public and admin, carries the one site header of src/site-header.html; admin pages have no return button of their own.
 {
-  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limb.html': 'limb', 'public/admin-limbo.html': 'limbo', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
+  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limb.html': 'limb', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
   const index = readPage('public/index.html');
   const navOf = html => html.match(/<nav class="main-nav"[\s\S]*?<\/nav>/)[0];
   assert.deepEqual(fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name)).map(name => 'public/' + name).sort(), Object.keys(pages).sort(), 'every admin page is checked');
@@ -117,7 +117,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
       assert.ok(center > helper && center < script, name + ': the helper, the Notification Center, the page script');
     }
   }
-  for (const file of ['public/admin.html', 'public/admin-overview.html', 'public/admin-letterboxd.html', 'public/admin-limb.html', 'public/admin-limbo.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
+  for (const file of ['public/admin.html', 'public/admin-overview.html', 'public/admin-letterboxd.html', 'public/admin-limb.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
     const nav = fs.readFileSync(file, 'utf8').match(/<nav class="admin-views"[\s\S]*?<\/nav>/)[0];
     const anchors = nav.match(/<a [^>]*>/g);
     assert.equal(anchors.length, 7, file);
@@ -160,15 +160,11 @@ const R = vm.runInContext('ReturnHome', helperContext);
   };
   const target = '/?q=%D0%BD%D0%BE%D0%BB%D0%B0%D0%BD&genre=a&genre=b';
   const context = vm.createContext({URL, URLSearchParams, window: {location: {search: '?q=zzz&return=' + encodeURIComponent(target)}}});
-  vm.runInContext(helperSource + '\n' + pull('public/admin.js', 'adminUrl') + '\n' + pull('public/admin-limbo.js', 'limboUrl'), context);
+  vm.runInContext(helperSource + '\n' + pull('public/admin.js', 'adminUrl'), context);
   const catalogue = vm.runInContext("adminUrl({view:'films',q:'жара',kind:'film',id:'film:a'})", context);
   assert.equal(catalogue.split('?')[0], '/admin/films');
   assert.equal(R.fromSearch(catalogue.slice(catalogue.indexOf('?'))), target, 'the catalogue URL keeps the target');
   assert.match(catalogue, /&id=film%3Aa/, 'its own state is intact');
-  const limbo = vm.runInContext("limboUrl({kind:'',subsystem:'metadata',age:'',attention:'now',causes:null})", context);
-  assert.equal(limbo.split('?')[0], '/admin/limb/all');
-  assert.equal(R.fromSearch(limbo.slice(limbo.indexOf('?'))), target, 'the limb URL keeps the target');
-  assert.match(limbo, /subsystem=metadata/);
   // Without a target nothing is added; a hostile one is dropped.
   context.window.location.search = '?q=1';
   assert.equal(vm.runInContext("adminUrl({view:'films'})", context), '/admin/films');

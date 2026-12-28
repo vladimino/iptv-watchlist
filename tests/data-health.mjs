@@ -13,7 +13,6 @@ assert.doesNotMatch(source, /\bfetch\b|BUCKET|cloudflare:|node:|\bimport\b|\breq
 // The Worker receives the library only as the DataHealth namespace, for the owner health and limb reads; the public pages never see it.
 assert.match(fs.readFileSync('build.mjs', 'utf8'), /scoped\('src\/domain\/data-health\.js','DataHealth'\)/);
 assert.equal(fs.readFileSync('build.mjs', 'utf8').includes("fs.readFileSync('src/domain/data-health.js'"), false);
-assert.equal(fs.readFileSync('public/admin-limbo.js', 'utf8').includes('data-health'), false);
 assert.equal(fs.readFileSync('public/app.js', 'utf8').includes('data-health'), false);
 assert.equal(fs.readFileSync('src/admin/client.js', 'utf8').includes('data-health'), false);
 assert.equal(fs.readFileSync('src/admin/read.js', 'utf8').includes('data-health'), false);

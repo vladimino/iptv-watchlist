@@ -131,7 +131,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [EPG diagnostic canary: operating, retention, cleanup and rollback (historical, non-executable: code deleted by AIR-521)](epg-diagnostic-canary.md)
 - [Controlled Discovery Workflow rollover onto the deployed version: preflight, apply, unknown outcomes and recovery (owner approval required to apply)](discovery-workflow-rollover.md)
 - [Controlled EPG Workflow rollover onto the deployed version: preflight, apply, unknown outcomes and recovery (owner approval required to apply)](epg-workflow-rollover.md)
-- [Bounded discovery ledger: modes, verification and rollback (owner approval required)](discovery-ledger.md); also [one stuck observation](discovery-ledger.md#one-stuck-observation): the owner page read and the guarded reconsideration
+- [Bounded discovery ledger: modes, verification and rollback (owner approval required)](discovery-ledger.md); also [one stuck observation](discovery-ledger.md#one-stuck-observation): the read and the guarded reconsideration
 - [Letterboxd export reconciliation, offline (complete matching needs an approved R2 snapshot), and identity from film pages (network run needs owner approval)](letterboxd-export-reconciliation.md)
 - [Film/Person `open` handoff (operator retired in AIR-537 slice 2) and `held` recovery](film-person-open-handoff.md) (live marker `d1`/`open` generation 2)
 - [Film/Person migration 0019: owner GO and apply procedure](film-person-0019-apply.md) (AIR-374 H0, applied to production on 12 Nov 2026: [apply record](../evidence/d1-migration/air-374-0019-apply-2026-11-12.md); the page stays the procedure and its GO text)
