@@ -6,11 +6,21 @@ const url=value=>{
  if(typeof value!=='string'||value.length>OWNER_SETTING_URL_LIMIT||!/^https:\/\/\S+$/.test(value))return false;
  try{const parsed=new URL(value);return parsed.hostname.includes('.')&&!parsed.username&&!parsed.password;}catch{return false;}
 };
-const rating=value=>typeof value==='number'&&value>=1&&value<=5&&Math.abs(value*10-Math.round(value*10))<1e-9;
+const rating=value=>typeof value==='number'&&value>=1&&value<=5&&Number.isInteger(value*2);
+// Ratings stored before the half-star step were in tenths: they are still read, only no longer written.
+const storedRating=value=>typeof value==='number'&&value>=1&&value<=5&&Math.abs(value*10-Math.round(value*10))<1e-9;
 const days=value=>Number.isInteger(value)&&value>=1&&value<=90;
 // At least 14 for now: below it the notification pass would have to read every later show of every Film, too heavy a read for D1 today.
 const ordinaryDays=value=>days(value)&&value>=14;
+// The home «Находки» block (AIR-1254): the lowest forecast, the lowest chance of 4+ (whole percent) and the number of cards. Not the notification thresholds.
+const chancePercent=value=>Number.isInteger(value)&&value>=1&&value<=99;
+const findsCards=value=>Number.isInteger(value)&&value>=1&&value<=12;
+export const HOME_FINDS_KEYS=Object.freeze({'home_finds.rating':'findsRating','home_finds.chance':'findsChance','home_finds.cards':'findsCards'});
+export const HOME_FINDS_DEFAULTS=Object.freeze({findsRating:4,findsChance:70,findsCards:5});
 export const OWNER_SETTINGS=Object.freeze({
+ 'home_finds.rating':rating,
+ 'home_finds.chance':chancePercent,
+ 'home_finds.cards':findsCards,
  'epg.xml_url':url,
  'find.rating':rating,
  'find.high_rating':rating,
@@ -31,7 +41,7 @@ export function ownerSettingConflict(key,value,values){
 const tableAbsent=error=>/no such table: (?:main\.)?owner_setting/i.test(String(error?.cause?.message||error?.message||error));
 const parsed=(key,text)=>{
  if(text==null)return null;
- try{const value=JSON.parse(text);return validOwnerSetting(key,value)?value:null;}catch{return null;}
+ try{const value=JSON.parse(text);return validOwnerSetting(key,value)||OWNER_SETTINGS[key]===rating&&storedRating(value)?value:null;}catch{return null;}
 };
 // -> {available, reason?, rows: {key: {value|null, revision}}}. A stored value that no longer passes its check counts as none.
 export async function readOwnerSettings(env){
@@ -51,4 +61,10 @@ export async function writeOwnerSetting(env,{key,value,expectedRevision,by,at=ne
   ?env.DB.prepare('INSERT INTO owner_setting (key,value,revision,changed_at,changed_by) SELECT ?,?,1,?,? WHERE NOT EXISTS (SELECT 1 FROM owner_setting WHERE key=?) RETURNING revision').bind(key,text,at,by,key)
   :env.DB.prepare('UPDATE owner_setting SET value=?,revision=revision+1,changed_at=?,changed_by=? WHERE key=? AND revision=? RETURNING revision').bind(text,at,by,key,expectedRevision);
  return await statement.first()?'applied':'conflict';
+}
+// -> {minRating, minProbability, cards, custom}: what the home «Находки» block is picked with. Read per request; a failed read throws.
+export async function readHomeFinds(env){
+ const {rows}=await readOwnerSettings(env);
+ const of=key=>rows[key]?.value??HOME_FINDS_DEFAULTS[HOME_FINDS_KEYS[key]];
+ return {minRating:of('home_finds.rating'),minProbability:of('home_finds.chance')/100,cards:of('home_finds.cards'),custom:Object.entries(HOME_FINDS_KEYS).some(([key,name])=>of(key)!==HOME_FINDS_DEFAULTS[name])};
 }

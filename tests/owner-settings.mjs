@@ -7,7 +7,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
-import {OWNER_SETTINGS, readOwnerSettings, validOwnerSetting, writeOwnerSetting} from '../src/owner-settings.js';
+import {OWNER_SETTINGS, readHomeFinds, readOwnerSettings, validOwnerSetting, writeOwnerSetting} from '../src/owner-settings.js';
 import {NOTIFICATION_RULE_DEFAULTS, notificationRules} from '../src/notification-reconciler.js';
 
 const M114 = fs.readFileSync('migrations/0114_owner_setting.sql', 'utf8');
@@ -56,12 +56,16 @@ assert.deepEqual(Object.keys((await readOwnerSettings(env)).rows), ['reminder.ga
 // ---- validation ----
 for (const [key, good, bad] of [
   ['epg.xml_url', 'https://guide.example.test/a.xml?key=1', ['http://guide.example.test/a.xml', 'https://localhost/a', 'https://user:pw@guide.example.test/a', 'https://guide.example.test/a b', 7]],
-  ['find.rating', 4.3, [0.9, 5.1, 4.25, '4.5']],
+  ['find.rating', 4.5, [0.9, 5.1, 4.3, 4.25, '4.5']],
   ['reminder.anticipated_gap_days', 1, [0, 91, 1.5]],
   ['reminder.gap_days', 14, [13, 3, 91]],
 ]) { assert.equal(validOwnerSetting(key, good), true, key); for (const value of bad) assert.equal(validOwnerSetting(key, value), false, key + ' ' + value); }
 assert.equal(validOwnerSetting('toString', 1), false);
-assert.equal(Object.keys(OWNER_SETTINGS).length, 5);
+assert.equal(Object.keys(OWNER_SETTINGS).length, 8);
+// The home «Находки» block: defaults without rows, the owner's value wins.
+assert.deepEqual(await readHomeFinds({}), {minRating: 4, minProbability: 0.7, cards: 5, custom: false});
+assert.equal(validOwnerSetting('home_finds.chance', 100), false);
+assert.equal(validOwnerSetting('home_finds.cards', 13), false);
 
 // ---- the route on the built Worker ----
 const served = vm.createContext({module: {}});
@@ -92,26 +96,26 @@ const set = (key, value, expectedRevision) => ({key, value, expectedRevision});
   const read = await call(w);
   assert.deepEqual(read.body.editable, {available: false, reason: 'schema_missing'});
   assert.equal(read.body.rules.findRating, 4.5);
-  assert.equal((await call(w, set('find.rating', 4.4, 0))).status, 409);
+  assert.equal((await call(w, set('find.rating', 4, 0))).status, 409);
   assert.equal(await served.__epg(w.env), 'https://old.example.test/guide.xml');
 }
 {
   const w = world(114);
   const stored = () => sql(w.database, 'SELECT COUNT(*) AS n FROM owner_setting')[0].n;
-  assert.equal((await call(w, set('find.rating', 4.4, 0), {token: await jwt('someone@example.test')})).status, 403);
-  assert.equal((await call(w, set('find.rating', 4.4, 0), {origin: 'https://evil.test'})).status, 403);
-  assert.equal((await call(w, set('find.rating', 4.4, 0), {action: 'other'})).status, 403);
-  for (const body of [set('nope', 1, 0), set('find.rating', 4.4, -1), {key: 'find.rating', value: 4.4}]) assert.equal((await call(w, body)).status, 400);
-  assert.equal((await call(w, set('find.rating', 9, 0))).body.error, 'invalid_value');
+  assert.equal((await call(w, set('find.rating', 4, 0), {token: await jwt('someone@example.test')})).status, 403);
+  assert.equal((await call(w, set('find.rating', 4, 0), {origin: 'https://evil.test'})).status, 403);
+  assert.equal((await call(w, set('find.rating', 4, 0), {action: 'other'})).status, 403);
+  for (const body of [set('nope', 1, 0), set('find.rating', 4, -1), {key: 'find.rating', value: 4}]) assert.equal((await call(w, body)).status, 400);
+  for (const value of [9, 4.3]) assert.equal((await call(w, set('find.rating', value, 0))).body.error, 'invalid_value');
   // A pair that would contradict itself is refused, naming the other value.
-  const clash = await call(w, set('find.rating', 3.9, 0));
+  const clash = await call(w, set('find.rating', 3.5, 0));
   assert.deepEqual([clash.status, clash.body.code, clash.body.other, clash.body.otherValue], [400, 'conflicting_values', 'find.high_rating', 4]);
   assert.equal(stored(), 0);
-  const applied = await call(w, set('find.rating', 4.2, 0));
+  const applied = await call(w, set('find.rating', 5, 0));
   assert.equal(applied.status, 200);
-  assert.deepEqual(applied.body.values.editable.items['find.rating'], {value: 4.2, default: 4.5, custom: true, revision: 1});
-  const stale = await call(w, set('find.rating', 4.1, 0));
-  assert.deepEqual([stale.status, stale.body.outcome, stale.body.values.rules.findRating], [409, 'rejected', 4.2]);
+  assert.deepEqual(applied.body.values.editable.items['find.rating'], {value: 5, default: 4.5, custom: true, revision: 1});
+  const stale = await call(w, set('find.rating', 4, 0));
+  assert.deepEqual([stale.status, stale.body.outcome, stale.body.values.rules.findRating], [409, 'rejected', 5]);
   const address = await call(w, set('epg.xml_url', 'https://new.example.test/secret.xml', 0));
   assert.equal(address.status, 200);
   assert.doesNotMatch(JSON.stringify(address.body), /secret|new\.example/, 'the address is never answered');
@@ -119,5 +123,26 @@ const set = (key, value, expectedRevision) => ({key, value, expectedRevision});
   assert.equal(await served.__epg(w.env), 'https://new.example.test/secret.xml');
   assert.equal((await call(w, set('epg.xml_url', null, 1))).status, 200);
   assert.equal(await served.__epg(w.env), 'https://old.example.test/guide.xml');
+}
+// A rating stored in tenths before the half-star step is still read and applied.
+{
+  const w = world(114);
+  assert.equal(run(w.database, "INSERT INTO owner_setting VALUES ('find.rating','4.3',1,'2026-12-26T00:00:00.000Z','owner');").status, 0);
+  assert.equal((await call(w)).body.rules.findRating, 4.3);
+  assert.equal((await notificationRules(w.env)).findRating, 4.3);
+}
+// The home «Находки» values reach the route's floor: the D1 page input and the composed-answer gate. Notification rules do not move.
+{
+  const w = world(114);
+  assert.equal((await call(w, set('home_finds.rating', 3.5, 0))).status, 200);
+  assert.equal((await call(w, set('home_finds.chance', 50, 0))).status, 200);
+  const home = await served.findsHomeRules(w.env);
+  assert.deepEqual({...home}, {minRating: 3.5, minProbability: 0.5, cards: 5, custom: true});
+  const query = {...served.availablePageQuery(null), home};
+  const input = served.findsPageInput({programmeRunId: 'run', generation: 1}, query, Date.now(), null);
+  assert.deepEqual([input.minRating, input.minProbability], [3.5, 0.5]);
+  const mild = {predictedRating: 3.6, probability4Plus: 0.55, confidence: 'high'};
+  assert.deepEqual([served.availableStrong(mild, home), served.availableStrong(mild)], [true, false]);
+  assert.deepEqual(await notificationRules(w.env), NOTIFICATION_RULE_DEFAULTS);
 }
 console.log('owner settings ok');

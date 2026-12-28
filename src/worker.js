@@ -934,8 +934,8 @@ function findsPageInput(publication,query,now,predictionScope){
   lastChanceOnly:query.lastChanceOnly,
   showFilmIds:query.anticipatedShowIds,
   staleVersions:query.staleVersions,
-  minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
-  minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
+  minRating:Math.max(query.home?.minRating??AVAILABLE_MIN_RATING,query.minPrediction||0),
+  minProbability:Math.max(query.home?.minProbability??AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
   predictionAuthority:predictionScope?'film_id':'legacy'
  };
@@ -996,9 +996,14 @@ async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
  return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
 // AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
+// The owner's floor and card count of the home «Находки» block; null without the module (a vm stand-in).
+async function findsHomeRules(env){return typeof OwnerSettings!=='undefined'?await OwnerSettings.readHomeFinds(env):null;}
 async function catalogAvailableRoute(env,request,options={}){
  const now=Date.now();
  const query=availablePageQuery(request);
+ // A failed read is refused, never answered with the built-in floor in place of the owner's.
+ try{query.home=await findsHomeRules(env);}
+ catch{return json({error:'The catalog is not readable right now',reason:'owner_settings_unavailable'},503);}
  if(options.pageLimit)query.pageLimit=options.pageLimit;
  const wbox={};
  let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,showsByTmdb=null,findsStage='catalog';const routeObservation={legacy:null};
@@ -1014,11 +1019,11 @@ async function catalogAvailableRoute(env,request,options={}){
   // still reads the generation programme document.
   programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
   if(availablePageEmpty(query,d1Page)){
-   if(d1Page)return json(emptyAvailableAnswer(pinnedRunId,true,now));
+   if(d1Page)return json(withFindsRules(emptyAvailableAnswer(pinnedRunId,true,now),query));
    programme=await programmeRead;
    if(pinnedRunId&&(!programme||programme.runId!==pinnedRunId))return json({error:'Programme generation is not in place'},409);
    if(!programme?.runId||!Array.isArray(programme.films))return json({error:'No published programme'},503);
-   return json(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now));
+   return json(withFindsRules(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now),query));
   }
   watchlistLoad=d1Page?pinWatchlistForFinds(env,wbox):Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
   // A refused view route returns before `others` awaits this read.
@@ -1084,7 +1089,7 @@ async function catalogAvailableRoute(env,request,options={}){
   catalog=pageTmdbIds&&!pageTmdbIds.length?{}:await catalogRead();
   if(pageTmdbIds&&!pageTmdbIds.length){
    try{await watchlistStill(env,wbox);}catch(error){const refused=watchlistRouteFault(error);if(refused)return refused;throw error;}
-   return json(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now));
+   return json(withFindsRules(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now),query));
   }
   const airing=completedOnly?showsByTmdb||new Map():null;
   findsStage='metadata';
@@ -1154,7 +1159,7 @@ async function catalogAvailableRoute(env,request,options={}){
   let answer;
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
   logFindsStage('composition','start');
-  try{answer=presentAvailablePage(catalogAvailable({...inputs,index:seeded,freshness,query}),query,now);}catch(error){logFindsStage('composition','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  try{answer=withFindsRules(presentAvailablePage(catalogAvailable({...inputs,index:seeded,freshness,query}),query,now),query);}catch(error){logFindsStage('composition','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   logFindsStage('composition','end');
   logFindsStage('prediction','start');
   try{await predictionScope.still();logFindsStage('prediction','end');}catch(error){logFindsStage('prediction','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
@@ -1162,7 +1167,7 @@ async function catalogAvailableRoute(env,request,options={}){
   return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
  logFindsStage('composition','start');
- const legacyAnswer=presentAvailablePage(catalogAvailable({...inputs,index:seeded,freshness,query}),query,now);
+ const legacyAnswer=withFindsRules(presentAvailablePage(catalogAvailable({...inputs,index:seeded,freshness,query}),query,now),query);
  logFindsStage('composition','end');
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
@@ -1321,6 +1326,11 @@ function availablePageQuery(request){
 function availablePageEmpty(query,d1Page){
  return !!query&&((query.startedOnly||query.countries.length)&&!d1Page||query.viewing==='rewatch'||query.myRating!=null);
 }
+// The answer names the block's floor and card count only when the owner changed them, so the page applies the same ones.
+function withFindsRules(answer,query){
+ if(query?.home?.custom)answer.finds={minRating:query.home.minRating,minProbability:query.home.minProbability,cards:query.home.cards};
+ return answer;
+}
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
  return {programmeRunId,pinned,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:null,total:0,posterCoverage:{catalog:0,metadataCache:0,missing:0},displayExclusion:{state:'unavailable',excluded:0},films:[],channels:[]};
@@ -1366,11 +1376,12 @@ function availableGenreKey(name){
  const aliases=typeof PROFILE_GENRE_ALIASES==='object'&&PROFILE_GENRE_ALIASES?PROFILE_GENRE_ALIASES:null;
  return aliases&&aliases[folded]||'raw:'+folded;
 }
-function availableStrong(prediction){
- return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=AVAILABLE_MIN_RATING&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=AVAILABLE_MIN_PROBABILITY&&prediction.confidence!==''&&prediction.confidence!=='low';
+// `home`: the owner's floor of the Finds block (`OwnerSettings.readHomeFinds`); without it the built-in one.
+function availableStrong(prediction,home=null){
+ return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=(home?.minRating??AVAILABLE_MIN_RATING)&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=(home?.minProbability??AVAILABLE_MIN_PROBABILITY)&&prediction.confidence!==''&&prediction.confidence!=='low';
 }
 function availablePageMatch(film,query,now){
- if(!availableStrong(film?.prediction))return false;
+ if(!availableStrong(film?.prediction,query?.home))return false;
  if(!query)return true;
  if(query.period==='archive'&&film.availability?.state!=='available')return false;
  if(query.period==='soon'&&film.availability?.state!=='soon')return false;
