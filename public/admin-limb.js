@@ -45,7 +45,7 @@ const GARDEN_KEPT = {
 };
 const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
 const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
-const gd = {answers: null, notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set(), wrong: null, result: null};
+const gd = {answers: null, notice: null, queue: [], next: null, read: false, bed: [], card: null, marked: null, busy: false, turn: 0, later: new Set(), back: new Set(), stop: null, finding: false, seek: 0, revoked: new Set(), pending: null, hold: null, checkFailed: false, refusals: new Set(), wrong: null, result: null};
 
 const gardenEl = () => document.querySelector('#garden');
 function gardenEscape(value) {
@@ -164,7 +164,7 @@ async function gardenReadWindow() {
   const rank = row => GARDEN_ORDER.indexOf(row.group);
   const known = new Set([...gd.queue, ...gd.bed].map(item => item.key));
   // Rows whose held or confirmed film is in the catalogue can be answered with «Это он»: they come first.
-  gd.queue = gd.queue.concat(result.body.rows.filter(row => !known.has(row.key))).sort((a, b) => !a.follow - !b.follow || !a.ready - !b.ready || rank(a) - rank(b));
+  gd.queue = gd.queue.concat(result.body.rows.filter(row => !known.has(row.key))).sort((a, b) => gd.back.has(b.key) - gd.back.has(a.key) || !a.follow - !b.follow || !a.ready - !b.ready || rank(a) - rank(b));
   gd.next = result.body.next;
   gd.read = true;
   return null;
@@ -424,17 +424,16 @@ function gardenFlowers() {
   }).join('')}<path d="M0 84H560" stroke="#4a3f2e" stroke-width="4"/></svg>`;
 }
 function gardenEndHtml() {
-  const later = gd.later.size ? `<button type="button" class="pc-link" data-act="restore"${gd.busy ? ' disabled' : ''}>Вернуть отложенные (${gd.later.size})</button>` : '';
   if (gd.stop === 'closed' || gd.stop === 'failed') {
     return `<div class="gd-clean"><h2>Не получилось</h2><p>${gd.stop === 'closed' ? 'Список сейчас недоступен.' : 'Не удалось прочитать список.'}</p>${gardenButton('more', 'Ещё раз', true)}</div>`;
   }
   const films = gd.bed.filter(item => !item.later && !item.notFilm).length, nonfilms = gd.bed.filter(item => item.notFilm).length, postponed = gd.bed.length - films - nonfilms;
   const rows = gd.bed.map(item => `<li><span>${gardenEscape(item.title)}<small>${gardenEscape(item.note || item.text)}</small></span>${gardenUndoButton(item)}</li>`).join('');
   const done = rows ? `<ul class="gd-done">${rows}</ul>` : '';
-  if (gd.stop === 'more') return `<div class="gd-clean"><h2>Пока больше ничего</h2><p>В проверенной части застрявших нет, но проверено не всё.</p>${gardenButton('more', 'Искать дальше', true)}${later}${done}</div>`;
-  if (!gd.bed.length) return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${gd.later.size ? 'Осталось только отложенное.' : 'Ничего не застряло.'}</p>${later}</div>`;
+  if (gd.stop === 'more') return `<div class="gd-clean"><h2>Пока больше ничего</h2><p>В проверенной части застрявших нет, но проверено не всё.</p>${gardenButton('more', 'Искать дальше', true)}${done}</div>`;
+  if (!gd.bed.length) return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${gd.later.size ? 'Осталось только отложенное.' : 'Ничего не застряло.'}</p></div>`;
   const more = gardenWaiting() || gd.next;
-  return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${films} с фильмом · ${nonfilms} не фильм · ${postponed} отложено</p>${more ? gardenButton('bed', 'Ещё грядка', true) : ''}${later}${done}</div>`;
+  return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${films} с фильмом · ${nonfilms} не фильм · ${postponed} отложено</p>${more ? gardenButton('bed', 'Ещё грядка', true) : ''}${done}</div>`;
 }
 function gardenRender() {
   let html;
@@ -452,7 +451,9 @@ function gardenRender() {
   else html = gardenWait('Читаю…');
   if (!listed && gd.notice) html = `<p class="admin-note is-failed" role="alert">${gardenEscape(gd.notice)}</p>` + html;
   const link = (act, text) => `<button type="button" class="pc-link" data-act="${act}"${gd.busy ? ' disabled' : ''}>${text}</button>`;
-  const open = !listed && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p class="gd-lists">${link('answers', 'Мои ответы')}${link('marked', 'Отмеченные «не фильм»')}</p>` : '';
+  // The postponed count is this browser's own list: no read. Not offered where reading the list again would repeat an unknown write or drop a result.
+  const restore = gd.later.size && !gd.result && !gd.wrong && !gd.finding && !gd.card?.unknown ? link('restore', `Вернуть отложенные (${gd.later.size})`) : '';
+  const open = !listed && !wizard && (gd.card || gd.stop || gd.bed.length >= GARDEN_BED) ? `<p class="gd-lists">${link('answers', 'Мои ответы')}${link('marked', 'Отмеченные «не фильм»')}${restore}</p>` : '';
   // Fixed to the top of the screen: seen wherever the pressed button is, and nothing on the page moves.
   const progress = gd.pending ? `<div class="gd-progress" role="status">${GARDEN_SPIN}<span>${gardenEscape(gd.pending.status)}${gd.pending.slow ? `<small>Дольше обычного. ${gardenWrites(gd.pending.kind, gd.pending.id) ? 'Жду, пока освободится запись' : 'Запрос ещё идёт'}: не закрывай страницу.</small>` : ''}</span></div>` : '';
   gardenEl().innerHTML = (wizard ? '' : gardenHoldLine()) + html + open + progress;
@@ -1010,6 +1011,8 @@ function gardenAct(action) {
   if (action === 'bed') { gd.bed = []; return gardenAdvance(); }
   // The postponed rows are behind the cursor of this tab: read the list again from its start.
   if (action === 'restore') {
+    // They come first, so the link does not answer with the card already on the screen.
+    gd.back = gd.later;
     gd.later = new Set();
     gardenSaveLater();
     gd.bed = gd.bed.filter(item => !item.later);

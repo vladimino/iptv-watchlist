@@ -460,6 +460,17 @@ for (const [title, warned] of [['Дом 2', true], ['Дом (VOSE)', false], ['�
   assert.equal(page.sent.filter(call => call.path === '/limb/candidates').at(-1).params.get('q'), null);
 }
 
+// The postponed records are offered under every card, next to the two lists, without a read of their own; they come first.
+{
+  const page = await boot({rows, cards: {...cards, 'b|': answer('Шоу', null, [])}, later: ['b|']});
+  assert.match(page.html(), /<p class="gd-lists">.*Мои ответы.*Отмеченные «не фильм».*data-act="restore">Вернуть отложенные \(1\)<\/button><\/p>/);
+  assert.equal(page.html().split('data-act="restore"').length, 2);
+  await page.click('data-act', 'restore');
+  assert.equal(page.sent.filter(call => call.path === '/limb/candidates').at(-1).params.get('key'), 'b|');
+  assert.doesNotMatch(page.html(), /data-act="restore"/);
+  assert.equal(page.writes().length, 0);
+}
+
 // A postponed question whose first answer was then taken back returns as an ordinary record.
 {
   const similar = [{key: 'e|', selectable: true, observation: {title: 'Дом (VOSE)', year: null}, decision: {status: 'needs_verification'}}];
