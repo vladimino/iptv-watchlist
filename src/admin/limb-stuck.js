@@ -118,7 +118,10 @@ async function adminLimbCandidates(env,url){
  const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
  // What the record is attached to now, for «Не тот фильм»: shown beside the choices, never among them.
  const currentId=decision.status==='verified'?DiscoveryIdentity.identityMovieId(decision.tmdbId):null;
- const ids=[...new Set([...own,...hits.keys()])].filter(id=>id!==currentId||linked).slice(0,LIMB_CANDIDATES_MAX);
+ const all=[...new Set([...own,...hits.keys()])];
+ const ids=all.filter(id=>id!==currentId||linked).slice(0,LIMB_CANDIDATES_MAX);
+ // The search did find something, and it is only the film attached now: an empty list is not «nothing found».
+ const onlyCurrent=!linked&&hits.has(currentId)&&all.every(id=>id===currentId);
  const currentMovie=currentId?await tmdbRequest(env,'movie/'+currentId+'?language=ru-RU&append_to_response=credits').catch(()=>null):null;
  const current=currentId?limbCandidate(currentId,currentMovie,null):null;
  const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
@@ -130,7 +133,7 @@ async function adminLimbCandidates(env,url){
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
- return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false,...(current?{current}:{})});
+ return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false,...(onlyCurrent?{onlyCurrent}:{}),...(current?{current}:{})});
 }
 async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
