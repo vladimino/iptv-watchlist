@@ -167,12 +167,15 @@ export function decodePersonSearchCursor(cursor){
  return payload;
 }
 
+// The failed D1 call stays on the refusal as `cause`, so a log can name its class; the answer does not carry it.
+const unreadable=cause=>Object.assign(unavailable('person_search_unavailable'),{cause});
+
 // ---- storage ---------------------------------------------------------------------------------------------------------------------
 function sessionOf(env,deps){
  const db=deps.db??database(env);
  if(!db)throw unavailable('person_search_no_database');
  if(typeof db.withSession!=='function')return db;
- try{return db.withSession('first-primary');}catch{throw unavailable('person_search_unavailable');}
+ try{return db.withSession('first-primary');}catch(error){throw unreadable(error);}
 }
 const placeholders=list=>list.map(()=>'?').join(',');
 const chunks=(list,size=CHUNK)=>{const out=[];for(let i=0;i<list.length;i+=size)out.push(list.slice(i,i+size));return out;};
@@ -194,7 +197,7 @@ export async function personSearchReads(ctx,statements,bucket){
    const prepared=statements.map(({sql,params})=>ctx.db.prepare(text(sql)).bind(...params));
    return prepared.length===1?[await prepared[0].all()]:ctx.db.batch(prepared);
   });
- }catch{throw unavailable('person_search_unavailable');}
+ }catch(error){throw unreadable(error);}
  if(!Array.isArray(results)||results.length!==statements.length)throw unavailable('person_search_unavailable');
  ctx.stats.roundTrips+=1;
  ctx.stats.statements+=statements.length;
@@ -220,7 +223,7 @@ export async function personSearchIndexVerdict(ctx){
  }catch(error){
   if(error instanceof PersonSearchError)throw error;
   if(NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))return {state:'unbuilt',reason:'person_search_index_unbuilt',detail:'schema_absent'};
-  throw unavailable('person_search_unavailable');
+  throw unreadable(error);
  }
 }
 
@@ -589,7 +592,7 @@ function cardItem(ctx,card,found){
 // ---- search ---------------------------------------------------------------------------------------------------------------------------
 export async function personSearchGate(ctx){
  let gate;
- try{gate=ctx.deps.gate?await ctx.deps.gate():await readPersonGate(ctx.env);}catch(error){throw unavailable(personFaultReason(error));}
+ try{gate=ctx.deps.gate?await ctx.deps.gate():await readPersonGate(ctx.env);}catch(error){throw Object.assign(unavailable(personFaultReason(error)),{cause:error});}
  if(ctx.deps.requireCanonical&&gate.authority.mode!=='canonical')throw unavailable('person_authority_legacy');
  return gate.authority;
 }

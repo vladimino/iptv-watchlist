@@ -4251,7 +4251,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/persons'&&(request.method==='GET'||request.method==='HEAD')){
    const answered=await PersonCatalogReader.personCatalogResponse(env,Object.fromEntries(url.searchParams.entries()));
    // AIR-993: a refusal leaves its typed reason in the log; no query text or id.
-   if(answered.http>=500)console.log(JSON.stringify({event:'person_catalog_unavailable',code:answered.body?.error?.code??null,reason:answered.body?.error?.reason??null,filters:['watched','watchlist','programme','archive','soon','subscribed'].filter(key=>url.searchParams.get(key)==='1')}));
+   if(answered.http>=500)console.log(JSON.stringify({event:'person_catalog_unavailable',code:answered.body?.error?.code??null,reason:answered.body?.error?.reason??null,d1Error:answered.failure&&typeof D1Cost!=='undefined'?D1Cost.d1ErrorClass(answered.failure):null,filters:['watched','watchlist','programme','archive','soon','subscribed'].filter(key=>url.searchParams.get(key)==='1')}));
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }

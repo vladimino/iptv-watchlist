@@ -63,7 +63,7 @@ AIR-997 registers `GET /api/catalog/person/<segment>` and `/filmography` as read
 
 AIR-1020 registers `GET /api/catalog/person/<segment>/stats` and `/to-watch` ([contract](catalog.md#person-statistics-air-1020)) as reads: D1 `SELECT`s only, no write and no provider call.
 
-AIR-997 registers `GET /api/catalog/persons` ([contract](catalog.md#person-list-route-air-997)) as a read: only SELECTs, no write entry; its samples are in `tests/get-write-baseline.mjs`.
+AIR-997 registers `GET /api/catalog/persons` ([contract](catalog.md#person-list-route-air-997)) as a read: only SELECTs, no write entry; its samples are in `tests/get-write-baseline.mjs`. It may also keep a computed count order in isolate memory ([held order](catalog.md#person-list-route-air-997)); that is no stored state.
 
 AIR-1035 registers `GET /api/catalog/film-cards` ([contract](catalog.md#film-cards-air-1035)) as a read: the Person page fact readers over the asked Film ids, no write entry; its sample is in `tests/get-write-baseline.mjs`.
 

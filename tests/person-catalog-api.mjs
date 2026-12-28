@@ -426,4 +426,119 @@ const NOW = Date.parse(AT), H = 3600000;
     assert.equal(/^SCAN (c|s|film_person_credit_record|person_search_sort|person|person_record|film)\b(?! USING COVERING INDEX person_search_sort_order)/m.test(detail), false, 'no scan of Persons, credits or Films:\n' + text + '\n' + detail);
   }
 }
+
+// ---- 14. the held count order: one binding, as one isolate serves it ----
+{
+  const seen = [], stats = {read: 0, written: 0};
+  const env = {DB: d1Standin(file, {rowStats: stats, onQuery: text => { seen.push(text); }, onBatch: list => { seen.push(...list.map(item => item.text)); }})};
+  let at = 1000;
+  const deps = {now: () => at};
+  const built = () => seen.filter(text => /GROUP BY c\.person_id/.test(text)).length;
+  const all = async input => {
+    const items = [];
+    let cursor, total;
+    do {
+      const {http, body} = await ask({...input, limit: '7', ...(cursor ? {cursor} : {})}, deps, env);
+      assert.equal(http, 200, JSON.stringify([input, body.error]));
+      total ??= body.total;
+      items.push(...body.items);
+      cursor = body.next;
+    } while (cursor);
+    assert.equal(total, items.length);
+    return items;
+  };
+  const fresh = async input => (await walk({...input, limit: '7'})).items;
+  const inputs = [{}, {sort: 'films'}, {sort: 'watched', dir: 'asc'}, {sort: 'films', dir: 'asc', role: 'actor'}, {watched: '1'}, {watchlist: '1'}, {sort: 'films', programme: '1'}];
+  for (const input of inputs) {
+    const before = built(), items = await all(input);
+    assert.equal(built(), before + 1, 'one computation for every page of ' + JSON.stringify(input));
+    assert.deepEqual(items, await fresh(input), JSON.stringify(input));
+    await all(input);
+    assert.equal(built(), before + 1, 'a repeat computes nothing');
+  }
+  assert.equal(stats.written, 0, 'holding the order writes nothing');
+  // The owner's own changes show on the next request.
+  for (const [change, input] of [
+    [fact(7, 'watched', 1), {}],
+    [`UPDATE personal_fact SET value=0,rev=rev+1,updated_at='2026-12-30T00:00:00.000Z' WHERE film_id=${q(F(1))} AND kind='watched';`, {}],
+    [`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F(5))},'2026-12-30T00:00:00.000Z');`, {watchlist: '1'}],
+    [`INSERT INTO film_removed (film_id) VALUES (${q(F(3))});`, {sort: 'films'}],
+  ]) {
+    await all(input);
+    const before = built();
+    exec(file, change);
+    assert.deepEqual(await all(input), await fresh(input), change);
+    assert.equal(built(), before + 1, change);
+  }
+  // Another producer's change waits for the hour; the card counters are read live.
+  const held = await all({sort: 'films'}), last = held.at(-1).personId;
+  exec(file, [8, 10, 11, 12, 13, 15, 16, 17].map(n => credit(last, last, F(n), 'actor', 40 + n)).join('\n'));
+  at += Catalog.PERSON_CATALOG_ORDER_TTL_MS - 1;
+  const still = await all({sort: 'films'});
+  assert.deepEqual(still.map(item => item.personId), held.map(item => item.personId));
+  assert.ok(still.at(-1).counters.films > held.at(-1).counters.films);
+  at += 1;
+  assert.deepEqual(await all({sort: 'films'}), await fresh({sort: 'films'}));
+  assert.notEqual((await all({sort: 'films'})).at(-1).personId, last);
+}
+
+// ---- 14b. one computation per version: shared, dropped on failure, given up on when it never settles ----
+{
+  const gates = [];
+  let computed = 0, plan = () => null;
+  const DB = d1Standin(file), batch = DB.batch.bind(DB);
+  DB.batch = async list => {
+    if (list.some(item => /GROUP BY c\.person_id/.test(item.text))) await plan(computed++);
+    return batch(list);
+  };
+  const env = {DB}, films = (deps = {}) => ask({sort: 'films', limit: '7'}, deps, env);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 200));
+
+  plan = () => new Promise(resolve => gates.push(resolve));
+  const both = [films(), films()];
+  await tick();
+  gates.splice(0).forEach(open => open());
+  const [one, two] = await Promise.all(both);
+  assert.deepEqual([computed, one.http, idsOf(one.body)], [1, 200, idsOf(two.body)], 'concurrent requests share one computation');
+
+  // A merged Film changes the version; the list of the shape is replaced, not kept beside it.
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999001',${q(F(1))},'${AT}');`);
+  plan = () => null;
+  await films();
+  await films();
+  assert.equal(computed, 2, 'a Film merge rebuilds once');
+
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999002',${q(F(1))},'${AT}');`);
+  plan = async () => { await tick(); throw new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.'); };
+  const failed = await Promise.all([films(), films()]);
+  assert.deepEqual([computed, failed.map(answer => answer.http)], [3, [503, 503]], 'a failed computation fails its waiters and is not repeated at once');
+  plan = () => null;
+  assert.equal((await films()).http, 200);
+  assert.equal(computed, 4, 'the next request computes again');
+
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999003',${q(F(1))},'${AT}');`);
+  plan = at => (at === 4 ? new Promise(() => {}) : null);
+  films(); // its computation never settles, as after a cancelled request
+  await tick();
+  const waiter = await films({orderWaitMs: 50});
+  assert.deepEqual([computed, waiter.http], [6, 200], 'a waiter gives up and computes itself');
+  await films();
+  assert.equal(computed, 6);
+}
+
+// ---- 15. the refusal line names the class of the failed D1 call ----
+{
+  const {default: worker} = await import(pathToFileURL(workerBundle().index).href);
+  const BUCKET = {async get() { return null; }};
+  const lines = [], log = console.log;
+  const DB = d1Standin(file, {onQuery: text => { if (/person_search_state/.test(text)) throw new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.'); }});
+  console.log = line => lines.push(String(line));
+  try {
+    assert.equal((await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/persons'), {DB, BUCKET}, {waitUntil() {}})).status, 503);
+  } finally {
+    console.log = log;
+  }
+  const line = lines.map(text => JSON.parse(text)).find(item => item.event === 'person_catalog_unavailable');
+  assert.deepEqual([line.reason, line.d1Error], ['person_search_unavailable', 'queued_too_long']);
+}
 console.log('person-catalog-api: ok');
