@@ -92,6 +92,21 @@ function importRemovedHtml(list) {
   return '<div class="import-unknown"><p>Убранные из каталога: ' + list.length + '</p><details><summary>Показать список</summary><ul>' + rows + '</ul></details></div>';
 }
 
+// AIR-1224: what the archive no longer holds. The counts and the films, nothing else.
+function importMarksHtml(job) {
+  const block = (title, list, detail) => Array.isArray(list) && list.length
+    ? '<div class="import-unknown"><p>' + title + ': ' + list.length + '</p><details><summary>Показать список</summary><ul>' + list.map(item => '<li><b>'
+      + importEscape((item.name || 'Без названия') + (item.year ? ' (' + item.year + ')' : '')) + '</b>' + detail(item)
+      + (item.url ? '<a href="' + importEscape(item.url) + '" target="_blank" rel="noopener noreferrer">Открыть в Letterboxd</a>' : '') + '</li>').join('') + '</ul></details></div>'
+    : '';
+  const was = item => '<span>' + importEscape('Было: ' + [item.rating !== null && item.rating !== undefined ? 'оценка ' + String(item.rating).replace('.', ',') : '',
+    item.watched ? 'просмотрен' : '', item.viewings ? 'записей о просмотре: ' + importCount(item.viewings) : ''].filter(Boolean).join(', ')) + '</span>';
+  const unchecked = job.marksUnchecked ? '<p class="import-note">Отметки с отсутствующих в архиве фильмов не снимали: '
+    + (job.marksUnchecked === 'no_watched' ? 'в нём нет просмотренных фильмов.' : 'в нём есть нечитаемые строки.') + '</p>' : '';
+  return unchecked + block('Нет в архиве, отметки сняты', job.marksRemoved, was)
+    + block('Отметки оставлены: не все фильмы архива распознаны', job.marksKept, () => '');
+}
+
 function importDoneHtml(job) {
   const counts = job.counts || {};
   const rows = [
@@ -103,6 +118,7 @@ function importDoneHtml(job) {
     ['Новые фильмы', job.newFilms?.added],
   ].map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + importCount(value) + '</dd></div>').join('');
   return '<h2 id="import-title">Успешно импортировано</h2><dl class="import-rows">' + rows + '</dl>'
+    + importMarksHtml(job)
     + importUnrecognisedHtml(job.unrecognised)
     + importRemovedHtml(job.removed)
     + '<div class="import-actions"><button type="button" class="admin-more" data-import-again>Загрузить другой архив</button></div>';

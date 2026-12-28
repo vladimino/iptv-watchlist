@@ -15,8 +15,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-archive-job-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
 const bundle = workerBundle();
 fs.copyFileSync(bundle.workflow, path.join(root, 'workflow-entry.js'));
-fs.writeFileSync(path.join(root, 'index.js'), fs.readFileSync(bundle.index, 'utf8') + '\nexport {LetterboxdArchiveJob, PersonalFacts};\n');
-const {default: worker, LetterboxdArchiveJob: job, PersonalFacts} = await import(pathToFileURL(path.join(root, 'index.js')).href);
+fs.writeFileSync(path.join(root, 'index.js'), fs.readFileSync(bundle.index, 'utf8') + '\nexport {LetterboxdArchiveJob, PersonalFacts, FilmRemovalOwner};\n');
+const {default: worker, LetterboxdArchiveJob: job, PersonalFacts, FilmRemovalOwner} = await import(pathToFileURL(path.join(root, 'index.js')).href);
 
 const STAMP = '2026-12-06T09:00:00.000Z', OLD = '2026-11-01T00:00:00.000Z', NEWER = '2026-12-22T00:00:00.000Z', AT = '2026-12-20T10:30:00.000Z';
 const NAME = 'letterboxd-demo-user-2026-12-20-10-30-utc.zip';
@@ -522,5 +522,82 @@ for (const [name, fail] of [['tmdb 5xx', () => http(503)], ['tmdb timeout', () =
   assert.equal(await job.ensureImport(w.env, {now: Date.now() + 600000}), 'failed');
   const done = await summaryOf(w);
   assert.deepEqual([done.state, done.phase, done.filmsTotal, done.filmsDone], ['failed', 'done', 2, 1], JSON.stringify(done));
+}
+// ---- AIR-1224: a Film the archive no longer holds loses its rating, watched mark and viewings; anything the archive could still hold keeps them ----
+const EARLIER = '2026-12-01T00:00:00.000Z';
+const mark = (w, id, {rating = 4, watched = true, viewing = true, at = EARLIER, lid = null} = {}) => {
+  const fact = (kind, value) => `INSERT INTO personal_fact VALUES ('${id}','${kind}',${value},'${at}','letterboxd_diary',NULL,'test',NULL,'${'a'.repeat(64)}',NULL,1,'${at}');`;
+  w.sql((rating === null ? '' : fact('rating', rating)) + (watched ? fact('watched', 1) : '')
+    + (viewing ? `INSERT INTO personal_viewing VALUES ('${id}','viewing:${id.length}${Math.floor(Math.random() * 1e9)}','viewing_id','1','2026-11-30',1,1,4,'[4]','false',NULL,NULL,${lid ? `'${lid}'` : 'NULL'},'[]','[]','${at}','${at}',1,1,'${at}');` : ''));
+};
+const extra = (w, id, {lid = null, tmdb = null, title = 'T', year = 2000} = {}) => w.sql(`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',2,NULL,'${title}','${STAMP}');`
+  + `INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${id}',1,${year},'[]','{}','${STAMP}');`
+  + (lid ? `INSERT INTO film_external_id VALUES ('${id}','letterboxd','${lid}',1,0,NULL);` : '') + (tmdb ? `INSERT INTO film_external_id VALUES ('${id}','tmdb','${tmdb}',1,0,NULL);` : ''));
+const holds = (w, id) => [w.rows(`SELECT value FROM personal_fact WHERE film_id='${id}' AND kind='rating'`)[0]?.value ?? null, w.rows(`SELECT value FROM personal_fact WHERE film_id='${id}' AND kind='watched'`)[0]?.value ?? null, count(w, 'personal_viewing', `film_id='${id}'`)];
+const KEPT = [4, 1, 1], CLEARED = [null, 0, 0];
+{
+  const w = world(3);
+  extra(w, 'film:gone', {lid: 'Gone', title: 'White Noise', year: 2004});
+  extra(w, 'film:after', {lid: 'Aftr'});                 // marked after the export: the feed
+  extra(w, 'film:named', {lid: 'Named', title: 'Film Nob'});  // an entry nobody recognised has its name and year
+  extra(w, 'film:linked', {lid: 'Link', tmdb: '700001'});     // an entry nobody recognised leads to its TMDB id
+  extra(w, 'film:bare', {tmdb: '5'});                     // no Letterboxd code, the year of an unrecognised entry
+  extra(w, 'film:bareold', {tmdb: '6', year: 1970});      // no Letterboxd code, no unrecognised entry of that time
+  extra(w, 'film:contested', {});
+  extra(w, 'film:diary', {lid: 'Old1'});                  // its viewing names a code of the archive
+  w.sql("INSERT INTO film_external_id VALUES ('film:contested','letterboxd','Con',0,0,NULL);");
+  for (const id of ['film:gone', 'film:named', 'film:linked', 'film:bare', 'film:bareold', 'film:contested', filmId(0)]) mark(w, id);
+  mark(w, 'film:diary', {lid: code(0)});
+  mark(w, 'film:after', {at: '2026-12-21T00:00:00.000Z'});
+  add('Nob', '700009', {html: '<html><head></head><body class="film"></body></html>'});
+  add('Ab1', '700001'); add('Two', '700001', {title: 'Film Ab1'});
+  const bytes = small([[code(0), 4], ['Ab1', 4], ['Con', 3], ['Nob', 2], ['Two', 1]]);
+  assert.equal((await FilmRemovalOwner.previewFilmRemoval(w.env, 'film:gone')).result, 'refused');
+  assert.equal((await start(w, bytes)).status, 202);
+  await stepOnce(w); await stepOnce(w);
+  assert.deepEqual(holds(w, 'film:gone'), KEPT, 'nothing is removed before every film of the archive is dealt with');
+  assert.equal((await runToEnd(w)).outcome, 'completed');
+  assert.deepEqual(holds(w, 'film:gone'), CLEARED);
+  assert.deepEqual(holds(w, 'film:bareold'), CLEARED, 'a mark made on the site goes too');
+  for (const id of ['film:after', 'film:named', 'film:linked', 'film:bare', 'film:contested', 'film:diary']) assert.deepEqual(holds(w, id), KEPT, id);
+  assert.equal(w.rows("SELECT prev_value FROM personal_rating_history WHERE film_id='film:gone' AND value IS NULL")[0].prev_value, 4, 'the history keeps the previous value');
+  const prior = JSON.parse(w.rows("SELECT file FROM letterboxd_import_unrecognised WHERE item_key='marks:film:gone'")[0].file);
+  assert.deepEqual([prior.rating, prior.watched, prior.viewings.length, prior.viewings[0].watched_date], [4, true, 1, '2026-11-30']);
+  const done = await summaryOf(w);
+  assert.deepEqual(done.marksRemoved.find(item => item.name === 'White Noise'), {name: 'White Noise', year: 2004, url: 'https://boxd.it/Gone', rating: 4, watched: true, viewings: 1});
+  assert.equal(done.marksRemoved.length, 2);
+  assert.equal(done.marksKept.length, 3);
+  assert.equal(done.counts.ratingsRemoved, 2);
+  assert.ok(done.unrecognised.every(row => !row.reason.startsWith('marks_')));
+  assert.equal((await FilmRemovalOwner.previewFilmRemoval(w.env, 'film:gone')).result, 'ready', '«Убрать из каталога» works');
+}
+// More than one chunk, a lost write, and the same archive again.
+{
+  const w = world(1);
+  const ids = Array.from({length: 250}, (_, i) => 'film:x' + i);
+  w.sql(ids.map((id, i) => `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',2,NULL,'T','${STAMP}');INSERT INTO film_external_id VALUES ('${id}','letterboxd','x${i}',1,0,NULL);INSERT INTO personal_fact VALUES ('${id}','watched',1,'${EARLIER}','owner',NULL,'test',NULL,'${'b'.repeat(64)}',NULL,1,'${EARLIER}');`).join(''));
+  const bytes = small([[code(0), 4]]);
+  assert.equal((await start(w, bytes)).status, 202);
+  let lost = 0;
+  w.faults.batch = async statements => {if (statements.some(item => /DELETE FROM personal_viewing/.test(item.text)) && ++lost === 2) throw new Error('D1_ERROR: lost');};
+  const memo = stepper();
+  await assert.rejects(runToEnd(w, memo), /lost/);
+  w.faults.batch = null;
+  assert.equal((await runToEnd(w, memo)).outcome, 'completed');
+  assert.equal(count(w, 'personal_fact', "film_id LIKE 'film:x%' AND value=1"), 0);
+  assert.equal((await summaryOf(w)).marksRemoved.length, 250);
+  assert.equal((await start(w, bytes, LATER)).status, 202);
+  await runToEnd(w);
+  assert.equal((await summaryOf(w)).marksRemoved, undefined);
+}
+// An archive that cannot prove absence removes nothing: a watched row that cannot be read, or none at all.
+for (const [watched, why] of [[[base(0), ['2026-01-05', 'Broken', 2000, 'x']], 'unreadable_rows'], [[], 'no_watched']]) {
+  const w = world(2);
+  mark(w, filmId(1));
+  const bytes = new Uint8Array(zipArchive([{name: 'watched.csv', data: csv(WATCHED, watched)}, {name: 'ratings.csv', data: csv(WATCHED + ',Rating', [[...base(0), 4]])}, {name: 'diary.csv', data: csv(WATCHED + ',Rating,Rewatch,Tags,Watched Date', [])}]));
+  assert.equal((await start(w, bytes)).status, 202);
+  assert.equal((await runToEnd(w)).outcome, 'completed');
+  assert.deepEqual(holds(w, filmId(1)), KEPT);
+  assert.equal((await summaryOf(w)).marksUnchecked, why);
 }
 console.log('letterboxd archive job: ok');

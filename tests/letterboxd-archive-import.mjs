@@ -132,7 +132,7 @@ const unrated = {watched: [seen('a')], ratings: [rated('k', 2)]};
   const floor = await plan(unrated, {facts: {'film:a': {ratingFloor: await obs('film:a', 'rating', 5, OLD, 'letterboxd_films_list')}}});
   assert.deepEqual(ratingsOf(floor), [['film:a', null]], 'a rating known only from a scan floor is stored');
 }
-// Owner decision 2026-12-24: a Film absent entirely from the new archive keeps its stored rating.
+// The merge rules never touch a Film absent from the archive; its marks are removed by the job's last step (AIR-1224, tests/letterboxd-archive-job.mjs).
 {
   const facts = {...await stored(3, OLD), 'film:b': {rating: await obs('film:b', 'rating', 5, OLD)}};
   const answer = await plan({watched: [seen('a')], ratings: [rated('a', 3)]}, {facts});

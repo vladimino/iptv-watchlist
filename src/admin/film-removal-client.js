@@ -24,7 +24,7 @@ function adminRemovalRefusal(answer){
  const parts=[];
  if(marks.length){
   const hints=['Иначе они пропали бы с сайта вместе с фильмом.'];
-  if(has('rating')||has('viewing')||has('watched'))hints.push('Если отметки попали сюда по ошибке, перенеси их кнопкой «Это не тот фильм».');
+  if(has('rating')||has('viewing')||has('watched'))hints.push('Если отметки попали сюда по ошибке, сними их в Letterboxd и загрузи свежий архив.');
   if(has('anticipated'))hints.push('«Особо жду» сначала выключи.');
   parts.push(`<strong>Убрать нельзя: это фильм с твоими отметками.</strong><ul>${marks.map(mark=>`<li>${adminEscape(mark)}</li>`).join('')}</ul><p>${hints.join(' ')}</p>`);
  }
