@@ -330,3 +330,15 @@ const setNow=value=>{now=Date.parse(value);};
  assert.notEqual((await entryOf()).state,'degraded','two interrupted runs with recent progress are not a stop');
  now=savedNow;
 }
+
+// AIR-1246: the Worker executor at its monthly limit is a wait, not a stall; a hard stop and a switched-off executor keep the row.
+{
+ const held=(money,mode='on')=>{context.PredictionExecutor={executorMode:()=>mode,spendState:async()=>money};return row=>context.predictionSpendHeld({},now,row);};
+ const stalled={state:'degraded',code:'prediction_no_recent_progress'},spent={allowed:false,reason:'spend_limit'};
+ const out=await held(spent)(stalled);
+ assert.deepEqual([out.state,out.code],['waiting','prediction_spend_limit']);
+ assert.equal((await held(spent)({state:'degraded',code:'prediction_blocked'})).code,'prediction_blocked');
+ assert.equal((await held(spent,'off')(stalled)).code,stalled.code);
+ assert.equal((await held({allowed:true})(stalled)).code,stalled.code);
+ delete context.PredictionExecutor;
+}

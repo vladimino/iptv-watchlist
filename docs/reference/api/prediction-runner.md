@@ -254,11 +254,11 @@ There is one protocol and no feature flag; clients that omit `manifestSize` get 
 
 ## Worker executor (ADR 0318, disabled)
 
-`PredictionExecutorWorkflow` takes `{size?, key?}`: `size` 1-10 Films (default 5), `key` the invocation key of the batch start. It answers `{status: off | paused | idle | done | stopped, reason?, mode, runId?, results}`. It calls `batch/start` (`scope: watchlist_all`, `mode: queued`), `heartbeat`, `batch/submit` per Film and `complete`, in-process. A profile may carry `predictionInstruction` (at most 4000 characters) for the prediction call.
+`PredictionExecutorWorkflow` takes `{size?, key?, continuous?}`: `size` 1-20 Films (default 5, or 20 for a continuous portion, which also creates its successor when it made progress), `key` the invocation key of the batch start. It answers `{status: off | paused | idle | done | stopped, reason?, mode, runId?, results}`. It calls `batch/start` (`scope: watchlist_all`, `mode: queued`), `heartbeat`, `batch/submit` per Film and `complete`, in-process. A profile may carry `predictionInstruction` (at most 4000 characters) for the prediction call.
 
-`{task: 'collections', limit?, after?}` fills `film_tmdb_collection` for Films that have none (at most 200 per instance, one TMDB request each). It runs only while `PREDICTION_COLLECTION_BACKFILL` is `on`, answers `{status: more | complete | rate_limited, written, unknown, after}`, and is continued by passing `after` back. It also stops while the `predictions` background pause is on (`status: paused`).
+`{task: 'collections', limit?, after?}` fills `film_tmdb_collection` for Films that have none (at most 100 per instance, one TMDB request each; the pause is read every 20 Films). It runs only while `PREDICTION_COLLECTION_BACKFILL` is `on`, answers `{status: more | complete | rate_limited, written, unknown, after}`, and is continued by passing `after` back. It also stops while the `predictions` background pause is on (`status: paused`, `reason: background_paused`), or while the pause cannot be read (`reason: pause_unreadable`).
 
-A run heartbeats before every paid call and stops on a lost lease, a refused submit, the pause or the spend limit; a Film step is never repeated, and the run is completed. Each paid call is reserved in `prediction_spend` before it is made and then settled to the reported usage.
+A run heartbeats before every paid call and stops on a lost lease, a refused submit, the pause or the spend limit; a Film step is never repeated, and the run is completed (the completion is attempted up to three times). A Film that fails unexpectedly takes a retry attempt and its backoff; three such Films in a row, or a storage fault, stop the run with `runner_aborted`, and a storage fault takes no attempt. Each paid call is reserved in `prediction_spend` before it is made and then settled to the reported usage.
 
 ## Operator procedure
 

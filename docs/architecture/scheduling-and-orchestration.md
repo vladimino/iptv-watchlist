@@ -494,6 +494,23 @@ flowchart TD
 
 The run record says whom to wake; the drainer lease and the control generation stay the authority to write, so the guarantee is one fenced writer, not one platform instance. Both the recovery claim and the Workflow lease acquisition are single conditional statements (the claim asserts the exact record text, a proven free or expired lease and the active control generation; the lease statement asserts that the record names the caller and the control generation), so neither commit order can overtake the other. Reference: [Catalog Enrichment](../reference/domain/catalog-enrichment.md); runbook: [producer runbook](../runbooks/catalog-enrichment-producer.md).
 
+## Worker prediction executor: continuous work (ADR 0318, disabled)
+
+With `PREDICTION_EXECUTOR` = `on` the executor works while there are Films to predict, as Catalog Enrichment does; with `off` or `shadow` nothing below runs.
+
+```mermaid
+flowchart TD
+  T[two-minute cron] --> G{on, not paused, under the monthly limit, lease free, no recent abnormal stop}
+  G -->|no| X[nothing]
+  G -->|yes| I[create instance, one id per 10 minutes]
+  I --> P[one portion: batch start of up to 20 Films, compute, submit, complete]
+  P -->|Film committed or recorded failed, no stop| N[create successor instance]
+  N --> P
+  P -->|empty, paused or stopped| X
+```
+
+No new state: the runner lease gives single flight, the instance id gives one start per bucket and per predecessor, and the latest run record gives the 60-minute wait after a `quota`, `runner_aborted`, `storage_error`, `api_error` or `model_unavailable` stop, and after an instance that died with its run open (counted from the end of its lease). On an empty queue the tick still creates one instance per 10 minutes, which calls batch start and gets no Films: no paid call, run record or Event. Each portion is an ordinary batch run, so it has its own Event, and the «Прогнозы» row and the Monitor judge it from the same run records as before; at the monthly limit the row is `waiting` (`prediction_spend_limit`). The external Scheduled Tasks share the lease: they are switched off by their owner when the executor is switched on.
+
 ## Timing and authority
 
 The timetable and enabled status belong to the external automation registry. The Worker does not store that recurrence and does not display a next Task time; it keeps its own discovery wait gate apart from registry clocks; see [Scheduled Task timing](../reference/scheduled-tasks.md#timing-nominal-trigger-versus-server-gate). Historical records of successful scheduling are not a live status check; production task changes or manual invocations require separate owner approval. A GitHub deployment does not trigger any of these workflows.

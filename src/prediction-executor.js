@@ -1,6 +1,6 @@
 // ADR 0318 (AIR-1232): the Worker prediction executor. It is a client of the existing film.id batch contract (start, submit, complete) and owns no second write path or queue.
 // DISABLED BY DEFAULT: the variable PREDICTION_EXECUTOR is absent. `shadow` computes and returns results without writing predictions, facts or collections (the spend it causes is recorded); `on` commits.
-// Nothing creates an instance of its Workflow: no cron, no route.
+// Continuous work (`on` only): the fast recovery cron calls `ensurePredictionExecutor`, and a portion that made progress creates its successor. No route creates an instance.
 import {backgroundHeld} from './background-pause.js';
 import {costOf,readReply} from './person-enrichment-ai.js';
 import {sha256Hex} from './sha256-sync.js';
@@ -11,10 +11,23 @@ import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,r
 
 export const EXECUTOR_PROMPT_VERSION='px-1';
 export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
-export const DEFAULT_SIZE=5,MAX_SIZE=10,COLLECTION_PAGE=200;
+// A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
+export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
+// The tick starts at most one instance per bucket, and waits after a portion that stopped abnormally. No stored state: the lease and the latest run record say the rest.
+export const KICK_BUCKET_MS=10*60000,BACKOFF_MS=60*60000;
+// `crashed` and `lease_expired`: an instance died with its run open. `api_error` and `model_unavailable`: an outage that would repeat the paid calls.
+const BACKOFF_STOPS=new Set(['quota','runner_aborted','storage_error','api_error','model_unavailable','crashed','lease_expired']);
+// A shadow run may skip the first Films of the queue, so that different Films can be sampled; with the portion size this stays within the manifest ceiling.
+export const MAX_SHADOW_OFFSET=80;
+// This many unexpected Film failures in a row are a fault of the executor or its storage, not of the Films.
+const MAX_UNEXPECTED=3,COMPLETE_ATTEMPTS=3;
+const STORAGE_FAULT=/D1_|\bD1\b|overloaded|network|connection|timed? ?out|subrequest|too many requests|storage/i;
 // Charged when the provider reports no usage, so an unmeasured call still counts against the limit.
 const HEADROOM_USD=0.01,MODEL_TIMEOUT_MS=90000;
 
+// An unread pause holds like a pause (src/background-pause.js), and is reported as what it is.
+const heldReason=held=>held==='unreadable'?'pause_unreadable':'background_paused';
+const PAUSE_STOPS=new Set(['background_paused','pause_unreadable']);
 export const executorMode=env=>env?.PREDICTION_EXECUTOR==='on'||env?.PREDICTION_EXECUTOR==='shadow'?env.PREDICTION_EXECUTOR:'off';
 const limitOf=spend=>spend.firstMonth===null||spend.firstMonth===spend.month?FIRST_MONTH_LIMIT_USD:MONTH_LIMIT_USD;
 export async function spendState(env,now){
@@ -86,33 +99,59 @@ const FILM_STEP={retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'};
 const plain=id=>String(id).replaceAll('--',':');
 
 // `ports` (src/enrichment.js `predictionExecutorPorts`): `post(path,body)` is the batch API, `shadowPlan(size)` the read-only selection with its model view, `validate(item,film)` the submit's pure validators.
+export async function ensurePredictionExecutor(env,ports,{now=Date.now()}={}){
+ if(executorMode(env)!=='on'||!env.PREDICTION_EXECUTOR_WORKFLOW)return {status:'off'};
+ const money=await spendState(env,new Date(now).toISOString());
+ if(!money.allowed)return {status:'paused',reason:money.reason};
+ const last=await ports.activity(now);
+ if(last.busy)return {status:'busy'};
+ if(BACKOFF_STOPS.has(last.stop)&&now-Date.parse(last.endedAt||'')<BACKOFF_MS)return {status:'backoff',reason:last.stop};
+ return startInstance(env,'px-'+Math.floor(now/KICK_BUCKET_MS));
+}
+// The platform refuses a second instance of one id: that is the single start per bucket or per predecessor.
+async function startInstance(env,id){
+ try{await env.PREDICTION_EXECUTOR_WORKFLOW.create({id,params:{continuous:true}});return {status:'started',id};}
+ catch(error){console.log(JSON.stringify({event:'prediction_executor_not_started',id,name:String(error?.name||'Error')}));return {status:'not_started',id};}
+}
+
 export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fetch,now=()=>new Date().toISOString()}={}){
  if(payload?.task==='collections')return backfillCollections(env,payload,step,{fetchImpl,now});
  const mode=executorMode(env);
  if(mode==='off')return {status:'off'};
  const write=mode==='on';
- if(await step.do('pause',STEP,async()=>!!await backgroundHeld(env,'predictions')))return {status:'paused',reason:'background_paused'};
+ const held=await step.do('pause',STEP,()=>backgroundHeld(env,'predictions'));
+ if(held)return {status:'paused',reason:heldReason(held)};
  const money=await step.do('spend',STEP,()=>spendState(env,now()));
  if(!money.allowed)return {status:'paused',reason:money.reason};
- const size=Number.isInteger(payload?.size)&&payload.size>=1&&payload.size<=MAX_SIZE?payload.size:DEFAULT_SIZE;
+ const size=Number.isInteger(payload?.size)&&payload.size>=1&&payload.size<=MAX_SIZE?payload.size:payload?.continuous?PORTION_SIZE:DEFAULT_SIZE;
  // one key per instance, so a later instance never rejoins an earlier, finished run
  const own=payload?.key?String(payload.key):await step.do('key',STEP,async()=>crypto.randomUUID());
  const key=('executor-'+own.replace(/[^A-Za-z0-9._:-]/g,'-')).slice(0,100).padEnd(16,'0');
- const plan=await step.do('start',STEP,()=>write?ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key}):ports.shadowPlan(size));
+ const plan=await step.do('start',STEP,()=>write?ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key}):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
  const run=write&&plan.status==='running'?{runId:plan.runId,epoch:plan.lease.epoch}:null;
- const complete=reason=>step.do('complete',STEP,async()=>{
-  try{const answer=await ports.post('/api/enrichment/complete',{runId:run.runId,...(reason?{reason}:{})});return {status:answer.status??answer.code??'unknown'};}
-  catch{return {status:'complete_failed'};}
- });
+ // Retried, so one failed answer does not leave the lease held until its TTL.
+ const complete=async reason=>{
+  for(let attempt=0;attempt<COMPLETE_ATTEMPTS;attempt++){
+   const out=await step.do('complete-'+attempt,STEP,async()=>{
+    try{const answer=await ports.post('/api/enrichment/complete',{runId:run.runId,...(reason?{reason}:{})});return {status:answer.status??answer.code??'unknown',done:!!answer.counts||answer.status==='lease_lost',...(answer.counts?{counts:answer.counts}:{})};}
+    catch{return {status:'complete_failed',done:false};}
+   });
+   if(out.done)return out;
+   if(step.sleep&&attempt+1<COMPLETE_ATTEMPTS)await step.sleep('complete-wait-'+attempt,'30 seconds');
+  }
+  console.warn(JSON.stringify({event:'prediction_executor_complete_failed',runId:run.runId}));
+  return {status:'complete_failed'};
+ };
  // a running answer without its Films (the envelope form) cannot be worked: the run is closed, not left holding the lease
  if(run&&(plan.kind==='envelope'||!plan.films?.length)){await complete('manifest_unusable');return {status:'stopped',mode,reason:'manifest_unusable',runId:run.runId,results:[]};}
  if(!plan.films?.length)return {status:'idle',reason:plan.reason||plan.status||'no_films'};
- const results=[];let stop=null;
+ const results=[];let stop=null,unexpected=0;
  try{
   for(const [index,film] of plan.films.entries()){
    const out=await step.do('film-'+index,FILM_STEP,async()=>{
     const alive=async()=>{
-     if(await backgroundHeld(env,'predictions'))throw new SourceStop('background_paused');
+     const paused=await backgroundHeld(env,'predictions');
+     if(paused)throw new SourceStop(heldReason(paused));
      if(!(await spendState(env,now())).allowed)throw new SourceStop('quota');
      if(!write)return;
      const beat=await ports.post('/api/enrichment/heartbeat',{runId:run.runId});
@@ -130,14 +169,24 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
      // the Film is left unsubmitted, so no retry attempt of the Film is consumed
      if(error?.name==='SourceStop')return {stop:error.reason};
      console.warn(JSON.stringify({event:'prediction_executor_film_failed',filmId:film.filmId,name:String(error?.name||'Error')}));
-     return {stop:'runner_aborted'};
+     if(STORAGE_FAULT.test(String(error?.message)+' '+String(error?.cause?.message)))return {stop:'runner_aborted'};
+     if(!write)return {filmId:film.filmId,failed:'unexpected',unexpected:true,issues:[]};
+     // A Film that fails by itself takes a retry attempt and its backoff, so it cannot be selected and paid for again and again.
+     const answer=await ports.post('/api/enrichment/batch/submit',{...run,items:[{filmId:film.filmId,prediction:{}}]});
+     if(!answer.results)return {stop:'storage_error'};
+     return {filmId:film.filmId,status:answer.results[0]?.status??'unknown',unexpected:true,...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
     }
    });
    if(out.filmId)results.push(out);
+   unexpected=out.unexpected?unexpected+1:0;
+   if(unexpected>=MAX_UNEXPECTED&&!out.stop)out.stop='runner_aborted';
    if(out.stop){stop=out.stop;break;}
   }
  }catch{stop='runner_aborted';}
- if(run)await complete(stop&&stop!=='background_paused'?stop:null);
+ const closed=run?await complete(stop&&!PAUSE_STOPS.has(stop)?stop:null):null;
+ // a Film was committed or recorded failed and nothing stopped: the next portion starts now, not at the next tick
+ const progressed=(closed?.counts?.created??0)+(closed?.counts?.recalculated??0)+(closed?.counts?.failed??0)>0;
+ if(run&&payload?.continuous&&!stop&&progressed)await step.do('next',STEP,()=>startInstance(env,'px-next-'+run.runId));
  return {status:stop?'stopped':'done',mode,...(stop?{reason:stop}:{}),...(run?{runId:run.runId}:{}),results};
 }
 
@@ -146,12 +195,14 @@ export async function backfillCollections(env,payload,step,{fetchImpl=fetch,now=
  if(env?.PREDICTION_COLLECTION_BACKFILL!=='on')return {status:'off'};
  const limit=Number.isInteger(payload.limit)&&payload.limit>=1&&payload.limit<=COLLECTION_PAGE?payload.limit:COLLECTION_PAGE;
  return step.do('collections',STEP,async()=>{
-  if(await backgroundHeld(env,'predictions'))return {status:'paused',reason:'background_paused'};
+  const held=await backgroundHeld(env,'predictions');
+  if(held)return {status:'paused',reason:heldReason(held)};
   if(!await readSpend(env,now()))return {status:'paused',reason:'schema_missing'};
   const rows=await readCollectionBacklog(env,{after:typeof payload.after==='string'?payload.after:'',limit});
   let written=0,unknown=0,after=null;
-  for(const row of rows){
-   if(await backgroundHeld(env,'predictions'))return {status:'paused',reason:'background_paused',written,unknown,after};
+  for(const [index,row] of rows.entries()){
+   const paused=index&&index%PAUSE_EVERY===0?await backgroundHeld(env,'predictions'):null;
+   if(paused)return {status:'paused',reason:heldReason(paused),written,unknown,after};
    const movie=/^\d+$/.test(row.tmdb_id)?await readTmdbMovie(env,row.tmdb_id,fetchImpl):{known:false};
    // a rate limit ends the page before this Film; anything else unobserved is skipped and left for a later pass
    if(movie.status===429)return {status:'rate_limited',written,unknown,after};

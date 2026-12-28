@@ -2236,7 +2236,15 @@ async function footerPredictionSource(env,now,readClocks){
   predictionRunHistory(env,8),Promise.resolve().then(readClocks).then(doc=>doc?.predictions??null,()=>null)]);
  const filmIdQueue=typeof PredictionComputedDiagnostics!=='undefined'&&queueLoad?.computed!==false;
  const slices=filmIdQueue?(queueLoad?.slices??{hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null}):null;
- return predictionCapabilityHealth({run,live:run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>now,now,recentRuns,queue:filmIdQueue?{lastBatch:null}:queueLoad?.raw??null,clock,slices,queueNotRead:filmIdQueue&&queueLoad?.refused==='queue_census_not_computed'});
+ const row=predictionCapabilityHealth({run,live:run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>now,now,recentRuns,queue:filmIdQueue?{lastBatch:null}:queueLoad?.raw??null,clock,slices,queueNotRead:filmIdQueue&&queueLoad?.refused==='queue_census_not_computed'});
+ return predictionSpendHeld(env,now,row);
+}
+// AIR-1246: the Worker executor at its monthly limit (ADR 0318) starts nothing on purpose: that is a wait, not a stall. A hard stop stays reported.
+async function predictionSpendHeld(env,now,row){
+ if(typeof PredictionExecutor==='undefined'||PredictionExecutor.executorMode(env)!=='on'||!['degraded','stale'].includes(row.state)||row.code==='prediction_blocked')return row;
+ let money=null;
+ try{money=await PredictionExecutor.spendState(env,new Date(now).toISOString());}catch{return row;}
+ return money.allowed||money.reason!=='spend_limit'?row:{...row,state:'waiting',code:'prediction_spend_limit'};
 }
 function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.hotCount,coldCount:q.coldCount,coldWithoutPrediction:q.coldWithoutPrediction,hotPredicted:q.hotPredicted,profileVersion:q.profileVersion,programmeRunId:q.programmeRunId,refreshedAt:q.refreshedAt,pendingCount:q.pending.length,priorityCount:q.priorityCount,hotRemaining:q.priorityCount,coldRemaining:q.coldRemaining??q.coldWithoutPrediction??0,urgentCount:q.urgentCount||0,adaptiveBatch:adaptivePredictionBatch(q),compatibility:q.compatibility||null,fingerprintCompatibility:q.fingerprintCompatibility||null,fingerprintSchemaVersion:q.fingerprintSchemaVersion??null,fingerprintPromptVersion:q.fingerprintPromptVersion??null,predictionPromptVersion:q.predictionPromptVersion??null,discovery:q.discovery||null,metrics:q.metrics||null,lastBatch:q.lastBatch,lastCheckAt:q.lastCheckAt,...scheduledRunFields()}:null;}
 // AIR-389. The collection and recommendation blocks of the compact footer. Pure and read-only: they use only objects `footerStatus` already holds
@@ -4812,19 +4820,30 @@ function predictionExecutorPorts(env){
   const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
   return response.json();
  };
- const shadowPlan=async size=>{
+ const shadowPlan=async(size,offset=0)=>{
   const serving=await filmServing(env);
   if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
   const runtime=await filmRuntime(env),{runner,context,profile}=runtime;
-  const out=await runner.start({runId:crypto.randomUUID(),size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
+  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
   if(!out.ok)return {status:'blocked',reason:out.refusal};
-  const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.map(entry=>part(out.manifest,'film',entry.filmId)));
+  const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.slice(offset,offset+size).map(entry=>part(out.manifest,'film',entry.filmId)));
   return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};
  };
  const validate=(item,film)=>[
   ...(item.fingerprint?fingerprintIssues(deriveFingerprintSource(item.fingerprint,film.modelMetadata),film.modelMetadata):[]),
   ...predictionIssues(item.prediction),...assessmentIssues(item.assessment,film.modelMetadata)];
- return {post,shadowPlan,validate};
+ // whether a run holds the lease, and how the latest run ended: what the executor's tick needs, from records that already exist
+ const activity=async now=>{
+  const [lease,[latest]]=await Promise.all([loadJSON(env,RUNNER_LEASE_KEY),predictionRunHistory(env,1)]);
+  const busy=!!lease?.runId&&Number(lease.expiresAt)>now;
+  // a run still open without a live lease: its instance died; it ended when its lease ran out
+  if(!busy&&(latest?.status??latest?.state)==='running'){
+   const expired=lease?.runId===latest.runId&&Number(lease.expiresAt)>0?Number(lease.expiresAt):Date.parse(latest.createdAt??latest.startedAt)+RUNNER_LEASE_TTL;
+   return {busy,stop:'crashed',endedAt:Number.isFinite(expired)?new Date(expired).toISOString():null};
+  }
+  return {busy,stop:latest?.stopReason??latest?.reason??null,endedAt:latest?.completedAt??latest?.endedAt??null};
+ };
+ return {post,shadowPlan,validate,activity};
 }
 async function filmHeartbeat(env,body){
  const found=await filmManifest(env,body?.runId,body?.taskId);if(found.refused)return found.refused;
