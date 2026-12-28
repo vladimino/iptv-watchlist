@@ -747,7 +747,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: Watchlist, genre and year filters are the reader's own parameters, kept in the address and restored from it.
 {
- const filters={watchlist:'1',anticipated:'',started:'',archive:'',soon:'',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
+ const filters={watchlist:'1',anticipated:'',started:'',archive:'',soon:'',genre:'Драма',country:'',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'3'}}),/rating_min=3&rating_max=3\.5/);
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'none',seen:'yes'}}),/watched=true&rated=false/);
  assert.equal(CS.readHref('https://iptv.example/films?cseen=no&crate=junk').filters.seen,'no');
@@ -796,7 +796,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  assert.equal(CS.requestPath({query:'',sort:'availability'}),'/api/catalog/search?sort=availability&limit=25');
  assert.equal(CS.requestPath({query:'x',sort:'availability'}),'/api/catalog/search?q=x&sort=availability&limit=25');
  assert.equal(CS.locationFor('/films',{sort:'availability',filters:{soon:'1'}}),'/films?csort=availability&csoon=1');
- assert.deepEqual(plain(CS.readHref('https://iptv.example/films?csort=availability&csoon=1')),{on:true,sort:'availability',filters:{watchlist:'',anticipated:'',started:'',archive:'',soon:'1',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''}});
+ assert.deepEqual(plain(CS.readHref('https://iptv.example/films?csort=availability&csoon=1')),{on:true,sort:'availability',filters:{watchlist:'',anticipated:'',started:'',archive:'',soon:'1',genre:'',country:'',yearFrom:'',yearTo:'',seen:'',rate:''}});
  const unknown={coverage:{status:'incomplete',reasons:['unbound_rows']},state:'unavailable'};
  const film=id=>({filmId:id,title:{value:'Название '+id},titleState:'resolved',availability:unknown});
  const answer=(items,extra={})=>({contract:'film-search/1',items,work:{availability:{status:'partial'}},...extra});

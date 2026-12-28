@@ -57,13 +57,14 @@ export const FILM_SEARCH_LIMIT_MAX=50;
 export const FILM_SEARCH_WORK_BOUND=200;
 export const FILM_SEARCH_SET_MAX=500;
 const CHUNK=80;
+const FILM_SEARCH_COUNTRY_MAX=50;
 const SELECTIVITY_TRIGRAMS=8;
 export const FILM_SEARCH_PREFIX_TOP='\u{10FFFF}';
 const TOP=FILM_SEARCH_PREFIX_TOP;
 
 // Capabilities (decision 4). Basic search needs only the Film tables; everything keyed by another domain is typed unavailable until that domain delivers it.
 export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical:'available',recent:'available',predicted_rating:'unavailable',own_rating:'unavailable',year:'unavailable',availability:'unavailable'});
-export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',available:'unavailable',rated:'available',watched:'available',has_prediction:'unavailable'});
+export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',country:'available',available:'unavailable',rated:'available',watched:'available',has_prediction:'unavailable'});
 const FACETS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',availability:'unavailable',rated:'available',watched:'available',prediction:'unavailable'});
 // The same tables when the availability domain is injected.
 const WITH_AVAILABILITY=Object.freeze({
@@ -173,6 +174,11 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
   const genre=normalizeFilmSearchText(source.genre);
   if(!genre)throw bad('invalid_request','invalid_genre');
   filters.genre=genre;
+ }
+ // «Страны»: a comma list of ISO 3166-1 codes, OR inside it. Present only when used, so the query digest of every other request is unchanged.
+ if(source.country!=null&&source.country!==''){
+  if(typeof source.country!=='string'||source.country.length>3*FILM_SEARCH_COUNTRY_MAX||!/^[A-Z]{2}(,[A-Z]{2})*$/.test(source.country))throw bad('invalid_request','invalid_country');
+  filters.countries=[...new Set(source.country.split(','))].sort();
  }
  for(const param of ['watched','rated'])if(source[param]!=null&&source[param]!=='')filters[param]=bool(source[param],'invalid_'+param);
  if(source.rating_min!=null&&source.rating_min!=='')filters.ratingMin=ratingOf(source.rating_min);
@@ -377,6 +383,32 @@ async function openAnticipation(ctx){
  ctx.anticipated=new Set(items.map(item=>item.filmId));
 }
 
+// ---- «Страны» (AIR-1236) ----------------------------------------------------------------------------------------------------------
+// A Film passes when it has ANY selected production country (`film_production_country`, one row per value); a Film without stored countries matches none.
+class CountriesUnavailable extends Error{}
+const SELECTED_COUNTRIES='country_code IN (SELECT value FROM json_each(?))';
+const COUNTRY_FILMS_SQL='SELECT film_id FROM film_production_country INDEXED BY film_production_country_by_code WHERE '+SELECTED_COUNTRIES;
+// Before any traversal, so an absent or unreadable table refuses the facet even when no row would reach it.
+async function openCountries(ctx){
+ try{await read(ctx,COUNTRY_FILMS_SQL+' LIMIT 1',[JSON.stringify(ctx.request.filters.countries)],'probeStatements');}catch{throw new CountriesUnavailable();}
+}
+// The countries of the catalog, the most frequent first (the order of the picker). One covering-index aggregate, kept in the isolate for an hour.
+const COUNTRY_OPTIONS_SQL='SELECT country_code FROM film_production_country INDEXED BY film_production_country_by_code GROUP BY country_code ORDER BY COUNT(*) DESC,country_code';
+const COUNTRY_OPTIONS_TTL_MS=3600000;
+const countryOptionsCache=new WeakMap();
+export async function filmCountryOptions(env,{now=Date.now}={}){
+ const answer=(status,body)=>({http:status,body:{contract:'film-countries/1',...body}});
+ const db=env?.DB,at=now(),held=db&&countryOptionsCache.get(db);
+ if(held&&at-held.at<COUNTRY_OPTIONS_TTL_MS)return answer(200,{countries:held.countries});
+ let result;
+ try{result=await db.prepare(COUNTRY_OPTIONS_SQL).bind().all();}catch{result=null;}
+ if(!result||result.success===false||!Array.isArray(result.results))return answer(503,{error:{code:'unavailable',reason:'countries_unavailable'}});
+ const countries=result.results.map(row=>row.country_code);
+ // An empty table (the fill has not started) is not kept.
+ if(countries.length)countryOptionsCache.set(db,{at,countries});
+ return answer(200,{countries});
+}
+
 // ---- «Недосмотрено» (AIR-1035) ----------------------------------------------------------------------------------------------------
 // The Films with a «Начал просмотр» mark. The mark domain (started-d1.js, injected as `deps.started`) answers only under its d1 marker; a mark names a storage id, so a Film is
 // started when a mark names one of its trusted, non-conflicting claims. A mark under a doubted claim names no Film here.
@@ -413,7 +445,7 @@ async function openArchive(ctx){
 // Under a programme filter the other filters are SQL facts of a few Films, so they cut the candidates BEFORE they are driven.
 // It only removes Films that `passesFilters` would refuse; every Film that stays is still verified as before. A basic search never comes here.
 const positiveProgramme=f=>f.archive===true||f.available===true||f.soon===true;
-const narrowable=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null||f.watchlist===true||f.anticipated===true||f.started===true||personalSource(f)!==null;
+const narrowable=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null||f.countries!=null||f.watchlist===true||f.anticipated===true||f.started===true||personalSource(f)!==null;
 // The ids of `ids` that pass the filters answered by stored facts, in one round trip.
 async function narrowIds(ctx,ids){
  const f=ctx.request.filters;
@@ -422,6 +454,7 @@ async function narrowIds(ctx,ids){
  const add=(sql,params,keep)=>{statements.push({sql,params});tests.push(keep);};
  const listed=rows=>new Set(rows.map(row=>row.film_id));
  if(f.watchlist===true)add('SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))',[json],listed);
+ if(f.countries)add('SELECT film_id FROM film_production_country WHERE film_id IN (SELECT value FROM json_each(?)) AND '+SELECTED_COUNTRIES,[json,JSON.stringify(f.countries)],listed);
  const personal=personalSource(f);
  if(personal)add(personal.films+' AND x.film_id IN (SELECT value FROM json_each(?))',[...personal.params,json],listed);
  if(wantsMeta(f))add('SELECT film_id,year,runtime,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))',[json],rows=>new Set(rows.filter(row=>passesMeta(f,row)).map(row=>row.film_id)));
@@ -489,7 +522,7 @@ const filmsSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,
 // ---- per-candidate probes, one batch for a chunk of Films --------------------------------------------------------------------------
 async function probe(ctx,filmIds,{names=false,sort=false}={}){
  const ids=[...new Set(filmIds)];
- const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map(),personal:new Map()};
+ const out={names:new Map(),sort:new Map(),watch:new Set(),countries:new Set(),meta:new Map(),personal:new Map()};
  const f=ctx.request.filters;
  const wantMeta=wantsMeta(f);
  for(const group of chunks(ids)){
@@ -498,6 +531,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
   if(names){statements.push({sql:`SELECT film_id,name_id,term,src_mask FROM film_search_term INDEXED BY film_search_term_by_film WHERE film_id IN (${marks}) AND kind='name' ORDER BY film_id,name_id`,params:group});kinds.push('names');}
   if(sort){statements.push({sql:`SELECT film_id,sort_key,unnamed FROM film_search_sort WHERE film_id IN (${marks})`,params:group});kinds.push('sort');}
   if(f.watchlist!==null){statements.push({sql:`SELECT film_id FROM watchlist_film WHERE film_id IN (${marks})`,params:group});kinds.push('watch');}
+  if(f.countries){statements.push({sql:`SELECT film_id FROM film_production_country WHERE film_id IN (${marks}) AND ${SELECTED_COUNTRIES}`,params:[...group,JSON.stringify(f.countries)]});kinds.push('countries');}
   if(wantMeta){statements.push({sql:`SELECT film_id,year,runtime,genres_json FROM film_metadata WHERE film_id IN (${marks})`,params:group});kinds.push('meta');}
   if(personalFilters(f)){statements.push({sql:`SELECT film_id,kind,value FROM personal_fact WHERE film_id IN (${marks})`,params:group});kinds.push('personal');}
   if(!statements.length)continue;
@@ -508,6 +542,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
     if(kind==='names'){if(!out.names.has(row.film_id))out.names.set(row.film_id,[]);out.names.get(row.film_id).push({nameId:Number(row.name_id),text:row.term,mask:Number(row.src_mask)});}
     else if(kind==='sort')out.sort.set(row.film_id,{sortKey:row.sort_key,unnamed:Number(row.unnamed)});
     else if(kind==='watch')out.watch.add(row.film_id);
+    else if(kind==='countries')out.countries.add(row.film_id);
     else if(kind==='personal'){
      const fact=out.personal.get(row.film_id)||{watched:false,rating:null};
      if(row.kind==='rating'&&row.value!==null){fact.rating=Number(row.value);fact.watched=true;}
@@ -534,6 +569,7 @@ function passesFilters(ctx,filmId,probed){
  const filters=ctx.request.filters,{anticipated,started,archive}=ctx;
  if(ctx.availability&&!passesAvailability(filters,ctx.availability.of(filmId).availability.state))return false;
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
+ if(filters.countries&&!probed.countries.has(filmId))return false;
  if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
  if(filters.started!=null&&started.has(filmId)!==filters.started)return false;
  if(filters.archive!=null&&archive.has(filmId)!==filters.archive)return false;
@@ -702,6 +738,11 @@ async function setSource(ctx){
  if(request.filters.watchlist===true){
   const count=Number((await read(ctx,'SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_film LIMIT ?)',[cap],'selectivityStatements'))[0]?.n)||0;
   sources.push({kind:'watchlist',count,sql:'SELECT film_id FROM watchlist_film LIMIT ?',params:[cap]});
+ }
+ if(request.filters.countries){
+  const json=JSON.stringify(request.filters.countries);
+  const count=Number((await read(ctx,'SELECT COUNT(*) AS n FROM ('+COUNTRY_FILMS_SQL+' LIMIT ?)',[json,cap],'selectivityStatements'))[0]?.n)||0;
+  sources.push({kind:'country',count,sql:COUNTRY_FILMS_SQL+' LIMIT ?',params:[json,cap]});
  }
  if(request.filters.anticipated===true){
   const ids=[...ctx.anticipated];
@@ -960,6 +1001,12 @@ export async function searchFilms(env,input,deps={}){
   try{await openPersonal(ctx);}catch(error){
    if(!(error instanceof PersonalUnavailable))throw error;
    return refusal(['watched','rated'].map(facet=>({kind:'filter',facet,capability:'unavailable',reason:'personal_unavailable'})),{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,watched:'unavailable',rated:'unavailable'}});
+  }
+ }
+ if(request.filters.countries&&request.mode!=='identity'){
+  try{await openCountries(ctx);}catch(error){
+   if(!(error instanceof CountriesUnavailable))throw error;
+   return refusal([{kind:'filter',facet:'country',capability:'unavailable',reason:'countries_unavailable'}],{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,country:'unavailable'}});
   }
  }
  if(request.filters.anticipated!=null&&request.mode!=='identity'){

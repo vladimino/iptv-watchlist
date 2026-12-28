@@ -925,6 +925,7 @@ function findsPageInput(publication,query,now,predictionScope){
   cachedCandidates:true,
   channels:query.channels?[...query.channels]:null,
   genreNeedles:availableGenreNeedles(query.genres),
+  countries:query.countries,
   actorNeedles:availableCreditNeedles(query.actors),
   directorNeedles:availableCreditNeedles(query.directors),
   period:query.period,
@@ -1269,12 +1270,13 @@ function availableCreditHit(people,wanted){
  return wanted.some(value=>ids.has(value)||ids.has(value.startsWith('person:')?value.slice(7):'person:'+value));
 }
 function availablePageQuery(request){
- const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',myRating:null,search:'',actors:[],directors:[],person:false};
+ const empty={channels:null,genres:[],countries:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',myRating:null,search:'',actors:[],directors:[],person:false};
  if(!request||typeof request.url!=='string')return empty;
  let params;
  try{params=new URL(request.url).searchParams;}catch{return empty;}
  const channels=[...params.getAll('channel').map(value=>value.trim()).filter(Boolean)];
  const genres=[...params.getAll('genre').map(value=>value.trim()).filter(Boolean)];
+ const countries=[...new Set(params.getAll('country').filter(value=>/^[A-Z]{2}$/.test(value)))];
  const period=params.get('period')==='archive'||params.get('period')==='soon'||params.get('period')==='future'?params.get('period'):'all';
  const year=key=>/^\d{4}$/.test(params.get(key)||'')?Number(params.get(key)):null;
  const from=year('from'),to=year('to');
@@ -1291,6 +1293,7 @@ function availablePageQuery(request){
  return {
   channels:channels.length?new Set(channels):null,
   genres,
+  countries,
   period:period==='future'?'soon':period,
   from:from!==null&&from>=1900?from:1900,
   to:to!==null&&to>=1900?to:null,
@@ -1314,7 +1317,7 @@ function availablePageQuery(request){
 }
 // «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
 function availablePageEmpty(query,d1Page){
- return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.myRating!=null);
+ return !!query&&((query.startedOnly||query.countries.length)&&!d1Page||query.viewing==='rewatch'||query.myRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -4211,6 +4214,12 @@ async function routeRequest(request,env,execution){
    return json(answered.body,answered.status);
   }
   // AIR-1035: the facts of the /films cards, keyed by the ids of one search page. A read route that writes nothing (ADR 0107).
+  if(url.pathname==='/api/catalog/countries'&&(request.method==='GET'||request.method==='HEAD')){
+   if(typeof FilmSearchReader==='undefined'||typeof FilmSearchReader.filmCountryOptions!=='function')return json({contract:'film-countries/1',error:{code:'unavailable',reason:'reader_absent'}},503);
+   const answered=await FilmSearchReader.filmCountryOptions(env);
+   if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
+   return json(answered.body,answered.http);
+  }
   if(url.pathname==='/api/catalog/film-cards'&&(request.method==='GET'||request.method==='HEAD')){
    if(typeof PersonPageRoute==='undefined')return json({contract:'film-cards/1',verdict:'unavailable',reason:'route_unloaded'},503);
    const answered=await PersonPageRoute.filmCardFacts(env,url.searchParams,{predictions:films=>personPagePredictions(env,films)});
