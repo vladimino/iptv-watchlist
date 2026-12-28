@@ -25,7 +25,8 @@ const film = (tmdbId, title, year, extra = {}) => ({tmdbId, title, original: tit
 const card = (extra = {}) => ({programme: {title: 'Белый шум', year: null, minutes: [105], description: 'x', categories: []}, decisionHash: 'hash-1', searchFailed: false, hold: null,
   current: film('1', 'Белый шум', 2005), candidates: [film('2', 'Белый шум', 2022)], ...extra});
 
-async function boot({records = ['белый шум|'], read = card(), lost = false, hold = null} = {}) {
+async function boot({records = ['белый шум|'], read = card(), lost = false, hold = null, refuse = null, gone = null, lostKey = null, lostMark = null, lostUndo = false, long = null} = {}) {
+  let writing = null;
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: () => ({scrollIntoView() {}})};
   const reply = (body, status = 200) => ({ok: status < 400, status, json: async () => body});
@@ -33,13 +34,18 @@ async function boot({records = ['белый шум|'], read = card(), lost = fal
     const url = new URL(input, 'https://admin.test');
     const call = {path: url.pathname.replace('/api/admin', ''), method: init.method || 'GET', body: init.body && JSON.parse(init.body)};
     sent.push(call);
-    if (call.path === '/limb/candidates') return reply({...read, hold});
+    if (call.path === '/limb/candidates') return url.searchParams.get('key') === gone ? reply({error: 'not_found'}, 404) : reply({...read, hold});
+    if (call.path === '/discovery-recovery') writing = url.searchParams.get('key');
+    if (call.path === '/discovery-recovery' && writing === long) return reply({pin: 'pin-1', observation: {durations: [180]}});
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
+    if (call.path === '/discovery-recovery/identity-confirm' && writing === refuse) return reply({error: 'not_eligible', reason: 'identity_ambiguous'}, 409);
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: 'r1'}, scope: {decisionHash: 'hash-1'}});
-    if (call.path === '/discovery-recovery/identity-correct') { if (lost) throw new Error('lost'); return reply({state: 'applied', receipt: {decisionHash: 'hash-2'}}); }
+    if (call.path === '/discovery-recovery/identity-correct') { if (lost || writing === lostKey) throw new Error('lost'); return reply({state: 'applied', receipt: {decisionHash: 'hash-2'}}); }
+    if (call.path === '/discovery-recovery/not-film' && call.body.key === lostMark) throw new Error('lost');
     if (call.path === '/discovery-recovery/not-film') return reply({decisionHash: 'hash-3'});
     if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
     if (call.path === '/discovery-recovery/revoke-confirm') return reply({confirmation: {}});
+    if (call.path === '/discovery-recovery/revoke-execute' && lostUndo) throw new Error('lost');
     if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
     if (call.path.startsWith('/api/catalog/film-id/')) return reply({sections: {availability: {state: 'present', shows: []}}});
     if (call.path.startsWith('/films/')) return reply({result: call.body.action === 'remove' ? 'removed' : 'restored'});
@@ -103,12 +109,57 @@ for (const [action, writes, head] of [['unlink', ['identity-confirm', 'identity-
   assert.match(page.html(), /data-act="unlink" disabled/);
   assert.match(page.html(), /data-act="notfilm" disabled/);
 }
-// Two titles behind one film: the owner says which.
+// Two records behind one film: no question, the banner names both and one answer writes both.
+const two = ['белый шум|', 'white noise|2005'];
 {
-  const page = await boot({records: ['белый шум|', 'white noise|2005']});
-  assert.match(page.html(), /Под каким названием\?.*White noise, 2005/);
-  assert.equal(page.sent.length, 0);
-  await page.click('data-record', '0');
+  const page = await boot({records: two});
+  assert.doesNotMatch(page.html(), /Под каким названием/);
+  assert.match(page.html(), /Ответ исправит все показы <span>«Белый шум»<\/span> и <span>«White noise, 2005»<\/span>/);
+  assert.match(page.html(), /Года в программе нет/);
+  await page.click('data-choose', '2');
+  await page.click('data-pick', '2');
+  assert.deepEqual(page.writes(), ['identity-confirm', 'identity-correct', 'identity-confirm', 'identity-correct']);
+  assert.match(page.html(), /<h2>Заменил<\/h2>.*<b>Белый шум<\/b>.*<b>White noise, 2005<\/b>.*>Отвязать все</);
+  await page.click('data-act', 'result-unlink');
+  assert.equal(page.writes().filter(path => path === 'revoke-execute').length, 2);
+  assert.match(page.html(), /✓ Отвязано/);
+}
+for (const [action, count] of [['unlink', 4], ['notfilm', 6]]) {
+  const page = await boot({records: two});
+  await page.click('data-act', action);
+  assert.equal(page.writes().length, count);
+}
+// The second record fails: it is named, and only what was written is offered back.
+for (const [fault, why] of [[{refuse: 'white noise|2005'}, /сервер отказал/], [{gone: 'white noise|2005'}, /этой записи уже нет/], [{lostKey: 'white noise|2005'}, /неизвестно, сохранилось ли/]]) {
+  const page = await boot({records: two, ...fault});
+  await page.click('data-choose', '2');
+  await page.click('data-pick', '2');
+  assert.match(page.html(), /Исправил не всё.*<b>Белый шум<\/b>.*<b>White noise, 2005<\/b> <span>не исправлено:/);
+  assert.match(page.html(), why);
+  assert.match(page.html(), />Отвязать</);
+}
+// A lost «не фильм» answer on the first record stops the run: nothing else is written and the rest are named.
+{
+  const page = await boot({records: two, lostMark: 'белый шум|'});
+  await page.click('data-act', 'notfilm');
+  assert.deepEqual(page.writes(), ['identity-confirm', 'identity-correct', 'not-film']);
+  assert.match(page.html(), /неизвестно, записалось ли «не фильм».*<b>White noise, 2005<\/b> <span>не исправлено: не пробовал после пропавшего ответа/);
+}
+// A lost revoke stops «Отвязать все».
+{
+  const page = await boot({records: two, lostUndo: true});
+  await page.click('data-choose', '2');
+  await page.click('data-pick', '2');
+  await page.click('data-act', 'result-unlink');
+  assert.equal(page.writes().filter(path => path === 'revoke-execute').length, 1);
+  assert.match(page.html(), /White noise, 2005: не пробовал после пропавшего ответа/);
+}
+// The other record's length counts for the warning.
+assert.match((await boot({records: two, long: 'white noise|2005'})).html(), /передачи разной длины: 105 и 180 мин/);
+// The first record is gone from the programme: the next one is read.
+{
+  const page = await boot({records: two, gone: 'белый шум|'});
   assert.match(page.html(), /Сейчас привязан/);
+  assert.doesNotMatch(page.html(), /«Белый шум»<\/span> и/);
 }
 console.log('limb wrong match ui ok');
