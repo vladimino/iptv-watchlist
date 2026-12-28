@@ -387,7 +387,7 @@ This record changes no code and no data. The implementation needs no migration a
 
 ## Amendment (Accepted, AIR-1187, 2026-12-28): work that can be checked is processed during the day
 
-**Status of this amendment:** Accepted 2026-12-28. **Approval source:** APPROVAL_URL. It authorizes no migration, flag, Task or production data operation.
+**Status of this amendment:** Accepted 2026-12-28. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2510#issuecomment-8167594718. It authorizes no migration, flag, Task or production data operation.
 
 **Owner decision (2026-12-28, their words):** «никакого смысла ждать следующего обновления программы нет, если есть что обрабатывать».
 
