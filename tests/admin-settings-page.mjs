@@ -257,7 +257,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   page.step('h', -1, 2);
   assert.equal(page.node('#i-h').value, '3,8');
   assert.equal(page.node('#row-h').className, 'sv-row dirty');
-  assert.match(page.bar(), /1 изменение не сохранено.*Находок станет больше/);
+  assert.match(page.bar(), /1 изменение не сохранено.*Исключительных находок станет больше/);
   assert.equal(page.posts.length, 0, 'nothing is written before «Сохранить»');
   await page.press('data-cancel');
   assert.deepEqual([page.bar(), page.node('#i-h').value], ['', '4,0']);

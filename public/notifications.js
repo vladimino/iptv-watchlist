@@ -460,7 +460,7 @@ const Notifications=(()=>{
   feed.load();
  }
 
- return {store,mount,rowHtml,groupHtml,menuHtml,showText,addedText,titleOf,filmHref,badgeText,notificationsText,unreadText,markedText};
+ return {icon:kind=>svg(ICONS[kind]),store,mount,rowHtml,groupHtml,menuHtml,showText,addedText,titleOf,filmHref,badgeText,notificationsText,unreadText,markedText};
 })();
 
 // In a browser the script runs once while the page is built; tests load the file without a current script and call the functions directly.

@@ -1,20 +1,22 @@
 // «Настройки» (AIR-1188): the values, the notification switches (/api/notification-settings) and, per ADR 0291 amendment 5, the owner's own values: the programme address,
 // the find thresholds and the reminder days (owner-only /api/admin/settings/values). Values are changed in place and saved together from
 // one bar that names what follows. Nothing is enabled until a valid read; one write at a time; an unconfirmed write is said and followed by a read before any retry.
-const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Находки'],['person','Люди']];
+const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Исключительные находки'],['person','Люди']];
 const settingsEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+// The diamond of «Исключительная находка», as the notifications draw it.
+const settingsMark=kind=>kind==='find'&&typeof Notifications!=='undefined'?`<span class="set-find">${Notifications.icon('find')}</span>`:'';
 const settingsSet=value=>value?'задан':'не задан';
 const settingsClock=time=>String(time.hour).padStart(2,'0')+':'+String(time.minute).padStart(2,'0');
 const settingsNumber=value=>String(value).replace('.',',');
 function settingsSwitchesHtml(switches,busy){
  if(!switches)return '<p class="muted">Переключатели не прочитаны.</p>';
  // The server lists `person` only once its storage exists (ADR 0291 stage 2).
- return `<ul class="set-box">${SETTINGS_KINDS.filter(([kind])=>kind in switches).map(([kind,label])=>`<li><label class="set-switch"><span>${label}</span><input type="checkbox" data-setting="${kind}"${switches[kind]?' checked':''}${busy?' disabled':''}></label></li>`).join('')}</ul>`;
+ return `<ul class="set-box">${SETTINGS_KINDS.filter(([kind])=>kind in switches).map(([kind,label])=>`<li><label class="set-switch"><span>${settingsMark(kind)}${label}</span><input type="checkbox" data-setting="${kind}"${switches[kind]?' checked':''}${busy?' disabled':''}></label></li>`).join('')}</ul>`;
 }
 // The stepper rows: `key` of the stored setting, `rule` of the values answer.
 const SETTINGS_NUMBERS={
- r:{key:'find.rating',rule:'findRating',name:'Обычный прогноз',rating:true,why:v=>`Находка от <b>${v} ★</b>`,min:cur=>cur.h,max:()=>5,low:'не ниже уверенного',top:'максимум'},
- h:{key:'find.high_rating',rule:'findHighRating',name:'Уверенный прогноз',rating:true,why:v=>`Находка уже от <b>${v} ★</b>`,min:()=>1,max:cur=>cur.r,low:'минимум',top:'не выше обычного'},
+ r:{key:'find.rating',rule:'findRating',name:'Обычный прогноз',rating:true,why:v=>`Уведомить от <b>${v} ★</b>`,min:cur=>cur.h,max:()=>5,low:'не ниже уверенного',top:'максимум'},
+ h:{key:'find.high_rating',rule:'findHighRating',name:'Уверенный прогноз',rating:true,why:v=>`Уведомить уже от <b>${v} ★</b>`,min:()=>1,max:cur=>cur.r,low:'минимум',top:'не выше обычного'},
  g:{key:'reminder.gap_days',rule:'gapDays',name:'Обычные фильмы',why:(v,n)=>`После паузы в <b>${v} ${settingsDays(n)}</b>`,min:cur=>Math.max(14,cur.a),max:()=>90,low:'минимум 14',top:'максимум 90'},
  a:{key:'reminder.anticipated_gap_days',rule:'anticipatedGapDays',name:'«Особо жду»',why:(v,n)=>`После паузы в <b>${v} ${settingsDays(n)}</b>`,min:()=>1,max:cur=>Math.min(90,cur.g),low:'минимум 1',top:'не больше обычных'}
 };
@@ -44,7 +46,7 @@ function settingsEffect(changes,saved){
  const said=[],moved=ids=>ids.filter(id=>id in changes);
  if('url' in changes)said.push((changes.url===null?'Со следующей загрузки программа снова будет читаться по исходному адресу.':'Новый адрес заработает со следующей загрузки.')+' Если файл окажется беднее, останется старая программа.');
  const ratings=moved(['r','h']),days=moved(['g','a']);
- if(ratings.length)said.push(ratings.some(id=>changes[id]<saved[id])?'Находок станет больше — несколько могут прийти сразу.':'Находок станет меньше. Уже пришедшие останутся.');
+ if(ratings.length)said.push(ratings.some(id=>changes[id]<saved[id])?'Исключительных находок станет больше — несколько могут прийти сразу.':'Исключительных находок станет меньше. Уже пришедшие останутся.');
  if(days.length)said.push(days.some(id=>changes[id]<saved[id])?'Напоминания будут приходить чаще.':'Напоминания будут приходить реже.');
  return said.join(' ');
 }
@@ -63,7 +65,7 @@ function settingsValuesHtml(values){
  const number=id=>editable?settingsStepRow(id):[SETTINGS_NUMBERS[id].name,values.rules?settingsShown(id,values.rules[SETTINGS_NUMBERS[id].rule]):'неизвестно'];
  const address=editable?SETTINGS_URL_ROW:['Адрес программы (XML)',set.epgXmlUrl===null?'неизвестно':settingsSet(set.epgXmlUrl)];
  return settingsGroup('Доступ',[['Владелец',values.owner,'только этот адрес может менять'],['Вход через Cloudflare Access',settingsSet(set.access)]])
-  +settingsGroup('Порог находки',['r','h'].map(number))
+  +settingsGroup(settingsMark('find')+'Порог исключительной находки',['r','h'].map(number))
   +settingsGroup('Напоминать снова',['g','a'].map(number))
   +settingsGroup('Ключи и адреса',[address,['Пользователь Letterboxd',values.letterboxdUsername??'не задан'],['Токен TMDB',settingsSet(set.tmdbToken)],['Бот и чат Telegram',set.telegram?'заданы':'не заданы'],['Проверка «сайт жив»',settingsSet(set.heartbeat),'внешний сервис']])
   +settingsGroup('Расписание',[['Программа передач','с '+settingsClock(schedule.epg)],['Letterboxd',schedule.letterboxd.map(settingsClock).join(' · ')]])
