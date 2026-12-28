@@ -289,6 +289,17 @@ const rows = view => view.panel().split('<li ').slice(1);
   await tenths.press('data-save');
   assert.doesNotMatch(tenths.bar(), /data-undo/);
 
+  // Beside a paired value in tenths a press never goes the other way, and «Вернуть как было» does not offer half a pair.
+  const pair=await open({stored:{'find.rating':4.4,'find.high_rating':4.3}});
+  assert.deepEqual([pair.node('#dec-r').disabled,pair.node('#inc-h').disabled,pair.node('#inc-r').disabled],[true,true,false]);
+  pair.step('r',-1);pair.step('h',1);
+  assert.deepEqual([pair.node('#i-r').value,pair.node('#i-h').value,pair.bar()],['4,4','4,3','']);
+  const both=await open({stored:{'find.high_rating':4.3}});
+  both.step('r',1);both.step('h',1);both.step('h',1);
+  await both.press('data-save');
+  assert.match(both.bar(),/Сохранено/);
+  assert.doesNotMatch(both.bar(),/data-undo/);
+
   // Typed values: below the floor or across the pair is said on the row and cannot be saved.
   page.type('g', '10');
   assert.equal(page.node('#c-g').innerHTML, 'меньше 14 нельзя');

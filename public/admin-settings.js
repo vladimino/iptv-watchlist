@@ -26,6 +26,15 @@ const SETTINGS_NUMBERS={
 };
 const SETTINGS_HOME=['m','c','n'];
 const settingsDays=n=>n%10===1&&n%100!==11?'день':n%10>1&&n%10<5&&(n%100<12||n%100>14)?'дня':'дней';
+// Where one press of «−» or «+» takes the value, or null when it cannot move that way. A rating moves along the half-star grid: a stored value
+// between two marks goes to the next one, and a limit set by a paired value between two marks never turns the press round.
+function settingsStep(id,direction,cur){
+ const field=SETTINGS_NUMBERS[id],value=cur[id];
+ const low=field.rating?Math.ceil(field.min(cur)*2)/2:field.min(cur),high=field.rating?Math.floor(field.max(cur)*2)/2:field.max(cur);
+ const target=field.rating?(direction>0?Math.floor(value*2)+1:Math.ceil(value*2)-1)/2:value+direction*(field.step??1);
+ const next=Math.min(high,Math.max(low,target));
+ return (next-value)*direction>0?next:null;
+}
 const settingsShown=(id,value)=>SETTINGS_NUMBERS[id].rating?settingsNumber(value.toFixed(1)):String(value);
 const settingsUrlValid=raw=>{
  try{const url=new URL(raw);return raw.length<=2000&&!/\s/.test(raw)&&url.protocol==='https:'&&url.hostname.includes('.')&&!url.username&&!url.password;}catch{return false;}
@@ -114,7 +123,7 @@ function startSettings(){
    el('#w-'+id).innerHTML=field.why(shown,value);
    // A value that waits beside a failed save is named as such, with what is stored.
    el('#c-'+id).innerHTML=bad[id]?bad[id]:state.phase==='error'&&id in state.draft?(state.stale||unsure(id)?'не подтверждено':`записано ${settingsShown(id,saved[id])}`):value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
-   el('#dec-'+id).disabled=state.busy||value<=field.min(cur);el('#inc-'+id).disabled=state.busy||value>=field.max(cur);
+   el('#dec-'+id).disabled=state.busy||settingsStep(id,-1,cur)===null;el('#inc-'+id).disabled=state.busy||settingsStep(id,1,cur)===null;
   }
   const url=state.draft.url,input=el('#i-url'),custom=items['epg.xml_url'].custom;
   el('#row-url').className='sv-row addr'+(bad.url?' bad':url!==undefined?' dirty':'');
@@ -228,7 +237,9 @@ function startSettings(){
   // The old address is never answered, so only the built-in one can be taken back.
   const back={},now=savedOf(values),{sent}=batch,address='url' in sent;
   // A former value in tenths cannot be written again, so it is not offered back.
-  for(const id in sent)if(id!=='url'&&batch.before[id]!==now[id]&&(!SETTINGS_NUMBERS[id].rating||Number.isInteger(batch.before[id]*2)))back[id]=batch.before[id];
+  for(const id in sent)if(id!=='url'&&batch.before[id]!==now[id])back[id]=batch.before[id];
+  // Its paired threshold stays too: taken back alone it could contradict the value that remains.
+  for(const [one,other] of [['r','h'],['h','r']])if(one in back&&!Number.isInteger(back[one]*2)){delete back[one];delete back[other];}
   if(address&&!batch.custom&&sent.url!==null)back.url=null;
   state.draft={};state.busy=false;forget();
   state.undo={changes:back,done:sent,lostAddress:address&&batch.custom};
@@ -238,11 +249,8 @@ function startSettings(){
  function fail(text){state.busy=false;state.phase='error';state.failure=text;render();}
  const hit=(event,name)=>event.target.closest(`[${name}]`)?.getAttribute(name);
  function step(id,direction){
-  const field=SETTINGS_NUMBERS[id],cur=curOf(),unit=field.step??1;
-  // A rating moves along the half-star grid; a stored value between two marks goes to the next one.
-  const low=field.rating?Math.ceil(field.min(cur)*2)/2:field.min(cur),high=field.rating?Math.floor(field.max(cur)*2)/2:field.max(cur);
-  const target=field.rating?(direction>0?Math.floor(cur[id]*2)+1:Math.ceil(cur[id]*2)-1)/2:cur[id]+direction*unit;
-  const next=Math.min(high,Math.max(low,target));
+  const next=settingsStep(id,direction,curOf());
+  if(next===null)return;
   delete state.typed[id];set(id,next);paint();
   // A button that reached its limit is disabled and would drop the focus.
   const [used,other]=direction>0?['#inc-','#dec-']:['#dec-','#inc-'];

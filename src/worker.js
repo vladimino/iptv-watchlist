@@ -1367,7 +1367,8 @@ function availablePageSqlLimit(query){
  // AIR-1087: set only by an in-process caller of the route; `availablePageQuery` never takes it from the URL.
  if(query.pageLimit)return query.pageLimit;
  if(query.search||query.mechanics.length||query.moods.length||query.execution.length||query.from!==1900||query.to!=null||query.maxRuntime!=null)return AVAILABLE_PAGE_CAP;
- return AVAILABLE_PAGE_LIMIT;
+ // The title suppressor and the page's same-franchise rule drop rows after the LIMIT, so a larger block keeps a margin; up to five cards the limit is the plain one.
+ return Math.max(AVAILABLE_PAGE_LIMIT,(query.home?.cards??0)+11);
 }
 function availableGenreKey(name){
  if(typeof name!=='string')return null;
