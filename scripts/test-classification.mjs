@@ -405,6 +405,9 @@ export const FILES={
  "finds-carry-over.mjs": {
   "suite": "core"
  },
+ "finds-candidates.mjs": {
+  "suite": "core"
+ },
  "letterboxd-admission-callers.mjs": {
   "suite": "core"
  },

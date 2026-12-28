@@ -484,10 +484,6 @@ const FINDS_ROW_FILM="COALESCE((SELECT r.to_film_id FROM film_redirect r WHERE r
 const findsRef=(column,scheme)=>" AND (s."+column+" IS NULL OR EXISTS (SELECT 1 FROM film_external_id ref WHERE ref.film_id=pe.film_id AND ref.scheme='"+scheme+"' AND ref.value=s."+column+" AND ref.trusted=1 AND ref.conflicting=0))";
 const FINDS_FILM=" CROSS JOIN film_external_id pe ON pe.film_id="+FINDS_ROW_FILM+" AND pe.scheme='tmdb' AND pe.trusted=1 AND pe.conflicting=0";
 const FINDS_REFS=findsRef('source_tmdb','tmdb')+findsRef('source_lid','letterboxd');
-// The show rows the page can offer at all: those of a Film whose current prediction passes the floor. It narrows the by-film read of the page's showings, which runs in the same batch as the page.
-export function findsCandidateRows(input){
- return {sql:" AND EXISTS (SELECT 1 FROM film_prediction_pointer p CROSS JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id="+FINDS_ROW_FILM+" AND p.state='present' AND v.predicted_rating>=? AND v.probability_4plus>=?)",params:[Number(input.minRating),Number(input.minProbability)]};
-}
 // AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
 // generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
@@ -511,6 +507,45 @@ function findsAdmissionJsonEach(key,field,params,needles){
 // ADR 0311 (AIR-1195): the Films the owner removed leave Finds, inside the page statement, so no read is added. While nothing is removed the first arm
 // (uncorrelated, evaluated once) answers for every row.
 const FINDS_NOT_REMOVED=" AND ("+notRemoved('rm.film_id')+" OR NOT EXISTS (SELECT 1 FROM film_external_id tmdb WHERE "+FINDS_TMDB_CLAIM+" AND NOT "+notRemoved('tmdb.film_id')+"))";
+// Read cost (owner direction 28 Dec 2026). The page statement used to join every show of the window to its Film, its prediction and its exclusions on every request. The programme-wide part, which Films
+// of the window have a prediction over the floor at all, is now read once per published run, generation, carry run, prediction route, floor and active profile version and kept in this isolate for
+// at most an hour; the page statement then seeks only those Films' shows by `canonical_film_id`. The set is a superset on purpose: it applies no user fact, no watchlist, no removal and no query
+// filter. All of those, and the floor itself, stay in the live page statement, so a user's action applies at once. The one lag: a Film that newly gets a prediction over the floor, or a first
+// show in the window, appears up to an hour later. Nothing is stored: a GET writes nothing (ADR 0107).
+export const FINDS_CANDIDATES_TTL_MS=3600000;
+const FINDS_CANDIDATES_ENTRIES=8;
+const findsCandidatesCache=new WeakMap();
+export function findsCandidatesQuery(input,carryRunId){
+ const run=input.programmeRunId,filmId=input.predictionAuthority==='film_id';
+ const head=carryRunId?effectiveRows('s'):'s.programme_run_id=?',lead=carryRunId?effectiveParams(run,carryRunId):[run];
+ const floor=filmId
+  ?FINDS_FILM+FINDS_FILM_PREDICTION+' WHERE '+head+' AND s.start_ms>? AND s.start_ms<? AND v.predicted_rating>=? AND v.probability_4plus>=?'
+  :FINDS_FILM+" CROSS JOIN prediction_pointer p ON p.film_id='tmdb_'||pe.value WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=?";
+ // The window reaches one lifetime further, so the shows that slide into it while the set is kept are already counted.
+ return {sql:'SELECT DISTINCT s.canonical_film_id AS id FROM published_epg_show s INDEXED BY published_epg_show_by_generation '+floor,params:[...lead,Number(input.from),Number(input.to)+FINDS_CANDIDATES_TTL_MS,Number(input.minRating),Number(input.minProbability)]};
+}
+async function findsCandidates(env,input,carryRunId){
+ const db=database(env),owner=env?.BUCKET||db,now=Number(input.now);
+ let profile;
+ try{profile=(await one(db,'SELECT version FROM prediction_profile WHERE active=1'))?.version??null;}
+ catch(error){throw failed('published_epg_unavailable',error);}
+ const key=JSON.stringify([input.programmeRunId,input.generation,carryRunId,input.predictionAuthority||'legacy',Number(input.minRating),Number(input.minProbability),profile]);
+ const fresh=entry=>now>=entry.at&&now-entry.at<FINDS_CANDIDATES_TTL_MS;
+ const held=(findsCandidatesCache.get(owner)||[]).find(entry=>entry.key===key&&fresh(entry));
+ if(held)return held.ids;
+ const query=findsCandidatesQuery(input,carryRunId);
+ let rows;
+ try{rows=await many(db,query.sql,query.params);}
+ catch(error){throw failed('published_epg_unavailable',error);}
+ // Only a finished answer is kept: a pending read belongs to its own request.
+ const ids=rows.map(row=>String(row.id));
+ findsCandidatesCache.set(owner,[...(findsCandidatesCache.get(owner)||[]).filter(entry=>entry.key!==key&&fresh(entry)),{key,at:now,ids}].slice(-FINDS_CANDIDATES_ENTRIES));
+ return ids;
+}
+// The show rows of the page's Films, for the by-film read of their showings: every `canonical_film_id` that holds one of the page's TMDB ids, or redirects to a Film that does.
+export function findsShowingsRows(tmdbIds){
+ return {sql:" AND s.canonical_film_id IN (WITH page(id) AS (SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) SELECT id FROM page UNION ALL SELECT from_id FROM film_redirect WHERE to_film_id IN (SELECT id FROM page))",params:[JSON.stringify(tmdbIds.map(String))],index:'published_epg_show_by_film'};
+}
 export function findsPageQuery(input={}){
  const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
  const clock=Number.isFinite(now)?Math.trunc(now):0;
@@ -529,7 +564,8 @@ export function findsPageQuery(input={}){
  // AIR-891: versions whose Film's material input has changed are not current (`film_id` only), so they leave before the LIMIT, not after it.
  const stale=filmId&&Array.isArray(input.staleVersions)&&input.staleVersions.length?input.staleVersions:null;
  const notStale=stale?" AND p.film_id||'|'||p.version_id NOT IN (SELECT value FROM json_each(?))":'';
- const params=[...lead,from,to,minRating,minProbability,...(stale?[JSON.stringify(stale)]:[]),programmeRunId,programmeRunId];
+ const candidates=Array.isArray(input.candidates)?input.candidates:null;
+ const params=[...(candidates?[JSON.stringify(candidates)]:[]),...lead,from,to,minRating,minProbability,...(stale?[JSON.stringify(stale)]:[]),programmeRunId,programmeRunId];
  // The candidate's catalog key. In the `film_id` page it is written over `p`, so the exclusions still run only for the shows whose prediction passes the floor (AIR-946), not for every show of the window.
  const key=filmId?"'tmdb_'||IIF(p.film_id IS NULL,NULL,pe.value)":"'tmdb_'||pe.value";
  const onKey=sql=>sql.replaceAll('s.film_id',filmId?key:'p.film_id');
@@ -539,7 +575,8 @@ export function findsPageQuery(input={}){
   :FINDS_FILM+" CROSS JOIN prediction_pointer p ON p.film_id="+key+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+FINDS_REFS+exclusions;
  // The page selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const rating=filmId?'MAX(v.predicted_rating)':'MAX(p.predicted_rating)',chance=filmId?'MAX(v.probability_4plus)':"MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL))";
- let sql=`SELECT ${key} AS film_id, ${rating} AS k1, ${chance} AS k2 FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+ const source=candidates?'json_each(?) cf CROSS JOIN published_epg_show s INDEXED BY published_epg_show_by_film ON s.canonical_film_id=cf.value':'published_epg_show s INDEXED BY published_epg_show_by_generation';
+ let sql=`SELECT ${key} AS film_id, ${rating} AS k1, ${chance} AS k2 FROM ${source} ${floor}`;
  // AIR-1051: an explicit set of show Films («Особо жду»); an empty set is an empty page.
  if(Array.isArray(input.showFilmIds)){sql+=' AND '+key+' IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
@@ -565,7 +602,8 @@ export async function readFindsPage(env,input,{execute=null}={}){
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
  const carry=await resolveCarryOver(env,programmeRunId);
  await requireStageAFacts(env);
- const query=findsPageQuery({...input,carryRunId:carry});
+ const candidates=input.cachedCandidates===true?await findsCandidates(env,input,carry):null;
+ const query=findsPageQuery({...input,carryRunId:carry,candidates});
  let rows;
  try{rows=await removalAware(text=>execute?execute(text(query.sql),query.params):many(database(env),text(query.sql),query.params));}
  catch(error){throw failed('published_epg_unavailable',error);}

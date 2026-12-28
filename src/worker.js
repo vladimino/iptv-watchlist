@@ -955,6 +955,7 @@ function findsPageInput(publication,query,now,predictionScope){
   programmeRunId:publication.programmeRunId,
   generation:publication.generation,
   from,to,now,
+  cachedCandidates:true,
   channels:query.channels?[...query.channels]:null,
   genreNeedles:availableGenreNeedles(query.genres),
   actorNeedles:availableCreditNeedles(query.actors),
@@ -1087,23 +1088,25 @@ async function catalogAvailableRoute(env,request,options={}){
    }
    try{
     if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
-    const input=findsPageInput(publication,query,now,predictionScope),only=predictionScope?PublishedEpg.findsCandidateRows(input):null;
-    // AIR-1155: the page statement runs in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay mark
-    // written between the two picks is read once more.
-    let showings,page;
-    for(let attempt=0;attempt<2;attempt++){
+    const input=findsPageInput(publication,query,now,predictionScope);
+    // The page is picked first, so the by-film read covers the showings of its Films only, not of every Film of the window.
+    let page=await PublishedEpg.readFindsPage(env,input),showings=null;
+    // AIR-1155: the page statement runs again in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay
+    // mark written between the two picks, or a page that gained a Film between the two reads, is read once more.
+    for(let attempt=0;attempt<2&&page.tmdbIds.length;attempt++){
+     const asked=new Set(page.tmdbIds),only=PublishedEpg.findsShowingsRows(page.tmdbIds);
      page=await PublishedEpg.readFindsPage(env,input,{execute:async(sql,params)=>{
       showings=await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:pinnedRunId,only,also:{sql,params}});
       if(showings.status!=='ok')throw showings.cause||Object.assign(new Error(showings.reason),{code:'published_epg_unavailable'});
       return showings.also;
      }});
-     if((showings.carry??null)===(page.carryRunId??null))break;
+     if((showings.carry??null)===(page.carryRunId??null)&&page.tmdbIds.every(id=>asked.has(id)))break;
     }
     if(options.observe)options.observe.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
-    showsByTmdb=showings.showsByTmdb;
+    showsByTmdb=showings?showings.showsByTmdb:new Map();
    }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
   const projection=availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds);

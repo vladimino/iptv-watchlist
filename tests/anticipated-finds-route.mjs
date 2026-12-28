@@ -18,7 +18,7 @@ async function call(path){
  const prepare=db.prepare.bind(db);
  db.prepare=text=>{
   const statement=prepare(text);
-  if(!/published_epg_show_by_generation/.test(text)||!/ AS k1,/.test(text))return statement;
+  if(!/ AS k1,/.test(text))return statement;
   const bind=statement.bind.bind(statement);
   statement.bind=(...values)=>{pages.push({cut:/pe\.value(?:\))? IN \(SELECT value FROM json_each\(\?\)\)/.test(text),values});return bind(...values);};
   return statement;
@@ -30,12 +30,14 @@ const FILTERED='/api/catalog/available?anticipated=1';
 
 const plain=await call('/api/catalog/available');
 assert.equal(plain.status,200,JSON.stringify(plain.body));
-assert.deepEqual(plain.pages.map(page=>page.cut),[false],'without the filter the page is not cut');
+// A page with Films is read twice: it is picked, then read again in the batch of its showings. An empty page is read once.
+const cuts=pages=>[...new Set(pages.map(page=>page.cut))],bound=(pages,value)=>pages.length>0&&pages.every(page=>page.cut&&page.values.includes(value));
+assert.deepEqual(cuts(plain.pages),[false],'without the filter the page is not cut');
 
 const empty=await call(FILTERED);
 assert.equal(empty.status,200,JSON.stringify(empty.body));
 assert.deepEqual(empty.body.films,[]);
-assert.deepEqual(empty.pages.map(page=>page.cut&&page.values.includes('[]')),[true],'an empty list is an empty page, not no filter');
+assert.ok(bound(empty.pages,'[]'),'an empty list is an empty page, not no filter');
 
 const at='2026-10-01T00:00:00.000Z';
 d1Standin(scenario.dbFile).sql(`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'${at}');
@@ -43,7 +45,7 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
 INSERT INTO film_anticipation (film_id,subscribed_at,subscribed_on) VALUES ('film:tmdb:603','${at}','2026-10-01')`);
 const listed=await call(FILTERED);
 assert.equal(listed.status,200,JSON.stringify(listed.body));
-assert.deepEqual(listed.pages.map(page=>page.cut&&page.values.includes('["tmdb_603"]')),[true],'the subscribed shows are cut before the LIMIT');
+assert.ok(bound(listed.pages,'["tmdb_603"]'),'the subscribed shows are cut before the LIMIT');
 
 d1Standin(scenario.dbFile).sql('DROP TABLE film_anticipation');
 const unread=await call(FILTERED);
@@ -54,9 +56,9 @@ assert.equal((await call('/api/catalog/available')).status,200,'the unfiltered r
 // «Недосмотрено» cuts the same page: the marked shows only (their TMDB spelling), and nothing marked is an empty page, not no filter.
 const none=await call('/api/catalog/available?started=1');
 assert.equal(none.status,200,JSON.stringify(none.body));
-assert.deepEqual(none.pages.map(page=>page.cut&&page.values.includes('[]')),[true]);
+assert.ok(bound(none.pages,'[]'));
 d1Standin(scenario.dbFile).sql("UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;INSERT INTO started_mark (id,started,started_at,rev) VALUES ('tmdb_603',1,'2026-10-01T00:00:00.000Z',1)");
 const begun=await call('/api/catalog/available?started=1');
 assert.equal(begun.status,200,JSON.stringify(begun.body));
-assert.deepEqual(begun.pages.map(page=>page.cut&&page.values.includes('["tmdb_603"]')),[true],'the marked show is cut before the LIMIT');
+assert.ok(bound(begun.pages,'["tmdb_603"]'),'the marked show is cut before the LIMIT');
 console.log('anticipated-finds-route: ok');

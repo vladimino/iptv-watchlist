@@ -64,7 +64,7 @@ const helperFn=workerSrc.slice(helperStart,helperEnd);
 assert.ok(helperFn.includes('availableGenreNeedles'),'genre filters match Finds');
 assert.ok(helperFn.includes('availablePageSqlLimit'),'LIMIT matches Finds (16, or 80 when in-process filters need the cap)');
 assert.ok(helperFn.includes('AVAILABLE_MIN_RATING'),'the Finds floor is the same min rating');
-assert.ok(workerSrc.includes('const input=findsPageInput(publication,query,now,predictionScope),')&&workerSrc.includes('PublishedEpg.readFindsPage(env,input,'),'catalog/available uses the shared page input');
+assert.ok(workerSrc.includes('const input=findsPageInput(publication,query,now,predictionScope);')&&workerSrc.includes('PublishedEpg.readFindsPage(env,input,{execute:'),'catalog/available uses the shared page input');
 
 const genreStart=enrichmentSrc.indexOf('async function viewGenreFilms');
 const genreEnd=enrichmentSrc.indexOf('\nfunction enrichmentViewBody');
