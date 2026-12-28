@@ -5,7 +5,7 @@
 **Recorded at:** 2026-10-24 (retrospective, [AIR-116](https://trello.com/c/6MHbRFZR))  
 **Approval source:** [AIR-62](https://trello.com/c/CU71gW4c)  
 **Supersedes:** None documented  
-**Superseded by:** [ADR 0083](0083-inert-discovery-workflow.md) in part, only while `DISCOVERY_EXECUTOR` is `workflow`. While that binding is absent, this decision stands unchanged.
+**Superseded by:** [ADR 0083](0083-inert-discovery-workflow.md) in part, only while `DISCOVERY_EXECUTOR` is `workflow`. While that binding is absent, this decision stands unchanged. Also [ADR 0318](0318-the-worker-computes-predictions-on-workers-ai.md) (Accepted 2026-12-28) in part: prediction orchestration only, effective when the Worker executor is activated.
 
 ## Context
 
