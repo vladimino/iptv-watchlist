@@ -101,10 +101,21 @@ function importMarksHtml(job) {
     : '';
   const was = item => '<span>' + importEscape('Было: ' + [item.rating !== null && item.rating !== undefined ? 'оценка ' + String(item.rating).replace('.', ',') : '',
     item.watched ? 'просмотрен' : '', item.viewings ? 'записей о просмотре: ' + importCount(item.viewings) : ''].filter(Boolean).join(', ')) + '</span>';
-  const unchecked = job.marksUnchecked ? '<p class="import-note">Отметки с отсутствующих в архиве фильмов не снимали: '
-    + (job.marksUnchecked === 'no_watched' ? 'в нём нет просмотренных фильмов.' : 'в нём есть нечитаемые строки.') + '</p>' : '';
+  const why = {
+    no_watched: 'в нём нет просмотренных фильмов.',
+    unreadable_rows: 'в нём есть нечитаемые строки.',
+    too_many: 'в нём не хватает слишком многих фильмов (' + importCount(job.marksUncheckedCount) + '). Проверь, тот ли это архив.',
+    account: 'это архив другого аккаунта Letterboxd.',
+  }[job.marksUnchecked];
+  const unchecked = why ? '<p class="import-note">Отметки с отсутствующих в архиве фильмов не снимали: ' + why + '</p>' : '';
   return unchecked + block('Нет в архиве, отметки сняты', job.marksRemoved, was)
     + block('Отметки оставлены: не все фильмы архива распознаны', job.marksKept, () => '');
+}
+
+// A job that stopped after it had already removed marks still says from which Films.
+function importFailedHtml(job) {
+  return '<h2 id="import-title">Импорт не закончен</h2><p>' + IMPORT_FAILED_TEXT + '</p>' + importMarksHtml(job)
+    + '<div class="import-actions"><button type="button" class="admin-more" data-import-again>Загрузить другой архив</button></div>';
 }
 
 function importDoneHtml(job) {

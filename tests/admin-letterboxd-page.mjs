@@ -157,6 +157,14 @@ setJob("UPDATE letterboxd_import_job SET state='failed',failure_code='restarts_e
   assert.equal(failed.node('#import-error').textContent, 'Импорт прервался и не закончился. Загрузи тот же архив ещё раз.');
 }
 
+// One that had already removed marks says from which Films; the unchecked reasons are plain words (AIR-1224).
+{
+  const {importFailedHtml} = vm.runInNewContext(view + ';({importFailedHtml})', {Intl, Date});
+  const html = importFailedHtml({marksRemoved: [{name: 'Film <x>', year: 2004, rating: 4, watched: true, viewings: 1}], marksUnchecked: 'too_many', marksUncheckedCount: 120});
+  assert.match(html, /Импорт прервался[\s\S]*не хватает слишком многих фильмов \(120\)[\s\S]*отметки сняты: 1[\s\S]*Film &lt;x&gt; \(2004\)/);
+  assert.match(importFailedHtml({marksUnchecked: 'account'}), /другого аккаунта Letterboxd/);
+}
+
 // ---- the bar: 5% for the ratings, the rest by films checked, never backwards ----
 const {importProgressHtml} = vm.runInNewContext(view + ';({importProgressHtml})', {Intl, Date});
 const bar = (phase, filmsDone, checked, checks, filmsTotal = 1000) => Number(importProgressHtml({state: 'running', phase, filmsTotal, filmsDone, newFilms: {total: checks, done: checked}}).match(/aria-valuenow="(\d+)"/)[1]);

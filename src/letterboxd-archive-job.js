@@ -76,6 +76,10 @@ export async function startImport(env,{fileName,bytes,now=Date.now()}){
  const skipped=archive.skipped.map((row,index)=>({key:'row:'+index,reason:row.reason,file:row.file??null,record:Number.isInteger(row.record)?row.record:null,code:null,name:row.name??null,year:row.year??null}));
  const statements=[['INSERT INTO letterboxd_import_job (id,archive_sha256,generated_at,state,phase,instance_id,films_total,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)',[jobId,archive.sha256,archive.generatedAt,'running','identify',instanceId,films.length,at,at]]];
  for(const part of chunks(films,ROWS_PER_STATEMENT))statements.push(['INSERT INTO letterboxd_import_film (job_id,code,uri,name,year,watched,watched_date,rating,viewings_json) SELECT ?,'+['code','uri','name','year','watched','watchedDate','rating'].map(j).join(',')+",json_extract(j.value,'$.viewings') FROM json_each(?) j",[jobId,JSON.stringify(part)]]);
+ // AIR-1224: an export of another account proves nothing about what is absent from this one.
+ const owner=String(env.LETTERBOXD_USERNAME||'').trim().toLowerCase();
+ const account=/^letterboxd-(.+)-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-utc/.exec(String(fileName))?.[1]?.toLowerCase();
+ if(owner&&account!==owner)skipped.push({key:MARKS_UNCHECKED,reason:MARKS_UNCHECKED+':account',file:null,record:null,code:null,name:null,year:null});
  statements.push(...unrecognisedStatements(jobId,skipped));
  try{await commit(db,statements);}
  catch(error){
@@ -231,7 +235,10 @@ function closing(jobId,state,failureCode,at){
  return [["UPDATE letterboxd_import_job SET state=?,phase=CASE WHEN ?='failed' THEN 'done:'||(SELECT COUNT(*) FROM letterboxd_import_film WHERE job_id=? AND state<>'pending') ELSE 'done' END,failure_code=?,paused_reason=NULL,resume_after=NULL,finished_at=?,updated_at=? WHERE id=?",[state,state,jobId,failureCode,at,at,jobId]],
   ['DELETE FROM letterboxd_import_film WHERE job_id=?',[jobId]]];
 }
-const finish=({db},job,instanceNo,at)=>commit(db,[fence(job.id,instanceNo),...closing(job.id,'completed',null,at)]);
+// The watermark moves here too: an archive of which no film was identified has still been compared.
+const finish=({db},job,instanceNo,at)=>commit(db,[fence(job.id,instanceNo),
+ ['UPDATE letterboxd_import_watermark SET generated_at=? WHERE id=1 AND generated_at<?',[job.generated_at,job.generated_at]],
+ ...closing(job.id,'completed',null,at)]);
 
 // One Workflow step. Answers {done}, the statements and requests it issued and, after an admission, the pause before the next one.
 export async function importStep(env,{jobId,instanceNo},{now,chunkFilms=CHUNK_FILMS,fetchImpl=(url,init)=>fetch(url,init)}={}){
@@ -362,8 +369,8 @@ function marksSummary(rows){
  const film=({name,year,code})=>({name,year,url:/^[A-Za-z0-9]{1,16}$/.test(code??'')?'https://boxd.it/'+code:null});
  const cleared=rows.filter(row=>row.reason===MARKS_REMOVED).map(row=>{const prior=JSON.parse(row.file);return {...film(row),rating:prior.rating,watched:prior.watched,viewings:prior.viewings.reduce((sum,item)=>sum+item.viewings,0)};});
  const kept=rows.filter(row=>row.reason===MARKS_KEPT).map(film);
- const unchecked=rows.find(row=>String(row.reason).startsWith(MARKS_UNCHECKED))?.reason.split(':')[1];
- return {...(cleared.length?{marksRemoved:cleared}:{}),...(kept.length?{marksKept:kept}:{}),...(unchecked?{marksUnchecked:unchecked}:{})};
+ const [,unchecked,count]=rows.find(row=>String(row.reason).startsWith(MARKS_UNCHECKED))?.reason.split(':')??[];
+ return {...(cleared.length?{marksRemoved:cleared}:{}),...(kept.length?{marksKept:kept}:{}),...(unchecked?{marksUnchecked:unchecked}:{}),...(count?{marksUncheckedCount:Number(count)}:{})};
 }
 export async function readImportStatus(env){
  const db=database(env),closed={enabled:importEnabled(env),lastImportedAt:null,job:null};

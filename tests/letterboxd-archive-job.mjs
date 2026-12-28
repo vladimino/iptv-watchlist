@@ -576,6 +576,9 @@ const KEPT = [4, 1, 1], CLEARED = [null, 0, 0];
   const w = world(1);
   const ids = Array.from({length: 250}, (_, i) => 'film:x' + i);
   w.sql(ids.map((id, i) => `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',2,NULL,'T','${STAMP}');INSERT INTO film_external_id VALUES ('${id}','letterboxd','x${i}',1,0,NULL);INSERT INTO personal_fact VALUES ('${id}','watched',1,'${EARLIER}','owner',NULL,'test',NULL,'${'b'.repeat(64)}',NULL,1,'${EARLIER}');`).join(''));
+  // Marks learned after the export: counted as marked Films, never removed.
+  w.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4900) INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) SELECT 'film:new'||i,2,NULL,'N','${STAMP}' FROM n;`);
+  w.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4900) INSERT INTO personal_fact SELECT 'film:new'||i,'watched',1,'2026-12-21T00:00:00.000Z','owner',NULL,'test',NULL,'${'c'.repeat(64)}',NULL,1,'2026-12-21T00:00:00.000Z' FROM n;`);
   const bytes = small([[code(0), 4]]);
   assert.equal((await start(w, bytes)).status, 202);
   let lost = 0;
@@ -583,6 +586,7 @@ const KEPT = [4, 1, 1], CLEARED = [null, 0, 0];
   const memo = stepper();
   await assert.rejects(runToEnd(w, memo), /lost/);
   w.faults.batch = null;
+  assert.equal((await summaryOf(w)).marksRemoved.length, 100, 'what the first chunk removed is shown before the job ends, and after it fails');
   assert.equal((await runToEnd(w, memo)).outcome, 'completed');
   assert.equal(count(w, 'personal_fact', "film_id LIKE 'film:x%' AND value=1"), 0);
   assert.equal((await summaryOf(w)).marksRemoved.length, 250);
@@ -599,5 +603,19 @@ for (const [watched, why] of [[[base(0), ['2026-01-05', 'Broken', 2000, 'x']], '
   assert.equal((await runToEnd(w)).outcome, 'completed');
   assert.deepEqual(holds(w, filmId(1)), KEPT);
   assert.equal((await summaryOf(w)).marksUnchecked, why);
+}
+// Too many Films missing, or the export of another account: nothing is removed. The watermark moves all the same.
+for (const [absent, account, why] of [[51, null, 'too_many'], [50, null, undefined], [1, 'someone-else', 'account'], [1, 'Demo-User', undefined]]) {
+  const w = world(1);
+  if (account) w.env.LETTERBOXD_USERNAME = account;
+  for (let i = 0; i < absent; i++) {extra(w, 'film:y' + i, {lid: 'y' + i}); mark(w, 'film:y' + i, {viewing: false});}
+  assert.equal((await start(w, small([['Zz9', 4]]))).status, 202);
+  add('Zz9', '700900', {html: '<html><head></head><body class="film"></body></html>'});
+  assert.equal((await runToEnd(w)).outcome, 'completed');
+  const done = await summaryOf(w);
+  assert.equal(done.marksUnchecked, why, absent + ' ' + account);
+  assert.deepEqual(holds(w, 'film:y0'), why ? [4, 1, 0] : [null, 0, 0]);
+  if (why === 'too_many') assert.equal(done.marksUncheckedCount, 51);
+  assert.equal(w.rows('SELECT generated_at FROM letterboxd_import_watermark')[0].generated_at, '2026-12-20T10:30:00.000Z');
 }
 console.log('letterboxd archive job: ok');

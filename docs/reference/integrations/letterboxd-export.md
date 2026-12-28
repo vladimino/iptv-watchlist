@@ -131,7 +131,7 @@ The [archive import](#import-job) applies this contract to a ZIP the owner uploa
 - **Held, so untouched:** a Film a job row was written to; a Film a claim or `letterboxd_film_code` names by an archive code; a Film with a viewing of an archive code.
 - **Left with its marks and listed (`marks_kept`):** an entry that was not recognised led to its TMDB id or matches its name and year; or it has no trusted Letterboxd code and such an entry has a compatible year.
 - **Left without a list:** anything learned or written at or after the export time.
-- **Nothing removed (`marks_unchecked`):** no `watched.csv` film, an invalid or conflicting `watched.csv` row, or an unreadable `diary.csv` row.
+- **Nothing removed (`marks_unchecked`):** no `watched.csv` film; an invalid or conflicting `watched.csv` row; an unreadable `diary.csv` row; more Films to clear, over the whole set before the first chunk, than the larger of 50 and 5% of marked Films (`too_many`); or a file-name user other than `LETTERBOXD_USERNAME` (`account`).
 
 A cleared Film is a `marks_removed` item of the job's retained list; its `file` column holds the JSON of the previous rating, watched mark and viewing rows. The removed rating is also in `personal_rating_history`.
 

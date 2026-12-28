@@ -9,10 +9,14 @@ import {displayTitles} from './canonical-read-model.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 
 export const RECONCILE_FILMS=100;
+// A wrong or partial archive must not empty the catalog: more than this many Films to clear and the job removes nothing.
+export const RECONCILE_FLOOR=50;
+export const RECONCILE_SHARE=0.05;
 export const MARKS_REMOVED='marks_removed';
 export const MARKS_KEPT='marks_kept';
 export const MARKS_UNCHECKED='marks_unchecked';
 const all=async(db,sql,params=[])=>(await db.prepare(sql).bind(...params).all()).results||[];
+const one=async(db,sql,params=[])=>(await all(db,sql,params))[0]??null;
 const commit=(db,statements)=>db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));
 const IN='IN (SELECT value FROM json_each(?))';
 const RECORD_SQL="INSERT OR IGNORE INTO letterboxd_import_unrecognised (job_id,item_key,reason,file,record,code,name,year) SELECT ?,json_extract(j.value,'$.key'),json_extract(j.value,'$.reason'),json_extract(j.value,'$.file'),NULL,json_extract(j.value,'$.code'),json_extract(j.value,'$.name'),json_extract(j.value,'$.year') FROM json_each(?) j";
@@ -39,8 +43,9 @@ async function markedBefore(db,generatedAt){
  }
  for(const row of viewings){learned(row);of(row.film_id).viewings.push(row);}
  for(const row of floors)learned(row);
+ const total=films.size;
  for(const id of newer)films.delete(id);
- return films;
+ return {films,total};
 }
 
 // The Films the archive holds: by the Film its rows were written to, and by every claim or remembered code of one of its codes, followed through merges.
@@ -84,13 +89,15 @@ async function titlesOf(env,db,ids){
 export async function reconcileStep({db,env},job,at,fence){
  const rows=await all(db,'SELECT code,name,year,watched,state,film_id,identity_json FROM letterboxd_import_film WHERE job_id=?',[job.id]);
  const skipped=await all(db,"SELECT reason,file,name,year FROM letterboxd_import_unrecognised WHERE job_id=? AND file IN ('watched.csv','diary.csv') AND reason<>'viewing_on_other_film'",[job.id]);
+ // The start of the job found the archive of another account.
+ if(await one(db,'SELECT 1 AS found FROM letterboxd_import_unrecognised WHERE job_id=? AND item_key=?',[job.id,MARKS_UNCHECKED]))return false;
  const blocked=unprovable(rows,skipped);
  if(blocked){
   await commit(db,[fence,record(job.id,[{key:MARKS_UNCHECKED,reason:MARKS_UNCHECKED+':'+blocked,file:null,code:null,name:null,year:null}])]);
   return false;
  }
  await viewingMarker(env);
- const marked=await markedBefore(db,job.generated_at);
+ const {films:marked,total}=await markedBefore(db,job.generated_at);
  const held=await filmsOfArchive(db,rows);
  // A viewing that names a code of the archive belongs to a film of the archive, whatever Film holds it.
  const codes=new Set(rows.map(row=>row.code));
@@ -103,7 +110,14 @@ export async function reconcileStep({db,env},job,at,fence){
   ...skipped.map(row=>({name:row.name,year:row.year,tmdb:[]}))].map(item=>({...item,term:normalizeFilmSearchText(item.name)}));
  const doubtful=await doubtfulFilms(db,absent,unresolved,claims,years);
  const codeOf=id=>claims.find(claim=>claim.film_id===id&&claim.scheme==='letterboxd'&&claim.trusted===1&&!claim.conflicting)?.value??null;
- const removable=absent.filter(id=>!doubtful.has(id)).sort().slice(0,RECONCILE_FILMS);
+ const clearable=absent.filter(id=>!doubtful.has(id)).sort();
+ // Decided once, over the whole set, before the first chunk.
+ if(clearable.length>Math.max(RECONCILE_FLOOR,total*RECONCILE_SHARE)
+   &&!await one(db,'SELECT 1 AS found FROM letterboxd_import_unrecognised WHERE job_id=? AND reason=? LIMIT 1',[job.id,MARKS_REMOVED])){
+  await commit(db,[fence,record(job.id,[{key:MARKS_UNCHECKED,reason:MARKS_UNCHECKED+':too_many:'+clearable.length,file:null,code:null,name:null,year:null}])]);
+  return false;
+ }
+ const removable=clearable.slice(0,RECONCILE_FILMS);
  if(!removable.length){
   const kept=[...doubtful].sort(),titles=await titlesOf(env,db,kept);
   if(kept.length)await commit(db,[fence,record(job.id,kept.map(id=>({key:'marks:'+id,reason:MARKS_KEPT,file:null,code:codeOf(id),name:titles.get(id)??null,year:years.get(id)??null})))]);
@@ -137,6 +151,7 @@ export async function reconcileStep({db,env},job,at,fence){
   ...bulkFactStatements(states,items,{now:()=>at}).statements,
   ['DELETE FROM personal_viewing WHERE film_id '+IN,[JSON.stringify(removable)]],
   record(job.id,records),
+  ['UPDATE letterboxd_import_watermark SET generated_at=? WHERE id=1 AND generated_at<?',[job.generated_at,job.generated_at]],
   ['UPDATE letterboxd_import_job SET paused_reason=NULL,ratings_removed=ratings_removed+?,updated_at=? WHERE id=?',[ratings,at,job.id]]]);
  return true;
 }

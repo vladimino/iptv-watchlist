@@ -10,7 +10,7 @@
 
 Amendment 2026-12-24 ([an empty `ratings.csv`](#amendment-2026-12-24-an-empty-ratingscsv-is-refused-when-ratings-are-stored)) adds one refusal to section 2.  
 Amendment 2026-12-24 ([the progress bar](#amendment-2026-12-24-the-progress-bar-follows-the-run-time)) changes the progress screen of section 1.  
-Amendment 2026-12-28 ([a Film absent from the archive loses its marks](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)), **Proposed**, replaces the absent-film rule of section 4.
+Amendment 2026-12-28 ([a Film absent from the archive loses its marks](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)), **Accepted** 2026-12-28, replaces the absent-film rule of section 4.
 
 ## Context
 
@@ -61,7 +61,7 @@ The export time (the archive generation time) is the `observedAt` of every ratin
 
 - A rating row writes the rating and `watched: true`.
 - A **removal** is a film that is identified, is present in `watched.csv`, has no row in an intact `ratings.csv`, and has a stored rating older than the archive. Only then is an empty rating written, with a history entry that keeps the previous value. A film with no stored rating gets no empty rating.
-- A film absent from the archive altogether is left untouched and keeps its stored rating (Product Owner, 2026-12-24; replaced, once accepted, by the [amendment of 2026-12-28](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)).
+- A film absent from the archive altogether is left untouched and keeps its stored rating (Product Owner, 2026-12-24; replaced by the [amendment of 2026-12-28](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)).
 - An equal value adds no history. Its confirmation at the export time is written in bulk, so that an older later observation cannot override it.
 
 ### 5. Viewing history, in the first version
@@ -156,8 +156,8 @@ Owner feedback after the first import: the bar showed about 90% while 39 of 238 
 
 ## Amendment 2026-12-28: a Film absent from the archive loses its marks
 
-**Status of this amendment:** Proposed (owner decision in chat on 2026-12-28; the record of the approval is pending)  
-**Approval source:** pending  
+**Status of this amendment:** Accepted 2026-12-28 (owner decision in chat)  
+**Approval source:** [Controller record on PR 2466](https://github.com/vladimino/iptv-watchlist/pull/2466#issuecomment-8147614972)  
 **Related work:** [AIR-1224](https://trello.com/c/etbEEFCI)
 
 The owner's words: the Letterboxd archive is at present the fullest source of their ratings and viewings, the site is a shell over it, and no independent management of viewings and ratings is planned; so a film that the imported archive does not hold with a rating and a viewing must not have those marks on the site. This replaces the rule of section 4 and of the decision of 2026-12-24 that such a Film keeps its rating.
@@ -170,7 +170,9 @@ The owner's words: the Letterboxd archive is at present the fullest source of th
 4. Nothing is removed at all when `watched.csv` has no film or an invalid or conflicting row, or `diary.csv` has a row that cannot be read.
 5. A Film with a mark, floor or viewing learned or written at or after the export time is left as it is.
 6. A removed rating is a new observation of the export time, so the rating history keeps the previous value. The job's retained list records, per Film, the previous rating, watched mark and viewing rows.
-7. The result screen gives the number and the names of the Films whose marks were removed.
+7. The result screen gives the number and the names of the Films whose marks were removed; a job that fails part way shows those already cleared.
+8. A limit against a wrong or partial archive: when the Films to clear, counted over the whole set before the first is cleared, are more than the larger of 50 and 5% of the Films that hold a mark, nothing is removed and the screen says so.
+9. Nothing is removed when the user name in the export file name differs from the configured `LETTERBOXD_USERNAME` (compared without case; no check when it is not configured).
 
 **Unchanged.** A Film that the archive holds follows sections 4 and 5, including that a viewing count is never lowered. No schema change and no flag.
 
