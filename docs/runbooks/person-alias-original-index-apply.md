@@ -1,6 +1,6 @@
 # Apply migration 0118 (original-name index of the Person aliases)
 
-**Status: not applied.** The Product Owner assigned number 0118 on 28 December 2026. Assignment is not an apply GO: the production apply needs its own operation approval. Merge and deploy never apply it. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 28 December 2026 16:26 UTC, schema 118. Do not re-apply** ([evidence](../evidence/d1-migration/0118-apply-2026-12-28.md)). The Product Owner assigned number 0118 and gave the apply GO on 28 December 2026. Merge and deploy never apply it. The procedure below is kept as the record of the operation; it follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 

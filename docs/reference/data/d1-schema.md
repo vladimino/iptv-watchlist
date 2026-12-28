@@ -1348,6 +1348,6 @@ All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of
 
 The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series member counts only while its `tmdb_id` is still the trusted TMDB anchor of its Film.
 
-## Original-name index of the Person aliases (migration 0118, not applied)
+## Original-name index of the Person aliases (migration 0118, applied 28 Dec 2026)
 
-[`migrations/0118_person_alias_original_index.sql`](../../../migrations/0118_person_alias_original_index.sql) follows a complete version 117 and adds one index, `person_record_alias_original` on `person_record_alias (record_id, kind, <Cyrillic TMDB rank>, <type rank>, value)`. The two expressions are those of the `ORDER BY` of `PERSON_ORIGINAL_SQL`, so the statement reads only the first aliases of each member record instead of all of them. No code depends on it: without it the same name is chosen with more rows read. Procedure and cost: [apply runbook](../../runbooks/person-alias-original-index-apply.md).
+[`migrations/0118_person_alias_original_index.sql`](../../../migrations/0118_person_alias_original_index.sql) follows a complete version 117 (applied 28 December 2026, [evidence](../../evidence/d1-migration/0118-apply-2026-12-28.md)) and adds one index, `person_record_alias_original` on `person_record_alias (record_id, kind, <Cyrillic TMDB rank>, <type rank>, value)`. The two expressions are those of the `ORDER BY` of `PERSON_ORIGINAL_SQL`, so the statement reads only the first aliases of each member record instead of all of them. No code depends on it: without it the same name is chosen with more rows read. Procedure and cost: [apply runbook](../../runbooks/person-alias-original-index-apply.md).
