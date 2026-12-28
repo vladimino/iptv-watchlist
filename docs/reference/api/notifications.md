@@ -6,6 +6,8 @@ The owner's feed of viewing opportunities, separate from Events and the Monitor 
 
 ## Lifetime (AIR-1150, AIR-1251)
 
+[ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-6-2026-12-28-air-1251-a-read-notification-is-shown-for-24-hours) amendments 2 and 6.
+
 - **Unread:** shown and counted for **14 days** (14 × 24 hours) after `created_at`; at exactly 14 days it is gone. An unread notification with an `anticipated` reason stays until it is read.
 - **Read:** shown and counted for **24 hours** after `readAt`, whatever its age; at exactly 24 hours it is gone. A row that had already expired when it was marked (a "mark all" covers hidden rows too) stays hidden.
 - **Unread again:** the unread rule applies to `created_at`, so an older row without an `anticipated` reason leaves at once.
