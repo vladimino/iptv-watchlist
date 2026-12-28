@@ -223,7 +223,7 @@ export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,lease
   try{moved+=(await many(db,statement[0],statement[1])).length;}
   catch{failure='correction_failed';break;}
  }
- // A moved row moves the Discovery generation too, after the rows, so a reader that keeps a derived set by it (the Finds candidates) reads again. A failure here leaves the correction applied.
+ // A moved row moves the Discovery generation too, after the rows, so a reader that keeps rows by it (the programme's Discovery rows) reads again. A failure here leaves the correction applied.
  if(moved){try{await many(db,CORRECTION_GENERATION_SQL,[lease.id,nowMs??Date.now()]);}catch{console.log(JSON.stringify({event:'availability_correction_generation_failed'}));}}
  return failure?{moved,survivor,reason:failure,skipped}:{moved,survivor,skipped};
 }

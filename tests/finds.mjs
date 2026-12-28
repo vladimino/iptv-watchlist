@@ -98,6 +98,11 @@ assert.equal(run('buildFinds(input,now).length',ranked.slice(0,2)),2,'two strong
 assert.equal(run('buildFinds(input,now).length',[ranked[0]]),1);
 assert.equal(run('buildFinds(input,now).length',[]),0);
 assert.equal(run('buildFinds(input,now).length',[film('tmdb_38',38,'Слабый',3.5,.9,'high',[show(-5)])]),0,'a weak film is never filler');
+// The owner's floor and card count, named by the catalog answer, replace the built-in ones in this block only.
+vm.runInContext('findsSource={...findsSource,finds:{minRating:3.5,minProbability:.5,cards:1}}',ui);
+const mild=film('tmdb_38',38,'Слабый',3.5,.6,'high',[show(-5)]);
+assert.deepEqual([run('buildFinds(input,now).length',[mild,ranked[0]]),run('buildFinds(input,now).length',[mild]),run('findsStrong(input.prediction)',mild)],[1,1,false]);
+vm.runInContext('findsSource={...findsSource,finds:null}',ui);
 
 // Canonical dedupe and franchise diversity.
 const twins=[film('tmdb_41',41,'Дубль',4.5,.9,'high',[show(-5)]),{...film('tmdb_41b',41,'Дубль копия',4.5,.9,'high',[show(-3)]),id:'tmdb_41b'}];

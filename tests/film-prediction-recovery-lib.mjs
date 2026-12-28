@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
+import {fingerprintFixture} from './prediction-p0/assessor.mjs';
 
 const prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
 const KEY='owner-key-00000001';
@@ -25,7 +26,7 @@ export async function recoveryAtFilmId({file,profileHash}){
   const start=async taskId=>{const r=await tool('prediction_batch_start',{taskId,trigger:'scheduled',capacity:{remainingPercent:100}});assert.equal(r.isError,false,r.text);return r.data;};
   const score=async(taskId,run,filmIds)=>{
    const schema=(await tool('enrichment_schema',{})).data;
-   const fingerprint={fingerprintSchemaVersion:run.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(schema.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
+   const {fingerprintHash:_hash,sourceBasis:_basis,...fingerprint}={...fingerprintFixture({label:'stored',supported:13}),fingerprintSchemaVersion:run.contract.fingerprintSchemaVersion,moodLabels:['мрачный','напряжённый']};   // evidence-backed, so it is reusable
    const items=run.films.filter(f=>filmIds.includes(f.filmId)).map(f=>({filmId:f.filmId,prediction,...(f.plan==='prediction_only'?{}:{fingerprint})}));
    const out=await tool('prediction_batch_submit',{runId:run.runId,epoch:run.lease.epoch,taskId,items});
    assert.equal(out.isError,false,out.text);assert.deepEqual(out.data.results.map(r=>r.status).filter(s=>s!=='created'&&s!=='updated'),[],out.text);
@@ -100,7 +101,7 @@ function helpers({file,tool,env,worker,jwt,site}){
  const start=async taskId=>{const r=await tool('prediction_batch_start',{taskId,trigger:'scheduled',capacity:{remainingPercent:100}});assert.equal(r.isError,false,r.text);return r.data;};
  const items=async(run,filmIds)=>{
   const schema=(await tool('enrichment_schema',{})).data;
-  const fingerprint={fingerprintSchemaVersion:run.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(schema.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
+  const {fingerprintHash:_hash,sourceBasis:_basis,...fingerprint}={...fingerprintFixture({label:'stored',supported:13}),fingerprintSchemaVersion:run.contract.fingerprintSchemaVersion,moodLabels:['мрачный','напряжённый']};   // evidence-backed, so it is reusable
   return run.films.filter(f=>filmIds.includes(f.filmId)).map(f=>({filmId:f.filmId,prediction,...(f.plan==='prediction_only'?{}:{fingerprint})}));
  };
  const send=async(name,taskId,run,filmIds)=>tool('prediction_batch_'+name,{runId:run.runId,epoch:run.lease.epoch,taskId,items:await items(run,filmIds)});

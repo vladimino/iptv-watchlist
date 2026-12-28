@@ -1,24 +1,40 @@
 // «Настройки» (AIR-1188): the values, the notification switches (/api/notification-settings) and, per ADR 0291 amendment 5, the owner's own values: the programme address,
 // the find thresholds and the reminder days (owner-only /api/admin/settings/values). Values are changed in place and saved together from
 // one bar that names what follows. Nothing is enabled until a valid read; one write at a time; an unconfirmed write is said and followed by a read before any retry.
-const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Находки'],['person','Люди']];
+const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Исключительные находки'],['person','Люди']];
 const settingsEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+// The diamond of «Исключительная находка», as the notifications draw it.
+const settingsMark=kind=>kind==='find'&&typeof Notifications!=='undefined'?`<span class="set-find">${Notifications.icon('find')}</span>`:'';
 const settingsSet=value=>value?'задан':'не задан';
 const settingsClock=time=>String(time.hour).padStart(2,'0')+':'+String(time.minute).padStart(2,'0');
 const settingsNumber=value=>String(value).replace('.',',');
 function settingsSwitchesHtml(switches,busy){
  if(!switches)return '<p class="muted">Переключатели не прочитаны.</p>';
  // The server lists `person` only once its storage exists (ADR 0291 stage 2).
- return `<ul class="set-box">${SETTINGS_KINDS.filter(([kind])=>kind in switches).map(([kind,label])=>`<li><label class="set-switch"><span>${label}</span><input type="checkbox" data-setting="${kind}"${switches[kind]?' checked':''}${busy?' disabled':''}></label></li>`).join('')}</ul>`;
+ return `<ul class="set-box">${SETTINGS_KINDS.filter(([kind])=>kind in switches).map(([kind,label])=>`<li><label class="set-switch"><span>${settingsMark(kind)}${label}</span><input type="checkbox" data-setting="${kind}"${switches[kind]?' checked':''}${busy?' disabled':''}></label></li>`).join('')}</ul>`;
 }
 // The stepper rows: `key` of the stored setting, `rule` of the values answer.
 const SETTINGS_NUMBERS={
- r:{key:'find.rating',rule:'findRating',name:'Обычный прогноз',rating:true,why:v=>`Находка от <b>${v} ★</b>`,min:cur=>cur.h,max:()=>5,low:'не ниже уверенного',top:'максимум'},
- h:{key:'find.high_rating',rule:'findHighRating',name:'Уверенный прогноз',rating:true,why:v=>`Находка уже от <b>${v} ★</b>`,min:()=>1,max:cur=>cur.r,low:'минимум',top:'не выше обычного'},
+ r:{key:'find.rating',rule:'findRating',name:'Обычный прогноз',rating:true,why:v=>`Уведомить от <b>${v} ★</b>`,min:cur=>cur.h,max:()=>5,low:'не ниже уверенного',top:'максимум'},
+ h:{key:'find.high_rating',rule:'findHighRating',name:'Уверенный прогноз',rating:true,why:v=>`Уведомить уже от <b>${v} ★</b>`,min:()=>1,max:cur=>cur.r,low:'минимум',top:'не выше обычного'},
  g:{key:'reminder.gap_days',rule:'gapDays',name:'Обычные фильмы',why:(v,n)=>`После паузы в <b>${v} ${settingsDays(n)}</b>`,min:cur=>Math.max(14,cur.a),max:()=>90,low:'минимум 14',top:'максимум 90'},
- a:{key:'reminder.anticipated_gap_days',rule:'anticipatedGapDays',name:'«Особо жду»',why:(v,n)=>`После паузы в <b>${v} ${settingsDays(n)}</b>`,min:()=>1,max:cur=>Math.min(90,cur.g),low:'минимум 1',top:'не больше обычных'}
+ a:{key:'reminder.anticipated_gap_days',rule:'anticipatedGapDays',name:'«Особо жду»',why:(v,n)=>`После паузы в <b>${v} ${settingsDays(n)}</b>`,min:()=>1,max:cur=>Math.min(90,cur.g),low:'минимум 1',top:'не больше обычных'},
+ // The home «Находки» block: not a notification.
+ m:{key:'home_finds.rating',rule:'findsRating',name:'Прогноз',rating:true,why:v=>`От <b>${v} ★</b>`,min:()=>1,max:()=>5,low:'минимум',top:'максимум'},
+ c:{key:'home_finds.chance',rule:'findsChance',name:'Шанс 4+, %',step:5,why:v=>`От <b>${v}%</b>`,min:()=>1,max:()=>99,low:'минимум',top:'максимум'},
+ n:{key:'home_finds.cards',rule:'findsCards',name:'Карточек',why:v=>`Не больше <b>${v}</b>`,min:()=>1,max:()=>12,low:'минимум',top:'максимум'}
 };
+const SETTINGS_HOME=['m','c','n'];
 const settingsDays=n=>n%10===1&&n%100!==11?'день':n%10>1&&n%10<5&&(n%100<12||n%100>14)?'дня':'дней';
+// Where one press of «−» or «+» takes the value, or null when it cannot move that way. A rating moves along the half-star grid: a stored value
+// between two marks goes to the next one, and a limit set by a paired value between two marks never turns the press round.
+function settingsStep(id,direction,cur){
+ const field=SETTINGS_NUMBERS[id],value=cur[id];
+ const low=field.rating?Math.ceil(field.min(cur)*2)/2:field.min(cur),high=field.rating?Math.floor(field.max(cur)*2)/2:field.max(cur);
+ const target=field.rating?(direction>0?Math.floor(value*2)+1:Math.ceil(value*2)-1)/2:value+direction*(field.step??1);
+ const next=Math.min(high,Math.max(low,target));
+ return (next-value)*direction>0?next:null;
+}
 const settingsShown=(id,value)=>SETTINGS_NUMBERS[id].rating?settingsNumber(value.toFixed(1)):String(value);
 const settingsUrlValid=raw=>{
  try{const url=new URL(raw);return raw.length<=2000&&!/\s/.test(raw)&&url.protocol==='https:'&&url.hostname.includes('.')&&!url.username&&!url.password;}catch{return false;}
@@ -26,7 +42,7 @@ const settingsUrlValid=raw=>{
 // Why the row cannot be saved, or ''. `text` is what was typed, if anything.
 function settingsProblem(id,cur,text){
  const field=SETTINGS_NUMBERS[id],value=cur[id];
- if(text!==undefined&&!(field.rating?/^\d([.,]\d)?$/:/^\d{1,2}$/).test(text.trim()))return field.rating?'например, 4,3':'целое число';
+ if(text!==undefined&&!(field.rating?/^\d([.,][05])?$/:/^\d{1,2}$/).test(text.trim()))return field.rating?'шаг 0,5: например, 4,5':'целое число';
  if(value<field.min(cur))return id==='g'&&value<14?'меньше 14 нельзя':'не меньше '+settingsShown(id,field.min(cur));
  return value>field.max(cur)?'не больше '+settingsShown(id,field.max(cur)):'';
 }
@@ -37,6 +53,7 @@ function settingsOrder(changes,saved){
   const pair=high in changes&&changes[high]>saved[high]?[high,low]:[low,high];
   order.push(...pair.filter(id=>id in changes));
  }
+ order.push(...SETTINGS_HOME.filter(id=>id in changes));
  if('url' in changes)order.push('url');
  return order;
 }
@@ -44,8 +61,9 @@ function settingsEffect(changes,saved){
  const said=[],moved=ids=>ids.filter(id=>id in changes);
  if('url' in changes)said.push((changes.url===null?'Со следующей загрузки программа снова будет читаться по исходному адресу.':'Новый адрес заработает со следующей загрузки.')+' Если файл окажется беднее, останется старая программа.');
  const ratings=moved(['r','h']),days=moved(['g','a']);
- if(ratings.length)said.push(ratings.some(id=>changes[id]<saved[id])?'Находок станет больше — несколько могут прийти сразу.':'Находок станет меньше. Уже пришедшие останутся.');
+ if(ratings.length)said.push(ratings.some(id=>changes[id]<saved[id])?'Исключительных находок станет больше — несколько могут прийти сразу.':'Исключительных находок станет меньше. Уже пришедшие останутся.');
  if(days.length)said.push(days.some(id=>changes[id]<saved[id])?'Напоминания будут приходить чаще.':'Напоминания будут приходить реже.');
+ if(moved(SETTINGS_HOME).length)said.push('Блок на главной изменится при следующей загрузке.');
  return said.join(' ');
 }
 const settingsCount=n=>n+' '+(n===1?'изменение не сохранено':n<5?'изменения не сохранены':'изменений не сохранено');
@@ -63,8 +81,9 @@ function settingsValuesHtml(values){
  const number=id=>editable?settingsStepRow(id):[SETTINGS_NUMBERS[id].name,values.rules?settingsShown(id,values.rules[SETTINGS_NUMBERS[id].rule]):'неизвестно'];
  const address=editable?SETTINGS_URL_ROW:['Адрес программы (XML)',set.epgXmlUrl===null?'неизвестно':settingsSet(set.epgXmlUrl)];
  return settingsGroup('Доступ',[['Владелец',values.owner,'только этот адрес может менять'],['Вход через Cloudflare Access',settingsSet(set.access)]])
-  +settingsGroup('Порог находки',['r','h'].map(number))
+  +settingsGroup(settingsMark('find')+'Порог исключительной находки',['r','h'].map(number))
   +settingsGroup('Напоминать снова',['g','a'].map(number))
+  +settingsGroup('«Находки» на главной',SETTINGS_HOME.map(number))
   +settingsGroup('Ключи и адреса',[address,['Пользователь Letterboxd',values.letterboxdUsername??'не задан'],['Токен TMDB',settingsSet(set.tmdbToken)],['Бот и чат Telegram',set.telegram?'заданы':'не заданы'],['Проверка «сайт жив»',settingsSet(set.heartbeat),'внешний сервис']])
   +settingsGroup('Расписание',[['Программа передач','с '+settingsClock(schedule.epg)],['Letterboxd',schedule.letterboxd.map(settingsClock).join(' · ')]])
   +settingsGroup('Функции',[['Сообщения о сбоях',on(features.monitor,'включены, '+transport,'выключены')],['Импорт архива Letterboxd',on(features.archiveImport,'включён','выключен')],['Проверка русских имён',on(features.personNameCheck,'включена','выключена')],['Новые правила русских названий',localization]])
@@ -104,7 +123,7 @@ function startSettings(){
    el('#w-'+id).innerHTML=field.why(shown,value);
    // A value that waits beside a failed save is named as such, with what is stored.
    el('#c-'+id).innerHTML=bad[id]?bad[id]:state.phase==='error'&&id in state.draft?(state.stale||unsure(id)?'не подтверждено':`записано ${settingsShown(id,saved[id])}`):value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
-   el('#dec-'+id).disabled=state.busy||value<=field.min(cur);el('#inc-'+id).disabled=state.busy||value>=field.max(cur);
+   el('#dec-'+id).disabled=state.busy||settingsStep(id,-1,cur)===null;el('#inc-'+id).disabled=state.busy||settingsStep(id,1,cur)===null;
   }
   const url=state.draft.url,input=el('#i-url'),custom=items['epg.xml_url'].custom;
   el('#row-url').className='sv-row addr'+(bad.url?' bad':url!==undefined?' dirty':'');
@@ -121,7 +140,7 @@ function startSettings(){
   else if(count||invalid)put('',invalid?'Проверь значение':settingsCount(count),invalid?'Поле с ошибкой выделено красным.':settingsEffect(state.draft,savedOf(state.values)),`<button type="button" data-cancel>Отменить</button><button type="button" class="go" data-save${invalid?' disabled':''}>Сохранить</button>`);
   else if(state.phase==='saved'){
    const {changes,lostAddress}=state.undo;
-   put(' ok','Сохранено',('url' in state.undo.done?(state.undo.done.url===null?'Исходный адрес вернётся со следующей загрузки.':'Новый адрес заработает со следующей загрузки.'):'Подействует со следующей проверки.')+(lostAddress?' Прежний адрес вернуть нельзя: он скрыт.':''),Object.keys(changes).length?'<button type="button" data-undo>Вернуть как было</button>':'');
+   put(' ok','Сохранено',('url' in state.undo.done?(state.undo.done.url===null?'Исходный адрес вернётся со следующей загрузки.':'Новый адрес заработает со следующей загрузки.'):Object.keys(state.undo.done).every(id=>SETTINGS_HOME.includes(id))?'Блок на главной изменится при следующей загрузке.':'Подействует со следующей проверки.')+(lostAddress?' Прежний адрес вернуть нельзя: он скрыт.':''),Object.keys(changes).length?'<button type="button" data-undo>Вернуть как было</button>':'');
   }else{bar.hidden=true;bar.innerHTML='';}
  }
  function paint(){
@@ -217,7 +236,10 @@ function startSettings(){
   }
   // The old address is never answered, so only the built-in one can be taken back.
   const back={},now=savedOf(values),{sent}=batch,address='url' in sent;
+  // A former value in tenths cannot be written again, so it is not offered back.
   for(const id in sent)if(id!=='url'&&batch.before[id]!==now[id])back[id]=batch.before[id];
+  // Its paired threshold stays too: taken back alone it could contradict the value that remains.
+  for(const [one,other] of [['r','h'],['h','r']])if(one in back&&!Number.isInteger(back[one]*2)){delete back[one];delete back[other];}
   if(address&&!batch.custom&&sent.url!==null)back.url=null;
   state.draft={};state.busy=false;forget();
   state.undo={changes:back,done:sent,lostAddress:address&&batch.custom};
@@ -227,8 +249,8 @@ function startSettings(){
  function fail(text){state.busy=false;state.phase='error';state.failure=text;render();}
  const hit=(event,name)=>event.target.closest(`[${name}]`)?.getAttribute(name);
  function step(id,direction){
-  const field=SETTINGS_NUMBERS[id],cur=curOf(),unit=field.rating?.1:1;
-  const next=Math.min(field.max(cur),Math.max(field.min(cur),Math.round((cur[id]+direction*unit)*10)/10));
+  const next=settingsStep(id,direction,curOf());
+  if(next===null)return;
   delete state.typed[id];set(id,next);paint();
   // A button that reached its limit is disabled and would drop the focus.
   const [used,other]=direction>0?['#inc-','#dec-']:['#dec-','#inc-'];
