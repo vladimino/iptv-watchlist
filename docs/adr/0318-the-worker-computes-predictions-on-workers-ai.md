@@ -22,8 +22,8 @@ Predictions are produced by ChatGPT Scheduled Tasks that call the MCP prediction
    - *facts*: from the search text, events, decisions and ending, without critic verdicts; this call also yields the fingerprint;
    - *prediction*: from those facts, the Taste Profile, the owner's extra prediction instruction, the owner's ratings of similar Films and of other parts of the same series.
 4. **The full existing contract stays** (fingerprint, prediction, assessment). The code, not the model, derives `confidence`, assembles evidence and provenance, and normalises values outside an enum to a permitted value or `unknown`.
-5. **Stored facts.** The extracted facts, their source addresses and a digest of the input are persisted per Film with the fingerprint, so a Taste Profile change reruns only the second call. TMDB collection membership is stored as Film metadata and supplies the series relation.
-6. **The target Film's own rating is never part of its input.**
+5. **Stored facts.** The extracted facts, their source addresses and a digest of the input are persisted per Film with the fingerprint, so a Taste Profile change reruns only the second call. Raw search or review text is not stored. TMDB collection membership is stored as Film metadata and supplies the series relation.
+6. **The target Film's own rating is never part of its input.** The extracted facts and the ratings of similar and series Films extend the canonical model input of [ADR 0245](0245-d1-native-predictions-and-taste-domain.md) decision 5; a new rating of another Film does not by itself make a prediction stale.
 7. **Existing versions stay.** A version produced by ChatGPT is replaced only when the Film is due for recomputation anyway.
 8. **Spend.** The executor records its spend and stops at a monthly limit: USD 50 in the first month, then USD 20 (search and model together). An empty Web Search credit balance or a reached limit pauses the run; it is never a Film failure and consumes no retry attempt.
 9. **Model identity is recorded** with every version. Changing the model or the prompt is an ordinary versioned change, not a new ADR, unless it changes this boundary.
