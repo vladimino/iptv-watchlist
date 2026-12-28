@@ -14,6 +14,19 @@ export const EXECUTOR_PROMPT_VERSION='px-1';
 export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
 // A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
+// Films computed at once. Their D1 writes and heartbeats still go one at a time, and their results go to the submit as one batch.
+export const CONCURRENCY=3,SUBMIT_MAX_BYTES=50000;
+const serialQueue=()=>{let tail=Promise.resolve();return work=>{const out=tail.then(work);tail=out.catch(()=>{});return out;};};
+// one submit body stays under the route's size limit
+function bodyChunks(rows){
+ const out=[];let size=0;
+ for(const row of rows){
+  const bytes=new TextEncoder().encode(JSON.stringify(row.item)).length;
+  if(!out.length||size+bytes>SUBMIT_MAX_BYTES){out.push([]);size=0;}
+  out.at(-1).push(row);size+=bytes;
+ }
+ return out;
+}
 // The two-minute recovery tick revives the executor, one instance per bucket while nothing is wrong. No stored state: the lease and the latest run records say the rest.
 export const KICK_BUCKET_MS=10*60000;
 // After an abnormal stop it waits as the other background processes do (the 1, 5, 15, 60 minute tiers of ADR 0098), by how many runs in a row ended that way; the first interrupted portion is revived at the next tick.
@@ -62,28 +75,28 @@ export async function spendState(env,now){
  return {allowed:spend.usd+HEADROOM_USD<=limit,reason:'spend_limit',usd:spend.usd,limit};
 }
 // The amount is recorded BEFORE the paid call, so a crash, an unreadable answer or a parallel run cannot overshoot the limit.
-async function reserve(env,now,service,usd,patient){
+async function reserve(env,now,service,usd,patient,serial){return serial(async()=>{
  const at=now();
  // a repeated record can only over-count, which is the safe side of a limit
  await patient(()=>recordSpend(env,{service,usd,now:at}));
  const spend=await patient(()=>readSpend(env,at));
  if(!spend||spend.usd>limitOf(spend)){await adjustSpend(env,{service,usd:-usd,now:at});throw new SourceStop('quota');}
  return at;
-}
+});}
 
 // One model call, asked at most twice for a readable JSON object. `alive` refuses before any paid attempt of a run that must stop.
-async function ask(env,now,alive,messages,usable,maxTokens,patient){
+async function ask(env,now,alive,messages,usable,maxTokens,patient,serial){
  for(const temperature of [0,0.3]){
   await alive();
   // the upper estimate: two characters a token and the whole completion budget
   const estimate=costOf(EXECUTOR_MODEL,{prompt_tokens:Math.ceil(JSON.stringify(messages).length/2),completion_tokens:maxTokens}).usd;
-  const at=await reserve(env,now,'model',estimate,patient);
+  const at=await reserve(env,now,'model',estimate,patient,serial);
   let output;
   try{output=await within(env.AI.run(EXECUTOR_MODEL,{messages,max_completion_tokens:maxTokens,temperature,chat_template_kwargs:{enable_thinking:false}}),MODEL_TIMEOUT_MS);}
   catch(error){throw new SourceStop(/quota|neuron|limit|429|3036|4006/i.test(String(error?.message))?'quota':'model_unavailable');}
   const cost=costOf(EXECUTOR_MODEL,output?.usage??output?.result?.usage);
   // not repeated and never fatal: the answer is already paid, and the estimate stays as the charge
-  if(cost.known)await adjustSpend(env,{service:'model',usd:cost.usd-estimate,now:at}).catch(()=>{});
+  if(cost.known)await serial(()=>adjustSpend(env,{service:'model',usd:cost.usd-estimate,now:at})).catch(()=>{});
   const answer=parseAnswer(readReply(output).raw);
   if(answer&&usable(answer))return answer;
  }
@@ -91,30 +104,30 @@ async function ask(env,now,alive,messages,usable,maxTokens,patient){
 }
 
 // One Film of a started run: research, facts, prediction, shaped as one item of the submit contract.
-export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct}){
+export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct,serial=direct}){
  const metadata=film.modelMetadata||{},tmdbId=tmdbIdOf(metadata),failure={filmId:film.filmId,prediction:{}};
  const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,title:metadata.title??null,original:metadata.original??null,year:metadata.year??null,synopsis:metadata.synopsis??null,directors:metadata.directors??null,actors:metadata.actors??null}));
  const tmdb=await readTmdbMovie(env,tmdbId,fetchImpl);
- if(write&&tmdb.known)await patient(()=>writeFilmCollection(env,{filmId,tmdbId,collectionId:tmdb.collectionId,now:now()}));
+ if(write&&tmdb.known)await serial(()=>patient(()=>writeFilmCollection(env,{filmId,tmdbId,collectionId:tmdb.collectionId,now:now()})));
  let research=await patient(()=>readResearch(env,filmId));
  if(!research||research.inputDigest!==inputDigest||research.model!==EXECUTOR_MODEL){
   const wiki=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''};
   await alive();
-  await reserve(env,now,'search',SEARCH_USD,patient);
+  await reserve(env,now,'search',SEARCH_USD,patient,serial);
   const web=await searchWeb(env.AI,metadata);
   const excerpts=web.map((row,index)=>'['+(index+1)+'] '+row.title+': '+row.text).join('\n');
-  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},{role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')}],usableFacts,1600,patient);
+  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},{role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')}],usableFacts,1600,patient,serial);
   if(!facts)return {item:failure,failed:'facts_unreadable'};
   const sources={wiki:wiki.ref,wikiChars:wiki.text.length,web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
   // the stored row holds the URL list; which of them is the article, and how much text was read, travel with the facts
   research={facts:{...cleanFacts(facts),read:{wiki:sources.wiki,wikiChars:sources.wikiChars,webChars:sources.webChars}},sources:[wiki.ref,...sources.web].filter(Boolean)};
-  if(write)await patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()}));
+  if(write)await serial(()=>patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()})));
  }
  const {read,...facts}=research.facts,sources={...read,web:research.sources.filter(url=>url!==read?.wiki)},built=buildFingerprint(facts,sources),reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:built;
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const body={...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,metadata,filmId)};
  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics};
- const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ПОХОЖИХ ФИЛЬМОВ:\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient);
+ const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ПОХОЖИХ ФИЛЬМОВ:\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
  const predicted=buildPrediction(answer,{facts,sources,confidence:built.confidence,model:EXECUTOR_MODEL});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};
  return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted}};
@@ -181,41 +194,61 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  if(run&&(plan.kind==='envelope'||!plan.films?.length)){await complete('manifest_unusable');return {status:'stopped',mode,reason:'manifest_unusable',runId:run.runId,results:[]};}
  if(!plan.films?.length)return {status:'idle',reason:plan.reason||plan.status||'no_films'};
  const results=[];let stop=null,unexpected=0;
+ const serial=serialQueue();
+ // Paid work of one Film. Its item is the step's stored result, so nothing that fails later pays for it again.
+ const compute=(film,index)=>step.do('film-'+index,FILM_STEP,async()=>{
+  const alive=async()=>{
+   const paused=await patient(()=>backgroundHeld(env,'predictions'));
+   if(paused)throw new SourceStop(heldReason(paused));
+   if(!(await patient(()=>spendState(env,now()))).allowed)throw new SourceStop('quota');
+   if(!write)return;
+   const beat=await serial(()=>patient(()=>ports.post('/api/enrichment/heartbeat',{runId:run.runId})));
+   if(beat.status!=='running')throw new SourceStop('lease_lost');
+  };
+  try{
+   await alive();
+   const computed=await computeFilm(env,{film,profile:plan.profile,filmId:plain(film.filmId),write,now,fetchImpl,alive,patient,serial});
+   if(!write)return {filmId:film.filmId,failed:computed.failed??null,issues:computed.failed?[]:ports.validate(computed.item,film),prediction:computed.item.prediction,basis:computed.item.assessment?.ratingBasis??null};
+   return {filmId:film.filmId,item:computed.item};
+  }catch(error){
+   // the Film is left unsubmitted, so no retry attempt of the Film is consumed
+   if(error?.name==='SourceStop')return {stop:error.reason};
+   console.warn(JSON.stringify({event:'prediction_executor_film_failed',filmId:film.filmId,name:String(error?.name||'Error')}));
+   if(STORAGE_FAULT.test(String(error?.message)+' '+String(error?.cause?.message)))return {stop:'runner_aborted'};
+   if(!write)return {filmId:film.filmId,failed:'unexpected',unexpected:true,issues:[]};
+   // A Film that fails by itself takes a retry attempt and its backoff, so it cannot be selected and paid for again and again.
+   return {filmId:film.filmId,item:{filmId:film.filmId,prediction:{}},unexpected:true};
+  }
+ });
+ // The batch submit commits Film by Film; a replay of the same items answers `already_current`, so the step may repeat.
+ const submit=(name,rows)=>step.do(name,STEP,async()=>{
+  const answer=await patient(()=>ports.post('/api/enrichment/batch/submit',{...run,items:rows.map(row=>row.item)}));
+  // a refused submit (no results) means the run is no longer ours to write
+  if(!answer.results)return {stop:answer.code==='lease_lost'||answer.status==='lease_lost'?'lease_lost':'storage_error'};
+  return {statuses:rows.map((row,at)=>answer.results[at]?.status??'unknown'),...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
+ });
  try{
-  for(const [index,film] of plan.films.entries()){
-   const out=await step.do('film-'+index,FILM_STEP,async()=>{
-    const alive=async()=>{
-     const paused=await patient(()=>backgroundHeld(env,'predictions'));
-     if(paused)throw new SourceStop(heldReason(paused));
-     if(!(await patient(()=>spendState(env,now()))).allowed)throw new SourceStop('quota');
-     if(!write)return;
-     const beat=await patient(()=>ports.post('/api/enrichment/heartbeat',{runId:run.runId}));
-     if(beat.status!=='running')throw new SourceStop('lease_lost');
-    };
-    try{
-     await alive();
-     const computed=await computeFilm(env,{film,profile:plan.profile,filmId:plain(film.filmId),write,now,fetchImpl,alive,patient});
-     if(!write)return {filmId:film.filmId,failed:computed.failed??null,issues:computed.failed?[]:ports.validate(computed.item,film),prediction:computed.item.prediction,basis:computed.item.assessment?.ratingBasis??null};
-     const answer=await patient(()=>ports.post('/api/enrichment/batch/submit',{...run,items:[computed.item]}));
-     // a refused submit (no results) means the run is no longer ours to write
-     if(!answer.results)return {stop:answer.code==='lease_lost'||answer.status==='lease_lost'?'lease_lost':'storage_error'};
-     return {filmId:film.filmId,status:answer.results[0]?.status??'unknown',...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
-    }catch(error){
-     // the Film is left unsubmitted, so no retry attempt of the Film is consumed
-     if(error?.name==='SourceStop')return {stop:error.reason};
-     console.warn(JSON.stringify({event:'prediction_executor_film_failed',filmId:film.filmId,name:String(error?.name||'Error')}));
-     if(STORAGE_FAULT.test(String(error?.message)+' '+String(error?.cause?.message)))return {stop:'runner_aborted'};
-     if(!write)return {filmId:film.filmId,failed:'unexpected',unexpected:true,issues:[]};
-     // A Film that fails by itself takes a retry attempt and its backoff, so it cannot be selected and paid for again and again.
-     const answer=await ports.post('/api/enrichment/batch/submit',{...run,items:[{filmId:film.filmId,prediction:{}}]});
-     if(!answer.results)return {stop:'storage_error'};
-     return {filmId:film.filmId,status:answer.results[0]?.status??'unknown',unexpected:true,...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
-    }
-   });
-   if(out.filmId)results.push(out);
-   unexpected=out.unexpected?unexpected+1:0;
-   if(unexpected>=MAX_UNEXPECTED&&!out.stop)out.stop='runner_aborted';
-   if(out.stop){stop=out.stop;break;}
+  for(let first=0;first<plan.films.length&&!stop;first+=CONCURRENCY){
+   // every Film of the group is let finish, so no paid call is left running behind a stop
+   const settled=await Promise.allSettled(plan.films.slice(first,first+CONCURRENCY).map((film,at)=>compute(film,first+at)));
+   const broken=settled.find(one=>one.status==='rejected');
+   if(broken)throw broken.reason;
+   const outs=settled.map(one=>one.value),ready=outs.filter(out=>out.filmId);
+   for(const out of outs){
+    if(out.stop)stop??=out.stop;
+    if(!out.filmId)continue;
+    unexpected=out.unexpected?unexpected+1:0;
+    if(unexpected>=MAX_UNEXPECTED)stop??='runner_aborted';
+   }
+   if(!write){results.push(...ready);continue;}
+   // what is already paid for is submitted even when a neighbour stopped the portion
+   if(stop==='lease_lost')break;
+   let part=0;
+   for(const rows of bodyChunks(ready)){
+    const sent=await submit('submit-'+first+'-'+part++,rows);
+    if(sent.statuses)results.push(...rows.map((row,at)=>({filmId:row.filmId,status:sent.statuses[at],...(row.unexpected?{unexpected:true}:{})})));
+    if(sent.stop){stop=sent.stop;break;}
+   }
   }
  }catch{stop='runner_aborted';}
  const closed=run?await complete(stop&&!PAUSE_STOPS.has(stop)?stop:null):null;

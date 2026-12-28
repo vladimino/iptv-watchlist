@@ -68,7 +68,12 @@ export async function executorCase({file,profileHash}){
    assert.ok(!prompts.some(messages=>/predictedRating":3\b/.test(messages[1].content)),'no stored prediction of the target in the prompt');
 
    env.PREDICTION_EXECUTOR='on';
-   const real=await run({size:3,key:'instance-1'});
+   const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
+   env.AI.run=async(...args)=>{most=Math.max(most,++inFlight);await new Promise(resolve=>setTimeout(resolve,50));try{return await model0(...args);}finally{inFlight--;}};
+   const real=await runPredictionExecutorWorkflow(env,{size:3,key:'instance-1'},recording);
+   env.AI.run=model0;
+   assert.ok(most>1,'Films are computed at once');
+   assert.deepEqual(names.filter(name=>/^(film|submit)/.test(name)),['film-0','film-1','film-2','submit-0-0'],'one submit for the group, after every computed item is stored');
    assert.equal(real.status,'done',JSON.stringify(real));
    assert.equal(count('film_prediction_version'),versions+3,JSON.stringify(real));
    assert.deepEqual([count('film_prediction_research'),count('film_tmdb_collection')],[3,3]);
