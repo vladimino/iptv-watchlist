@@ -107,5 +107,27 @@ assert.equal((await notFilm((await card(island)).decisionHash)).body.reason,'alr
 const unlinked=await write(island,'reject','800');
 assert.equal((await notFilm(unlinked.decisionHash)).body.changed,true);
 assert.deepEqual((await shows('800')).shows,[]);
+// ADR 0267: between a publication and its Discovery replay the readers also serve the previous run's rows. A rejected or replaced Film must not come back from them.
+sqlite(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run-before','published','2000-01-01T00:00:00.000Z','x','2000-01-01T00:00:00.000Z','2000-01-01T00:00:00.000Z');`);
+const carry=key=>sqlite(file,`CREATE TABLE carried AS SELECT * FROM published_epg_show WHERE basis='discovery' AND match_reason='${key}' AND programme_run_id<>'run-before';
+UPDATE carried SET programme_run_id='run-before';INSERT OR REPLACE INTO published_epg_show SELECT * FROM carried;DROP TABLE carried;`);
+const previous=key=>rows(file,`SELECT film_id FROM published_epg_show WHERE programme_run_id='run-before' AND match_reason='${key}'`);
+
+await write(shore,'assign','900');
+carry(shore);
+assert.equal(previous(shore).length,1);
+await write(shore,'reject','900');
+assert.deepEqual([(await shows('900')).shows,previous(shore)],[[],[]]);
+
+await write(fog,'assign','901');
+carry(fog);
+const swapped=await write(fog,'assign','902');
+assert.deepEqual([(await shows('901')).shows,previous(fog)],[[],[]]);
+// «Отвязать» after a replacement: neither Film comes back, and the replaced one stays rejected, so no machine attaches it again.
+await revoke(fog,swapped.requestId);
+assert.deepEqual([(await shows('901')).shows,(await shows('902')).shows],[[],[]]);
+const decision=JSON.parse(rows(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${fog}'`)[0].payload_json);
+assert.ok(decision.rejectedTmdbIds.includes('901'),JSON.stringify(decision));
+assert.equal(decision.revokedOwnerAssign.tmdbId,'902');
 globalThis.fetch=realFetch;
 console.log('limb wrong match ok');
