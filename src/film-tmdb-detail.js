@@ -69,7 +69,7 @@ function addCharacter(list,row){
 // The characters one Person played in many Films, for the filmography rows, in ONE statement: filmId -> list; a Film without any is absent.
 // The candidate records are the Person's native records and TMDB keys; the holder rule then decides, the same as on the Film page. Decorative: a failed read (or no table yet) leaves the rows without them.
 const PERSON_CHARACTERS_SQL="SELECT k.film_id,k.character_name,k.voice FROM (SELECT film_id,'tmdb_person' AS scheme,substr(record_id,19) AS value,record_id,position,character_name,voice FROM film_character"
- +" WHERE film_id IN (SELECT value FROM json_each(?)) AND record_id IN (SELECT record_id FROM person_record WHERE person_id=? UNION SELECT 'person:tmdb_actor/'||value FROM person_record_external_id WHERE person_id=? AND scheme='tmdb_person')) k"
+ +" WHERE film_id IN (SELECT value FROM json_each(?)) AND record_id IN (SELECT record_id FROM person_record WHERE person_id=? UNION SELECT 'person:tmdb_actor/'||e.value FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? AND e.scheme='tmdb_person')) k"
  +' WHERE '+holderSql('k')+'=? ORDER BY k.film_id,k.record_id,k.position';
 export async function readPersonCharacters(env,personId,filmIds){
  const found=new Map();
