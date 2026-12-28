@@ -31,10 +31,10 @@ export async function executorCase({file,profileHash}){
    run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?facts:prediction),usage:{prompt_tokens:1000,completion_tokens:500}};},
   };
   env.TMDB_API_READ_ACCESS_TOKEN='test';
-  const realFetch=globalThis.fetch,agents=[];
+  const realFetch=globalThis.fetch,agents=[];let keywords=[];
   globalThis.fetch=async(input,init)=>{
    const url=String(input?.url??input);
-   if(url.startsWith('https://api.themoviedb.org/3/movie/'))return Response.json({belongs_to_collection:{id:7},external_ids:{wikidata_id:'Q1'},original_language:'en'});
+   if(url.startsWith('https://api.themoviedb.org/3/movie/'))return Response.json({belongs_to_collection:{id:7},external_ids:{wikidata_id:'Q1'},original_language:'en',keywords:{keywords}});
    if(url.startsWith('https://www.wikidata.org/')){agents.push(init.headers['User-Agent']);return Response.json({entities:{Q1:{sitelinks:{enwiki:{title:'Some Film'}}}}});}
    if(url.startsWith('https://en.wikipedia.org/'))return Response.json({query:{pages:[{extract:'Plot. '.repeat(700)}]}});
    return realFetch(input,init);
@@ -66,6 +66,10 @@ export async function executorCase({file,profileHash}){
    assert.deepEqual(await ids({size:1,offset:1}),[shadow.results[1].filmId]);
    assert.deepEqual(await ids({size:1,offset:81}),first);
    assert.ok(!prompts.some(messages=>/predictedRating":3\b/.test(messages[1].content)),'no stored prediction of the target in the prompt');
+   // black and white comes from the TMDB keyword only; without it nothing is said about colour
+   const predictInput=async marked=>{keywords=marked;prompts.length=0;await run({size:1});return prompts.find(messages=>!messages[0].content.startsWith('Извлеки'))[1].content;};
+   assert.match(await predictInput([{name:'black and white'}]),/"color":"чёрно-белый"/);
+   for(const other of [[],[{name:'black market'},{name:'color'}]])assert.doesNotMatch(await predictInput(other),/"color"/);
 
    env.PREDICTION_EXECUTOR='on';
    const real=await run({size:3,key:'instance-1'});
