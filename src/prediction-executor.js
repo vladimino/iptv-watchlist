@@ -14,10 +14,19 @@ export const EXECUTOR_PROMPT_VERSION='px-1';
 export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
 // A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
-// The tick starts at most one instance per bucket, and waits after a portion that stopped abnormally. No stored state: the lease and the latest run record say the rest.
-export const KICK_BUCKET_MS=10*60000,BACKOFF_MS=60*60000,INTERRUPTED_BACKOFF_MS=KICK_BUCKET_MS;
-// A provider outage would repeat the paid calls: an hour. An interrupted portion (storage, a died instance) is normally a passing fault of the database: the next bucket.
-const BACKOFF_STOPS=new Map([['quota',BACKOFF_MS],['api_error',BACKOFF_MS],['model_unavailable',BACKOFF_MS],...['runner_aborted','storage_error','crashed','lease_expired'].map(stop=>[stop,INTERRUPTED_BACKOFF_MS])]);
+// The two-minute recovery tick revives the executor, one instance per bucket while nothing is wrong. No stored state: the lease and the latest run records say the rest.
+export const KICK_BUCKET_MS=10*60000;
+// After an abnormal stop it waits as the other background processes do (the 1, 5, 15, 60 minute tiers of ADR 0098), by how many runs in a row ended that way; the first interrupted portion is revived at the next tick.
+export const RETRY_MINUTES=Object.freeze([1,5,15,60]);
+// a run left open (`crashed`, `lease_expired`) or interrupted by storage
+export const INTERRUPTED_STOPS=new Set(['runner_aborted','storage_error','crashed','lease_expired']);
+// retrying a provider outage at once would pay for the same calls, so it starts a tier higher; an exhausted quota would surely fail again
+export const OUTAGE_STOPS=new Set(['api_error','model_unavailable','quota']);
+export function retryDelayMs(stop,streak=1){
+ if(stop==='quota')return 60*60000;
+ const tier=(INTERRUPTED_STOPS.has(stop)?0:1)+Math.max(1,streak)-1;
+ return RETRY_MINUTES[Math.min(tier,RETRY_MINUTES.length-1)]*60000;
+}
 // Waits between the attempts of one database step that the platform refused for load. Paid provider calls are never repeated by this.
 export const TRANSIENT_DELAYS_MS=[2000,10000,30000];
 const transient=error=>['queued_too_long','window_limit','reset'].includes(d1ErrorClass(error))||/overloaded/i.test(String(error?.message)+' '+String(error?.cause?.message));
@@ -122,7 +131,13 @@ export async function ensurePredictionExecutor(env,ports,{now=Date.now()}={}){
  if(!money.allowed)return {status:'paused',reason:money.reason};
  const last=await ports.activity(now);
  if(last.busy)return {status:'busy'};
- if(BACKOFF_STOPS.has(last.stop)&&now-Date.parse(last.endedAt||'')<BACKOFF_STOPS.get(last.stop))return {status:'backoff',reason:last.stop};
+ if(INTERRUPTED_STOPS.has(last.stop)||OUTAGE_STOPS.has(last.stop)){
+  // one minute is under the tick itself: the first interrupted portion is not held at all
+  const delay=retryDelayMs(last.stop,last.streak);
+  if(delay>RETRY_MINUTES[0]*60000&&now-Date.parse(last.endedAt||'')<delay)return {status:'backoff',reason:last.stop};
+  // not the bucket id, which the dead instance may already hold: one revival per dead run
+  if(last.runId){const revived=await startInstance(env,'px-after-'+last.runId);if(revived.status==='started')return revived;}
+ }
  return startInstance(env,'px-'+Math.floor(now/KICK_BUCKET_MS));
 }
 // The platform refuses a second instance of one id: that is the single start per bucket or per predecessor.
@@ -137,9 +152,9 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  const mode=executorMode(env);
  if(mode==='off')return {status:'off'};
  const write=mode==='on';
- const held=await step.do('pause',STEP,()=>backgroundHeld(env,'predictions'));
+ const held=await step.do('pause',STEP,()=>patient(()=>backgroundHeld(env,'predictions')));
  if(held)return {status:'paused',reason:heldReason(held)};
- const money=await step.do('spend',STEP,()=>spendState(env,now()));
+ const money=await step.do('spend',STEP,()=>patient(()=>spendState(env,now())));
  if(!money.allowed)return {status:'paused',reason:money.reason};
  const size=Number.isInteger(payload?.size)&&payload.size>=1&&payload.size<=MAX_SIZE?payload.size:payload?.continuous?PORTION_SIZE:DEFAULT_SIZE;
  // one key per instance, so a later instance never rejoins an earlier, finished run

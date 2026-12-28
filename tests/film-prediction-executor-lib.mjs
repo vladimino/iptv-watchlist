@@ -7,7 +7,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog} from '../src/prediction-executor-sources.js';
-import {ensurePredictionExecutor,BACKOFF_MS,KICK_BUCKET_MS} from '../src/prediction-executor.js';
+import {ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 export async function executorCase({file,profileHash}){
@@ -21,7 +21,7 @@ export async function executorCase({file,profileHash}){
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env})=>{
   readyFilms(copy);
   const {runPredictionExecutorWorkflow}=await import(pathToFileURL(workerBundle().index).href);
-  const step={do:async(name,config,work)=>work()};
+  const step={do:async(name,config,work)=>work()},waits=[];
   const prompts=[];let searches=0,creditsEmpty=false;
   const facts={setup:'A heist',goals:'Steal',events:['plan'],scenes:['vault'],ending:'They escape',tone:'tense',plotMechanics:['heist','not_a_mechanic'],
    execution:{plot_engine:['strong',1],decision_logic:['medium',0],opposition_competence:['none',1],pace:['nonsense',1]},moodLabels:['напряжённый'],strengths:['план'],risks:[],confidence:'high'};
@@ -126,27 +126,39 @@ export async function executorCase({file,profileHash}){
    // the tick starts one instance per bucket through the scheduled handler, and only in `on`
    const created=[],workflow={create:async({id,params})=>{if(created.some(row=>row.id===id))throw new Error('instance.already_exists');created.push({id,params});}};
    env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
-   const at=Date.now()+2*BACKOFF_MS,ports=last=>({activity:async()=>({busy:false,stop:null,endedAt:null,...last})});
+   const at=Date.now()+2*3600000,ports=last=>({activity:async()=>({busy:false,stop:null,endedAt:null,...last})});
    assert.equal((await ensurePredictionExecutor({...env,PREDICTION_EXECUTOR:'shadow'},ports(),{now:at})).status,'off');
    assert.equal((await ensurePredictionExecutor(env,ports({busy:true}),{now:at})).status,'busy');
    assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff');
-   assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-BACKOFF_MS-1).toISOString()}),{now:at})).status,'started');
+   assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-3600001).toISOString()}),{now:at})).status,'started');
    assert.equal((await ensurePredictionExecutor(env,ports(),{now:at+1})).status,'not_started','one start per bucket');
    assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true}}]);
    const worker=(await import(pathToFileURL(workerBundle().index).href)).default,pending=[];
    sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
    const tick=async()=>{created.length=0;pending.length=0;await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:Date.now()},env,{waitUntil:work=>pending.push(work)});await Promise.allSettled(pending);return created.length;};
    const latest=change=>sql(copy,'UPDATE prediction_run SET document_json=json_set(document_json,'+change+') WHERE latest=1');
-   assert.equal(await tick(),0,'the stored run record of an abnormal stop holds the tick');
-   latest("'$.completedAt','2000-01-01T00:00:00.000Z'");
-   assert.equal(await tick(),1,'the fast cron starts the executor');
+   assert.equal(await tick(),0,'the second interrupted portion in a row waits its tier');
+   sql(copy,"UPDATE prediction_run SET document_json=json_set(document_json,'$.stopReason','manifest_spent') WHERE rowid=(SELECT rowid FROM prediction_run ORDER BY rowid DESC LIMIT 1 OFFSET 1)");
+   assert.equal(await tick(),1,'an interrupted portion is revived by the next tick');
    // an instance that died leaves its run open: the wait counts from the end of its lease
    latest("'$.status','running','$.createdAt','"+new Date().toISOString()+"'");
-   assert.equal(await tick(),0,'no restart right after a crash');
-   latest("'$.createdAt','2000-01-01T00:00:00.000Z'");
-   assert.equal(await tick(),1);
+   assert.equal(await tick(),1,'a dead instance is revived once its lease is gone');
    latest("'$.status','partial'");
-   for(const stop of ['api_error','model_unavailable','crashed'])assert.equal((await ensurePredictionExecutor(env,ports({stop,endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff',stop);
+   // the tiers of the other background processes: an interrupted portion is revived at once, repeats and provider outages wait 1, 5, 15, 60 minutes, a quota an hour
+   assert.deepEqual([1,2,3,4,9].map(n=>retryDelayMs('crashed',n)/60000),[1,5,15,60,60]);
+   assert.deepEqual([1,2,3].map(n=>retryDelayMs('api_error',n)/60000),[5,15,60]);
+   assert.equal(retryDelayMs('quota',1),60*60000);
+   const ago=ms=>new Date(at-ms).toISOString();
+   for(const stop of ['runner_aborted','storage_error','crashed','lease_expired']){
+    created.length=0;
+    assert.equal((await ensurePredictionExecutor(env,ports({stop,runId:'dead-'+stop,streak:1,endedAt:ago(1000)}),{now:at})).status,'started',stop+' is revived by the next tick');
+    assert.equal(created[0].id,'px-after-dead-'+stop);
+    assert.equal((await ensurePredictionExecutor(env,ports({stop,streak:2,endedAt:ago(60000)}),{now:at})).status,'backoff',stop+' again');
+   }
+   // a standing Scheduled Task's run, abandoned or stopped, holds nothing once its lease is gone
+   for(const change of ["'$.status','running','$.taskId','task45','$.createdAt','"+new Date().toISOString()+"'","'$.status','partial','$.taskId','task45','$.stopReason','quota','$.completedAt','"+new Date().toISOString()+"'"]){latest(change);assert.equal(await tick(),1,'a foreign run does not hold the start');}
+   sql(copy,"UPDATE prediction_run SET document_json=json_remove(document_json,'$.taskId') WHERE latest=1");
+   for(const stop of ['api_error','model_unavailable'])assert.equal((await ensurePredictionExecutor(env,ports({stop,endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff',stop);
    // an outage of the search: the stored reason holds the next start
    addFilms(21,22);
    env.AI.websearch=async()=>new Response('',{status:500});
@@ -160,6 +172,19 @@ export async function executorCase({file,profileHash}){
    assert.equal(moved.status,'done',JSON.stringify(moved));assert.ok(moved.results.length>0&&moved.results.every(row=>row.status!=='created'&&row.status!=='validation_failure'),JSON.stringify(moved));
    assert.equal(created.length,0,'no successor without progress');
    env.AI.websearch=search;
+   // a database refusing for load is waited out and repeats no paid call
+   addFilms(31);
+   const realDb=env.DB;let refusals=2;
+   env.DB=new Proxy(realDb,{get(target,key){
+    if(key!=='prepare')return typeof target[key]==='function'?target[key].bind(target):target[key];
+    return text=>{if(refusals>0&&/FROM prediction_spend/i.test(text)){refusals--;throw new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.');}return target.prepare(text);};
+   }});
+   const paid=prompts.length;
+   const patient=await runPredictionExecutorWorkflow(env,{size:1,key:'instance-overload'},step,{sleep:async ms=>waits.push(ms)});
+   env.DB=realDb;
+   assert.equal(patient.status,'done',JSON.stringify(patient));
+   assert.deepEqual(waits,[2000,10000]);
+   assert.equal(prompts.length-paid,2,'facts and prediction once each');
    // a portion with progress starts its successor; an empty or stopped one does not
    created.length=0;
    addFilms(23,24);
