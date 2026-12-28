@@ -4,13 +4,19 @@ The owner's feed of viewing opportunities, separate from Events and the Monitor 
 
 **Access.** The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`. There is no feature flag: the temporary `NOTIFICATIONS` flag is [retired](../feature-flags.md) (AIR-1142).
 
-## Lifetime (AIR-1150)
+## Lifetime (AIR-1150, AIR-1251)
 
-A notification is shown and counted for **14 days** (14 × 24 hours) after `created_at`, read or unread; at exactly 14 days it is gone. **Exception:** an unread notification with an `anticipated` reason stays until it is read; once read, the 14-day rule applies, so an older one leaves at once. The rule covers the groups, the group pages, the header list and `unread`, `total` and every `count`. There is no archive view.
+[ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-6-2026-12-28-air-1251-a-read-notification-is-shown-for-24-hours) amendments 2 and 6.
 
-It is derived at read time from `created_at`, `read_at` and the reasons: no column, migration or writer, and **no row is ever deleted** — the reconciling step looks its earlier notifications up to not notify again, and is unaffected. A reason appended later does not restart the 14 days. The one way an old notification comes back is that it is unread and has, or receives, an `anticipated` reason.
+- **Unread:** shown and counted for **14 days** (14 × 24 hours) after `created_at`; at exactly 14 days it is gone. An unread notification with an `anticipated` reason stays until it is read.
+- **Read:** shown and counted for **24 hours** after `readAt`, whatever its age; at exactly 24 hours it is gone. A row that had already expired when it was marked (a "mark all" covers hidden rows too) stays hidden.
+- **Unread again:** the unread rule applies to `created_at`, so an older row without an `anticipated` reason leaves at once.
 
-Recent rows are read off the range `created_at >` cutoff of `notification_feed`; the only older candidates are unread «Особо жду» rows, found through the partial index `notification_unread` (by the group priority they are all in the `anticipated` group).
+The rule covers the groups, the group pages, the header list and `unread`, `total` and every `count`. There is no archive view and no "clear" operation.
+
+It is derived at read time from `created_at`, `read_at` and the reasons: no column, migration or writer, and **no row is ever deleted** — the reconciling step looks its earlier notifications up to not notify again, and is unaffected. A reason appended later does not restart either period.
+
+The unread view, `unread` and the header list read the partial index `notification_unread`. A group page of `find` or a Person walks only the last 15 days of `notification_feed` (read at most 24 hours ago, then at most 14 days old). A read «Особо жду» row can be of any age and no index holds `read_at`, so `total`, the all view's group list and its `anticipated` page read the history.
 
 ## Groups (AIR-1143)
 
@@ -32,16 +38,18 @@ The feed is grouped by reason. It replaced the flat `notifications/1` page; `pub
 | Query | Meaning |
 | --- | --- |
 | `unread=1` | Only unread notifications (AIR-1141) among the shown ones: the same groups, `count` and order computed over them |
+| `type=person\|anticipated\|find` | Only notifications that hold a reason of that type ([type filter](#type-filter-air-1251)). Combines with `unread`, `upTo`, `group` and `cursor`; not with `brief` |
 | `cursor=` | The next page of groups (`nextGroups`) |
 | `upTo=<id>` | Leaves out notifications newer than `id`, from the rows and the group counts. The page sends its view's `latestId` with every later page, so what it counts is what its "mark read" marks. `unread`, `total` and `latestId` do not change with it. Not combined with `brief` |
 | `group=<key>&cursor=` | One group, 20 rows per page after the item cursor (`next`): `{contract, group, unread, total, latestId, items, next}`. Keys: `anticipated`, `find`, `person:…` |
 | `brief=1` | The header list: 5 groups of 2 rows, titles only (`id`, `filmId`, `createdAt`, `readAt`, `film`), no availability read. Not combined with `group` or `cursor` |
 
-A malformed cursor, group or `upTo`, or another value of `unread` or `brief`, is `400`.
+A malformed cursor, group, type or `upTo`, or another value of `unread` or `brief`, is `400`.
 
 | Field | Meaning |
 | --- | --- |
-| `unread`, `total` | Unread and all shown notifications (not Films, shows or reasons), by the [lifetime](#lifetime-air-1150) rule |
+| `unread`, `total` | Unread and all shown notifications (not Films, shows or reasons), by the [lifetime](#lifetime-air-1150-air-1251) rule; never narrowed by `type` |
+| `types` | `{person,anticipated,find}`, each `{total,unread}`: the shown notifications holding a reason of that type. A notification with several types counts in each, so the three can add up to more than `total` |
 | `latestId` | The newest stored notification id (shown or not), `null` when there is none; the `upTo` of the "mark read" requests |
 | `kind`, `person` | `anticipated`, `find` or `person`; a `person` group has the surviving id and current name (the name recorded with the reason only when the current record has none). No gender or role |
 | `count`, `unread` of a group | Notifications of the group in this view, and the unread ones |
@@ -51,14 +59,18 @@ A malformed cursor, group or `upTo`, or another value of `unread` or `brief`, is
 | `film` | Current canonical display title. `titleState` is `resolved`, `title_missing` (with `titleFallback`, the original title), `title_conflict` or `unavailable` |
 | `showing` | **Current** availability from the by-film reader ([ADR 0114](../../adr/0114-film-availability-lifecycle.md)): `recording` (the ready show that stays longest), `soon` (on air or within 24 hours; the show whose recording appears first), `later` (the next known show, further than 24 hours), `none`, or `unknown`; with `startMs` and `channel` for the first three. An incomplete read never says `none`. The reader is asked 10 Films at a time, so its caps (50 shows per Film, 500 per request) are not exhausted by the page itself |
 
-**Cost.** Every request is a fixed number of statements. Nothing about groups or the lifetime is stored. The all view and `total` read the last 14 days (index range) plus the unread rows; the unread view, `unread` and the header list read the unread rows, expired ones included until a "mark read" covers them. A group page of `find` or a Person walks only the 14-day range of `notification_feed`; the `anticipated` page also reads the unread rows. Measured offline on SQLite before the lifetime rule (10,000 notifications, all in range): all groups about 30 ms, unread groups about 6 ms. These are not D1 production measurements.
+**Cost.** Every request is a fixed number of statements. Nothing about groups or the lifetime is stored. `total` with `types` (one statement, on every feed answer, the header list's too) and the all view's group list scan the `notification` table, which grows because no row is deleted; see [lifetime](#lifetime-air-1150-air-1251). Offline on in-memory SQLite with 10,000 notifications, 100 of them unread and the rest read long ago, the total took about 0.5 ms and the group list about 2 ms. These are not D1 production measurements. An index on `read_at` (a migration) would bound both reads if the history ever makes it necessary.
+
+## Type filter (AIR-1251)
+
+A notification matches **every** type it holds a reason of. Under `type` it is grouped by that type, not by the usual priority: `anticipated` and `find` give their one group, `person` gives a group per Person (the earliest `person` reason, then the smaller stored id). `count`, the group pages and `also` follow the filtered group, so the counts of a filtered view still add up to `types[type]`. An unread «Особо жду» notification older than the lifetime is also listed under its other types.
 
 ## Read state
 
 Per notification, shared by all devices. Only these two requests change it.
 
-- `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Works on any stored row, shown or not. Answers `{"id","readAt","visible","unread"}`; `visible` is `false` when the row is past its [lifetime](#lifetime-air-1150) after the change, and the page then drops it. An unknown id is `404`, `notification_not_found`.
-- `POST /api/notifications/read-all` with `{"upTo":<notification id>}` and optionally `"group":<key>`: marks every unread notification (of that group, as it is decided at write time) with an id not greater than `upTo`, so one that arrived after the view was read stays unread. It may also mark expired unread rows, which are shown nowhere. Answers `{"unread"}` (shown ones). It cannot be undone by one request; the UI asks first.
+- `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Works on any stored row, shown or not. Answers `{"id","readAt","visible","unread"}`; `visible` is `false` when the row is past its [lifetime](#lifetime-air-1150-air-1251) after the change, and the page then drops it. An unknown id is `404`, `notification_not_found`.
+- `POST /api/notifications/read-all` with `{"upTo":<notification id>}` and optionally `"group":<key>` and `"type":<type>`: marks every unread notification (of that type, and of that group as it is decided under that type at write time) with an id not greater than `upTo`, so one that arrived after the view was read stays unread. It may also mark expired unread rows, which are shown nowhere. Answers `{"unread"}` (shown ones). It cannot be undone by one request; the UI asks first.
 
 ## Settings
 

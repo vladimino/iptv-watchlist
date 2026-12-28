@@ -15,6 +15,8 @@ function setup(){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
  vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+fs.readFileSync('src/monitor.js','utf8'),ctx);
+ // AIR-892: the footer never reads the queue document; this file tests the Monitor's judgement of queue facts, so they are handed to the footer's one loader here.
+ ctx.footerQueueLoad=async env=>({computed:false,raw:await (await env.BUCKET.get('enrichment/prediction-queue.json'))?.json()??null});
  const calls=[];let webhookOk=true;
  ctx.fetch=async(url,options={})=>{calls.push({url:String(url),method:options.method||'GET',body:options.body?JSON.parse(options.body):null});if(String(url).startsWith('https://hooks.example/'))return new Response('',{status:webhookOk?200:500});if(String(url).startsWith('https://beat.example/'))return new Response('ok');throw new Error('unexpected network '+url);};
  ctx.RatingsOrchestration={async readModel(){return ctx.model;}};ctx.model={mode:'cloudflare',health:'healthy',failure:null};

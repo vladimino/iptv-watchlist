@@ -36,12 +36,15 @@ async function getJson(fetchImpl,url,headers){
 }
 export const tmdbIdOf=metadata=>/themoviedb\.org\/movie\/(\d+)/.exec(String(metadata?.tmdbUri??''))?.[1]??null;
 
-// One request answers both the Wikidata id and the series of a movie. `known:false`: nothing was observed, so nothing may be stored.
+// TMDB marks black-and-white films with a keyword. The keyword is often missing on lesser-known films, so its absence is unknown, never "colour".
+const BLACK_AND_WHITE=/^black[ -](and|&)[ -]white$/i;
+// One request answers the Wikidata id, the series and the black-and-white keyword of a movie. `known:false`: nothing was observed, so nothing may be stored.
 export async function readTmdbMovie(env,tmdbId,fetchImpl=fetch){
  if(!tmdbId||!env.TMDB_API_READ_ACCESS_TOKEN)return {known:false};
- const {status,body}=await getJson(fetchImpl,'https://api.themoviedb.org/3/movie/'+tmdbId+'?append_to_response=external_ids',{Authorization:'Bearer '+env.TMDB_API_READ_ACCESS_TOKEN,Accept:'application/json'});
+ const {status,body}=await getJson(fetchImpl,'https://api.themoviedb.org/3/movie/'+tmdbId+'?append_to_response=external_ids,keywords',{Authorization:'Bearer '+env.TMDB_API_READ_ACCESS_TOKEN,Accept:'application/json'});
  if(!body)return {known:false,status};
- return {known:true,wikidataId:body.external_ids?.wikidata_id||null,language:body.original_language||null,collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null};
+ return {known:true,wikidataId:body.external_ids?.wikidata_id||null,language:body.original_language||null,collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null,
+  ...(body.keywords?.keywords?.some?.(keyword=>BLACK_AND_WHITE.test(String(keyword?.name??'').trim()))?{blackAndWhite:true}:{})};
 }
 
 // en, ru and the original language; the longest article wins. A refusal by Wikimedia skips Wikipedia for this Film (no retry loop).
@@ -74,15 +77,21 @@ export async function searchWeb(ai,metadata){
   if(response.ok)body=await within(readCapped(response,500_000),SEARCH_TIMEOUT_MS);
  }catch(error){throw new SourceStop(/credit|balance|quota|402|429|limit/i.test(String(error?.message))?'quota':'api_error');}
  if(!response.ok)throw new SourceStop(response.status===402||response.status===429?'quota':'api_error');
- const rows=body?.results??body?.result?.results??[];
+ // The documented answer is {items:[{url,title,description}],metadata}. Any other shape is an outage, never an empty result:
+ // it was once read as one, and every paid search was thrown away unnoticed.
+ const rows=body?.items;
+ if(!Array.isArray(rows)){searchWarning('unknown_shape',{keys:Object.keys(body??{}).slice(0,10)});throw new SourceStop('api_error');}
  const out=[];let chars=0;
- for(const row of Array.isArray(rows)?rows:[]){
+ for(const row of rows){
   const url=String(row?.url||'').slice(0,600),text=String(row?.description||row?.snippet||row?.text||'').slice(0,2000);
   if(!/^https:\/\/\S{1,480}$/.test(url)||!text||chars+text.length>WEB_MAX_CHARS)continue;
   chars+=text.length;out.push({url,title:String(row.title||'').slice(0,200),text});
  }
+ // a paid search that gave no text is allowed (the Film may have none), but it must be visible in the logs
+ if(!out.length)searchWarning('no_text',{items:rows.length});
  return out;
 }
+const searchWarning=(reason,facts)=>console.warn(JSON.stringify({event:'prediction_search_empty',reason,...facts}));
 
 const RATED_FROM="FROM personal_fact p JOIN film f ON f.id=p.film_id LEFT JOIN film_metadata m ON m.film_id=p.film_id WHERE p.kind='rating' AND p.value IS NOT NULL AND p.film_id<>?";
 const RATED='SELECT p.film_id,p.value AS rating,f.original_title AS title,m.year';

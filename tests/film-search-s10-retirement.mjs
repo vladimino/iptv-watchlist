@@ -183,10 +183,11 @@ assert.deepEqual(await nextHotRows({}, {computed: false}, ['tmdb_6', 'tmdb_missi
   {filmId: 'tmdb_6', title: 'Six', tmdbId: '6', hot: true, discoveredAt: null},
   {filmId: 'tmdb_missing', title: null, tmdbId: null, hot: true, discoveredAt: null},
 ]);
-// `hot: true` rests on this: both routes of the queue read hand over hot-lane ids only.
+// `hot: true` rests on this: the one queue read that hands over ids, the computed one, takes hot-lane ids only; every other route hands over none (AIR-892).
 const enrichment = read('src/enrichment.js');
 const queueRead = enrichment.match(/^async function pipelineQueueRead\([\s\S]*?\n\}/m)[0];
-assert.equal(queueRead.match(/nextIds:\(persisted\?\.pending\|\|\[\]\)\.slice\(0,persisted\?\.priorityCount\|\|0\)/g)?.length, 2, 'the queue document route passes the hot prefix');
+assert.equal(queueRead.match(/\{queue:null,nextIds:\[\]\}/g)?.length, 2, 'no document route hands over ids');
+assert.doesNotMatch(queueRead, /prediction-queue|readJson/, 'the queue document is not read');
 assert.match(queueRead, /nextIds:\(page\?\.items\|\|\[\]\)\.filter\(item=>item\.lane==='hot'\)/, 'the computed route passes the hot lane');
 
 const adminRead = read('src/admin/read.js');

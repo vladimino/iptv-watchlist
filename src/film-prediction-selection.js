@@ -9,7 +9,7 @@
 //     gate: no hot facts (nobody is Hot until X3), no membership, no watched facts (every Film is `unknown`, ranking U1), no current basis (material staleness is not selected until X2; see below).
 //       admission  (required) film_id, discovered_ms, eligible (0|1: admitted, not retired, not documentary or concert, lid-only exclusion closed unless its own gate is open), model_input_ready (0|1),
 //                  [input_available_ms], [eligibility_unknown], [admitted_ms]. `eligibility_unknown` is `eligible IS NULL`: the fact statement derives it from `eligible`, so the eligibility of a Film is read once
-//       hot        film_id, rank (0|1), [expires_in_ms (rank 0 only)], available (0|1: now or today), earliest_start_ms   -- the last authoritative availability publication, 36 hours carry included (ADR 0154)
+//       hot        film_id, rank (0|1|2), [expires_in_ms (rank 0 only)], available (0|1: now or today), earliest_start_ms   -- the last authoritative availability publication, 36 hours carry included (ADR 0154)
 //       membership film_id                                                                                               -- a current Watchlist member
 //       watched    film_id, state ('true'|'false')                                                                       -- only EXPLICIT evidence; every other Film is unknown (three values, INV-5)
 //       start      film_id, earliest_start_ms                                                                            -- earliest availability of a non-Hot Film (the F1 tie-break)
@@ -200,7 +200,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
 k AS (SELECT f.*,
   ${/eligibility_unknown/.test(P.admission.sql)?'CASE WHEN eligible IS NULL THEN 1 ELSE 0 END':'0'} AS eligibility_unknown,
   CASE WHEN ptr_state='present' THEN 1 ELSE 0 END AS has_pred,
-  CASE WHEN h_rank IN (0,1) THEN 0 WHEN member=1 THEN 1 WHEN w_state='false' THEN 2 WHEN w_state='true' THEN 4 ELSE 3 END AS tier,
+  CASE WHEN h_rank IN (0,1,2) THEN 0 WHEN member=1 THEN 1 WHEN w_state='false' THEN 2 WHEN w_state='true' THEN 4 ELSE 3 END AS tier,
   CASE WHEN eligible=1 AND model_input_ready=1 AND exhausted=0 AND backoff=0 AND staged=0 THEN 1 ELSE 0 END AS ready,
   CASE WHEN ptr_state='present' AND (gen_film IS NULL OR cur_inv IS NOT NULL OR bound_hash<>cur_hash OR basis_changed=1 OR recovery_denied=1) THEN 1 ELSE 0 END AS refresh_proven,
   -- the ACTIVE tuple has independent axes (ADR 0035 sections 1, 3 to 5: the target carries fingerprintSchemaVersion, fingerprintPromptVersion and predictionPromptVersion apart); an unknown active profile version is conservative (possibly)

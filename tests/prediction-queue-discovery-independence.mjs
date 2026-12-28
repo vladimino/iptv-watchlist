@@ -114,14 +114,14 @@ console.log('drain under storm:',runs,'runs,',steps.submit.length,'submits; mean
  assert.equal(queue().programmeRunId,'p3','a submit does not rebuild the queue just because the published programme changed');
  assert.equal((await api('complete',{runId:run3.runId,reason:'external_termination'})).status,200);
 }
-// 4. Reads stay independent of the storm: enrichment status reads no catalog and still reports the queue; the queue
+// 4. Reads stay independent of the storm: enrichment status reads no catalog and no queue document; the queue
 //    overview stays eligible/ready. The catalog snapshot is readable under a generation-only storm (ADR 0147).
 {
  stats.storm=false;resetLease();publish('p5');assert.equal((await api('queue/reconcile',{})).status,200);
  stats.storm=true;
  const statusRead=await measured(async()=>{const r=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/status'),env);return {status:r.status,data:await r.json()};});
  assert.equal(statusRead.value.status,200);assert.equal(statusRead.fullReads,0,'status reads no whole catalog');assert.equal(statusRead.idReads,0);
- assert.ok(statusRead.value.data.queue.pendingCount>0);
+ assert.equal(statusRead.value.data.queue,null,'status reads no queue document (AIR-892)');
  w.ctx.env=env;if(typeof w.ctx.predictionQueueOverview!=='function')vm.runInContext(fs.readFileSync('src/prediction-diagnostics.js','utf8'),w.ctx);
  const view=await vm.runInContext('(async()=>predictionQueueOverview(await loadPredictionDiagnosticSnapshot(env),Date.now()))()',w.ctx);
  assert.equal(view.state,'eligible');assert.equal(view.cause,'ready');

@@ -41,6 +41,8 @@ function world({telegram=false}={}){
  const footer=async ms=>{at(ms);const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);
   const body=await response.json();return {source:body.integrations.sources.find(item=>item.id==='predictions'),run:body.lastRun};};
  const tick=async ms=>{at(ms);const result=await M.run(env,{now:ms});assert.equal(result.saved,true);const doc=bucket.value(STATE);return {doc,stream:doc.streams.find(item=>item.stream==='predictions')};};
+ // The production route (serving `film_id`): the queue counts are never computed for the footer, so the verdict comes from the run history alone (AIR-892).
+ ctx.PredictionComputedDiagnostics={readerFor:()=>({operation:async paths=>paths.filmId(),footerSlices:async()=>null})};ctx.footerQueueLoad=async()=>({computed:true,slices:null,refused:'queue_census_not_computed'});
  return {store,clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
 }
 
@@ -94,9 +96,8 @@ for(const reason of ['api_error','storage_error','model_unavailable','format_err
 }
 // 3c. The `film_id` route, no incident open: a live run does not hide a success older than 48 hours.
 {
- const w=await productive(),computed={readerFor:()=>({operation:async paths=>paths.filmId(),footerSlices:async()=>null})};
+ const w=await productive();
  await w.start('live',P+49*H-5*MIN);
- w.ctx.PredictionComputedDiagnostics=computed;w.ctx.footerQueueLoad=async()=>({computed:true,slices:null,refused:'queue_census_not_computed'});
  assert.deepEqual(await look(w,P+49*H),{monitor:'degraded',footer:'stale',code:'stale'});
  assert.deepEqual(mine(w),[['alert','predictions_stopped']]);
 }

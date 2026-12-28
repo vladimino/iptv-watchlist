@@ -21,11 +21,10 @@ const movieHtml = fs.readFileSync('public/index.html', 'utf8');
 const worker = fs.readFileSync('src/worker.js', 'utf8');
 const build = fs.readFileSync('build.mjs', 'utf8');
 const nameClient = fs.readFileSync('src/admin/person-name-client.js', 'utf8');
-const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf8');
 const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
 const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
 const mergeParts = ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
-const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), fs.readFileSync('src/admin/film-tmdb-replace-client.js', 'utf8'), fs.readFileSync('src/admin/film-removal-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, page]);
+const bundle = bundleAdmin([client, titleClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), fs.readFileSync('src/admin/film-tmdb-replace-client.js', 'utf8'), fs.readFileSync('src/admin/film-removal-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
@@ -37,11 +36,9 @@ assert.match(html, /<script src="\/admin\.js"><\/script>/);
 assert.doesNotMatch(html, /type="module"|fetch\(|\/api\/|programme\.json/);
 assert.match(client, /const ADMIN_API='\/api\/admin'/);
 assert.match(build, /src\/admin\/film-title-client\.js/);
-assert.match(build, /src\/admin\/film-metadata-client\.js/);
 assert.match(build, /src\/admin\/person-name-client\.js/);
 assert.doesNotMatch(client, /method:\s*['"]POST/, 'the shared read client stays GET');
-assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 6, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check, the TMDB id replacement, the catalogue removal and the person name');
-assert.match(bundle, /X-IPTV-Admin-Action':'film_metadata_owner'/);
+assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 5, 'the catalogue bundle posts the film title, the Film Letterboxd check, the TMDB id replacement, the catalogue removal and the person name');
 assert.match(bundle, /X-IPTV-Admin-Action':'film_title_review'/);
 assert.match(bundle, /\/name-review/);
 assert.match(bundle, /X-IPTV-Admin-Action':'person_name_review'/);
@@ -69,7 +66,7 @@ assert.match(worker, /\['\/admin\/limbo','\/admin\/limb\/all','\/admin\/identity
 assert.match(build, /assets\['\/admin'\]=\{body:fs\.readFileSync\('public\/admin-overview\.html'/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-tmdb-replace-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-removal-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-tmdb-replace-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-removal-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limbHtml = fs.readFileSync('public/admin-limb.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const expectedNav = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
@@ -707,24 +704,19 @@ assert.equal(run(`adminNameCommitUnknown({ok:false,status:503,error:'review_unco
 assert.equal(run(`adminNameCommitUnknown({ok:false,status:503,error:'storage_unavailable'})`), false);
 run(`adminDetail({mode:'ready', id:'north', kind:'film', entity:{id:'film:north', storedId:'north', preferred:'Северный мост', originalTitle:'North Bridge', aliases:[{value:'North Bridge', kind:'title', provenance:{source:'letterboxd'}}], titleReview:{version:'title-review:1:north', filmId:'film:north', preferred:{value:'Северный мост', status:'reviewed', source:'dictionary'}, options:[{value:'Северный мост', origin:'preferred', provenance:{source:'dictionary'}},{value:'Мост на севере', origin:'alias', provenance:{source:'dictionary'}},{value:'North Bridge', origin:'alias', provenance:{source:'letterboxd'}}], reviews:[]}, localization:{status:'reviewed', source:'dictionary'}, identity:{status:'resolved'}, externalIds:[], localizationConflicts:[]}})`);
 assert.match(detail.innerHTML, /data-title-review/);
-// AIR-635 RCA: the metadata section carries the CANONICAL record id (`film:north`), never the programme's stored id (`north`), which the metadata API answers with 404
-assert.match(detail.innerHTML, /data-film-metadata data-film-id="film:north"/);
-assert.doesNotMatch(detail.innerHTML, /data-film-id="north"|data-film-metadata data-stored-id/);
-assert.match(detail.innerHTML, /Название по-русски<\/label><p class="pc-current" data-title-current>Северный мост<\/p><div class="pc-field"><input [^>]*data-title-manual>/);
+assert.match(detail.innerHTML, /<h2 id="admin-detail-title" tabindex="-1">Северный мост<\/h2>/);
+assert.match(detail.innerHTML, /data-title-open>\+ Добавить название<\/button><div class="pc-field fc-add" data-title-field hidden><input [^>]*data-title-manual>/, 'the field waits for a press');
 assert.match(detail.innerHTML, /data-title-add>Добавить</);
 assert.doesNotMatch(detail.innerHTML, /Сделать предпочтительным|type="radio"|Показы/);
 assert.doesNotMatch(detail.innerHTML, /Технические сведения|Другие названия|dictionary|letterboxd/);
 assert.doesNotMatch(detail.innerHTML, /admin-folded/);
 assert.doesNotMatch(detail.innerHTML, /admin-name-form/);
 assert.doesNotMatch(detail.innerHTML, /Журнал|История правок/, 'an empty film audit adds no journal');
-assert.ok(detail.innerHTML.indexOf('admin-detail-title') < detail.innerHTML.indexOf('data-title-review'));
+assert.ok(detail.innerHTML.indexOf('data-title-review') < detail.innerHTML.indexOf('admin-detail-title'), 'the main name is the first line of the list');
 run(`adminDetail({mode:'ready', id:'care', kind:'film', entity:{id:'film:mcHk', storedId:'mcHk', preferred:'Аферистка', originalTitle:'I Care a Lot', aliases:[{value:'Мошенница', provenance:{source:'programme'}},{value:'I Care a Lot', provenance:{source:'letterboxd'}}], titleReview:{version:'title-review:1:mch', filmId:'film:mcHk', preferred:{value:'Аферистка', status:'reviewed', source:'owner', authority:'owner'}, options:[{value:'Аферистка', origin:'preferred', provenance:{source:'owner', authority:'owner'}},{value:'Мошенница', origin:'alias', provenance:{source:'programme'}},{value:'I Care a Lot', origin:'original', provenance:{source:'letterboxd'}}], reviews:[{from:{value:'Аферистка', status:'provisional'}, to:{value:'Мошенница', status:'reviewed'}, at:'2026-11-01T11:23:58.438Z', basis:'Вариант перевода'},{from:{value:'Мошенница', status:'reviewed'}, to:{value:'Аферистка', status:'reviewed'}, at:'2026-11-01T14:53:34.457Z', basis:'Это и есть главный вариант'}]}, localization:{status:'reviewed', source:'owner'}, identity:{status:'resolved'}, externalIds:[{scheme:'tmdb', value:'601666', trusted:true}], localizationConflicts:[]}})`);
-const journalAt = detail.innerHTML.indexOf('title-review-journal');
-assert.match(detail.innerHTML, /<details class="title-review-journal"><summary>Журнал \(2\)<\/summary>/);
-assert.doesNotMatch(detail.innerHTML, /<details class="title-review-journal" open/);
+const journalAt = detail.innerHTML.indexOf('data-title-journal>');
 assert.ok(journalAt > detail.innerHTML.indexOf('data-title-review'));
-assert.match(detail.innerHTML, /Аферистка → Мошенница · 01\.11\.2026, 12:23 \(Мадрид\) · Вариант перевода/);
-assert.match(detail.innerHTML, /Мошенница → Аферистка · 01\.11\.2026, 15:53 \(Мадрид\) · Это и есть главный вариант/);
-assert.doesNotMatch(detail.innerHTML, /2026-11-01T|Invalid Date/);
-assert.match(css, /\.title-review-journal summary/);
+assert.match(detail.innerHTML, /<h3>Журнал<\/h3><ol><li><time>01\.11\.2026<\/time><span>Название: Мошенница → Аферистка · Это и есть главный вариант<\/span><\/li><li><time>01\.11\.2026<\/time><span>Название: Аферистка → Мошенница · Вариант перевода<\/span>/);
+assert.doesNotMatch(detail.innerHTML, /2026-11-01T|Invalid Date|Мадрид/);
+assert.match(css, /\.fc-log li\{/);
 console.log('Admin shell: URL state, sections, history, pagination, empty and error states passed');

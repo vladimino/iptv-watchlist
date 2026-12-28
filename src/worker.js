@@ -749,9 +749,11 @@ async function notificationRoute(request,env,url){
   if(unread!==null&&unread!=='1')return invalid('Invalid unread filter');
   if(group!==null&&!NotificationApi.isNotificationGroup(group))return invalid('Invalid group');
   if(upTo!==null&&(!/^[1-9]\d{0,15}$/.test(upTo)||!Number.isSafeInteger(Number(upTo))))return invalid('Invalid upTo');
+  const type=feed?url.searchParams.get('type'):null;
+  if(type!==null&&(!NotificationApi.isNotificationType(type)||brief!==null))return invalid('Invalid type filter');
   if(brief!==null&&(brief!=='1'||group!==null||cursor!==null||upTo!==null))return invalid('Invalid brief request');
   let answer;
-  const options={after,upTo:upTo===null?null:Number(upTo),unreadOnly:unread==='1',displayTitles:ids=>canonicalDisplayTitles(env,ids)};
+  const options={after,upTo:upTo===null?null:Number(upTo),unreadOnly:unread==='1',type,displayTitles:ids=>canonicalDisplayTitles(env,ids)};
   try{answer=!feed?await NotificationApi.readNotificationSettings(env):group?await NotificationApi.readNotificationGroup(env,group,options):await NotificationApi.readNotificationGroups(env,{...options,brief:brief==='1'});}
   catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
   return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
@@ -771,8 +773,8 @@ async function notificationRoute(request,env,url){
   }catch(error){return fault('read',error);}
  }
  if(all){
-  if(keys!=='upTo'&&keys!=='group,upTo'||!Number.isSafeInteger(body.upTo)||body.upTo<1||keys!=='upTo'&&!NotificationApi.isNotificationGroup(body.group))return invalid('Expected upTo (notification id) and optionally group');
-  try{return json(await NotificationApi.readAllNotifications(env,body.upTo,{group:body.group??null}));}catch(error){return fault('read_all',error);}
+  if(!['upTo','group,upTo','type,upTo','group,type,upTo'].includes(keys)||!Number.isSafeInteger(body.upTo)||body.upTo<1||'group' in body&&!NotificationApi.isNotificationGroup(body.group)||'type' in body&&!NotificationApi.isNotificationType(body.type))return invalid('Expected upTo (notification id) and optionally group and type');
+  try{return json(await NotificationApi.readAllNotifications(env,body.upTo,{group:body.group??null,type:body.type??null}));}catch(error){return fault('read_all',error);}
  }
  let kinds;
  try{kinds=await NotificationApi.notificationKinds(env);}catch(error){return fault('settings_write',error);}
@@ -4108,6 +4110,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/letterboxd-check'))return await adminFilmLetterboxdCheckRoute(request,env,url); // AIR-1121 (ADR 0300): «Это не тот фильм», GET is a pure read, POST is owner-only
   if(url.pathname==='/api/admin/films/removed'||url.pathname==='/api/admin/films/policy-removal'||(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/removal')))return await adminFilmRemovalRoute(request,env,url); // AIR-1195 (ADR 0311): remove, restore and «Убранные»; GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/tmdb-replace'))return await adminFilmTmdbReplaceRoute(request,env,url); // AIR-1190 (ADR 0305): another TMDB id for a stopped Film, GET is a pure read, POST is owner-only
+  if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/titles'))return await adminFilmTitlesRoute(request,env,url); // AIR-1250: the TMDB titles of one Film, an owner read that stores nothing
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/metadata'))return await adminFilmMetadataRoute(request,env,url); // AIR-634 (PV3): the owner metadata API of one Film, GET is a pure read, POST is owner-only
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
   if(url.pathname==='/api/admin/people/duplicates'&&request.method==='POST')return await adminPersonDuplicateRoute(request,env,url); // AIR-1119: the GET stays with the Admin reads

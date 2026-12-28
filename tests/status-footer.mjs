@@ -22,6 +22,9 @@ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for
 
 installViewIndexFixture(context);
 const current=id=>({fingerprintHash:'fp-'+id,impactFeatures:{fingerprintHash:'fp-'+id,fingerprintSchemaVersion:1,fingerprintPromptVersion:1},prediction:{tasteProfileVersion:7,tasteProfileHash:'profile-7',fingerprintHash:'fp-'+id,fingerprintSchemaVersion:1,predictionPromptVersion:1}});
+// AIR-892: no route of the Worker reads the queue document any more (the footer-memory, footer-resilience and computed-diagnostics tests hold that). This file tests the judgement and the texts
+// built from queue facts, so the facts are handed to the footer's one loader here.
+context.footerQueueLoad=async()=>({computed:false,raw:records.get('enrichment/prediction-queue.json')??null});
 const film=(id,tmdbId,shows=[])=>({id,tmdbId:String(tmdbId),title:id,original:id,year:2020,genres:[],actors:[],directors:[],shows});
 records.set('enrichment/profile/current.json',{version:7,updatedAt:'2026-10-12T18:00:00Z',profileHash:'profile-7',profile:{}});
 records.set('programme.json',{runId:'programme-1',updatedAt:'2026-10-13T08:00:00Z',watchlistUpdatedAt:'2026-10-13T07:55:00Z',watchlistCount:3,films:[film('watch-a',1,[{start:now}]),film('watch-b',2,[{start:now+3600000}]),film('watch-c',3,[])],stats:{epgStart:now-72*3600000,epgEnd:now+24*3600000,channels:42,scanned:12345,titleMissing:1,titleProvisional:2,metadataMissing:0}});

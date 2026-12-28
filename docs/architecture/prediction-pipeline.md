@@ -177,8 +177,10 @@ flowchart LR
 
 - `shadow` writes no prediction, run, research or series; the calls it pays for are still recorded in `prediction_spend`.
 - Sources: the Wikipedia article (English, Russian or original language, found by TMDB id and Wikidata) first, then one Web Search query. Both are untrusted text; only extracted facts and source addresses are stored.
+- A TMDB `black and white` keyword adds `color: чёрно-белый` to the facts of call 2; the model decides what it means for the rating (there is no cap in code). TMDB does not mark every black-and-white film, so a missing keyword is unknown, not colour. The fact is read on every computation and is not stored, so cached research stays valid. Stored predictions are not recalculated by this.
+- The search answer is read as `{items:[{url,title,description}]}`. Any other shape stops the run as `api_error`; a search that yields no text is logged as `prediction_search_empty`.
 - The code, not the model, derives confidence, evidence and provenance. The target Film's own rating is never an input.
-- Stored facts are reused while the metadata digest and model are unchanged, so a profile change repeats only call 2.
+- Stored facts are reused while the metadata digest and model are unchanged, so a profile change repeats only call 2. The digest also carries a search version; raising it makes each Film's research be read again when the Film is next computed (it does not queue any Film).
 - A source or model that cannot answer (empty balance, limit, outage) stops the run and leaves the Film unsubmitted. An unreadable answer is submitted as a validation failure and takes the usual retry backoff.
 
 ## Queue writes

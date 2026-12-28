@@ -124,7 +124,7 @@ for(const variant of ['ledger seal','pending admission','held cutover']){ // the
 db.sql("UPDATE discovery_authority SET cutover='open' WHERE id=1");
 
 // ---- 3. A failing or silent optional source never takes the footer down ----
-for(const key of ['enrichment/profile/current.json','enrichment/view-index.json',FILM_METADATA_FIXTURE_KEY,'sync.json','enrichment/latest-run.json','enrichment/prediction-queue.json','watchlist-ingest.json']){
+for(const key of ['enrichment/profile/current.json','enrichment/view-index.json',FILM_METADATA_FIXTURE_KEY,'sync.json','enrichment/latest-run.json','watchlist-ingest.json']){
  const {bucket,writes}=bucketFor({faulty:[key]});
  const r=await footer(world,{DB:db,BUCKET:bucket});
  assert.equal(r.status,200,'a failing '+key+' does not fail the footer');
@@ -134,6 +134,8 @@ for(const key of ['enrichment/profile/current.json','enrichment/view-index.json'
  // The coverage needs the taste profile and the view index: when either read fails the numbers are unknown, not 0 of N.
  if(key==='enrichment/profile/current.json'||key==='enrichment/view-index.json')for(const field of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions','localPercent','windowPercent'])assert.equal(r.body.coverage[field],null,key+': coverage.'+field+' is unknown after a failed read');
 }
+// AIR-892: the queue document is never read, so a failing one degrades nothing.
+{const {bucket}=bucketFor({faulty:['enrichment/prediction-queue.json']});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.status,200);assert.ok(!(r.body.degraded||[]).includes('queue_view')&&!(r.body.degraded||[]).includes('queue'),JSON.stringify(r.body.degraded));}
 // The metadata cache is what links identities: without it the new blocks are unknown, never "ok".
 {const {bucket}=bucketFor({faulty:[FILM_METADATA_FIXTURE_KEY]});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');}
 // A source that never answers is cut off at the limit, and the footer answers.

@@ -15,6 +15,8 @@ function world({runtime='src/monitor.js',bucket=makeBucket(),store=null,telegram
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork();
  const ctx=loadContext({net,clock,FakeDate,crypto});
  vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+(runtime===OLD?fs.readFileSync(runtime,'utf8').replace('const predictionFacts=(env,now,previous)=>guarded(',"const predictionFacts=async()=>({state:'healthy'});const retiredPredictionFacts=(env,now,previous)=>guarded("):fs.readFileSync(runtime,'utf8')),ctx);
+ // AIR-892: the footer never reads the queue document; this file tests the Monitor's judgement of queue facts, so they are handed to the footer's one loader here.
+ ctx.footerQueueLoad=async env=>({computed:false,raw:await (await env.BUCKET.get('enrichment/prediction-queue.json'))?.json()??null});
  const w={clock,bucket,ctx,sent:[],pings:0,answer:()=>200,onSend:null,fail:null,logs:[]};
  ctx.console={log:line=>w.logs.push(String(line)),warn(){},error(){}};
  ctx.fetch=async(url,options={})=>{
