@@ -2289,13 +2289,29 @@ function epgMemberRecord(member,facts,display,titles=[]){
  return out;
 }
 // The canonical credits, actors cut to the programme record's limit (the prediction manifest carries these records).
-// A cast the reader refuses (a revision moved mid-read) leaves the members without credits: credits never fail the run start.
+// The cast is read in batches, so a refusal (a D1 overload window, a fence that moved) costs one batch and not the run's whole Watchlist. A refused batch is read again after a pause longer
+// than D1's 10 second window. Batches still refused after the last pause leave their members without credits: credits never fail the run start.
+const EPG_CREDITS_BATCH=100,EPG_CREDITS_RETRY_MS=[5000,12000];
 async function epgMemberCredits(env,films){
  if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
- let cast=null;
- try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films,{keep:env.BUCKET}));}
- catch(error){console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:error?.code||'unclassified'}));}
- if(!cast)return;
+ let pending=[];
+ for(let at=0;at<films.length;at+=EPG_CREDITS_BATCH)pending.push(films.slice(at,at+EPG_CREDITS_BATCH));
+ for(let attempt=1;pending.length;attempt++){
+  const refused=[];let failure=null;
+  for(const batch of pending){
+   let cast=null;
+   try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,batch,{keep:env.BUCKET}));}
+   catch(error){failure=error;refused.push(batch);continue;}
+   if(cast)applyMemberCredits(batch,cast);
+  }
+  if(!failure)return;
+  console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:failure.code||'unclassified',class:readRefusalCauseClass(failure),attempt,films:refused.reduce((sum,batch)=>sum+batch.length,0)}));
+  if(attempt>EPG_CREDITS_RETRY_MS.length)return;
+  await new Promise(resolve=>setTimeout(resolve,EPG_CREDITS_RETRY_MS[attempt-1]));
+  pending=refused;
+ }
+}
+function applyMemberCredits(films,cast){
  for(const film of films){
   const next=cast.get(String(film.id));
   for(const role of ['directors','actors']){
