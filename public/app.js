@@ -3740,7 +3740,9 @@ function footerRemainder(key,facts,sources,level,now,last){
  const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra,note:''});
  const waiting=value=>value===null?'':value?n(value):empty;
  if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return left(total===null||current===null||current>total?'':waiting(total-current));}
- if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready);return left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):empty);}
+ // A kept Finds count is dated like a kept people count, and a kept zero does not call the queue empty.
+ if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready),kept=facts.recognition?.keptAt?.finds;
+  return {...left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):kept?'':empty),note:ready&&kept?`замер ${footerWhen(new Date(kept).toISOString(),now)}`:''};}
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
   if(open>0)return left('',`не закрыто: ${n(open)}`);
   return left(total===null||done===null||done>total?'':waiting(total-done));}

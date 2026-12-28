@@ -49,4 +49,11 @@ for(const file of ['public/app.js','public/status-footer.js']){
  assert.equal(oldest(0,{keptAt:{coverage:now-HOUR}}),now-HOUR,file);
  assert.equal(oldest(0,undefined),0,file);
 }
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function footerRemainder'),to=source.indexOf("if(key==='producer')",from);
+ const card=new Function('footerInt','footerPlural','footerWhen',source.slice(from,to)+'}return footerRemainder;')(value=>Number.isInteger(value)?value:null,n=>n+' названий',()=>'00:41');
+ const of=(ready,keptAt)=>card('resolver',{recognition:{epgTmdb:{finds:{ready}},keptAt}},{},'ok',now);
+ assert.deepEqual([of(0,undefined).queue,of(0,{finds:now-HOUR}).queue],['пуста',''],file+': a kept zero does not call the queue empty');
+ assert.deepEqual([of(7,{finds:now-HOUR}).note,of(7,undefined).note],['замер 00:41',''],file+': a kept count is dated');
+}
 console.log('footer keep known: ok');
