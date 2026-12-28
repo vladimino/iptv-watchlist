@@ -121,7 +121,11 @@ async function findsSearch(args,{env}){
  const set=(name,value)=>{if(value!==null)params.append(name,String(value));};
  set('q',textArg(args,'q'));
  const channels=listArg(args,'channels');
- for(const [name,param] of [['genres','genre'],['countries','country'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[])params.append(param,value);
+ for(const [name,param] of [['genres','genre'],['countries','country'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[]){
+   // AIR-1236: the route drops a value that is not an ISO code, which would answer unfiltered; refuse it here.
+   need(param!=='country'||/^[A-Z]{2}$/.test(value),'countries are ISO 3166-1 alpha-2 codes such as US');
+   params.append(param,value);
+  }
  set('period',optional(args,'period',v=>['all','archive','soon'].includes(v),'must be all, archive or soon'));
  set('prediction',optional(args,'minPrediction',v=>[3.5,4,4.5].includes(v),'must be 3.5, 4 or 4.5'));
  set('chance',optional(args,'minProbability',v=>[0.5,0.7,0.85].includes(v),'must be 0.5, 0.7 or 0.85'));
