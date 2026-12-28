@@ -13,7 +13,7 @@
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {CANONICAL_CAST_HOLDERS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastCredits,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
@@ -872,7 +872,7 @@ export function projectCastRows(rows){
   const roleRows=rows.filter(item=>item.role===role);
   if(roleRows.length>CAST_CAP||roleRows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
   for(const item of roleRows.slice(0,CAST_CAP)){
-   let display;try{display=canonicalCreditName(item,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
+   let display;try{display=item.display??canonicalCreditName(item,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
    const person={id:String(item.role_id),name:text(display.name),holder:String(item.person_id)};
    if(text(display.original))person.original=display.original;
    named.push({role,person,holder:String(item.person_id),name:person.name??null,revision:item.holder_revision==null?null:Number(item.holder_revision)});
@@ -885,7 +885,19 @@ export function projectCastRows(rows){
 // No database, or the explicit absence of canonical_person_authority, is the stand-in: the stored cast stays, and catalogCastStill checks that the stand-in still holds.
 // A missing marker row or any mode other than legacy or canonical refuses. Legacy keeps the stored cast and reads no credit row. Canonical replaces the response only.
 // Film identity is the exact id, then a redirect even when the source Film row is gone (a merge deletes the row and keeps the redirect), otherwise the sole trusted non-conflicting letterboxd or tmdb_<n> claim (identityClaim). A numeric tmdbId and a physical film:tmdb:<n> row are not proof of an external key. The landed Film uses catalogFilmIdentityProofs with several trusted Letterboxd ids allowed; retirement, a contested claim and canonical_identity still withhold. The prediction proof stays strict for its own callers. Unproven, conflicting and broken redirects are withheld, not shown as an empty cast. Only the landed Film must still be a row. Every served Film is read; there is no smaller response cap.
-export async function catalogEmbeddedCast(env,films){
+// Read cost (owner direction 28 Dec 2026). The programme's cast re-read the credit rows and the name facts of thousands of Persons on every request. Both are now kept in this isolate, each under the revision that every
+// write of them bumps in the same batch: a Film's selected credit holders under the Film revision (credits, a merge or split that moves a record), a Person's name under the Person revision (every name, alias,
+// membership and owner write). The revisions are read on every request, so a kept value is served only while nothing about it moved; identity (claims, redirects, retirement, proofs) is never kept. The hour is the
+// backstop for a write that bumps no revision. `keep` is the caller's per-isolate owner of the memory; without it nothing is kept. Nothing is stored: a GET writes nothing (ADR 0107).
+export const CAST_MEMORY_TTL_MS=3600000;
+const CAST_MEMORY_FILMS=5000,CAST_MEMORY_HOLDERS=40000,CAST_HOLDERS_CHUNK=500;
+const castMemories=new WeakMap();
+function castMemory(owner,generation){
+ let memory=castMemories.get(owner);
+ if(!memory||memory.generation!==generation||memory.films.size>CAST_MEMORY_FILMS||memory.holders.size>CAST_MEMORY_HOLDERS)castMemories.set(owner,memory={generation,films:new Map(),holders:new Map()});
+ return memory;
+}
+export async function catalogEmbeddedCast(env,films,{keep=null}={}){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&film.id!=null);
  const db=database(env);
  if(!db)return {kind:'standin',cast:null};
@@ -980,29 +992,67 @@ export async function catalogEmbeddedCast(env,films){
  const projected=new Map();
  const seenHolder=new Map();
  const filmProof=new Map([...identityIds].map(id=>[id,hop.get(id)||null]));
- for(let at=0;at<readable.length;at+=CAST_FILMS_CHUNK){
-  const chunk=readable.slice(at,at+CAST_FILMS_CHUNK);
-  let rows,holders;
-  try{const ids=JSON.stringify(chunk);[rows,holders]=await readBatch(db,[[CANONICAL_CAST_ROWS_SQL,[ids],'many'],[CANONICAL_CAST_HOLDERS_SQL,[ids],'many']]);}
+ const memory=keep?castMemory(keep,proof.generation):{films:new Map(),holders:new Map()},at=Date.now();
+ const fresh=entry=>!!entry&&at>=entry.at&&at-entry.at<CAST_MEMORY_TTL_MS;
+ // What this request reads is kept only after every fence below has passed.
+ const readFilms=new Map(),readHolders=new Map(),selected=new Map(),stale=[];
+ for(const id of readable){
+  const held=memory.films.get(id);
+  if(fresh(held)&&held.revision===revisionBefore.get(id))selected.set(id,held.list);
+  else stale.push(id);
+ }
+ for(let from=0;from<stale.length;from+=CAST_FILMS_CHUNK){
+  const chunk=stale.slice(from,from+CAST_FILMS_CHUNK);
+  let rows;
+  try{[rows]=await readBatch(db,[[CANONICAL_CAST_ROWS_SQL,[JSON.stringify(chunk)],'many']]);}
   catch(error){throw failed('canonical_read_unavailable',error);}
   if(rows.some(row=>Number(row.guard)===1))throw failed('canonical_read_unavailable');// the statement's mode guard row: the marker left 'canonical' after the opening proof
-  const credits=canonicalCastCredits(rows,new Map(holders.map(row=>[row.person_id,row])),CAST_CAP+1);
-  for(const id of chunk){
-   const view=projectCastRows(credits.get(id)||[]);
-   for(const holder of view.holders){
-    const prior=seenHolder.get(holder.id);
-    if(prior&&(prior.revision!==holder.revision||prior.name!==holder.name))throw failed('canonical_read_unavailable');
-    seenHolder.set(holder.id,{revision:holder.revision,name:holder.name});
-   }
-   delete view.holders;
-   projected.set(id,view);
+  const picked=canonicalCastSelection(rows,CAST_CAP+1);
+  for(const id of chunk){const list=picked.get(id)||[];selected.set(id,list);readFilms.set(id,{revision:revisionBefore.get(id),at,list});}
+ }
+ const personRevisions=async ids=>{
+  let rows;
+  try{rows=await chunked(db,ids,chunk=>many(db,'SELECT id,revision FROM canonical_revision WHERE kind=\'person\' AND id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  return new Map(rows.map(row=>[row.id,Number(row.revision)]));
+ };
+ const holderIds=[...new Set([...selected.values()].flatMap(list=>list.map(item=>item.person_id)))];
+ const holders=new Map();
+ const kept=holderIds.filter(id=>fresh(memory.holders.get(id)));
+ if(kept.length){
+  const current=await personRevisions(kept);
+  for(const id of kept){const entry=memory.holders.get(id);if((current.get(id)??null)===entry.revision)holders.set(id,entry);}
+ }
+ const missing=holderIds.filter(id=>!holders.has(id));
+ for(let from=0;from<missing.length;from+=CAST_HOLDERS_CHUNK){
+  let rows;
+  try{[rows]=await readBatch(db,[[CANONICAL_CAST_FACTS_SQL,[JSON.stringify(missing.slice(from,from+CAST_HOLDERS_CHUNK))],'many']]);}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  for(const row of rows){
+   // Only the derived name is kept; facts that cannot be read stay as they are, so the projection refuses them as before.
+   let display;try{display=canonicalCreditName({...row,name:null},declaredLanguage);}catch{display=null;}
+   const entry={at,revision:row.holder_revision==null?null:Number(row.holder_revision),role_id:row.role_id,...(display?{display:{name:display.name,original:display.original}}:{name_facts:row.name_facts,original:row.original})};
+   holders.set(row.person_id,entry);readHolders.set(row.person_id,entry);
   }
  }
+ for(const id of readable){
+  const credits=[];
+  for(const item of selected.get(id)||[]){
+   const holder=holders.get(item.person_id);
+   if(holder)credits.push({...item,role_id:holder.role_id,holder_revision:holder.revision,name:null,name_facts:holder.name_facts,original:holder.original,display:holder.display});
+  }
+  const view=projectCastRows(credits);
+  for(const holder of view.holders){
+   const prior=seenHolder.get(holder.id);
+   if(prior&&(prior.revision!==holder.revision||prior.name!==holder.name))throw failed('canonical_read_unavailable');
+   // A kept name was proved by the revision read above; only a name read now is read again at the end.
+   if(readHolders.has(holder.id))seenHolder.set(holder.id,{revision:holder.revision,name:holder.name});
+  }
+  delete view.holders;
+  projected.set(id,view);
+ }
  if(seenHolder.size){
-  let againRevisions;
-  try{againRevisions=await chunked(db,[...seenHolder.keys()],chunk=>many(db,'SELECT id,revision FROM canonical_revision WHERE kind=\'person\' AND id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));}
-  catch(error){throw failed('canonical_read_unavailable',error);}
-  const now=new Map(againRevisions.map(row=>[row.id,Number(row.revision)]));
+  const now=await personRevisions([...seenHolder.keys()]);
   for(const [person,prior] of seenHolder)if((now.get(person)??null)!==prior.revision)throw failed('canonical_read_unavailable');
  }
  if(filmProof.size){
@@ -1040,6 +1090,8 @@ export async function catalogEmbeddedCast(env,films){
   const view=projected.get(item.id)||{directors:[],actors:[],creditsPartial:false,creditsUnnamed:0};
   cast.set(String(film.id),{directors:view.directors,actors:view.actors,creditsPartial:view.creditsPartial,creditsUnnamed:view.creditsUnnamed});
  }
+ for(const [id,entry] of readFilms)memory.films.set(id,entry);
+ for(const [id,entry] of readHolders)memory.holders.set(id,entry);
  return {...fenced,cast};
 }
 export async function catalogCastStill(env,proof){

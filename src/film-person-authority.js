@@ -342,16 +342,16 @@ export function programmeHolders(rows){
 // closing mode and generation fence: the guard reads the mode at statement time only.
 export const CANONICAL_CREDIT_SELECTION_SQL=`SELECT rank,role,ordinal,person_id,role_id,name,probe_full,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (WITH ${CREDIT_ARGS} SELECT ${CREDIT_COLUMNS} FROM (${CANONICAL_CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'),false)} UNION ALL ${CANONICAL_CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'),false)} UNION ALL SELECT -1,'guard',0,'','',NULL,0,NULL,NULL WHERE ${CREDIT_MODE} IS NOT 'canonical')) u ORDER BY rank,ordinal,person_id`;
 // The same canonical selection for a SET of Films (catalogEmbeddedCast): two statements over one JSON film id list, to be sent in ONE batch (one transaction, one snapshot of the rows,
-// the membership and the name facts), and canonicalCastCredits to select in code what CANONICAL_CREDIT_PROBE selects in SQL.
+// the membership and the name facts), and canonicalCastSelection to select in code what CANONICAL_CREDIT_PROBE selects in SQL.
 // CANONICAL_CAST_ROWS_SQL: every director and actor credit row of the Films with the record's current holder, per Film and role in the probe order (the order of
 // film_person_credit_record_by_rank). A mode that is not 'canonical' at statement time gives one row with `guard` 1 instead. Parameter: the film id list.
-// CANONICAL_CAST_HOLDERS_SQL: role_id, holder_revision, name_facts and original of each holder of those rows, computed once however many of the Films credit it. Parameter: the same list.
+// CANONICAL_CAST_FACTS_SQL: role_id, holder_revision, name_facts and original of the named holders, once each. Parameter: the Person id list.
 const CAST_ROWS_FROM=`FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor') CROSS JOIN person_record r ON r.record_id=c.record_id`;
 export const CANONICAL_CAST_ROWS_SQL=`SELECT c.film_id AS film_id,c.role AS role,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal AS source_ordinal,c.record_id AS record_id,c.source AS source,r.person_id AS person_id,0 AS guard ${CAST_ROWS_FROM} WHERE ${CREDIT_MODE}='canonical' UNION ALL SELECT '','',0,0,'','','',1 WHERE ${CREDIT_MODE} IS NOT 'canonical' ORDER BY film_id,role,sr,source_ordinal,record_id,source`;
-export const CANONICAL_CAST_HOLDERS_SQL=`SELECT u.person_id AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.person_id) AS holder_revision,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT DISTINCT r.person_id AS person_id ${CAST_ROWS_FROM}) u INNER JOIN person p ON p.id=u.person_id`;
-// rows: CANONICAL_CAST_ROWS_SQL answers (in its order), holders: Map of CANONICAL_CAST_HOLDERS_SQL rows by person_id. Returns Map film_id -> the rows projectCastRows reads:
+export const CANONICAL_CAST_FACTS_SQL=`SELECT u.person_id AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.person_id) AS holder_revision,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT value AS person_id FROM json_each(?)) u CROSS JOIN person p ON p.id=u.person_id`;
+// rows: CANONICAL_CAST_ROWS_SQL answers (in its order). Returns Map film_id -> the selected {role,person_id,probe_full}:
 // per role and source rank at most CREDIT_RAW_FACTOR x limit rows; a full legacy probe excludes rank 1 and either full probe marks the role partial; one row per holder, at most `limit`.
-export function canonicalCastCredits(rows,holders,limit){
+export function canonicalCastSelection(rows,limit){
  const bound=limit*CREDIT_RAW_FACTOR,roles=new Map();
  for(const row of rows){
   const key=row.film_id+'\u0000'+row.role;
@@ -368,8 +368,7 @@ export function canonicalCastCredits(rows,holders,limit){
    if(seen.size>=limit)break;
    if(seen.has(row.person_id))continue;
    seen.add(row.person_id);
-   const holder=holders.get(row.person_id);
-   if(holder)out.get(film).push({role,person_id:row.person_id,probe_full:probeFull,role_id:holder.role_id,holder_revision:holder.holder_revision,name:null,name_facts:holder.name_facts,original:holder.original});
+   out.get(film).push({role,person_id:row.person_id,probe_full:probeFull});
   }
  }
  return out;

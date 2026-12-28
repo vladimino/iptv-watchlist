@@ -228,7 +228,7 @@ function paintEmbeddedCast(films,cast){
 function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
 async function applyEmbeddedCast(env,data){
  if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
- const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,data.films||[]);
+ const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,data.films||[],{keep:env.BUCKET});
  if(proof?.cast){
   paintEmbeddedCast(data.films,proof.cast);
   if(data.people&&typeof peopleCatalog==='function')data.people=peopleCatalog(data.films||[]);
@@ -2323,7 +2323,7 @@ function epgMemberRecord(member,facts,display,titles=[]){
 async function epgMemberCredits(env,films){
  if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return;
  let cast=null;
- try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films));}
+ try{({cast}=await CanonicalCatalogReader.catalogEmbeddedCast(env,films,{keep:env.BUCKET}));}
  catch(error){console.log(JSON.stringify({event:'epg_member_credits_unavailable',code:error?.code||'unclassified'}));}
  if(!cast)return;
  for(const film of films){
@@ -4157,7 +4157,7 @@ async function routeRequest(request,env,execution){
    try{
     const gate=await titleReadGate(env);
     const pinned=await pinEpg(env);
-    const data=await loadJSON(pinned,'programme.json');
+    const data=await loadJSON({...pinned,keepAssignedShows:true},'programme.json');
     if(!data)return json({error:'Первое обновление ещё выполняется'},503);
     stageDone('programme');
     const wbox={},watchlist=await composeWatchlistRead(env,await loadJSON(pinned,'watchlist.json'),data,wbox);

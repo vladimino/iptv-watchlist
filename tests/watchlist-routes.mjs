@@ -817,7 +817,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const watchBody=await watch.json();
  assert.equal(watch.status,200);
  assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
- assert.deepEqual(seen,[1,1],'each response reads the resolved films in one credit batch');
+ assert.deepEqual(seen,[1],'the names are read once, the second response keeps them under their Person revision');
  const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
  const rolled=await call('/api/watchlist',back);
  assert.equal(rolled.status,200);
@@ -839,7 +839,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  {
   const live=await seed(people+films+credits+canonical,{merge:true});
   let armed=false;
-  const racing=d1Standin(live.file,{onBatch:async statements=>{if(armed||!statements.some(item=>/holder_revision/.test(item.text)))return;armed=true;const rev=Number(live.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:live'),0) AS r")[0].r);await mutateFilm({DB:d1Standin(live.file)},{id:'film:live',expectedRevision:rev,at:AT,film:{contractVersion:1},credits:{remove:[{personId:'person:tmdb_director/1',role:'director'}]}});}});
+  const racing=d1Standin(live.file,{onBatch:async statements=>{if(armed||!statements.some(item=>/0 AS guard/.test(item.text)))return;armed=true;const rev=Number(live.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:live'),0) AS r")[0].r);await mutateFilm({DB:d1Standin(live.file)},{id:'film:live',expectedRevision:rev,at:AT,film:{contractVersion:1},credits:{remove:[{personId:'person:tmdb_director/1',role:'director'}]}});}});
   const raced=await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:live.bucket,DB:racing,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
   const racedBody=await raced.json();
   assert.equal(raced.status,503);
@@ -890,16 +890,16 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const viaCast=await catalogEmbeddedCast({DB:d1Standin(via.file)},[{id:'via'}]);
  assert.equal(viaCast.cast.get('via').creditsUnavailable,true,'a redirect onto a retired movie is withheld');
  const emptyFilm=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:emptycast',1,'${AT}');`);
- const emptyDb=d1Standin(emptyFilm.file);const emptyBatch=emptyDb.batch.bind(emptyDb);emptyDb.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))emptyDb.sql("INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:emptycast','person:tmdb_actor/1','person:keep','director','legacy',0,'"+AT+"');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:emptycast',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return emptyBatch(statements);};
+ const emptyDb=d1Standin(emptyFilm.file);const emptyBatch=emptyDb.batch.bind(emptyDb);emptyDb.batch=async statements=>{if(statements.some(item=>/0 AS guard/.test(item.text)))emptyDb.sql("INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:emptycast','person:tmdb_actor/1','person:keep','director','legacy',0,'"+AT+"');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:emptycast',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return emptyBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:emptyDb},[{id:'emptycast'}]),/canonical_read_unavailable/,'a credit added with its film revision bump refuses');
  const sameCount=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:held',1,'${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:held','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`);
- const sameDb=d1Standin(sameCount.file);const sameBatch=sameDb.batch.bind(sameDb);sameDb.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))sameDb.sql("UPDATE film_person_credit_record SET person_id='person:tmdb_actor/1' WHERE film_id='film:held';INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:held',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return sameBatch(statements);};
+ const sameDb=d1Standin(sameCount.file);const sameBatch=sameDb.batch.bind(sameDb);sameDb.batch=async statements=>{if(statements.some(item=>/0 AS guard/.test(item.text)))sameDb.sql("UPDATE film_person_credit_record SET person_id='person:tmdb_actor/1' WHERE film_id='film:held';INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:held',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return sameBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:sameDb},[{id:'held'}]),/canonical_read_unavailable/,'a same-count holder rewrite that bumps the film revision refuses');
  let creditCounts=0;
  const quietCast=d1Standin(sameCount.file,{onQuery:async text=>{if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))creditCounts++;}});
  await catalogEmbeddedCast({DB:quietCast},[{id:'w1'}]);
  if(process.env.AIR764_BASELINE!=='1')assert.equal(creditCounts,0,'the cast reader does not count credit rows');
- const movedClaim=d1Standin(ident.file);const claimBatch=movedClaim.batch.bind(movedClaim);movedClaim.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))movedClaim.sql("UPDATE film_external_id SET film_id='film:bad' WHERE scheme='letterboxd' AND value='lidclaim'");return claimBatch(statements);};
+ const movedClaim=d1Standin(ident.file);const claimBatch=movedClaim.batch.bind(movedClaim);movedClaim.batch=async statements=>{if(statements.some(item=>/0 AS guard/.test(item.text)))movedClaim.sql("UPDATE film_external_id SET film_id='film:bad' WHERE scheme='letterboxd' AND value='lidclaim'");return claimBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:movedClaim},[{id:'lidclaim'}]),/canonical_read_unavailable/,'a requested claim that changes owner refuses');
  let budget='';
  for(let i=0;i<8;i++){
@@ -945,7 +945,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogFilm.title,'Catalog Film','AIR-993: a catalog film keeps the title of its catalog record');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
-  const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
+  const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/0 AS guard/.test(item.text)).length;},onQuery:async text=>{if(/0 AS guard/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:Object.create(catalogMade.bucket),DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
   // The fixture's `new1` member is the same Film as tmdb_90; without that claim the catalog Film is a Film of its own, so a credit read of it is visible.
   const apartMade=await seed(catalogSql+"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='new1';");
   const programme=await countReads(apartMade.file,'/api/programme');

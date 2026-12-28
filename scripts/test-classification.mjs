@@ -403,6 +403,9 @@ export const FILES={
  "finds-candidates.mjs": {
   "suite": "core"
  },
+ "programme-read-memory.mjs": {
+  "suite": "core"
+ },
  "letterboxd-admission-callers.mjs": {
   "suite": "core"
  },

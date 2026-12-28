@@ -10,7 +10,7 @@ import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {CANONICAL_CAST_HOLDERS_SQL, CANONICAL_CAST_ROWS_SQL, CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, canonicalCastCredits, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL, CANONICAL_CAST_ROWS_SQL, CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, canonicalCastSelection, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
 import {CAST_FILMS_CHUNK, catalogEmbeddedCast, projectCastRows} from '../src/canonical-catalog-reader.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
@@ -67,10 +67,14 @@ const OTHER = 'film:tmdb:401', NONE = 'film:tmdb:402', ABSENT = 'film:tmdb:403';
 function setEquivalence(file, limits, label) {
   const ids = [OTHER, FILM, NONE, ABSENT], list = q(JSON.stringify(ids));
   const rows = sql(file, CANONICAL_CAST_ROWS_SQL.replace('json_each(?)', `json_each(${list})`));
-  const holders = new Map(sql(file, CANONICAL_CAST_HOLDERS_SQL.replace('json_each(?)', `json_each(${list})`)).map(row => [row.person_id, row]));
+  const persons = q(JSON.stringify([...new Set(rows.map(row => row.person_id))]));
+  const holders = new Map(sql(file, CANONICAL_CAST_FACTS_SQL.replace('json_each(?)', `json_each(${persons})`)).map(row => [row.person_id, row]));
   assert.ok(rows.every(row => Number(row.guard) === 0), label + ': canonical mode has no guard row');
   for (const limit of limits) {
-    const set = canonicalCastCredits(rows, holders, limit);
+    const set = new Map([...canonicalCastSelection(rows, limit)].map(([film, list]) => [film, list.filter(item => holders.has(item.person_id)).map(item => {
+      const holder = holders.get(item.person_id);
+      return {...item, role_id: holder.role_id, holder_revision: holder.holder_revision, name: null, name_facts: holder.name_facts, original: holder.original};
+    })]));
     for (const id of ids) {
       const single = sql(file, `SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${id}',${limit},'${id}',${limit}`)}) c`);
       const got = set.get(id) || [];
