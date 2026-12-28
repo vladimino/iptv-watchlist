@@ -264,6 +264,6 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  past.sections.metadata={state:'resolved',countries:['SU','YU','XC','XG','CS','DD']};
  rowed.answers.set(DETAIL,async()=>past);
  rowed.run("openFilm('tmdb_7')");await settle();
- assert.match(rowed.query('#film-screen-countries').innerHTML,/СССР, Югославия, Чехословакия, ГДР, Чехословакия, ГДР$/);
+ assert.match(rowed.query('#film-screen-countries').innerHTML,/СССР, Югославия, Чехословакия, ГДР, Сербия и Черногория, ГДР$/);
 }
 console.log('Film people block: names, states, overlays, repeat, Person links, the filter and the way back');
