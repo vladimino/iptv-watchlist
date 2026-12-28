@@ -13,7 +13,7 @@
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
@@ -1011,7 +1011,8 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
  }
  const personRevisions=async ids=>{
   let rows;
-  try{rows=await chunked(db,ids,chunk=>many(db,'SELECT id,revision FROM canonical_revision WHERE kind=\'person\' AND id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));}
+  // The ids hold no id twice. Driving from the list reads two rows per Person; `id IN (json_each)` reads three.
+  try{rows=await chunked(db,ids,chunk=>many(db,'SELECT r.id AS id,r.revision AS revision FROM json_each(?) u CROSS JOIN canonical_revision r ON r.kind=\'person\' AND r.id=u.value',[JSON.stringify(chunk)]));}
   catch(error){throw failed('canonical_read_unavailable',error);}
   return new Map(rows.map(row=>[row.id,Number(row.revision)]));
  };
@@ -1025,7 +1026,7 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
  const missing=holderIds.filter(id=>!holders.has(id));
  for(let from=0;from<missing.length;from+=CAST_HOLDERS_CHUNK){
   let rows;
-  try{[rows]=await readBatch(db,[[CANONICAL_CAST_FACTS_SQL,[JSON.stringify(missing.slice(from,from+CAST_HOLDERS_CHUNK))],'many']]);}
+  try{[rows]=await readBatch(db,[[CANONICAL_CAST_FACTS_SQL,[JSON.stringify(missing.slice(from,from+CAST_HOLDERS_CHUNK))],'many']]);rows=canonicalCastFacts(rows);}
   catch(error){throw failed('canonical_read_unavailable',error);}
   for(const row of rows){
    // Only the derived name is kept; facts that cannot be read stay as they are, so the projection refuses them as before.
