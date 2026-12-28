@@ -22,7 +22,7 @@ export function createPacer({lane,counter,delayMs=0,sleep=null}){
    const msPerCall=Math.round(ms/calls),cause=overloaded?'overloaded':calls>=SLOW_SAMPLE_CALLS&&msPerCall>=SLOW_CALL_MS?'slow':null;
    const next=cause?raisedPace(delay):easedPace(delay);
    if(next===delay)return;
-   try{console.warn(JSON.stringify({event:'d1_pacing',lane,delayMs:next,fromMs:delay,cause:cause||'recovered',msPerCall,overloaded}));}catch{/* logging never changes the outcome */}
+   try{console.warn(JSON.stringify({event:'d1_pacing',lane,delayMs:next,fromMs:delay,cause:cause||'recovered',msPerCall,overloaded,...(overloaded&&counter.overloadClass?{d1Error:counter.overloadClass}:{})}));}catch{/* logging never changes the outcome */}
    delay=next;
   },
   // -> the milliseconds asked of the timer

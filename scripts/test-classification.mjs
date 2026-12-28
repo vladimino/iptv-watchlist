@@ -1600,6 +1600,9 @@ export const FILES={
  "admin-film-metadata-page.mjs": {
   "suite": "core"
  },
+ "d1-cost.mjs": {
+  "suite": "core"
+ },
  "d1-pacing.mjs": {
   "suite": "core"
  },

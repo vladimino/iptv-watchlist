@@ -720,8 +720,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
   scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
+ scoped('src/d1-cost.js','D1Cost'),
  scoped('src/d1-pacing.js','D1Pacing'),
  scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {createPacer,PACE_STEP_WAIT_MS}=D1Pacing;\n'+
+  'const {addD1Failure,addD1Meta,newD1Cost,withD1Cost}=D1Cost;\n'+
   'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
@@ -734,6 +736,7 @@ writeAtomic('dist/server/index.js',[
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
+  'const {withD1Cost}=D1Cost;\n'+
   'const {createPacer,raisedPace,timerSleep,PACE_STEP_WAIT_MS}=D1Pacing;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+

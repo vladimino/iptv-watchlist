@@ -5,6 +5,7 @@
 //   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the publication hold: an EPG publication or the census window.
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
+import {addD1Failure,addD1Meta,newD1Cost,withD1Cost} from './d1-cost.js';
 import {createPacer,PACE_STEP_WAIT_MS} from './d1-pacing.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
@@ -35,26 +36,39 @@ async function repairGuard(handle,leaseId,generation,now){
 export const rateOf=counter=>({d1Ms:Math.round(counter.ms),msPerStatement:counter.calls?Math.round(counter.ms/counter.calls):0});
 export function countingEnv(env,{now=Date.now}={}){
  const base=database(env);
- // `ms` is the wall time of the D1 round trips (`calls`; a batch is one): their quotient is the rate the tick records
- const counter={statements:0,failed:0,ms:0,calls:0,overloaded:0};
- const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;if(/overloaded/i.test(String(error?.message)+' '+String(error?.cause?.message)))counter.overloaded++;throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
- const wrapStatement=statement=>new Proxy(statement,{get(target,prop){
-  if(prop==='run'||prop==='first'||prop==='all')return (...args)=>timed(1,()=>target[prop](...args));
-  return target[prop];
+ // `ms` is the wall time of the D1 round trips (`calls`; a batch is one): their quotient is the rate the tick records. The rest is what the `d1_cost` line reports (`d1-cost.js`).
+ const counter={statements:0,failed:0,ms:0,calls:0,overloaded:0,...newD1Cost()};
+ const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;if(/overloaded/i.test(String(error?.message)+' '+String(error?.cause?.message)))counter.overloaded++;addD1Failure(counter,error);throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
+ // wrapper -> {statement, sql}: a batch is sent the real statements, and each of its results is attributed to its own statement
+ const real=new WeakMap();
+ const measured=(sql,method,call)=>timed(1,call).then(result=>{addD1Meta(counter,sql,method==='run'||method==='all'?result:null);return result;});
+ const wrapStatement=(statement,sql)=>{
+  const proxy=new Proxy(statement,{get(target,prop){
+   if(prop==='run'||prop==='first'||prop==='all')return (...args)=>measured(sql,prop,()=>target[prop](...args));
+   return target[prop];
+  }});
+  real.set(proxy,{statement,sql});return proxy;
+ };
+ const wrap=target=>new Proxy(target,{get(inner,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return inner[prop]??inner;
+  if(prop==='prepare')return sql=>{const prepared=inner.prepare(sql);const proxy=new Proxy(prepared,{get(statement,name){
+   if(name==='bind')return(...params)=>wrapStatement(statement.bind(...params),sql);
+   if(name==='run'||name==='first'||name==='all')return (...args)=>measured(sql,name,()=>statement[name](...args));
+   return statement[name];
+  }});real.set(proxy,{statement:prepared,sql});return proxy;};
+  if(prop==='batch')return list=>{
+   const known=list.map(item=>real.get(item));
+   return timed(list.length,()=>inner.batch(list.map((item,at)=>known[at]?known[at].statement:item))).then(results=>{if(Array.isArray(results))results.forEach((result,at)=>addD1Meta(counter,known[at]?.sql,result));return results;});
+  };
+  const value=inner[prop];
+  if(prop==='withSession'&&typeof value==='function')return (...args)=>wrap(value.apply(inner,args));
+  return typeof value==='function'?value.bind(inner):value;
  }});
- const wrapped=new Proxy(base,{get(target,prop){
-  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
-  if(prop==='prepare')return sql=>{const prepared=target.prepare(sql);return new Proxy(prepared,{get(inner,name){
-   if(name==='bind')return(...params)=>wrapStatement(inner.bind(...params));
-   if(name==='run'||name==='first'||name==='all')return (...args)=>timed(1,()=>inner[name](...args));
-   return inner[name];
-  }});};
-  if(prop==='batch')return list=>timed(list.length,()=>target.batch(list));
-  const value=target[prop];
-  return typeof value==='function'?value.bind(target):value;
- }});
- return {env:{...(env&&env.DB?env:{}),DB:wrapped},counter};
+ return {env:{...(env&&env.DB?env:{}),DB:wrap(base)},counter};
 }
+
+// The same counting binding for a user read; null where the request has no D1 binding.
+export const countingRequestEnv=env=>env?.DB&&typeof env.DB==='object'?countingEnv(env):null;
 
 // The AUTHORITATIVE relevance facts of ADR 0219 decision 5, read for the Films one pick examined. UNKNOWN IS NOT FALSE: a fact that cannot be established is null, and a Film with a null fact is live.
 //  personal   true: an authoritative Watchlist member or a verified rated admission. false: a Film held ONLY by the Discovery scope that has neither. A missing Watchlist projection row is never read as a negative for a Film
@@ -595,11 +609,14 @@ export async function idleProof(env,{now,reader=undefined,scheduling=false}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null,paceMs=0,paceSleep=null}){
+export async function drain(rawEnv,opts){
+ const counted=countingEnv(rawEnv);
+ return withD1Cost({scope:'film_slice'},counted.counter,()=>drainRun(rawEnv,opts,counted),result=>({stop:result?.stop}));
+}
+async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null,paceMs=0,paceSleep=null},{env,counter}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
- const {env,counter}=countingEnv(rawEnv);
  const pace=createPacer({lane:'film',counter,delayMs:paceMs,sleep:paceSleep});
  let looped=false,waitedMs=0;
  // AIR-688: ONE time-bounded gate scope per drain (see createGateReuse); `gateReuse:false` is the measured baseline. Every batch still asserts the marker in its own transaction.
