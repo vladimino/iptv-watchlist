@@ -437,8 +437,6 @@ a.pl-row:hover,button.pl-row:hover{background:var(--surface)}
 .pc-meta{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;font-size:14px;color:var(--muted)}
 .pc-meta a:hover{color:var(--lime)}
 .pc-warn{margin:12px 0 0;font-size:14px;color:#e3c48e}
-.pc-name{margin:28px 0 0}
-.pc-name label{display:block;margin:0 0 8px;font-size:13px;font-weight:600;color:var(--muted)}
 .pc-field{display:flex;gap:10px;align-items:center}
 .pc-input{flex:1;min-width:0;height:52px;padding:0 16px;border:1px solid #495440;border-radius:10px;background:var(--bg);color:var(--text);font:inherit;font-size:18px}
 .pc-input::placeholder{color:#7f8a7c}
@@ -470,9 +468,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc-film-role{text-align:right}
 .admin-person-films .pl-more,.admin-person-state .pc-link{margin-left:0}
 .admin-person-state{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-.pc-merge{margin:28px 0 0;padding:16px 0 0;border-top:1px solid var(--line)}
-.pc-ledger{list-style:none;margin:0 0 6px;padding:0;font-size:14px;color:var(--muted)}
-.pc-ledger li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
 .pc-find .pl-list{margin-top:8px}
 .pc-find button.pl-row:hover{background:var(--raised)}
 .pc-confirm{margin-top:4px;padding:20px;border:1px solid #495440;border-radius:12px;background:var(--bg)}
@@ -494,8 +489,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 @media(max-width:760px){.admin-is-catalog .admin-shell .admin-workspace{gap:14px;margin-top:16px}.admin-is-catalog .admin-views{flex-direction:row;flex-wrap:wrap;gap:6px}.admin-is-catalog .admin-views a{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px}.admin-is-catalog .admin-views a[aria-current=page]{border-color:#748e47}}
 /* The Film card on the same template: a quiet second field, compact credits, and the two closed blocks without the former controls. */
 .pc-original[hidden]{display:none}
-.pc-current{margin:0 0 14px;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
-.pc-current.is-empty{color:var(--muted)}
 .admin-card .pc-others,.pc-others{list-style:none;margin:14px 0 0;padding:0}
 .pc-others[hidden]{display:none}
 .pc-other{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
@@ -749,8 +742,6 @@ a.pl-row:hover,button.pl-row:hover{background:var(--surface)}
 .pc-meta{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;font-size:14px;color:var(--muted)}
 .pc-meta a:hover{color:var(--lime)}
 .pc-warn{margin:12px 0 0;font-size:14px;color:#e3c48e}
-.pc-name{margin:28px 0 0}
-.pc-name label{display:block;margin:0 0 8px;font-size:13px;font-weight:600;color:var(--muted)}
 .pc-field{display:flex;gap:10px;align-items:center}
 .pc-input{flex:1;min-width:0;height:52px;padding:0 16px;border:1px solid #495440;border-radius:10px;background:var(--bg);color:var(--text);font:inherit;font-size:18px}
 .pc-input::placeholder{color:#7f8a7c}
@@ -782,9 +773,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc-film-role{text-align:right}
 .admin-person-films .pl-more,.admin-person-state .pc-link{margin-left:0}
 .admin-person-state{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-.pc-merge{margin:28px 0 0;padding:16px 0 0;border-top:1px solid var(--line)}
-.pc-ledger{list-style:none;margin:0 0 6px;padding:0;font-size:14px;color:var(--muted)}
-.pc-ledger li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
 .pc-find .pl-list{margin-top:8px}
 .pc-find button.pl-row:hover{background:var(--raised)}
 .pc-confirm{margin-top:4px;padding:20px;border:1px solid #495440;border-radius:12px;background:var(--bg)}
@@ -806,8 +794,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 @media(max-width:760px){.admin-is-catalog .admin-shell .admin-workspace{gap:14px;margin-top:16px}.admin-is-catalog .admin-views{flex-direction:row;flex-wrap:wrap;gap:6px}.admin-is-catalog .admin-views a{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px}.admin-is-catalog .admin-views a[aria-current=page]{border-color:#748e47}}
 /* The Film card on the same template: a quiet second field, compact credits, and the two closed blocks without the former controls. */
 .pc-original[hidden]{display:none}
-.pc-current{margin:0 0 14px;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
-.pc-current.is-empty{color:var(--muted)}
 .admin-card .pc-others,.pc-others{list-style:none;margin:14px 0 0;padding:0}
 .pc-others[hidden]{display:none}
 .pc-other{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
@@ -1142,3 +1128,13 @@ button.fc-home{cursor:pointer}button.fc-home:hover:enabled{color:var(--lime);bac
 .fc-actions{gap:8px}.fc-act{padding:0 10px;gap:6px;font-size:13px}
 .fc-add{flex-direction:row;align-items:center}.fc-add .pc-input{flex:1;width:auto}.fc-add .pc-button{width:auto}
 }
+/* AIR-1253: the Person card, on the parts of the Film card above. */
+.pj-name .pc-ok,.pj-name .pc-error,.pj-name>div>.pl-note{margin-left:42px}.pj-name>div>.pl-note{margin-top:8px;padding:0}
+.pj-name .fc-add[hidden],.pj-name .fc-under [hidden]{display:none}
+.admin-card .pj-all,.pj-all{list-style:none}.pj-all li{padding:3px 0;overflow-wrap:anywhere}
+.fc-title>.pl-note{margin-top:8px}
+.fc-head figcaption a{display:inline}
+.admin-card .pc .admin-person-films{margin:20px 0 0}.admin-card .pc .admin-person-films h3{margin:0 0 4px;font-size:13px;color:var(--muted)}.admin-person-films .pc-film{padding:7px 0}
+.admin-card .pj-log li{grid-template-columns:6.5em minmax(0,1fr) auto}.pj-log li span{overflow-wrap:anywhere}.pj-log li .pc-link{min-height:0;padding:0;font-size:13px}
+.pc-find{margin-top:12px}.pc-find .pc-input{height:44px;font-size:16px}
+@media(max-width:560px){.pj-name .pc-ok,.pj-name .pc-error,.pj-name>div>.pl-note{margin-left:34px}.pj-all{margin-left:0}.pc-find .pc-field{flex-direction:row;align-items:center}.pc-find .pc-input{flex:1;width:auto}}

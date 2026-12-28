@@ -294,12 +294,8 @@ function adminRefreshSaved(person) {
     const editor = document.querySelector('[data-owner-editor]');
     if (!editor || editor.getAttribute('data-owner-person') !== person.personId) return view;
     editor.setAttribute('data-owner-revision', person.revision);
-    const current = editor.querySelector && editor.querySelector('[data-owner-current]');
-    if (current) {
-      const main = person.name && person.name.value;
-      current.textContent = main || 'нет';
-      if (current.classList) current.classList.toggle('is-empty', !main);
-    }
+    const mark = editor.querySelector && editor.querySelector('.fc-main .fc-home');
+    if (mark && person.name && person.name.value) mark.outerHTML = adminPersonMainMark(true);
     const others = editor.querySelector && editor.querySelector('[data-owner-variants]');
     if (others) {
       const html = adminPersonNameRows(person, '', person.extraVariants);
@@ -311,6 +307,9 @@ function adminRefreshSaved(person) {
     const name = person.name && person.name.value;
     const title = document.querySelector('#admin-detail-title');
     if (name && title) title.textContent = name;
+    const original = document.querySelector('[data-person-original]');
+    if (original) original.hidden = !original.textContent || original.textContent === (title && title.textContent);
+    if (typeof adminMergeShown !== 'undefined' && adminMergeShown && adminMergeShownId === person.personId && adminMergeShown.journal) adminMergeShown.journal();
     const row = name && document.querySelector('#admin-results [data-admin-id="' + person.personId.replace(/["\\]/g, '\\$&') + '"] .pl-name');
     if (row) row.textContent = name;
     return view;

@@ -41,27 +41,32 @@ const ADMIN_OWNER_UNKNOWN_TEXT = 'Нет ясного ответа: неизве
 // Refusals after which the card on screen may be out of date.
 const ADMIN_OWNER_REREAD = ['person_owner_decision_stale', 'person_preview_digest_mismatch', 'film_person_precondition', 'film_person_fence'];
 
-// The two parts every name or title editor of these screens is made of: the current value (read-only) and the other variants, each with «Сделать главным». The Film card uses them too.
-function adminCurrentValue(value, attr) {
-  return `<p class="pc-current${value ? '' : ' is-empty'}" ${attr}>${adminEscape(value || 'нет')}</p>`;
-}
-// item: {value, mark, remove?}. `pick` and `drop` name the data attributes the controller listens for.
-function adminVariantRows(items, pick, drop = '', lock = '') {
-  return items.map(item => `<li class="pc-other"><span>${adminEscape(item.value)}</span><small>${adminEscape(item.mark || '')}</small><button type="button" class="pc-link" ${pick}="${adminEscape(item.value)}" aria-label="Сделать главным «${adminEscape(item.value)}»"${lock}>Сделать главным</button>`
-    + (item.remove ? `<button type="button" class="pc-other-x" ${drop}="${adminEscape(item.value)}" aria-label="Удалить вариант «${adminEscape(item.value)}»" title="Удалить вариант"${lock}><span aria-hidden="true">×</span></button>` : '') + '</li>').join('');
-}
-
-// Other Russian names to choose from: accepted name facts, names stored as Russian and everything the owner added. Script is not a mark. `extra`: a value the owner tried to add that the Person already had.
+// The other Russian names to choose from: accepted name facts, names stored as Russian and everything the owner added. Script is not a mark. `extra`: a value the owner tried to add that the Person already had.
 const ADMIN_NAME_SOURCE_TEXT = {owner: 'добавлен тобой', previous: 'было раньше', tmdb: 'TMDB', wikidata: 'Wikidata', ai: 'ИИ', dictionary: 'словарь'};
-function adminPersonNameRows(person, lock = '', extra = []) {
+function adminPersonNameItems(person, extra = []) {
   const current = (person.name && person.name.value) || '';
   const items = (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || item.mark || item.source === 'owner' || item.source === 'previous' || /^ru/i.test(item.language || '')))
     .map(item => ({value: item.value, mark: ADMIN_NAME_SOURCE_TEXT[item.mark || item.source]}));
   for (const value of extra) if (value !== current && !items.some(item => item.value === value)) items.push({value});
-  return adminVariantRows(items, 'data-owner-variant', '', lock);
+  return items;
+}
+// One list of names: the house on the main one is the heading, the outlined house on a row moves it there.
+function adminPersonNameRows(person, lock = '', extra = []) {
+  const icon = typeof ADMIN_ICON_HOME === 'string' ? ADMIN_ICON_HOME : '';
+  return adminPersonNameItems(person, extra).map(item => `<li class="pc-other"><button type="button" class="fc-home" data-owner-variant="${adminEscape(item.value)}" aria-label="Сделать главным «${adminEscape(item.value)}»" title="Сделать главным"${lock}>${icon}</button><span class="fc-name">${adminEscape(item.value)}</span><small>${adminEscape(item.mark || '')}</small></li>`).join('');
+}
+// «Другие написания»: the spellings TMDB gave that are already on the card and are not in the list of names. Nothing is read on the press.
+function adminPersonSpellings(person) {
+  const shown = new Set([(person.name && person.name.value) || '', ...adminPersonNameItems(person).map(item => item.value)]);
+  const values = (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && !shown.has(item.value) && item.source !== 'owner' && item.source !== 'previous'
+    && (item.source === 'tmdb' || /^person:tmdb_/.test(item.recordId || ''))).map(item => item.value);
+  return [...new Set(values)];
+}
+function adminPersonMainMark(named) {
+  return named ? `<span class="fc-home is-main" role="img" aria-label="Главное имя" title="Главное имя">${typeof ADMIN_ICON_HOME_MAIN === 'string' ? ADMIN_ICON_HOME_MAIN : ''}</span>` : '<span class="fc-home"></span>';
 }
 
-// state: {phase: idle|busy|result|refused|unknown, result?, error?: {code}, draft?: {value}, extra?: [value]}.
+// state: {phase: idle|busy|result|refused|unknown, result?, error?: {code}, draft?: {value}, extra?: [value], open?, spellings?}.
 function adminPersonOwnerEditor(person, state) {
   const st = state || {phase: 'idle'};
   const lock = st.phase === 'busy' ? ' disabled' : '';
@@ -73,6 +78,15 @@ function adminPersonOwnerEditor(person, state) {
   else if (st.phase === 'unknown') panel = `<p class="pc-error" data-owner-state="unknown" tabindex="-1" role="alert">${adminEscape(ADMIN_OWNER_UNKNOWN_TEXT)}${reread}</p>`;
   else if (st.phase === 'busy') panel = '<p class="pl-note" data-owner-state="busy" role="status">Сохраняю…</p>';
   const rows = adminPersonNameRows(person, lock, st.extra);
-  return `<section class="pc-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
-    + `<label for="admin-owner-value">Имя по-русски</label>${adminCurrentValue(person.name && person.name.value, 'data-owner-current')}<div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock || (String(value).trim() ? '' : ' disabled')}>Добавить</button></div><ul class="pc-others" data-owner-variants${rows ? '' : ' hidden'}>${rows}</ul><div aria-live="polite">${panel}</div></section>`;
+  const main = (person.name && person.name.value) || '';
+  // A Person without a Russian name shows the field at once; anyone else gets it on a press.
+  const open = st.open || !main;
+  const spellings = adminPersonSpellings(person);
+  const toggle = spellings.length ? `<button type="button" class="pc-link" data-person-spellings aria-expanded="${Boolean(st.spellings)}">${st.spellings ? 'Скрыть другие написания' : 'Другие написания'}</button>` : '';
+  const list = spellings.length ? `<ul class="fc-all pj-all" data-person-spellings-list${st.spellings ? '' : ' hidden'}>${spellings.map(item => `<li>${adminEscape(item)}</li>`).join('')}</ul>` : '';
+  return `<section class="pj-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
+    + `<div class="fc-main">${adminPersonMainMark(Boolean(main))}<h2 id="admin-detail-title" tabindex="-1">${adminEscape(adminPersonHeading(person))}</h2></div>`
+    + `<ul class="fc-names" data-owner-variants${rows ? '' : ' hidden'}>${rows}</ul>`
+    + `<div class="fc-under"><button type="button" class="pc-link" data-owner-act="open"${open ? ' hidden' : ''}>+ Добавить имя</button><div class="pc-field fc-add"${open ? '' : ' hidden'}><input class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="${main ? 'Ещё одно имя' : 'Имя по-русски'}" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock || (String(value).trim() ? '' : ' disabled')}>Добавить</button></div>${toggle}</div>`
+    + `${list}<div aria-live="polite">${panel}</div></section>`;
 }

@@ -126,7 +126,11 @@ function adminPersonMergeMount(host, person, deps) {
     const target = event.target && event.target.closest ? event.target.closest('[data-merge-act]') : null;
     if (!target) return;
     const act = target.getAttribute('data-merge-act');
-    if (act === 'open') { state.open = true; paint(); const field = host.querySelector('[data-merge-query]'); if (field && field.focus) field.focus(); return; }
+    if (act === 'open') {
+      if (writing) return;
+      // A second press closes the search; a comparison or an answer on screen gives way to it.
+      if (state.open && (state.phase === 'idle' || state.phase === 'refused')) { latest += 1; searchSeq += 1; state.open = false; state.query = ''; state.found = null; state.phase = 'idle'; paint(); return; }
+      latest += 1; state.phase = 'idle'; state.preview = null; state.input = null; state.open = true; paint(); const field = host.querySelector('[data-merge-query]'); if (field && field.focus) field.focus(); return; }
     if (act === 'close') { latest += 1; state.open = false; state.query = ''; state.found = null; state.phase = 'idle'; state.preview = null; state.input = null; searchSeq += 1; paint(); return; }
     if (act === 'choose') return mergeWith(target.getAttribute('data-merge-partner'));
     if (act === 'confirm') return confirm();
@@ -143,5 +147,7 @@ function adminPersonMergeMount(host, person, deps) {
   host.addEventListener('click', onClick);
   host.addEventListener('input', onInput);
   if (!deps.initial || deps.initial.ledger === undefined) loadLedger();
-  return {state, paint, click: onClick, input: onInput, loadLedger, search, offer: mergeWith};
+  // A saved name changes the journal, not the rest of the block.
+  const journal = () => { const part = !disposed && slot() && host.querySelector('[data-merge-ledger-slot]'); if (part) part.innerHTML = adminMergeLedger(state.ledger, person); };
+  return {state, paint, journal, click: onClick, input: onInput, loadLedger, search, offer: mergeWith};
 }

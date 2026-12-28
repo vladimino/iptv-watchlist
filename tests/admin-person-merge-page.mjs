@@ -18,7 +18,7 @@ const sources = ['src/admin/client.js', 'src/admin/person-name-client.js', 'src/
 void srcOf;
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonMergeEditor,adminPersonMergeMount,adminPersonDetailPanel,adminPersonHit,adminMergeRefusalText,adminMergeBlockers,ADMIN_MERGE_BLOCKER_TEXT,ADMIN_MERGE_REFUSAL_TEXT,ADMIN_MERGE_RESULT_TEXT};', ctx);
+vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminMergeWho,adminMergeDouble,adminMergeLedger,adminPersonMergeEditor,adminPersonMergeMount,adminPersonDetailPanel,adminPersonHit,adminMergeRefusalText,adminMergeBlockers,ADMIN_MERGE_BLOCKER_TEXT,ADMIN_MERGE_REFUSAL_TEXT,ADMIN_MERGE_RESULT_TEXT};', ctx);
 const api = ctx.api;
 
 // the controller's fetch: the S4 detail GET of the partner is served by the real detail route, the POSTs by the real write route
@@ -188,11 +188,31 @@ assert.equal(detail.verdict, 'found');
   const undo = api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: [{mergeId: 'owner:a', at: '2026-11-03T09:05:00Z', recordIds: ['person:director/abbey-lee']}, {mergeId: 'owner:b', at: '2026-11-03T18:40:00Z', recordIds: ['person:actor/other']}]},
     preview: {action: 'undo', effects: {restored: [{personId: 'x', recordIds: ['person:director/abbey-lee']}]}}});
   assert.match(undo, /Вернутся отдельно: «Abbey Lee Kershaw» \(режиссёр\)\./);
-  assert.match(undo, /Объединено 03\.11\.2026,? 10:05: «Abbey Lee Kershaw»/);
-  assert.match(undo, /Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли» \(актёр\)|Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли»/);
+  assert.match(undo, /<li data-merge-id="owner:a"><time>03\.11\.2026<\/time><span>Объединён дубль «Abbey Lee Kershaw»<\/span><button [^>]*data-merge-act="undo" data-merge-id="owner:a">Отменить/);
+  assert.match(undo, /<li data-merge-id="owner:b"><time>03\.11\.2026<\/time><span>Объединён дубль «Эбби Ли»<\/span>/, 'a merged Person without a spelling of its own has the name it shares');
+  assert.ok(undo.indexOf('data-merge-id="owner:b"') < undo.indexOf('data-merge-id="owner:a"'), 'the newest first');
   const merge = foreignSame => api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: []}, sides: [], preview: {action: 'merge', effects: {foreignSame}}});
   assert.match(merge([['a', 'b']]), /data-merge-foreign>Есть и другие решения/);
   assert.doesNotMatch(merge([]), /data-merge-foreign/);
+}
+
+// 3e. AIR-1253: a nickname never names a merged Person. Joe Russo's duplicate shares both names with the card, so its only spellings of its own are TMDB's «also known as».
+{
+  const person = {personId: 'person:director/Joe Russo', revision: 2, name: {value: 'Джо Руссо'}, originalName: 'Джо Руссо', aliases: [{value: 'Gozie Agbo', kind: 'name', source: 'tmdb', type: 'aka', recordId: 'person:tmdb_director/19271'}, {value: 'The Russo Brothers', kind: 'name', source: 'tmdb', type: 'aka', recordId: 'person:tmdb_director/19271'}]};
+  assert.equal(api.adminMergeWho(person, [['person:tmdb_director/19271']]), 'человек с тем же именем, что «Джо Руссо»');
+  assert.equal(api.adminMergeDouble(person, ['person:tmdb_director/19271']), 'Джо Руссо');
+  assert.doesNotMatch(api.adminMergeLedger({state: 'ready', items: [{mergeId: 'owner:r', at: '2026-12-28T10:00:00Z', recordIds: ['person:tmdb_director/19271']}]}, person), /Gozie|Russo Brothers/);
+}
+
+// 3f. the name rows of the journal come from the stored moments of the aliases; a replaced name is paired with the new one only when both were stored at once.
+{
+  const at = '2026-12-28T09:00:00.000Z';
+  const person = {personId: 'p', name: {value: 'Джо Руссо'}, aliases: [{value: 'Джо Руссо', preferred: true, namedAt: at}, {value: 'Джозеф Руссо', previousAt: at, addedAt: '2026-12-27T09:00:00.000Z'}]};
+  const html = api.adminMergeLedger({state: 'ready', items: []}, person);
+  assert.match(html, /<time>28\.12\.2026<\/time><span>Имя: Джозеф Руссо → Джо Руссо<\/span><\/li><li><time>27\.12\.2026<\/time><span>Добавлено имя «Джозеф Руссо»<\/span>/);
+  const apart = {...person, aliases: [person.aliases[0], {value: 'Джозеф Руссо', previousAt: '2026-12-01T00:00:00.000Z'}]};
+  assert.match(api.adminMergeLedger({state: 'ready', items: []}, apart), /<span>Имя: Джо Руссо<\/span>/);
+  assert.match(api.adminMergeLedger({state: 'ready', items: []}, {personId: 'p', aliases: []}), /data-merge-ledger="empty" hidden><\/section>/);
 }
 
 // 4. every typed refusal is a text; the 12 undo_not_exact blockers are each their own typed state; an unknown code is shown as the code

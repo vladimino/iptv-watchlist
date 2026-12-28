@@ -77,7 +77,7 @@ const head=(person,rest)=>person.redirected?{requestedId:person.requestedId,pers
 // ---- detail ----
 // One pass over this Person's credits. `films` counts distinct canonical Films in any role; a credit of a retired Film makes both counts unknown (it may name a Film already counted).
 const countersSql=watched=>'SELECT COUNT(*) AS films,SUM('+(watched?watchedFilmSql(PERSON_FILM_ID_SQL):'0')+') AS watched,SUM(EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)) AS retired FROM (SELECT DISTINCT film_id AS id FROM film_person_credit_record c WHERE c.person_id=? AND '+notRemoved('c.film_id')+') f';
-async function counters(env,personId){
+export async function readPersonCounters(env,personId){
  const db=database(env),before=await readFactAuthorities(env);
  const count=watched=>removalAware(sql=>one(db,sql(countersSql(watched)),[personId]));
  let watched=before.personal.ok,row;
@@ -104,7 +104,7 @@ export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
   const gate=await opening(rawEnv),env=gate.env,who=await identify(env,segment);
-  const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),counters(env,who.personId)]);
+  const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),readPersonCounters(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
   await still(gate);
   return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),latinName:latinNameOf(person.name.original,person.aliases),roles:person.roles,counters:counts,portrait:portraitOf(person.portrait)}}));

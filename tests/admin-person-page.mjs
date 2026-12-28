@@ -389,10 +389,21 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.doesNotMatch(call('adminPersonHit', row, {kind: 'person', id: ''}), /прежним/);
 }
 
+// ================= 8b. AIR-1253: «Фильмы» and «Ты видел» beside the portrait, by the counter of the public Person page
+{
+  const body = await (await live.handle(new URL('https://admin.test/api/admin/person-id/' + enc(SURVIVOR)), {method: 'GET'})).json();
+  assert.equal(body.person.counters.films, 50, 'distinct Films of both merged records');
+  assert.equal(body.person.counters.watched, null, 'an authority that cannot be read is unknown, never zero');
+  const facts = counters => call('adminPersonFacts', {roles: ['director', 'actor'], counters});
+  assert.equal(facts({films: 9, watched: 6}), '<dl class="pc-credits"><div><dt>Роли</dt><dd>режиссёр, актёр</dd></div><div><dt>Фильмы</dt><dd>9</dd></div><div><dt>Ты видел</dt><dd>6</dd></div></dl>');
+  assert.match(facts({films: 9, watched: 0}), /Ты видел<\/dt><dd>0</);
+  assert.doesNotMatch(facts({films: null, watched: null}), /Фильмы|Ты видел/);
+}
+
 // ================= 9. the whole UI is read-only, GET-only, snapshot-free and offline =================
 {
   // AIR-982 S6a: the owner editor block (plain buttons and one text field, tests/admin-person-owner-page.mjs) is the ONE write block of the card; everything outside it stays read-only.
-  const OWNER_BLOCK = /<section class="(?:pc-name|admin-merge-editor pc-merge)"[\s\S]*?<\/section>/g;
+  const OWNER_BLOCK = /<section class="pj-name"[\s\S]*?<\/section>|<section class="admin-merge-editor"[\s\S]*?<\/div><\/section>/g;
   for (const html of allMarkup.map(item => item.replace(OWNER_BLOCK, ''))) {
     assert.doesNotMatch(html, /<form|<input|<textarea|<select|contenteditable|method=|name="person-name|admin-name-form|data-title-review|<button type="submit"/i, 'no write control in the Person group or card');
     for (const button of html.match(/<button[^>]*>/g) || []) assert.match(button, /data-admin-more="person"|data-nameless-more|data-admin-person-restart|data-admin-person-films-(more|restart)/, 'only read-side buttons: ' + button);
