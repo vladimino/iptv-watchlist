@@ -11,6 +11,7 @@ import {filmDetailVerdict} from '../src/film-detail-route.js';
 import {resolveFilmIdentity} from '../src/film-aggregate-resolver.js';
 import {filmDetailRead} from '../src/canonical-read-model.js';
 import {filmCreditsRead} from '../src/film-credits-reader.js';
+import {filmPageDetailSpecs} from '../src/film-tmdb-detail.js';
 
 const AT = '2026-12-22T10:00:00.000Z';
 const q = value => value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'";
@@ -85,7 +86,7 @@ for (const mode of ['legacy', 'canonical']) {
   assert.equal(seen.tmdb_10.answer.display.state, 'unavailable', 'a too deep retired-id set is refused by the readers, not by this batch');
   for (const segment of ['tmdb_1', 'l1', 'film%3Amovie', 'film%3Aold', 'only', 'tmdb_2', 'tmdb_3', 'tmdb_4']) assert.equal(seen[segment].trips, 3, mode + ' ' + segment + ' round trips');
   for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'tmdb_555', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
-  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 20 : 18);
+  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 21 : 20);
   // the HTML document asks for the status only
   const db = d1Standin(file), status = await filmDetailVerdict({DB: db}, 'tmdb_1', {statusOnly: true});
   assert.deepEqual([status.htmlStatus, db.calls.queries + db.calls.batches], [200, 2]);
@@ -153,5 +154,38 @@ for (const [label, ddl, mode] of [
       if (/^SCAN /.test(step) && !/AS \(?WITH a\(film_d/.test(text) && !text.includes('film_d,limit_d')) assert.match(step, names, step + ' <- ' + text.slice(0, 200));
     }
   }
+}
+// ---- production countries and characters (migration 0116): one batch, mapped to the canonical Person by the TMDB actor record ----
+{
+  const character = (record, position, name, voice = 0) => `INSERT INTO film_character (film_id,record_id,position,character_name,voice) VALUES ('film:movie','person:tmdb_actor/${record}',${position},${q(name)},${voice});`;
+  const credit = (id, holder, ordinal) => `INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:movie','${id}','actor',${ordinal});`
+    + `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('film:movie','${id}','${holder}','actor','legacy',${ordinal},NULL,NULL,'${AT}');`;
+  const record = (id, holder) => [...new Set([holder, id])].map(own => `INSERT OR IGNORE INTO person (id,role_id,contract_version,updated_at) VALUES ('${own}','${own.slice(7)}',1,'${AT}');`).join('') + `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${id}','${holder}','tmdb','${AT}','${AT}');`;
+  const name = (id, holder, value) => `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES ('${id}','${holder}','name','${value}','legacy',NULL,'original','${AT}',NULL);INSERT INTO person_alias VALUES ('${holder}','name','${value}',NULL);`;
+  // 5: a Letterboxd credit whose Person also holds a TMDB actor record (a merge). 6: the Person holds only the TMDB director record of the same TMDB person.
+  // 7: the Person only has trusted evidence of the TMDB id. 8: the TMDB actor record now belongs to another Person (a split), so it names nobody here.
+  const extra = record('person:actor/merged', 'person:actor/merged') + record('person:tmdb_actor/55', 'person:actor/merged') + name('person:actor/merged', 'person:actor/merged', 'Merged') + credit('person:actor/merged', 'person:actor/merged', 3)
+    + record('person:tmdb_director/66', 'person:tmdb_director/66') + name('person:tmdb_director/66', 'person:tmdb_director/66', 'Both') + credit('person:tmdb_director/66', 'person:tmdb_director/66', 4)
+    + record('person:actor/bridged', 'person:actor/bridged') + name('person:actor/bridged', 'person:actor/bridged', 'Bridged') + credit('person:actor/bridged', 'person:actor/bridged', 5)
+    + `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES ('person:actor/bridged','person:actor/bridged','tmdb_person','77',1,0,'tmdb','bridge','${AT}');`
+    + record('person:tmdb_actor/88', 'person:tmdb_actor/88')
+    + `INSERT INTO film_production_country (film_id,country_code,position) VALUES ('film:movie','US',0),('film:movie','DE',1);`
+    + character(1, 0, 'Hero') + character(1, 1, 'Narrator', 1) + character(55, 0, 'Merged role') + character(66, 0, null, 1) + character(77, 0, 'Bridged role') + character(88, 0, 'Split away') + character(999, 0, 'Unknown actor');
+  for (const mode of ['canonical', 'legacy']) {
+    const file = world(extra, mode), before = sha(file);
+    const {answer, trips} = await same(file, 'tmdb_1', mode + ' countries and characters');
+    assert.equal(trips, 3, 'no extra round trip');
+    assert.deepEqual(answer.sections.metadata.countries, ['US', 'DE'], 'stored order');
+    const characters = Object.fromEntries(answer.sections.credits.people.filter(item => item.characters).map(item => [item.name.value, item.characters.map(role => [role.name, role.voice])]));
+    assert.deepEqual(characters, mode === 'legacy' ? {} : {'Актёр': [['Hero', false], ['Narrator', true]], Merged: [['Merged role', false]], Both: [[null, true]], Bridged: [['Bridged role', false]]});
+    assert.equal(sha(file), before, 'no GET writes');
+    for (const sql of texts(file)) for (const {detail} of d1Standin(file).sql('EXPLAIN QUERY PLAN ' + sql)) assert.doesNotMatch(detail.replace(/^[|` -]+/, ''), /^SCAN (?!k\b|CONSTANT|\(subquery)/, detail);
+  }
+  function texts() { return filmPageDetailSpecs('film:movie', {characters: true}).map(([text]) => text.replace('?', "'film:movie'")); }
+  // without the schema the answer is as before
+  const file = world('', 'canonical');
+  exec(file, 'PRAGMA foreign_keys=OFF;DROP TABLE film_character;DROP TABLE film_production_country;');
+  const {answer} = await same(file, 'tmdb_1', 'no countries schema');
+  assert.deepEqual([answer.verdict, answer.sections.metadata.countries, answer.sections.credits.state, answer.sections.credits.people.some(item => item.characters)], ['found', undefined, 'resolved', false]);
 }
 console.log('film-detail-base-read: ok');

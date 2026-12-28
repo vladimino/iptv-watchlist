@@ -416,7 +416,8 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
+ scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\nconst {holderSql}=PersonKeys;\n'),
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
   'const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
@@ -570,7 +571,6 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-export.js','LetterboxdExport'),
  scoped('src/letterboxd-match.js','LetterboxdMatch'),
  scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),
- scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\n'),
  scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\n'+
   'const {UpstreamCooldownSkip}=UpstreamCooldown;\n'+
   'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'+
