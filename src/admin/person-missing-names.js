@@ -1,5 +1,6 @@
 // AIR-1112 (ADR 0296 decisions 1 and 6), AIR-1151: the list of «Люди» without a search: the People automatic enrichment cannot name (directors and leading actors of the owner's Films), one line each (name, role). A line opens the card, where the name is saved;
 // a saved Person leaves the list and the next one is offered. It reads through the existing GET routes, writes nothing and stores nothing.
+// AIR-1243 (owner decision of 2026-12-28): the block is collapsed, and nothing of the list is read until the owner opens it; closing it ends the walk, as leaving «Люди» does.
 // AIR-1196: the list continues by itself over batches that hold nobody (ADR 0273 section 4: one request after another, what was examined is shown, the owner can stop) until it has a line, reaches
 // the end, fails or meets the cap. It says nobody is left only after the end was reached.
 // `adminEscape`, `adminUrl` come from the page script and `adminCall` and the person reads from the modules bundled with it.
@@ -13,7 +14,7 @@ const ADMIN_NAMELESS_PAUSE_MS = 400;
 const ADMIN_NAMELESS_PARALLEL = 2;
 const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', read: 0, stop: false, started: false, interrupted: false,
   // Requests made since the owner last asked, and whether the first line was offered to be opened.
-  spent: 0, opened: false, current: '', deps: {}};
+  spent: 0, opened: false, current: '', expanded: false, painted: false, deps: {}};
 // The walk reads no further by itself: the owner stopped it, or it met the cap.
 function adminNamelessHeld() {
   return adminNameless.stop || adminNameless.spent >= ADMIN_NAMELESS_REQUESTS;
@@ -35,13 +36,20 @@ function adminNamelessFoot(model) {
   if (model.next) return '<button type="button" class="pc-link pl-more" data-nameless-more>Показать ещё</button>';
   return model.rows.length ? '' : '<p class="pl-note" role="status">Вручную называть некого.</p>';
 }
+function adminNamelessBody(model) {
+  if (!model.expanded) return '';
+  return `<ul class="pl-list" data-nameless-list>${model.rows.map(adminNamelessRow).join('')}</ul><div data-nameless-foot>${adminNamelessFoot(model)}</div>`;
+}
 function adminNamelessMarkup(model) {
-  return `<h2 id="admin-nameless-title" class="pl-title">Без русского имени</h2><ul class="pl-list" data-nameless-list>${model.rows.map(adminNamelessRow).join('')}</ul><div data-nameless-foot>${adminNamelessFoot(model)}</div>`;
+  return `<h2 id="admin-nameless-title" class="pl-title"><button type="button" class="pl-toggle" data-nameless-toggle aria-expanded="${model.expanded}">Без русского имени</button></h2><div data-nameless-body>${adminNamelessBody(model)}</div>`;
 }
 
-// The whole list is painted only when it is read from its start. Every later change touches its own node.
+// The whole list is painted only when it is read from its start or opened. Every later change touches its own node. The title stays in place, so its button keeps the focus.
 function adminNamelessPaint() {
-  if (adminNameless.host) adminNameless.host.innerHTML = adminNamelessMarkup(adminNameless);
+  if (!adminNameless.host) return;
+  const body = adminNamelessNode('[data-nameless-body]');
+  if (body) body.innerHTML = adminNamelessBody(adminNameless);
+  else adminNameless.host.innerHTML = adminNamelessMarkup(adminNameless);
 }
 function adminNamelessNode(selector) {
   const host = adminNameless.host;
@@ -165,6 +173,14 @@ async function adminNamelessLoad(restart, auto) {
 function adminNamelessClick(event) {
   const target = event.target;
   if (!target || !target.closest) return null;
+  const toggle = target.closest('[data-nameless-toggle]');
+  if (toggle) {
+    adminNameless.expanded = !adminNameless.expanded;
+    if (toggle.setAttribute) toggle.setAttribute('aria-expanded', String(adminNameless.expanded));
+    adminNamelessPaint();
+    adminNamelessShow(adminNameless.expanded);
+    return null;
+  }
   if (target.closest('[data-nameless-more]')) return adminNamelessLoad(false);
   if (target.closest('[data-nameless-restart]')) return adminNamelessLoad(!adminNameless.next);
   // The request on the way is still taken; no further one follows.
@@ -189,12 +205,18 @@ function adminNamelessMark(id) {
     else link.removeAttribute('aria-current');
   }
 }
-// The list is on screen in «Люди» without a search. It is read once per visit: coming back shows what was read, and a walk that leaving interrupted goes on from its cursor.
+// The block is shown in «Люди» without a search; its list is on screen only while the owner keeps it open.
 function adminNamelessSync(state) {
   if (!adminNameless.host) return;
   const show = state.view === 'people' && !state.q;
   adminNameless.host.hidden = !show;
+  // Painted when first shown, collapsed.
+  if (show && !adminNameless.painted) { adminNameless.painted = true; adminNamelessPaint(); }
   adminNamelessMark(show || state.view === 'people' ? state.id : '');
+  adminNamelessShow(show && adminNameless.expanded);
+}
+// The list is read once per visit: coming back shows what was read, and a walk that leaving or closing interrupted goes on from its cursor.
+function adminNamelessShow(show) {
   if (show === adminNameless.visible) return;
   adminNameless.visible = show;
   if (!show) {
