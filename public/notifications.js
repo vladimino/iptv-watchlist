@@ -112,10 +112,10 @@ const Notifications=(()=>{
  function store({fetch:request,now=Date.now}){
   // status: 'loading' (not answered yet), 'hidden' (404: there is no feed), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
   // `menuUnread` and `latestId` are one header read: the count and the bound of its "mark all".
- const state={status:'loading',unread:0,total:0,latestId:null,menuUnread:0,menu:[],pending:new Set(),error:''};
+ const state={status:'loading',unread:0,total:0,types:null,latestId:null,menuUnread:0,menu:[],pending:new Set(),error:''};
   // The history page's view. `latestId` is the newest notification of the moment the view was read: the bound of its "mark" buttons and of its later pages,
   // so `unread` and the group counts are what those buttons mark.
-  const view=state.view={active:false,unreadOnly:false,status:'loading',groups:[],nextGroups:null,latestId:null,unread:0};
+  const view=state.view={active:false,unreadOnly:false,type:'',status:'loading',groups:[],nextGroups:null,latestId:null,unread:0};
   // `writes` moves with every write, so an answer that crossed one is not believed; `epoch` moves when the view is started over.
   const listeners=new Set();let writes=0,epoch=0,menuReading=null,viewReading=null;const loadingMore=new Set();
   const changed=()=>{for(const listener of listeners)listener(state);};
@@ -132,11 +132,11 @@ const Notifications=(()=>{
     if(before===writes||attempt===2)return answer;
    }
   }
-  const viewUrl=(extra='',upTo=null)=>{const query=[view.unreadOnly?'unread=1':'',extra,upTo?'upTo='+upTo:''].filter(Boolean).join('&');return query?FEED+'?'+query:FEED;};
+  const viewUrl=(extra='',upTo=null)=>{const query=[view.unreadOnly?'unread=1':'',view.type?'type='+view.type:'',extra,upTo?'upTo='+upTo:''].filter(Boolean).join('&');return query?FEED+'?'+query:FEED;};
   async function readMenu(){
    const answer=await fresh(MENU);
    if(validFeed(answer.data)){
-    state.menu=answer.data.groups;state.unread=answer.data.unread;state.total=answer.data.total;state.latestId=answer.data.latestId;state.menuUnread=answer.data.unread;state.status='ready';
+    state.menu=answer.data.groups;state.unread=answer.data.unread;state.total=answer.data.total;state.latestId=answer.data.latestId;state.types=answer.data.types??null;state.menuUnread=answer.data.unread;state.status='ready';
    }else if(answer.status===404){state.status='hidden';state.menu=[];state.unread=0;}
    // Only a 404 means "no feed": a server or network fault, or an unreadable answer, is shown as such with a retry.
    else state.status='unavailable';
@@ -148,8 +148,9 @@ const Notifications=(()=>{
    if(at!==epoch)return;
    if(!validFeed(data))view.status='unavailable';
    else{
-    state.unread=data.unread;state.total=data.total;
-    Object.assign(view,{status:'ready',groups:data.groups,nextGroups:data.nextGroups,latestId:data.latestId,unread:data.unread});
+    state.unread=data.unread;state.total=data.total;state.types=data.types??null;
+    // Under a type filter the view's unread, which «Пометить все прочитанными» marks, is that type's.
+    Object.assign(view,{status:'ready',groups:data.groups,nextGroups:data.nextGroups,latestId:data.latestId,unread:view.type?data.types?.[view.type]?.unread??0:data.unread});
    }
    changed();
   }
@@ -166,13 +167,13 @@ const Notifications=(()=>{
   const refresh=()=>Promise.all([loadMenu(),restartView()]);
   const hasNewer=()=>view.active&&view.status==='ready'&&state.latestId!==null&&(view.latestId===null||state.latestId>view.latestId);
   // What the page holds, for a return by Back.
-  const snapshot=()=>view.active&&view.status==='ready'?{view:{...view},unread:state.unread,total:state.total}:null;
+  const snapshot=()=>view.active&&view.status==='ready'?{view:{...view},unread:state.unread,total:state.total,types:state.types}:null;
   function restore(held){
-   epoch++;Object.assign(view,held.view,{active:true,status:'ready'});state.unread=held.unread;state.total=held.total;
+   epoch++;Object.assign(view,held.view,{active:true,status:'ready'});state.unread=held.unread;state.total=held.total;state.types=held.types??null;
   }
-  function openView(unreadOnly){
-   if(view.active&&view.unreadOnly===unreadOnly)return Promise.resolve();
-   Object.assign(view,{active:true,unreadOnly,status:'loading',groups:[],nextGroups:null,latestId:null});
+  function openView(unreadOnly,type=''){
+   if(view.active&&view.unreadOnly===unreadOnly&&view.type===type)return Promise.resolve();
+   Object.assign(view,{active:true,unreadOnly,type,status:'loading',groups:[],nextGroups:null,latestId:null});
    state.error='';
    const done=restartView();
    changed();
@@ -249,9 +250,10 @@ const Notifications=(()=>{
    if(!key&&whole){view.unread=0;if(view.unreadOnly)view.nextGroups=null;}
   }
   // `upTo` is the newest notification the owner has seen; `group` narrows the mark to one group.
-  const readAll=(upTo,group=null)=>{
+  // `type` narrows it to what the type filter covers.
+  const readAll=(upTo,group=null,type='')=>{
    if(!upTo)return Promise.resolve();
-   return write(group?'group:'+group:'all',FEED+'/read-all',group?{upTo,group}:{upTo},async data=>{
+   return write(group?'group:'+group:'all',FEED+'/read-all',{upTo,...(group?{group}:{}),...(type?{type}:{})},async data=>{
     state.unread=data.unread;
     if(view.active&&view.status==='ready')markShown(upTo,group);
     changed();
@@ -263,7 +265,9 @@ const Notifications=(()=>{
  }
 
  // ---- the page ----
- const emptyText='Пока нет уведомлений.',emptyUnreadText='Непрочитанных уведомлений нет.';
+ const emptyText='Пока нет уведомлений.',emptyUnreadText='Непрочитанных уведомлений нет.',emptyTypeText='Уведомлений этого типа нет.';
+ const TYPE_NAMES={person:'Персоны',anticipated:'Особо жду',find:'Исключительные находки'};
+ const typeFrom=url=>{const value=url.searchParams.get('type');return Object.hasOwn(TYPE_NAMES,value)?value:'';};
  const faultHtml='<p class="notify-status" role="alert">Уведомления сейчас недоступны. <button type="button" class="notify-link" data-notify-retry>Повторить</button></p>';
  const badgeText=count=>count>99?'99+':String(count);
  const HELD=['data-notify-read','data-notify-all','data-notify-group-read','data-notify-group-more','data-notify-more','data-notify-close','data-notify-retry','data-notify-refresh'];
@@ -295,12 +299,12 @@ const Notifications=(()=>{
    if(restore)button.focus();
   }
   // A modal dialog keeps the focus inside and closes on Escape. «Отмена» is focused first: the action cannot be undone.
-  function confirmMark(title,count){
+  function confirmMark(title,count,note=''){
    return new Promise(resolve=>{
     let agreed=false;
     const node=dialog=doc.createElement('dialog');
     node.className='notify-confirm';node.setAttribute('aria-labelledby','notify-confirm-title');node.setAttribute('aria-describedby','notify-confirm-text');
-    node.innerHTML=`<h2 id="notify-confirm-title">${escape(title)}</h2><p id="notify-confirm-text">${escape(markedText(count))} Отменить это действие нельзя.</p>`
+    node.innerHTML=`<h2 id="notify-confirm-title">${escape(title)}</h2><p id="notify-confirm-text">${escape(markedText(count))}${escape(note)} Отменить это действие нельзя.</p>`
      +`<div class="notify-confirm-actions"><button type="button" class="notify-action" data-notify-cancel autofocus>Отмена</button><button type="button" class="notify-action is-primary" data-notify-confirm>${ENVELOPE}<span>Пометить прочитанными</span></button></div>`;
     node.addEventListener('click',event=>{
      // A press on the backdrop lands on the dialog itself.
@@ -314,16 +318,17 @@ const Notifications=(()=>{
   async function askAll(trigger,fromPage){
    const {view}=feed.state,upTo=fromPage?view.latestId:feed.state.latestId,count=fromPage?view.unread:feed.state.menuUnread;
    if(!upTo||!count||dialog)return;
-   const agreed=await confirmMark('Пометить все прочитанными?',count);
+   const type=fromPage?view.type:'';
+   const agreed=type?await confirmMark(`Пометить прочитанными всё в фильтре «${TYPE_NAMES[type]}»?`,count,' Остальные типы не изменятся.'):await confirmMark('Пометить все прочитанными?',count);
    trigger.focus?.();
-   if(agreed)await feed.readAll(upTo);
+   if(agreed)await feed.readAll(upTo,null,type);
   }
   async function askGroup(trigger,key){
    const group=feed.state.view.groups.find(found=>found.key===key),upTo=feed.state.view.latestId;
    if(!group?.unread||!upTo||dialog)return;
    const agreed=await confirmMark(group.kind==='find'?'Пометить находки прочитанными?':`Пометить группу «${groupTitle(group)}» прочитанной?`,group.unread);
    trigger.focus?.();
-   if(agreed)await feed.readAll(upTo,key);
+   if(agreed)await feed.readAll(upTo,key,feed.state.view.type);
   }
   // A redraw replaces the buttons; the focused one is found again so the keyboard stays in place.
   function paint(node,html){
@@ -350,7 +355,7 @@ const Notifications=(()=>{
    if(view.status==='unavailable'&&!view.groups.length)return faultHtml;
    if(view.status==='loading')return '<p class="notify-status">Загружаем…</p>';
    // An empty queue is said only when no older unread group is left to load.
-   const none=view.nextGroups?'':`<p class="notify-status">${view.unreadOnly?emptyUnreadText:emptyText}</p>`;
+   const none=view.nextGroups?'':`<p class="notify-status">${view.unreadOnly?emptyUnreadText:view.type?emptyTypeText:emptyText}</p>`;
    return (view.status==='unavailable'?faultHtml:'')
     +(view.groups.length?view.groups.map(group=>groupHtml(group,{home:home(),pending:state.pending,unreadView:view.unreadOnly,now:feed.now()})).join(''):none)
     +(view.nextGroups?'<button type="button" class="notify-more" data-notify-more>Показать ещё группы</button>':'');
@@ -375,16 +380,25 @@ const Notifications=(()=>{
     doc.getElementById('notify-page-error').innerHTML=errorHtml(state);
     // aria-disabled, not disabled: a disabled button drops the keyboard focus after its own press.
     doc.getElementById('notify-read-all').setAttribute('aria-disabled',String(!state.view.unread));
-    doc.getElementById('notify-count-all').textContent=counted?String(state.total):'';
-    doc.getElementById('notify-count-unread').textContent=counted?String(state.unread):'';
+    // «Все / Непрочитанные» count what the type filter covers; the type filter counts what that view holds.
+    const {type,unreadOnly}=state.view,scope=type?state.types?.[type]:state;
+    doc.getElementById('notify-count-all').textContent=counted?String(scope?.total??''):'';
+    doc.getElementById('notify-count-unread').textContent=counted?String(scope?.unread??''):'';
+    const part=unreadOnly?'unread':'total';
+    for(const key of ['',...Object.keys(TYPE_NAMES)]){
+     const name=key||'all';
+     doc.getElementById('notify-type-'+name).setAttribute('aria-pressed',String(type===key));
+     doc.getElementById('notify-type-count-'+name).textContent=counted?String((key?state.types?.[key]:state)?.[part]??''):'';
+    }
+    doc.getElementById('notify-type-summary').textContent=type?TYPE_NAMES[type]:'Все типы';
     for(const [id,on] of [['notify-view-all',false],['notify-view-unread',true]])doc.getElementById(id).setAttribute('aria-pressed',String(state.view.unreadOnly===on));
    }
   }
   // Only a history traversal restores; a reload or a new visit shows fresh data.
-  function restoreView(unreadOnly){
+  function restoreView(unreadOnly,type){
    let held=null;
    try{if(win.performance?.getEntriesByType('navigation')[0]?.type==='back_forward')held=JSON.parse(win.sessionStorage.getItem(SNAPSHOT));}catch{return false;}
-   if(!held?.view||held.view.unreadOnly!==unreadOnly||!Array.isArray(held.view.groups))return false;
+   if(!held?.view||held.view.unreadOnly!==unreadOnly||held.view.type!==type||!Array.isArray(held.view.groups))return false;
    if(win.history)win.history.scrollRestoration='manual';
    feed.restore(held);render();
    const scroll=()=>win.scrollTo(0,held.scrollY||0);
@@ -392,11 +406,12 @@ const Notifications=(()=>{
    return true;
   }
   // The choice stays in the address, as the filters of the other pages do, so a reload and Back keep it.
-  function showOnly(unread){
+  function showOnly(unread,type){
    const url=new URL(win.location.href);
    if(unread)url.searchParams.set('show','unread');else url.searchParams.delete('show');
+   if(type)url.searchParams.set('type',type);else url.searchParams.delete('type');
    win.history?.replaceState(win.history.state,'',url.pathname+url.search+url.hash);
-   feed.openView(unread);
+   feed.openView(unread,type);
   }
   doc.addEventListener('click',event=>{
    const target=event.target;
@@ -409,7 +424,14 @@ const Notifications=(()=>{
    const all=target.closest('[data-notify-all]');
    if(all){if(all.getAttribute('aria-disabled')!=='true')askAll(all,all.getAttribute('id')==='notify-read-all');return;}
    const view=target.closest('[data-notify-view]');
-   if(view){showOnly(view.getAttribute('data-notify-view')==='unread');return;}
+   if(view){showOnly(view.getAttribute('data-notify-view')==='unread',feed.state.view.type);return;}
+   const type=target.closest('[data-notify-type]');
+   if(type){showOnly(feed.state.view.unreadOnly,type.getAttribute('data-notify-type'));return;}
+   const drawer=page&&target.closest('#filter-toggle');
+   if(drawer){
+    const open=drawer.getAttribute('aria-expanded')!=='true';
+    drawer.setAttribute('aria-expanded',String(open));doc.getElementById('filters').setAttribute('data-open',String(open));return;
+   }
    const more=target.closest('[data-notify-group-more]');
    if(more){feed.moreGroup(more.getAttribute('data-notify-group-more'));return;}
    if(target.closest('[data-notify-more]')){feed.moreGroups();return;}
@@ -427,8 +449,8 @@ const Notifications=(()=>{
   feed.subscribe(render);
   render();
   if(page){
-   const unreadOnly=new URL(win.location.href).searchParams.get('show')==='unread';
-   if(!restoreView(unreadOnly))feed.openView(unreadOnly);
+   const here=new URL(win.location.href),unreadOnly=here.searchParams.get('show')==='unread',type=typeFrom(here);
+   if(!restoreView(unreadOnly,type))feed.openView(unreadOnly,type);
    // The list as it stands, kept for a return by Back (the browser builds the document again).
    win.addEventListener('pagehide',()=>{
     const held=feed.snapshot();

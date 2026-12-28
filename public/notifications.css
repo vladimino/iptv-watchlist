@@ -35,7 +35,10 @@
 .notify-menu-link{display:flex;flex-direction:column;color:var(--muted);font-size:12px;text-decoration:none;overflow-wrap:anywhere}
 .notify-menu-link:hover{color:var(--text)}
 .notify-menu-count{flex:none;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
-.notify-page{max-width:960px}
+.notify-page{max-width:960px;min-width:0}
+.notify-page .notify-page-head{margin-top:0}
+.workspace .events-type-options button b{margin-left:auto;color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
+.filters a.activity-mode{text-decoration:none}
 .notify-page-head{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px;margin-bottom:14px}
 .notify-page-head h1{margin-right:auto;font-size:32px}
 .notify-page-head a{color:var(--muted);font-size:13px}
@@ -77,7 +80,8 @@ a.notify-title:hover{color:var(--lime)}
 .notify-action.is-primary,.notify-action.is-primary:hover:not([aria-disabled=true]){background:var(--lime);border-color:var(--lime);color:var(--bg);font-weight:700}
 .notify-fresh{position:sticky;bottom:16px;display:flex;justify-content:center;pointer-events:none;z-index:40}
 .notify-fresh button{pointer-events:auto;box-shadow:0 6px 24px rgba(0,0,0,.5)}
-@media(max-width:900px){
+/* Beside the sidebar the content column is narrow earlier: a row stacks from 1130 px down. */
+@media(max-width:1130px){
  .notify-item{grid-template-columns:40px minmax(0,1fr) 40px;grid-template-areas:"poster body mark" "poster show mark" "poster added mark";align-items:start}
  .notify-added span{display:inline}
 }

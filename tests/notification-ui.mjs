@@ -15,17 +15,19 @@ const item=(id,extra={})=>({id,filmId:'film:'+id,createdAt:new Date(NOW-(100-id)
  also:[],find:null,addedLater:false,showing:{state:'none',startMs:null,channel:null},...extra});
 
 // A server of `notifications/2` over rows {id,group,readAt}: the groups by their newest row, `preview` rows each, 20 per group page.
+const typeOfRow=row=>row.group.startsWith('person:')?'person':row.group;
 function server(rows,{groupPage=10}={}){
  const calls=[];
  const api=(url,options)=>{
-  const unreadRows=()=>rows.filter(row=>!row.readAt),head=()=>({contract:'notifications/2',unread:unreadRows().length,total:rows.length,latestId:Math.max(0,...rows.map(row=>row.id))||null});
+  const unreadRows=()=>rows.filter(row=>!row.readAt),head=()=>({contract:'notifications/2',unread:unreadRows().length,total:rows.length,latestId:Math.max(0,...rows.map(row=>row.id))||null,
+   types:Object.fromEntries(['person','anticipated','find'].map(type=>{const own=rows.filter(row=>typeOfRow(row)===type);return [type,{total:own.length,unread:own.filter(row=>!row.readAt).length}];}))});
   if(options.method==='POST'){
    const body=JSON.parse(options.body);
-   if(url.endsWith('/read-all')){for(const row of rows)if(row.id<=body.upTo&&(!body.group||row.group===body.group))row.readAt??='x';return {body:{unread:unreadRows().length}};}
+   if(url.endsWith('/read-all')){for(const row of rows)if(row.id<=body.upTo&&(!body.group||row.group===body.group)&&(!body.type||typeOfRow(row)===body.type))row.readAt??='x';return {body:{unread:unreadRows().length}};}
    const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=body.read?'x':null;
    return {body:{id:row.id,readAt:row.readAt,unread:unreadRows().length,...(row.expired?{visible:false}:{})}};
   }
-  const query=new URL(url,'https://iptv.test').searchParams,upTo=Number(query.get('upTo')||1e9),view=(query.has('unread')?unreadRows():rows).filter(row=>row.id<=upTo).sort((a,b)=>b.id-a.id),brief=query.has('brief');
+  const query=new URL(url,'https://iptv.test').searchParams,upTo=Number(query.get('upTo')||1e9),view=(query.has('unread')?unreadRows():rows).filter(row=>row.id<=upTo&&(!query.get('type')||typeOfRow(row)===query.get('type'))).sort((a,b)=>b.id-a.id),brief=query.has('brief');
   const itemsOf=key=>view.filter(row=>row.group===key);
   const card=row=>item(row.id,{readAt:row.readAt,...(row.showing?{showing:row.showing}:{})});
   if(query.has('group')){
@@ -326,6 +328,46 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  assert.deepEqual([viewReads(back),back.byId.get('notify-fresh').innerHTML],[1,'']);
  for(const options of [{navigation:'reload',storage},{navigation:'back_forward',storage:new Map()}])
   assert.equal(viewReads(await mounted(url,api,{history:true,...options})),1);
+}
+// ---- the type filter (AIR-1251): kept in the address, counted, and «Пометить все прочитанными» covers only it ----
+{
+ const rows=[{id:1,group:'find',readAt:null},{id:2,group:'anticipated',readAt:null},{id:3,group:'find',readAt:null},{id:4,group:EVA.id,readAt:'x'}];
+ const {api}=server(rows),storage=new Map();
+ const ui=await mounted('https://iptv.test/notifications?type=find',api,{history:true,storage});
+ assert.ok(ui.calls.some(call=>call[1]==='/api/notifications?type=find'));
+ const count=name=>ui.byId.get('notify-type-count-'+name).textContent;
+ assert.deepEqual(['all','person','anticipated','find'].map(count),['4','1','1','2']);
+ assert.deepEqual([ui.byId.get('notify-count-all').textContent,ui.byId.get('notify-count-unread').textContent],['2','2']);
+ assert.equal(ui.byId.get('notify-type-find').getAttribute('aria-pressed'),'true');
+ await ui.press({'data-notify-all':'',id:'notify-read-all'});
+ assert.match(ui.dialogs.at(-1).innerHTML,/фильтре «Исключительные находки»[\s\S]*2 уведомления будут помечены[\s\S]*Остальные типы не изменятся/);
+ await ui.choose('data-notify-confirm');
+ assert.deepEqual(ui.calls.find(call=>call[0]==='POST'),['POST','/api/notifications/read-all',{upTo:4,type:'find'}]);
+ assert.equal(rows[1].readAt,null,'another type stays unread');
+ await ui.press({'data-notify-view':'unread'});
+ assert.ok(ui.calls.some(call=>call[1]==='/api/notifications?unread=1&type=find'),'the view switch keeps the type');
+ await ui.press({'data-notify-type':'anticipated'});
+ await ui.fire('pagehide');
+ const back=await mounted('https://iptv.test/notifications?show=unread&type=anticipated',api,{history:true,storage,navigation:'back_forward'});
+ assert.ok(back.calls.every(call=>call[1].includes('brief=1')),'Back restores the filtered view');
+ assert.match(back.byId.get('notify-feed').innerHTML,/Фильм 2/);
+}
+// ---- the events feed beside the list: the built script draws every event type with public/app.js's renderer (AIR-1251) ----
+{
+ const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
+ const script=await (await worker.fetch(new Request('https://iptv.test/events-feed.js'),{},{waitUntil(){}})).text();
+ // The build takes the renderer by name with what it names; a call it missed would only fail on the event that reaches it.
+ const app=fs.readFileSync('public/app.js','utf8'),declared=text=>new Set([...text.matchAll(/^(?:async )?(?:function|const|let|var) ([A-Za-z_$][\w$]*)/gm)].map(found=>found[1]));
+ const own=declared(script),elsewhere=new Set(['matchAnticipated','matchHintText','anticipatedButton','anticipatedFilmIds','viewClock','render']);   // page globals, and the loader's own `render`
+ assert.deepEqual([...declared(app)].filter(name=>!own.has(name)&&!elsewhere.has(name)&&new RegExp('(?<![.\\w$])'+name+'\\(').test(script)),[]);
+ const types=['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment'];
+ const events=types.map((type,n)=>({id:'e'+n,type,at:new Date(NOW-n*60000).toISOString()}));
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:false,scrollTop:0,href:'',addEventListener(){},querySelectorAll:()=>[]});return nodes.get(id);};
+ const asked=[],sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,window:{location:{search:''}},
+  document:{getElementById:node,querySelector:()=>node('scroll'),addEventListener(){}},fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({events,cursor:null})};}});
+ vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/countries.js','utf8')+fs.readFileSync('public/scroll-tail.js','utf8')+script,sandbox);
+ await settle();
+ assert.deepEqual([asked,(node('activity-list').innerHTML.match(/class="activity-event/g)||[]).length,node('activity-status').textContent],[['/api/events'],types.length,'']);
 }
 // ---- the page: the bell is not this entry, and the history document is served whatever the retired binding holds ----
 {

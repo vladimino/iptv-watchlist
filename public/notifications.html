@@ -12,6 +12,20 @@
   <!--site-header-->
   <main class="admin-shell">
     <a class="return-home" data-return-home href="/">На главную</a>
+    <div class="workspace">
+      <button type="button" class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="notify-type-summary">Все типы</span></button>
+      <aside class="filters" id="filters" aria-label="Фильтры уведомлений">
+        <section class="events-types" aria-labelledby="notify-types-title">
+          <h2 id="notify-types-title">Тип уведомлений</h2>
+          <div class="events-type-options" role="group" aria-label="Тип уведомлений">
+          <button type="button" id="notify-type-all" data-notify-type="" aria-pressed="true">Все типы <b id="notify-type-count-all"></b></button>
+          <button type="button" id="notify-type-person" data-notify-type="person" aria-pressed="false">Персоны <b id="notify-type-count-person"></b></button>
+          <button type="button" id="notify-type-anticipated" data-notify-type="anticipated" aria-pressed="false">Особо жду <b id="notify-type-count-anticipated"></b></button>
+          <button type="button" id="notify-type-find" data-notify-type="find" aria-pressed="false">Исключительные находки <b id="notify-type-count-find"></b></button>
+          </div>
+        </section>
+        <section class="activity" aria-labelledby="activity-title"><div class="activity-head"><h2 id="activity-title">События</h2><a class="activity-mode" id="activity-expand" href="/events">Развернуть</a></div><div class="activity-scroll" role="region" aria-label="История событий" tabindex="0"><ol id="activity-list"></ol><p id="activity-status" role="status">Загружаем события…</p><div class="activity-tail"><div id="activity-sentinel" aria-hidden="true"></div><button type="button" id="activity-more" hidden>Более давние события</button></div></div></section>
+      </aside>
     <section class="notify-page" id="notify-page" aria-labelledby="notify-page-title">
       <div class="notify-page-head">
         <h1 id="notify-page-title">Уведомления</h1>
@@ -26,10 +40,13 @@
       <div id="notify-feed" tabindex="-1"><p class="notify-status">Загружаем…</p></div>
       <div id="notify-fresh" class="notify-fresh" role="status"></div>
     </section>
+    </div>
   </main>
   <script src="/return-home.js"></script>
   <script src="/countries.js"></script>
   <script src="/notifications.js"></script>
+  <script src="/scroll-tail.js"></script>
+  <script src="/events-feed.js"></script>
   <script src="/status-footer.js"></script>
 </body>
 </html>

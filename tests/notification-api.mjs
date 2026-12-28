@@ -11,7 +11,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {migratedCopy} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {groupsSql,groupPageSql,showingOf,readNotificationGroups,readNotificationGroup,READ_GROUP_SQL,UNREAD_SQL,TOTAL_SQL,cutoffsOf,NOTIFICATION_LIFETIME_MS,NOTIFICATION_AVAILABILITY_CHUNK} from '../src/notification-api.js';
+import {groupsSql,groupPageSql,showingOf,readNotificationGroups,readNotificationGroup,readGroupSql,UNREAD_SQL,TOTAL_SQL,cutoffsOf,NOTIFICATION_LIFETIME_MS,NOTIFICATION_AVAILABILITY_CHUNK} from '../src/notification-api.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-notification-api-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -214,6 +214,43 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.equal(one.groups.length+two.groups.length,16);
 }
 
+// ---- the type filter (AIR-1251): a row matches every type it has a reason of, is grouped by that type, and a filtered mark covers nothing else ----
+{
+ const copy=path.join(root,'types.sqlite');
+ fs.copyFileSync(file,copy);
+ const run=text=>{const r=sqliteSync(['-bail',copy],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
+ const read=text=>{const r=sqliteSync(['-json',copy],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+ const environment={BUCKET:bucket,DB:d1Standin(copy,{maxBinds:100,exprDepth:100,compoundSelect:5})};
+ const get=async query=>(await call('/api/notifications?'+query,{environment})).body;
+ const post=async body=>call('/api/notifications/read-all',{method:'POST',body,environment});
+ run('DELETE FROM notification_reason;DELETE FROM notification;');
+ const ANNA='person:tmdb_actor/91',BOB='person:tmdb_actor/92';
+ const add=(id,days,reasons)=>run(insert('notification',{id,film_id:'film:b',episode_at:iso(now-days*24*H-id),created_at:iso(now-days*24*H-id),read_at:null})
+  +reasons.map(([kind,subject])=>insert('notification_reason',{notification_id:id,kind,subject_id:subject,added_at:iso(now-days*24*H),details_json:'{}'})).join(''));
+ add(1,30,[['anticipated',''],['person',ANNA],['find','']]);   // old, held by «Особо жду»: in all three types
+ add(2,3,[['person',BOB],['find','']]);
+ add(3,2,[['find','']]);
+ add(4,1,[['anticipated','']]);
+ const all=await get('');
+ assert.deepEqual(all.types,{person:{total:2,unread:2},anticipated:{total:2,unread:2},find:{total:3,unread:3}});
+ assert.deepEqual([all.total,shape(all)],[4,[['anticipated',2,2],['find',1,1],[BOB,1,1]]]);
+ assert.deepEqual(shape(await get('type=person')),[[BOB,1,1],[ANNA,1,1]]);
+ for(const unread of ['','&unread=1']){
+  const find=await get('type=find'+unread);
+  assert.deepEqual([shape(find),find.groups.map(rowIds),find.total],[[['find',3,3]],[[3,2,1]],4],'totals stay those of the whole feed');
+  assert.deepEqual((await get('type=find&group=find'+unread)).items.map(item=>item.id),[3,2,1]);
+  assert.deepEqual((await get('type=person&group='+encodeURIComponent(ANNA)+unread)).items.map(item=>item.id),[1]);
+ }
+ assert.deepEqual((await get('type=anticipated&group=anticipated')).items.map(item=>item.id),[4,1]);
+ for(const query of ['type=rare','type=find&brief=1'])assert.equal((await call('/api/notifications?'+query,{environment})).status,400,query);
+ assert.equal((await post({upTo:4,type:'rare'})).status,400);
+ // A person group under «Персоны» takes the rows it shows, including the one that is «Особо жду» without the filter.
+ assert.equal((await post({upTo:4,group:ANNA,type:'person'})).status,200);
+ assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[2,3,4]);
+ assert.deepEqual((await post({upTo:4,type:'find'})).body,{unread:1});
+ assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[4]);
+}
+
 // ---- indexed plans of the real statements, and their cost over 10,000 notifications ----
 {
  const copy=path.join(root,'large.sqlite');
@@ -234,7 +271,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  // The only sort is of one notification's reasons: the page itself comes off the index in order.
  assert.equal(page.match(/TEMP B-TREE/g).length,1);
  assert.match(await plan(groupPageSql('anticipated',true,false),['anticipated',cuts.range,cut,21,cuts.range,cut,21,21]),/notification_unread/);
- assert.match(await plan(READ_GROUP_SQL,['find','x',1]),/SEARCH notification USING/);
+ assert.match(await plan(readGroupSql(),['find','x',1]),/SEARCH notification USING/);
  assert.match(await plan(UNREAD_SQL,[cut]),/notification_unread/);
  // A read «Особо жду» row may be of any age and no index holds `read_at`: the total (and the all view) scans the table (AIR-1251, API reference «Cost»).
  assert.match(await plan(TOTAL_SQL,[cut,cuts.read]),/SCAN n\b/);
