@@ -81,6 +81,17 @@ export async function readProductionCountries(env,filmId){
  catch(error){if(missingSchema(error))return [];throw error;}
 }
 
+// The countries of many Films in ONE statement with one bind, for the card lists. filmId -> codes in the stored order; a Film without any is absent. No table yet: empty.
+export async function readCountriesByFilm(env,filmIds){
+ const ids=[...new Set((filmIds||[]).filter(Boolean))],found=new Map();
+ if(!ids.length||!database(env))return found;
+ let rows;
+ try{rows=await many(database(env),'SELECT film_id,country_code FROM film_production_country WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,position',[JSON.stringify(ids)]);}
+ catch(error){if(missingSchema(error))return found;throw error;}
+ for(const row of rows)(found.get(row.film_id)??found.set(row.film_id,[]).get(row.film_id)).push(row.country_code);
+ return found;
+}
+
 // The background fill: a few queued Films per firing, only while no Film or Person enrichment run holds its lease, so it never competes with them.
 export const BACKFILL_PER_FIRING=10;
 const HOUR=3600000;

@@ -8,7 +8,7 @@ import {credits as frozen,fixture} from './support/person-catalog-shapes.mjs';
 import {FILM_SECTIONS_QUERY} from './support/film-page-sections-fixture.mjs';
 
 const read=name=>fs.readFileSync('public/'+name,'utf8');
-const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+read('return-home.js')+read('person-card.js')+'\n'+read('app.js').replace(/init\(\);\s*$/,'');
+const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+read('return-home.js')+read('countries.js')+'\n'+read('person-card.js')+'\n'+read('app.js').replace(/init\(\);\s*$/,'');
 const DETAIL='/api/catalog/film-id/tmdb_7'+FILM_SECTIONS_QUERY;
 const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
 

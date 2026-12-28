@@ -14,6 +14,7 @@ assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type
 assets['/filter-memory.js']={body:fs.readFileSync('public/filter-memory.js','utf8'),type:'text/javascript'};
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
+assets['/countries.js']={body:fs.readFileSync('public/countries.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
 assets['/person-bell.js']={body:fs.readFileSync('public/person-bell.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
@@ -492,6 +493,7 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
+  'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
   'const {listAnticipated}=FilmAnticipation;\n'+
   'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
@@ -534,6 +536,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
+  'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
   'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
   'const {showPhase,AVAILABILITY_SOON_MS}=FilmAvailability;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+

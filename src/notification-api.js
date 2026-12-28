@@ -15,6 +15,7 @@ import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames} from './notification-reconciler.js';
 import {personSubscriptionsPresent} from './person-subscriptions.js';
+import {readCountriesByFilm} from './film-tmdb-detail.js';
 import {showPhase,AVAILABILITY_SOON_MS} from './domain/film-availability.js';
 
 export const NOTIFICATION_FEED_CONTRACT='notifications/2';
@@ -172,11 +173,12 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
  const persons=await survivorsOf(db,PERSON_SURVIVOR_SQL,[...new Set(reasons.filter(row=>row.kind==='person').map(row=>row.subject_id))]);
  const personIds=[...new Set([...groupKeys.filter(key=>kindOf(key)==='person'),...persons.values()])];
  const ids=[...new Set(rows.map(row=>redirects.get(row.film_id)??row.film_id))];
- const [films,titles,showings,nameOf]=await Promise.all([
+ const [films,titles,showings,nameOf,countries]=await Promise.all([
   ids.length?many(db,FILM_SQL,[list(ids)]):[],
   ids.length?titlesOf(displayTitles,ids):new Map(),
   brief?new Map():showingsOf(env,ids,{nowMs,read:readAvailability}),
   notificationPersonNames(db,personIds),
+  brief?new Map():readCountriesByFilm(env,ids),
  ]);
  const filmOf=new Map(films.map(row=>[row.film_id,row]));
  const reasonsOf=new Map(rows.map(row=>[row.id,[]]));
@@ -190,7 +192,7 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
  const item=(row,group)=>{
   const filmId=redirects.get(row.film_id)??row.film_id,film=filmOf.get(filmId);
   const out={id:row.id,filmId,createdAt:row.created_at,readAt:row.read_at??null,
-   film:{...(titles?titleOf(titles.get(filmId),film?.original_title):{title:null,titleState:'unavailable'}),originalTitle:film?.original_title??null,year:film?.year??null,poster:film?.poster??null}};
+   film:{...(titles?titleOf(titles.get(filmId),film?.original_title):{title:null,titleState:'unavailable'}),originalTitle:film?.original_title??null,year:film?.year??null,poster:film?.poster??null,...(countries.has(filmId)?{countries:countries.get(filmId)}:{})}};
   if(brief)return out;
   const own=reasonsOf.get(row.id),find=own.find(reason=>reason.kind==='find'),also=[],seen=new Set([group]);
   for(const reason of own){
