@@ -116,7 +116,7 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  const t0=Date.now(),H=3600000;
  const solo={id:'tmdb_30',tmdbId:'30',canonicalIdentity:'tmdb:30',title:'Только страница',original:'Only page',year:2020,runtime:100,genres:['Драма'],poster:null,url:'https://www.themoviedb.org/movie/30',directors:[],actors:[],shows:[{channelId:'c',channel:'Один',start:t0-H/2,end:t0+20*60000}],prediction:{predictedRating:4.5,probability4Plus:.8,confidence:'high',matchSignals:[],mainRisk:null,moodIds:[]},fingerprint:null};
  live.solo=solo;
- vm.runInContext(`report={runId:'G1',films:[],window:{from:${t0-72*H},to:${t0+24*H}},cutoff:${t0}};viewClock=null;films=[];findsSource={films:[solo],programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};filmScreen='tmdb_30';`,live);
+ vm.runInContext(`report={runId:'G1',films:[],window:{from:${t0-72*H},to:${t0+24*H}},cutoff:${t0}};viewClock=null;films=[];findsSource={films:[solo],programmeRunId:'G1',generatedAt:null,ready:true,error:false};filmScreen='tmdb_30';`,live);
  vm.runInContext('ensureTypedFilm(filmScreen)',live);
  for(let i=0;i<6;i++)await Promise.resolve();
  assert.equal(vm.runInContext('resolveFilm(filmScreen).source',live),'catalog','the page film comes from the Finds catalog answer only');

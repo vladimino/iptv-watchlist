@@ -182,15 +182,6 @@ for(const before of [[],[ITEM]]){
  await page.run('loadAnticipated()');
  assert.equal(page.calls.length,3);
 }
-// A manual watched mark, and its undo, read the list again.
-{
- const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})},fetch:async()=>json({watched:true})});
- let reads=0;
- vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
- ctx.reloadAnticipated=()=>reads++;
- await vm.runInContext("postWatchedMark('603',true)",ctx);
- assert.equal(reads,1);
-}
 // A press that did not take effect is reported once to the listener, for the Film page's floating hint; a saved one is not.
 {
  let ok=false;

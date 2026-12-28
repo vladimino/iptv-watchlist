@@ -1934,9 +1934,6 @@ export const FILES={
  "catalog-poster-monitor.mjs": {
   "suite": "core"
  },
- "catalog-watched-d1.mjs": {
-  "suite": "core"
- },
  "channel-finds.mjs": {
   "suite": "core"
  },
@@ -3142,10 +3139,10 @@ export const FILES={
  "finds-title-exclusion.mjs": {
   "suite": "core"
  },
- "finds-watched-hit-area.mjs": {
+ "finds-card-hit-area.mjs": {
   "suite": "core"
  },
- "finds-watched-mark.mjs": {
+ "watched-writes-removed.mjs": {
   "suite": "core"
  },
  "finds.mjs": {

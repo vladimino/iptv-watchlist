@@ -43,9 +43,6 @@ export async function anticipationMergeStatements(db,from,to){
  return [[MERGE_SQL,[to,from,from]],[DELETE_SQL,[from]]];
 }
 
-// Decision 4: the companion statements of the manual watched mark for the Film the fact writer resolved.
-export const anticipationClearStatements=filmId=>[[DELETE_SQL,[filmId]]];
-
 // The same delete for a caller whose "off" state was read earlier: only an inert row goes, so a bell turned on meanwhile is not removed without its Event.
 export async function clearInertAnticipation(env,filmId){
  await database(env).prepare(DELETE_SQL+' AND NOT EXISTS ('+ACTIVE_FOR_FILM+'film_anticipation.film_id)').bind(filmId).run();

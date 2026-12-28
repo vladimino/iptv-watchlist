@@ -55,7 +55,7 @@ const realNow=Date.now,now=Date.now(),hour=3600000;
 const setFilms=list=>{programmeFilms=list;live.listFilms=list;run('films=listFilms');};
 const reset=({programmeReady=true}={})=>{
  plan.clear();fetches.length=0;programmeFilms=[];stack.length=0;index=-1;window.location.href='https://iptv.example/';
- run(`films=[];report={runId:'G1',people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${now-72*hour},to:${now+24*hour}}};enrichment={profile:null,films:{}};urlReady=true;typedFilmReads.clear();findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false};programmeReady=${programmeReady};programmeRefreshError=false;filmScreen=null;filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};similarMarkup=''`);
+ run(`films=[];report={runId:'G1',people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${now-72*hour},to:${now+24*hour}}};enrichment={profile:null,films:{}};urlReady=true;typedFilmReads.clear();findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false};programmeReady=${programmeReady};programmeRefreshError=false;filmScreen=null;filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};similarMarkup=''`);
 };
 
 // ---- 1. Which films have a link: only a proven canonical film.id, never a spelling built from a TMDB number or a Letterboxd id ----
@@ -309,13 +309,13 @@ run('programmeReady=true;renderFilmShell()');for(let i=0;i<4;i++)await tick();
 assert.ok(fetches.length>=1);assert.equal(query('#film-screen-title').textContent,'Каталожный 60');
 // A film the Finds already hold opens at once, with no read.
 reset();
-live.held=entry(61);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
+live.held=entry(61);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false}');
 run('filmScreen=null;applyFilmScreen("tmdb_61")');
 await tick();await tick();
 assert.equal(query('#film-screen-title').textContent,'Каталожный 61');assert.equal(fetches.length,1,'a held film still takes the typed verdict');
 // A film that has since entered the watchlist opens as that film (the alias), and its catalog twin does not shadow it.
 reset();setFilms([lid('heat-1995','62',movie(62))]);
-live.held=entry(62);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
+live.held=entry(62);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false}');
 run('resolveFilm("tmdb_62")');await tick();await tick();
 assert.equal(run('resolveFilm("tmdb_62").film.id'),'heat-1995','catalog to watchlist keeps the permalink and shows the watchlist film');
 assert.equal(fetches.length,1);
@@ -362,7 +362,7 @@ reset();
  window.history.replaceState(null,'','https://iptv.example/?q=find');
  let prevented=0;
  const link={dataset:{filmId:'film:tmdb:71'},href:'https://iptv.example/film/tmdb:71'};
- live.clickEvent={target:{closest(selector){return selector==='a.film-open'?link:selector==='[data-finds-watched]'||selector==='[data-finds-undo]'?null:null;}},button:0,preventDefault(){prevented++;}};
+ live.clickEvent={target:{closest(selector){return selector==='a.film-open'?link:null;}},button:0,preventDefault(){prevented++;}};
  planFilm(71);
  run('onFindsClick(clickEvent)');await tick();await tick();
  assert.equal(prevented,1,'the click does not follow the link');
@@ -382,7 +382,7 @@ reset();
  const local=lid('local-1','90',movie(90),{shows:[{channelId:'c',channel:'К',start:now-hour,end:now+hour}],directors:[{id:'tmdb_director/9',name:'Общий'}]});
  setFilms([local]);
  live.catalogSource=source;live.catalogList=[twin,sameFilm];
- run('findsSource={films:catalogList,programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
+ run('findsSource={films:catalogList,programmeRunId:"G1",generatedAt:null,ready:true,error:false}');
  plan.set('/api/catalog/film-id/tmdb_80',{status:200,body:answerOf(80,source)});
  await open('tmdb_80');
  assert.equal(query('#film-screen-title').textContent,'Каталожный 80');

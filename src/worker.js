@@ -569,7 +569,7 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,showsByTmdb=null,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null,query=null}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,showsByTmdb=null,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),collectCandidates=null,personalExcluded=null,query=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
@@ -625,7 +625,7 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
  const posterCoverage={catalog:0,metadataCache:0,missing:0};
  for(const film of films){const source=posterSource.get(film);if(source==='catalog')posterCoverage.catalog++;else if(source==='metadata_cache')posterCoverage.metadataCache++;else posterCoverage.missing++;}
  const displayExclusion={state:titleExclusion.state,excluded:[...hiddenIdentities].filter(identity=>!byIdentity.has(identity)).length};
- return {programmeRunId,pinned,watchedMarkEnabled,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:profile?{version:profile.version}:null,total:films.length,posterCoverage,displayExclusion,films,channels:[...channels.values()].sort((a,b)=>String(a.channelId).localeCompare(String(b.channelId),'en'))};
+ return {programmeRunId,pinned,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:profile?{version:profile.version}:null,total:films.length,posterCoverage,displayExclusion,films,channels:[...channels.values()].sort((a,b)=>String(a.channelId).localeCompare(String(b.channelId),'en'))};
 }
 // Film page values (AIR-649): the typed read's sections compose a Film with these. A Film's owner facts and stored forecast may live under its Letterboxd lid while it is asked by `tmdb_<n>`:
 // `alias` is the index entry of the lid the identity verdict carries (never a title, year or slug match); the two entries are merged field by field: the entry that holds a prediction supplies
@@ -671,39 +671,6 @@ async function filmPageSectionsRoute(request,env,url,segment){
   }});
  if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});
  return json(verdict,verdict.apiStatus,verdict.apiStatus===503?{'Retry-After':'1'}:undefined);
-}
-// The owner's watched mark on a Finds card (ADR-0032 and its 2026-12-22 amendment): one canonical Film, named by its TMDB movie id only.
-// It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
-// FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055) are retired, and a stale binding of either is inert. The request guard is
-// stricter than the shared one: a same-origin Origin is required, the body must be JSON and hold exactly `tmdbId` and `watched`;
-// a title, year or Letterboxd id is never read.
-const FINDS_WATCHED_TMDB=/^[1-9]\d{0,11}$/;
-const WATCHED_READ_FAULTS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
-async function catalogWatchedRoute(request,env,url){
- if(request.method!=='POST')return json({error:'Method not allowed'},405);
- if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
- if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
- const text=await request.text();
- if(text.length>512)return json({error:'Request too large'},400);
- let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
- const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
- if(keys.join()!=='tmdbId,watched'||typeof body.tmdbId!=='string'||!FINDS_WATCHED_TMDB.test(body.tmdbId)||typeof body.watched!=='boolean')return json({error:'Expected exactly tmdbId (digits) and watched (boolean)',code:'invalid_request'},400);
- // AIR-865 (ADR 0032 amendment): the admission check is the canonical Film store only. No Discovery catalog, publication or pin is read. Anything that stops the store from
- // answering is unavailability (503, its own code), never `film_not_in_catalog`; an unknown, contested, redirected or retired movie id is that 409 (the client's code).
- const unavailable=code=>json({error:'The film store is not readable right now',code},503);
- let verdict;
- try{
-  if(typeof CanonicalCatalogReader==='undefined')return unavailable('canonical_read_unavailable');
-  verdict=await CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,body.tmdbId,{identityOnly:true});
- }catch(error){return unavailable(WATCHED_READ_FAULTS.includes(error?.code)?error.code:'canonical_read_unavailable');}
- if(verdict.state!=='found')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
- try{
-  const result=await LetterboxdFacts.recordOwnerWatchedMark(env,body.tmdbId,body.watched,{observedAt:new Date().toISOString()});
-  return json({outcome:result.outcome,watched:result.watched});
- }catch(error){
-  if(error instanceof LetterboxdFacts.FactsError)return json({error:'Could not record the mark; try again',code:error.code},409);
-  throw error;
- }
 }
 // ADR 0285 (AIR-1049): «Особо жду». GET/HEAD read the active subscriptions and write nothing (ADR 0107); an unreadable or absent table or Diary domain is a typed 503, never an empty list.
 // POST is idempotent set-state: the typed id is resolved by the existing identity read (a redirect is followed to the survivor, no title is read) and the answer is read back after the write.
@@ -1159,7 +1126,7 @@ async function catalogAvailableRoute(env,request,options={}){
    if(routed.state==='ok')personalExcluded=routed.excluded;
   }catch{return json({error:'The catalog is not readable right now',reason:'personal_unavailable'},503);}
  }
- const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,showsByTmdb,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,showsByTmdb,now,titleExclusion,personalExcluded};
  if(predictionScope){
   // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
@@ -1351,7 +1318,7 @@ function availablePageEmpty(query,d1Page){
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
- return {programmeRunId,pinned,watchedMarkEnabled:true,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:null,total:0,posterCoverage:{catalog:0,metadataCache:0,missing:0},displayExclusion:{state:'unavailable',excluded:0},films:[],channels:[]};
+ return {programmeRunId,pinned,generatedAt:new Date(now).toISOString(),window:{from:new Date(from).toISOString(),to:new Date(to).toISOString()},profile:null,total:0,posterCoverage:{catalog:0,metadataCache:0,missing:0},displayExclusion:{state:'unavailable',excluded:0},films:[],channels:[]};
 }
 // One needle list per selected canonical genre: genres are AND, so the SQL page asks for each of them (ADR 0065 amendment).
 function availableGenreNeedles(genres){
@@ -4266,7 +4233,6 @@ async function routeRequest(request,env,execution){
    if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.status);
   }}
-  if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
   if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);

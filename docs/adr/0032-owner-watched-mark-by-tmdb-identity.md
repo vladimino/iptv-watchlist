@@ -12,6 +12,7 @@
 **Supersedes:** [ADR-0023](0023-letterboxd-user-facts.md) in part: the boundary that every fact record carries a Letterboxd id. This record allows one owner-only writer to create a record with only a trusted TMDB alias.  
 **Superseded by:** [ADR-0042](0042-retire-finds-watched-mark-switch.md) (Accepted) in part: the mark's own switch in decision 6 is retired; [ADR 0055](0055-retire-letterboxd-facts-switch.md) (Proposed) in part: the `LETTERBOXD_FACTS` gate of decision 6 is retired; every other guard stays
 **Amended:** [2026-12-22](#amendment-2026-12-22-the-canonical-film-is-the-admission-check): the canonical Film replaces the published catalog record as the admission check of decision 2.
+**Amended:** [2026-12-28](#amendment-2026-12-28-the-manual-mark-is-removed): the manual mark, its button and its route are removed.
 
 ## Context
 
@@ -154,3 +155,21 @@ Today's facts code cannot record that statement. `linkFilm` refuses a record wit
 - *Specification cases.* The case "TMDB id not in the published catalog copy, an observation key, or a conflicting record" now reads: a TMDB id the canonical Film store does not know as one Film answers `409 film_not_in_catalog`. The case about a new EPG generation that no longer holds the film still holds. The rejected alternative "allow marking any TMDB id" stays rejected: only a canonical Film is accepted.
 
 **Unchanged.** The request shape and guards, the owner fact, its merge order and projection (decisions 1 and 3 to 5), and the shared degraded-mode write fence.
+
+## Amendment 2026-12-28: the manual mark is removed
+
+**Status:** Accepted 2026-12-28 (owner decision).
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2473#issuecomment-8151266090
+
+**Decision (owner, 2026-12-28, verbatim):** «да, конечно убирай, это было временное решение до починки импорта, чтоб в качестве находок не подсказывали хорошие, но известные мне фильмы».
+
+**Why.** The Letterboxd archive import is now the only owner of watched marks and ratings ([ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md), amendment of 2026-12-28): a mark absent from the archive is removed by the next import. The manual mark was a stopgap until the import worked.
+
+**What changes.**
+
+- The «Смотрел» button, its undo notice, `POST /api/catalog/watched`, its writer and the response field `watchedMarkEnabled` are removed. Decisions 2, 6 and 7 and the 2026-12-22 amendment no longer describe a running route.
+- `PUT /api/enrichment/actual-ratings`, an owner write with no caller in the UI, MCP or scripts, is removed with it.
+- No stored data changes. Facts with `source: owner` and TMDB-only records stay valid: they are read, displayed, excluded from Finds and ordered as before, until an archive import replaces them.
+- The deletion of an «Особо жду» subscription by the manual mark ([ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) decision 4) has no writer any more.
+
+**Recovery.** A code revert restores the button and the routes.

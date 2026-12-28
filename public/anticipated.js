@@ -203,7 +203,6 @@ const Anticipated=(()=>{
 })();
 
 function loadAnticipated(){return Anticipated.load();}
-function reloadAnticipated(){return Anticipated.reload();}
 function anticipatedStatus(){return Anticipated.status();}
 function matchAnticipated(ids){return Anticipated.match(ids);}
 function onAnticipatedChange(listener){return Anticipated.subscribe(listener);}
