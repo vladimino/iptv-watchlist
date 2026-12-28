@@ -459,7 +459,7 @@ In canonical authority the section is the bounded cast selection of the embedded
 | Section | Fields |
 | --- | --- |
 | `watchlist` | `state`, `member` (`true`, `false` or `"unknown"`), `reason?` |
-| `availability` | `state`, `coverage` (`known_only` or `incomplete`), `coverageReasons?` (only with `incomplete`), `programmeRunId`, `generation`, `carryRunId?` (ADR 0267), `shows[]`, `lifecycle` (`availableNow`, `availableUntil`, `nextStart`, `availability`), `reason?` |
+| `availability` | `state`, `coverage` (`known_only` or `incomplete`), `coverageReasons?` (only with `incomplete`), `programmeRunId`, `generation`, `carryRunId?` (ADR 0267), `shows[]`, `records?` (the Discovery observation keys behind the served shows that have a correctable record; absent when none, as for shows matched by title alone), `lifecycle` (`availableNow`, `availableUntil`, `nextStart`, `availability`), `reason?` |
 | `personal` | `state`, `watched` and `rating` as `{state, value?}`, `coverage` `{state, reason?}`, `reason?` |
 | `predictions` | `state`, `route` (`legacy`, `film_id` or `unknown`), `prediction`, `fingerprint`, `freshness` `{state, reason?}`, `candidates?`, `reason?` |
 

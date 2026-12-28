@@ -1068,6 +1068,13 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 /* The EPG-priority pause, said before anything is pressed: one quiet line, not the orange scope plate. */
 .gd-pause{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 14px;margin:0 0 14px;padding:4px 14px;border:1px solid var(--blue);border-radius:9px;color:var(--blue);font-size:14px;line-height:1.35}
 .gd-pause span{min-width:0;flex:1 1 220px;padding:7px 0}.gd-pause .pc-link{min-height:40px;flex:none;color:var(--blue)}
+.wz-now{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:8px 12px;border:1px solid #6b5432;border-radius:10px;background:#2a2317;overflow-wrap:anywhere}.wz-now.is-none{color:var(--muted)}
+.wz-now .gd-poster{flex:none;width:36px;height:54px;margin:0;font-size:6px;overflow:hidden}.wz-now div>span{display:block;font-size:13px;color:#f2b155}.wz-now b{font-size:16px}.wz-now small{font-size:15px;color:var(--muted)}
+a.wz-back{display:inline-flex;align-items:center;text-decoration:none}
+.gd-result .gd-answers{margin:20px 0 0;text-align:left;border-top:1px solid var(--line)}.gd-result .gd-answers li{flex-wrap:wrap;row-gap:0}.gd-result .gd-answer{flex:1 1 auto}.gd-result .gd-answers li>.pc-link,.gd-undone{margin-left:auto}.gd-undone{color:var(--lime);font-size:14px}
+.gd-result-acts{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:16px}.gd .gd-result-acts .pc-button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;margin:0}
+.gd-titles{display:flex;justify-content:center;flex-wrap:wrap;gap:8px}
+@media(max-width:520px){.gd-result-acts .pc-button{width:100%}.gd-result .gd-answer{font-size:14px}.gd-result .gd-answer>span{font-size:12px}}
 .wz-scope,.wz-mscope{background:#f2b155;color:#221603;overflow-wrap:anywhere}
 .wz-scope{margin:8px 0 18px;padding:14px 20px;border-radius:12px;font-size:25px;line-height:1.25;letter-spacing:-.5px}
 .wz-scope strong,.wz-mscope strong{display:block}

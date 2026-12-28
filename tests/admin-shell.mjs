@@ -57,7 +57,10 @@ assert.ok(html.indexOf('<title>Админка: Фильмы · В эфире</ti
 assert.ok(html.indexOf('id="admin-catalog-page-title"') < html.indexOf('class="admin-views"'), 'the page heading sits above the nav');
 assert.doesNotMatch(html, /admin-health|Здоровье данных/, 'the data health page is retired');
 assert.match(bundle, /credentials:'same-origin'/);
-assert.doesNotMatch(movie, /admin-query|\/admin/);
+// The one link the film screen carries into the owner section is «Не тот фильм» (ADR 0306 amendment): a plain link to the Limb, no Admin code and no Admin read.
+const wrongMatchLink = 'href="/admin/limb?';
+assert.equal(movie.split(wrongMatchLink).length, 2);
+assert.doesNotMatch(movie.replace(wrongMatchLink, ''), /admin-query|\/admin/);
 assert.doesNotMatch(movieHtml, /id="admin-search"|admin-query/);
 assert.match(worker, /const filmDocument=\/\^\\\/film\\\/\(\[\^\/\]\{1,1024\}\)\$\/\.exec\(url\.pathname\);\s*const page=url\.pathname==='\/events'\?'\/':filmDocument\?'\/':url\.pathname/);
 assert.match(worker, /\/api\/admin\//);
