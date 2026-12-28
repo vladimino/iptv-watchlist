@@ -46,6 +46,10 @@ export const FILES={
   "suite": "core",
   "note": "ADR 0244 amendment. Numbered 0116: countries and characters, inert before apply, background fill."
  },
+ "prediction-research-store.mjs": {
+  "suite": "core",
+  "note": "ADR 0318. Numbered 0117: facts, spend and series membership, inert before apply."
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },
