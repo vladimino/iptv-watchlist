@@ -458,6 +458,18 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  assert.deepEqual((await guideFilmCards(env,[F[50]])).films[F[50]].metadata.countries,['FR','US']);
 }
 
+// ---- the Person's characters travel with their filmography rows; a stranger's, and a Film without any, add nothing ----
+{
+ const probe=d1Standin(file),record=(await probe.prepare('SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT 1').bind(SURVIVOR).all()).results[0].record_id;
+ const world=copy('characters','CREATE TABLE IF NOT EXISTS film_character (film_id TEXT,record_id TEXT,position INTEGER,character_name TEXT,voice INTEGER,PRIMARY KEY (film_id,record_id,position));'
+  +`INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,obtained,source,observed_at) VALUES (${q(record)},${q(SURVIVOR)},'tmdb_person','777001',1,0,'bridge','tmdb','${AT}');`
+  +`INSERT INTO film_character VALUES (${q(F[50])},'person:tmdb_actor/777001',0,'Ellen',0),(${q(F[50])},'person:tmdb_actor/777001',1,NULL,1),(${q(F[50])},'person:tmdb_actor/777002',0,'Stranger',0);`);
+ const films=(await list({DB:d1Standin(world)},SURVIVOR,{limit:50})).body.films,row=films.find(film=>film.filmId===F[50]);
+ assert.ok(row.roles.includes('actor'));
+ assert.deepEqual(row.characters,[{name:'Ellen',voice:false},{name:null,voice:true}]);
+ assert.ok(films.every(film=>film===row||film.characters===undefined));
+}
+
 // ---- the card composition of «Программа» (AIR-1042, ADR 0284 decision 3) ----
 {
  const world=copy('guide',"UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;"

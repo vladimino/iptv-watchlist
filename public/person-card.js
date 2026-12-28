@@ -31,7 +31,14 @@ const PersonCard=(()=>{
  }
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
  // The second line is an original name in another script. A Cyrillic value there is another transcription and is not shown (owner, 25 Dec 2026).
- function originalLine(person,original=person?.originalName){const value=text(original);return value&&!/\p{Script=Cyrillic}/u.test(value)&&value!==name(person)?value:'';}
+ // The line of one actor in one Film (Film page tile and filmography row): the characters as stored, «· голос» for a voiced one, «голос» alone when TMDB names none.
+function characterLine(person){
+ const list=Array.isArray(person?.characters)?person.characters:[],named=list.filter(item=>item?.name);
+ if(!named.length)return list.some(item=>item?.voice)?'голос':'';
+ if(named.every(item=>item.voice))return `${named.map(item=>item.name).join(' / ')} · голос`;
+ return [...named.map(item=>item.voice?`${item.name} · голос`:item.name),...(list.some(item=>!item.name&&item.voice)?['голос']:[])].join(' / ');
+}
+function originalLine(person,original=person?.originalName){const value=text(original);return value&&!/\p{Script=Cyrillic}/u.test(value)&&value!==name(person)?value:'';}
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
  // control is their sibling, last in order and placed over a portrait corner by CSS; the portrait link stays out of the tab order.
@@ -54,5 +61,5 @@ const PersonCard=(()=>{
   image.remove();box.setAttribute('data-person-portrait','broken');
  }
  if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('error',onImageError,true);
- return {escape,portraitUrl,portrait,name,originalLine,href,attribution,card,onImageError};
+ return {escape,portraitUrl,portrait,name,originalLine,characterLine,href,attribution,card,onImageError};
 })();

@@ -60,6 +60,27 @@ const COUNTRIES_SQL='SELECT country_code FROM film_production_country WHERE film
 const CHARACTERS_SQL='SELECT '+holderSql('k')+" AS person_id,k.character_name,k.voice FROM (SELECT 'tmdb_person' AS scheme,substr(record_id,19) AS value,record_id,position,character_name,voice FROM film_character WHERE film_id=? ORDER BY record_id,position LIMIT "+FILM_PAGE_CHARACTER_LIMIT+') k ORDER BY k.record_id,k.position';
 // Statements for the caller's one batch. Characters are read only under the canonical Person authority: no other answer has a Person to attach them to.
 export const filmPageDetailSpecs=(filmId,{characters})=>[[COUNTRIES_SQL,[filmId],'many'],...(characters?[[CHARACTERS_SQL,[filmId],'many']]:[])];
+// One entry per character name of one actor in one Film; a voiced row marks it voiced.
+function addCharacter(list,row){
+ const name=row.character_name??null,same=list.find(item=>(item.name??'').toLowerCase()===(name??'').toLowerCase());
+ if(same)same.voice=same.voice||Number(row.voice)===1;else list.push({name,voice:Number(row.voice)===1});
+}
+
+// The characters one Person played in many Films, for the filmography rows, in ONE statement: filmId -> list; a Film without any is absent.
+// The candidate records are the Person's native records and TMDB keys; the holder rule then decides, the same as on the Film page. Decorative: a failed read (or no table yet) leaves the rows without them.
+const PERSON_CHARACTERS_SQL="SELECT k.film_id,k.character_name,k.voice FROM (SELECT film_id,'tmdb_person' AS scheme,substr(record_id,19) AS value,record_id,position,character_name,voice FROM film_character"
+ +" WHERE film_id IN (SELECT value FROM json_each(?)) AND record_id IN (SELECT record_id FROM person_record WHERE person_id=? UNION SELECT 'person:tmdb_actor/'||value FROM person_record_external_id WHERE person_id=? AND scheme='tmdb_person')) k"
+ +' WHERE '+holderSql('k')+'=? ORDER BY k.film_id,k.record_id,k.position';
+export async function readPersonCharacters(env,personId,filmIds){
+ const found=new Map();
+ if(!filmIds.length||!database(env))return found;
+ let rows;
+ try{rows=await many(database(env),PERSON_CHARACTERS_SQL,[JSON.stringify(filmIds),personId,personId,personId]);}
+ catch(error){if(!missingSchema(error))console.warn(JSON.stringify({event:'person_characters_read_failed',reason:String(error?.code||'unknown').slice(0,80)}));return found;}
+ for(const row of rows)addCharacter(found.get(row.film_id)??found.set(row.film_id,[]).get(row.film_id),row);
+ return found;
+}
+
 // The answers of those statements laid over the typed sections: `metadata.countries` (stored order) and `characters` of an actor credit. Nothing stored: nothing added.
 export function withFilmPageDetail(sections,[countries=[],characters=[]]){
  const out={...sections};
@@ -67,9 +88,7 @@ export function withFilmPageDetail(sections,[countries=[],characters=[]]){
  const byPerson=new Map();
  for(const row of characters){
   if(!row.person_id)continue;
-  const list=byPerson.get(row.person_id)||byPerson.set(row.person_id,[]).get(row.person_id);
-  const name=row.character_name??null,same=list.find(item=>(item.name??'').toLowerCase()===(name??'').toLowerCase());
-  if(same)same.voice=same.voice||Number(row.voice)===1;else list.push({name,voice:Number(row.voice)===1});
+  addCharacter(byPerson.get(row.person_id)||byPerson.set(row.person_id,[]).get(row.person_id),row);
  }
  if(byPerson.size&&sections.credits?.authority==='canonical')
   out.credits={...sections.credits,people:sections.credits.people.map(person=>person.role==='actor'&&byPerson.has(person.personId)?{...person,characters:byPerson.get(person.personId)}:person)};
