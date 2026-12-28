@@ -1,11 +1,11 @@
 # ADR 0318: The Worker computes predictions itself on Workers AI
 
-**Status:** Proposed  
-**Original decision date:** unknown (not yet decided)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-28  
 **Recorded at:** 2026-12-28  
-**Approval source:** not documented  
+**Approval source:** [owner decision recorded on PR 2472](https://github.com/vladimino/iptv-watchlist/pull/2472#issuecomment-8150925678)  
 **Related work:** [AIR-1226](https://trello.com/c/q4zjHDRt), [AIR-874](https://trello.com/c/9VGQ0IGF)  
-**Supersedes:** on acceptance, in part [ADR 0005](0005-external-chatgpt-tasks.md) (prediction orchestration only) and the rejected alternative "the Worker generates predictions" of [ADR 0122](0122-batch-prediction-runner-v2.md)  
+**Supersedes:** in part [ADR 0005](0005-external-chatgpt-tasks.md) (prediction orchestration only) and the rejected alternative "the Worker generates predictions" of [ADR 0122](0122-batch-prediction-runner-v2.md)  
 **Superseded by:** None
 
 ## Context
@@ -30,13 +30,11 @@ Predictions are produced by ChatGPT Scheduled Tasks that call the MCP prediction
 
 **Not decided here:** migration numbers (assigned by the owner), activation, and the schedule.
 
-## Open choices for the owner
+## Owner choices
 
-| # | Choice | Recommendation |
-|---|---|---|
-| O1 | A Film whose sources yield too few facts: publish with low confidence, or hold it for later | publish with low confidence; a held Film would stay without a prediction indefinitely |
-| O2 | The extra prediction instruction (franchise rule and reading rules): a field of the Taste Profile, or a separate versioned prompt asset | a field of the Taste Profile, so one publication and one change-impact path cover it |
-| O3 | After the cutover: retire the Scheduled Task path, or keep it as a manual fallback | retire it after a stabilisation period, with its MCP surface removed by a separate card |
+- **Few facts:** a Film whose sources yield too few facts still gets a prediction, published with low confidence.
+- **Extra prediction instruction** (franchise rule and reading rules): a field of the Taste Profile, so one publication and one change-impact path cover it.
+- **Scheduled Task path:** retired after a stabilisation period following the cutover; its MCP surface is removed by a separate card.
 
 ## Alternatives considered
 
@@ -58,11 +56,11 @@ Code and activation are reversible: pausing the executor stops new work, and the
 
 ## Evidence
 
-- **Original decision:** not yet recorded
+- **Original decision:** [owner decision, 2026-12-28](https://github.com/vladimino/iptv-watchlist/pull/2472#issuecomment-8150925678)
 - **Implementation:** none
 - **Dated verification:** [proof of concept, 2026-12-28](../evidence/prediction/air-874-workers-ai-prediction-poc-2026-12-28.md)
 - **Uncertainty:** no sample with disliked Films for the final variant; `prepareItem` submit-time checks untested; Web Search from inside the Worker untested.
 
 ## Follow-ups
 
-Delivery cards are registered after acceptance.
+Delivery cards are registered under AIR-1226.
