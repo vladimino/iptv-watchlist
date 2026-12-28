@@ -25,7 +25,7 @@ const film = (tmdbId, title, year, extra = {}) => ({tmdbId, title, original: tit
 const card = (extra = {}) => ({programme: {title: 'Белый шум', year: null, minutes: [105], description: 'x', categories: []}, decisionHash: 'hash-1', searchFailed: false, hold: null,
   current: film('1', 'Белый шум', 2005), candidates: [film('2', 'Белый шум', 2022)], ...extra});
 
-async function boot({records = ['белый шум|'], read = card(), lost = false, hold = null, refuse = null, gone = null, lostKey = null} = {}) {
+async function boot({records = ['белый шум|'], read = card(), lost = false, hold = null, refuse = null, gone = null, lostKey = null, lostMark = null, lostUndo = false, long = null} = {}) {
   let writing = null;
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: () => ({scrollIntoView() {}})};
@@ -36,13 +36,16 @@ async function boot({records = ['белый шум|'], read = card(), lost = fal
     sent.push(call);
     if (call.path === '/limb/candidates') return url.searchParams.get('key') === gone ? reply({error: 'not_found'}, 404) : reply({...read, hold});
     if (call.path === '/discovery-recovery') writing = url.searchParams.get('key');
+    if (call.path === '/discovery-recovery' && writing === long) return reply({pin: 'pin-1', observation: {durations: [180]}});
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
     if (call.path === '/discovery-recovery/identity-confirm' && writing === refuse) return reply({error: 'not_eligible', reason: 'identity_ambiguous'}, 409);
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: 'r1'}, scope: {decisionHash: 'hash-1'}});
     if (call.path === '/discovery-recovery/identity-correct') { if (lost || writing === lostKey) throw new Error('lost'); return reply({state: 'applied', receipt: {decisionHash: 'hash-2'}}); }
+    if (call.path === '/discovery-recovery/not-film' && call.body.key === lostMark) throw new Error('lost');
     if (call.path === '/discovery-recovery/not-film') return reply({decisionHash: 'hash-3'});
     if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
     if (call.path === '/discovery-recovery/revoke-confirm') return reply({confirmation: {}});
+    if (call.path === '/discovery-recovery/revoke-execute' && lostUndo) throw new Error('lost');
     if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
     if (call.path.startsWith('/api/catalog/film-id/')) return reply({sections: {availability: {state: 'present', shows: []}}});
     if (call.path.startsWith('/films/')) return reply({result: call.body.action === 'remove' ? 'removed' : 'restored'});
@@ -135,6 +138,24 @@ for (const [fault, why] of [[{refuse: 'white noise|2005'}, /сервер отк�
   assert.match(page.html(), why);
   assert.match(page.html(), />Отвязать</);
 }
+// A lost «не фильм» answer on the first record stops the run: nothing else is written and the rest are named.
+{
+  const page = await boot({records: two, lostMark: 'белый шум|'});
+  await page.click('data-act', 'notfilm');
+  assert.deepEqual(page.writes(), ['identity-confirm', 'identity-correct', 'not-film']);
+  assert.match(page.html(), /неизвестно, записалось ли «не фильм».*<b>White noise, 2005<\/b> <span>не исправлено: не пробовал после пропавшего ответа/);
+}
+// A lost revoke stops «Отвязать все».
+{
+  const page = await boot({records: two, lostUndo: true});
+  await page.click('data-choose', '2');
+  await page.click('data-pick', '2');
+  await page.click('data-act', 'result-unlink');
+  assert.equal(page.writes().filter(path => path === 'revoke-execute').length, 1);
+  assert.match(page.html(), /White noise, 2005: не пробовал после пропавшего ответа/);
+}
+// The other record's length counts for the warning.
+assert.match((await boot({records: two, long: 'white noise|2005'})).html(), /передачи разной длины: 105 и 180 мин/);
 // The first record is gone from the programme: the next one is read.
 {
   const page = await boot({records: two, gone: 'белый шум|'});

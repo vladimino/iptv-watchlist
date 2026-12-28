@@ -188,6 +188,12 @@ async function gardenAdvance() {
   gd.card = {row, loading: true, view: 'main', query: ''};
   return gardenSearch('');
 }
+// «Не тот фильм»: the lengths of the other records, for the warning about different programmes. Read once; a failed read adds nothing.
+async function gardenReadLengths(shown) {
+  if (gd.wrong.minutes) return;
+  const reads = await Promise.all(gd.wrong.records.filter(key => key !== shown).map(key => adminCall('/discovery-recovery', {key})));
+  gd.wrong.minutes = reads.flatMap(read => read.ok && read.body.observation?.durations || []).filter(value => Number.isFinite(value) && value > 0);
+}
 // One candidates read. An empty query is the programme's own title; a typed one only fills the list under the search field.
 async function gardenSearch(query) {
   const card = gd.card;
@@ -204,6 +210,7 @@ async function gardenSearch(query) {
   gardenRender();
   if (card.link) return;
   const movie = /themoviedb\.org\/movie\/(\d+)/.exec(query);
+  if (card.wrong) await gardenReadLengths(card.row.key);
   const result = await adminCall('/limb/candidates', {key: card.row.key, q: movie || asked ? 'https://www.themoviedb.org/movie/' + (asked || movie[1]) : query});
   if (turn !== gd.turn || gd.card !== card) return;
   card.loading = false;
@@ -283,7 +290,7 @@ function gardenGrid(films) {
 }
 // One answer covers every programme under this title and year: say so when that may be more than one film.
 function gardenShared() {
-  const {minutes} = gd.card.programme;
+  const minutes = gd.card.wrong ? [...new Set([...gd.card.programme.minutes, ...gd.wrong.minutes || []])].sort((a, b) => a - b) : gd.card.programme.minutes;
   // «Не тот фильм» answers several records at once: one of them without a year is enough to warn.
   const year = gd.card.programme.year && (!gd.card.wrong || gd.wrong.records.every(key => key.split('|')[1]));
   // «Не тот фильм» has no «Позже»: the warning stays, the advice goes.
@@ -586,12 +593,13 @@ const GARDEN_LEFT = {
   writer_active: 'занято проверкой программы', lease_held: 'запись занята', record_changed: 'запись успела измениться', stale_pin: 'запись успела измениться',
   not_found: 'этой записи уже нет в программе', other_film: 'привязана к другому фильму',
 };
+const GARDEN_AFTER_LOST = 'не пробовал после пропавшего ответа';
+const GARDEN_HELD = 'обновляется программа передач';
 // The other records of the same film get the answer of the card, one at a time. `answer(key, read)` writes one record from its fresh read.
 // An unknown outcome or a hold stops the run: the rest are named as not corrected, nothing is repeated.
-async function gardenRest(tmdbId, answer) {
+async function gardenRest(tmdbId, answer, stop = null) {
   const done = [], failed = [];
   const rest = gd.wrong.records.filter(key => key !== gd.card.row.key);
-  let stop = null;
   for (const [index, key] of rest.entries()) {
     const title = gardenKeyName(key);
     if (stop) { failed.push({title, why: stop}); continue; }
@@ -605,9 +613,9 @@ async function gardenRest(tmdbId, answer) {
     else if (out.same) done.push({key, title});
     else {
       const held = (out.code === 'lease_held' || out.code === 'writer_active') && await gardenReadHold();
-      const why = out.why || (out.lost ? 'неизвестно, сохранилось ли' : held ? 'обновляется программа передач' : GARDEN_LEFT[out.code] || 'сервер отказал');
+      const why = out.why || (out.lost ? 'неизвестно, сохранилось ли' : held ? GARDEN_HELD : GARDEN_LEFT[out.code] || 'сервер отказал');
       failed.push({title, why});
-      if (out.lost) stop = 'не пробовал после пропавшего ответа';
+      if (out.lost) stop = GARDEN_AFTER_LOST;
       else if (held) stop = why;
     }
   }
@@ -645,7 +653,7 @@ async function gardenDetach(notFilm) {
   card.failure = null;
   gardenRender();
   const first = {key: card.row.key, title: gardenName(card.row)}, failed = [], done = [first];
-  let kind = notFilm ? 'notfilm' : 'unlinked';
+  let kind = notFilm ? 'notfilm' : 'unlinked', stop = null;
   if (card.current) {
     const saved = await gardenWrite({effect: 'reject', tmdbId: card.current.tmdbId}, true);
     if (!saved) return;
@@ -662,11 +670,13 @@ async function gardenDetach(notFilm) {
     }
     // Unlinked, but not marked: said as it is, and the other records are still answered.
     if (!result.ok) {
+      if (result.lost) stop = GARDEN_AFTER_LOST;
+      else if ((result.error === 'lease_held' || result.error === 'writer_active') && await gardenReadHold()) stop = GARDEN_HELD;
       done.length = 0;
       failed.push({title: gardenName(card.row), why: result.lost ? 'отвязал, но неизвестно, записалось ли «не фильм»' : 'отвязал, но «не фильм» не записалось'});
     }
   }
-  const rest = await gardenRest(card.current?.tmdbId || card.candidates?.[0]?.tmdbId, (key, read) => gardenDetachOne(key, read, card.current, notFilm));
+  const rest = await gardenRest(card.current?.tmdbId || card.candidates?.[0]?.tmdbId, (key, read) => gardenDetachOne(key, read, card.current, notFilm), stop);
   gardenEnd();
   return gardenShowResult({kind, records: [...done, ...rest.done], failed: [...failed, ...rest.failed]});
 }
@@ -679,11 +689,15 @@ async function gardenResultUnlink() {
   done.note = null;
   gardenRender();
   const notes = [];
+  let stop = null;
   for (const item of open()) {
+    if (stop) { notes.push(`${item.title}: ${stop}.`); continue; }
     const {done: answer, lost} = await gardenRevoke(item.key, item.requestId);
-    if (lost) { item.unknown = true; notes.push(`${item.title}: ${GARDEN_UNKNOWN}`); }
-    else if (!answer.ok) notes.push(`${item.title}: ${await gardenRefused(answer.error, 'не получилось отвязать.')}`);
-    else item.undone = true;
+    if (lost) { item.unknown = true; stop = GARDEN_AFTER_LOST; notes.push(`${item.title}: ${GARDEN_UNKNOWN}`); }
+    else if (!answer.ok) {
+      notes.push(`${item.title}: ${await gardenRefused(answer.error, 'не получилось отвязать.')}`);
+      if (gd.hold) stop = GARDEN_HELD;
+    } else item.undone = true;
   }
   // An added film is removed only after every answer that holds it is taken back.
   for (const item of done.records.filter(item => item.added && item.undone && !item.removed)) {
