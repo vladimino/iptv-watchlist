@@ -7,6 +7,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog} from '../src/prediction-executor-sources.js';
+import {ensurePredictionExecutor,BACKOFF_MS,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 export async function executorCase({file,profileHash}){
@@ -100,13 +101,43 @@ export async function executorCase({file,profileHash}){
    assert.deepEqual([lost.status,lost.reason],['stopped','lease_lost'],JSON.stringify(lost));
    assert.equal(prompts.length,calls,'no model call after the lease is lost');
    sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
-   // any other error stops the run, closes it, and is not retried
+   // a Film that fails by itself takes a retry attempt; three in a row end the portion. A completion that fails once is repeated.
    env.AI.websearch=search;env.AI.run=async()=>({get usage(){throw new Error('boom');}});
-   calls=searches;
-   const crashed=await run({size:3,key:'instance-5'});
-   assert.deepEqual([crashed.status,crashed.reason],['stopped','runner_aborted'],JSON.stringify(crashed));
-   assert.equal(searches,calls+1);assert.ok(leaseFree(),'the lease is given back');
+   const addFilms=(...ids)=>{for(const n of ids)sql(copy,`INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:${n}',1,'Film ${n}','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:${n}','tmdb','${n}',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:${n}',1,2021,100,'A heist.','["Drama"]','{}','2026-12-15T10:00:00.000Z')`);};
+   addFilms(11,12,13,14);
+   const retries=failures();
+   const crashed=await run({size:5,key:'instance-5'});
+   assert.deepEqual([crashed.status,crashed.reason,crashed.results.length],['stopped','runner_aborted',3],JSON.stringify(crashed));
+   assert.equal(failures(),retries+3,'each took a retry attempt');assert.ok(leaseFree(),'the lease is given back');
+   // a storage fault is not the Film's: no attempt is taken
+   env.AI.run=async()=>({get usage(){throw new Error('D1_ERROR: overloaded');}});
+   const stored=failures(),faulted=await run({size:3,key:'instance-6'});
+   assert.deepEqual([faulted.reason,faulted.results],['runner_aborted',[]],JSON.stringify(faulted));assert.equal(failures(),stored);assert.ok(leaseFree());
    env.AI.run=model;
+
+   // the tick starts one instance per bucket through the scheduled handler, and only in `on`
+   const created=[],workflow={create:async({id,params})=>{if(created.some(row=>row.id===id))throw new Error('instance.already_exists');created.push({id,params});}};
+   env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
+   const at=Date.now()+2*BACKOFF_MS,ports=last=>({activity:async()=>({busy:false,stop:null,endedAt:null,...last})});
+   assert.equal((await ensurePredictionExecutor({...env,PREDICTION_EXECUTOR:'shadow'},ports(),{now:at})).status,'off');
+   assert.equal((await ensurePredictionExecutor(env,ports({busy:true}),{now:at})).status,'busy');
+   assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff');
+   assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-BACKOFF_MS-1).toISOString()}),{now:at})).status,'started');
+   assert.equal((await ensurePredictionExecutor(env,ports(),{now:at+1})).status,'not_started','one start per bucket');
+   assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true}}]);
+   const worker=(await import(pathToFileURL(workerBundle().index).href)).default,pending=[];
+   sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
+   created.length=0;
+   await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:at},env,{waitUntil:work=>pending.push(work)});
+   await Promise.allSettled(pending);
+   assert.equal(created.length,1,'the fast cron starts the executor');
+   // a portion with progress starts its successor; an empty or stopped one does not
+   created.length=0;
+   addFilms(21,22);
+   const portion=await run({continuous:true,key:'instance-7'});
+   assert.equal(portion.status,'done',JSON.stringify(portion));assert.ok(portion.results.length>0);
+   assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true}}]);
+   delete env.PREDICTION_EXECUTOR_WORKFLOW;
 
    sql(copy,"INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES ('2000-01','model',1,1,'2000-01-01T00:00:00.000Z')");
    sql(copy,"UPDATE prediction_spend SET micro_usd=20000000 WHERE service='search'");

@@ -30,7 +30,7 @@ When original full text is unavailable, verify a meaningful alternate-title/auth
 
 ## Worker executor (ADR 0318, disabled)
 
-Nothing runs until the owner approves a variable and creates an instance of `iptv-prediction-executor` ([executor](../architecture/prediction-pipeline.md#worker-executor-adr-0318-disabled)). Order: `shadow` with a small `size`, compare the Workflow output with current predictions, then `on`. Stop it by removing `PREDICTION_EXECUTOR` or with the `predictions` background pause; a started run completes at its next Film. `status: paused` with `spend_limit` means the month reached 50 USD (first month) or 20 USD; `stopped` with `quota` means the AI Gateway balance or a limit. Do not top up credits without the owner.
+Nothing runs until the owner approves the variable: `shadow` also needs an instance of `iptv-prediction-executor` created by hand, `on` is started and restarted by the two-minute tick ([executor](../architecture/prediction-pipeline.md#worker-executor-adr-0318-disabled)). Order: `shadow` with a small `size`, compare the Workflow output with current predictions, then `on`. Stop it by removing `PREDICTION_EXECUTOR` or with the `predictions` background pause; a started run completes at its next Film. `status: paused` with `spend_limit` means the month reached 50 USD (first month) or 20 USD; `stopped` with `quota` means the AI Gateway balance or a limit. Do not top up credits without the owner.
 
 ## Proportionate triage
 

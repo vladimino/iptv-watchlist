@@ -159,7 +159,7 @@ With the marker at `d1`: every auxiliary write is one D1 batch that asserts the 
 
 ## Worker executor (ADR 0318, disabled)
 
-`PredictionExecutorWorkflow` (binding `PREDICTION_EXECUTOR_WORKFLOW`, [`src/prediction-executor.js`](../../src/prediction-executor.js)) computes predictions on Workers AI ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)). It is delivered disabled: the variable `PREDICTION_EXECUTOR` is absent, and no cron or route creates an instance. It is a client of the batch contract above and adds no write path or queue.
+`PredictionExecutorWorkflow` (binding `PREDICTION_EXECUTOR_WORKFLOW`, [`src/prediction-executor.js`](../../src/prediction-executor.js)) computes predictions on Workers AI ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)). It is delivered disabled: the variable `PREDICTION_EXECUTOR` is absent, and only `on` lets the two-minute recovery tick create an instance ([continuous work](scheduling-and-orchestration.md#worker-prediction-executor-continuous-work-adr-0318-disabled)). No route creates one. It is a client of the batch contract above and adds no write path or queue.
 
 ```mermaid
 flowchart LR
