@@ -57,6 +57,8 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const direct=work=>work();
 // A shadow run may skip the first Films of the queue, so that different Films can be sampled; with the portion size this stays within the manifest ceiling.
 export const MAX_SHADOW_OFFSET=80;
+// a manual shadow run may name its Films instead (`film:<n>` or `film--<n>`)
+const namedFilms=ids=>Array.isArray(ids)&&ids.length>=1&&ids.length<=MAX_SIZE&&ids.every(id=>/^film(:|--)[A-Za-z0-9._-]+$/.test(String(id)))?[...new Set(ids.map(id=>String(id).replaceAll('--',':')))]:null;
 // This many unexpected Film failures in a row are a fault of the executor or its storage, not of the Films.
 const MAX_UNEXPECTED=3,COMPLETE_ATTEMPTS=3;
 const STORAGE_FAULT=/D1_|\bD1\b|overloaded|network|connection|timed? ?out|subrequest|too many requests|storage/i;
@@ -131,7 +133,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ПОХОЖИХ ФИЛЬМОВ:\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
  const predicted=buildPrediction(answer,{facts,sources,confidence:built.confidence,model:EXECUTOR_MODEL});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};
- return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted}};
+ return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted},webChars:read?.webChars??null,color:tmdb.blackAndWhite?'чёрно-белый':null};
 }
 
 const STEP={retries:{limit:1,delay:'30 seconds'},timeout:'10 minutes'};
@@ -175,8 +177,11 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  // one key per instance, so a later instance never rejoins an earlier, finished run
  const own=payload?.key?String(payload.key):await step.do('key',STEP,async()=>crypto.randomUUID());
  const key=('executor-'+own.replace(/[^A-Za-z0-9._:-]/g,'-')).slice(0,100).padEnd(16,'0');
+ // shadow only: `on` never reads `filmIds`
+ const picked=!write&&!payload?.continuous&&payload?.filmIds!==undefined;
+ if(picked&&!namedFilms(payload.filmIds))return {status:'blocked',mode,reason:'invalid_film_ids',results:[]};
  // a repeated start joins its own run by the invocation key
- const plan=await step.do('start',STEP,()=>write?patient(()=>ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key})):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
+ const plan=await step.do('start',STEP,()=>write?patient(()=>ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key})):picked?ports.shadowFilms(namedFilms(payload.filmIds)):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
  const run=write&&plan.status==='running'?{runId:plan.runId,epoch:plan.lease.epoch}:null;
  // Retried, so one failed answer does not leave the lease held until its TTL.
  const complete=async reason=>{
@@ -193,8 +198,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  };
  // a running answer without its Films (the envelope form) cannot be worked: the run is closed, not left holding the lease
  if(run&&(plan.kind==='envelope'||!plan.films?.length)){await complete('manifest_unusable');return {status:'stopped',mode,reason:'manifest_unusable',runId:run.runId,results:[]};}
- if(!plan.films?.length)return {status:'idle',reason:plan.reason||plan.status||'no_films'};
- const results=[];let stop=null,unexpected=0;
+ if(!plan.films?.length)return {status:'idle',reason:plan.reason||plan.status||'no_films',...(plan.skipped?.length?{results:plan.skipped}:{})};
+ const results=[...(picked?plan.skipped:[])];let stop=null,unexpected=0;
  const serial=serialQueue();
  // Paid work of one Film. Its item is the step's stored result, so nothing that fails later pays for it again.
  const compute=(film,index)=>step.do('film-'+index,FILM_STEP,async()=>{
@@ -209,6 +214,7 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
   try{
    await alive();
    const computed=await computeFilm(env,{film,profile:plan.profile,filmId:plain(film.filmId),write,now,fetchImpl,alive,patient,serial});
+   if(picked){const prediction=computed.item.prediction;return {filmId:film.filmId,title:film.modelMetadata?.title??null,failed:computed.failed??null,rating:prediction.predictedRating??null,p4:prediction.probability4Plus??null,basis:computed.item.assessment?.ratingBasis??null,webChars:computed.webChars??null,color:computed.color??null};}
    if(!write)return {filmId:film.filmId,failed:computed.failed??null,issues:computed.failed?[]:ports.validate(computed.item,film),prediction:computed.item.prediction,basis:computed.item.assessment?.ratingBasis??null};
    return {filmId:film.filmId,item:computed.item};
   }catch(error){
