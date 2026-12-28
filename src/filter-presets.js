@@ -47,6 +47,7 @@ function normalizeFilmsQuery(params){
  const keep=(key,valid)=>{const value=params.get(key);if(value!==null&&valid(value))out.append(key,value);};
  for(const key of ['cwatch','canticipated','cstarted','carchive','csoon'])keep(key,value=>value==='1');
  keep('cgenre',value=>PRESET_CATALOG_GENRES.includes(value));
+ keep('ccountry',value=>value.length<=150&&/^[A-Z]{2}(,[A-Z]{2})*$/.test(value));
  for(const key of ['cyfrom','cyto'])keep(key,value=>/^(19|20)\d\d$/.test(value));
  keep('cseen',value=>['yes','no'].includes(value));
  keep('crate',value=>['4','3','low','none'].includes(value));
@@ -78,6 +79,7 @@ function normalizePresetQuery(input){
  // AIR-626: a stored `sort=relevance` (a retired sort) is dropped here, on every read and write, so the preset opens with the default «Для меня».
  if(['personal','expiring','title'].includes(params.get('sort')))add('sort',params.get('sort'));
  for(const genre of uniquePresetValues(params.getAll('genre').map(value=>cleanPresetText(value,80)).filter(Boolean)).sort((a,b)=>a.localeCompare(b,'ru')))add('genre',genre);
+ for(const country of uniquePresetValues(params.getAll('country').filter(value=>/^[A-Z]{2}$/.test(value))).sort())add('country',country);
  for(const mechanic of uniquePresetValues(params.getAll('mechanic').filter(value=>/^[a-z0-9_]{1,80}$/.test(value))).sort())add('mechanic',mechanic);
  for(const mood of uniquePresetValues(params.getAll('mood').filter(value=>/^[a-z0-9_]{1,80}$/.test(value))).sort((a,b)=>a.localeCompare(b,'ru')))add('mood',mood);
  for(const channel of uniquePresetValues(params.getAll('channel').map(value=>cleanPresetText(value,120)).filter(Boolean)).sort((a,b)=>a.localeCompare(b,'ru')))add('channel',channel);
