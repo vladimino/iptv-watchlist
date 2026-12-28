@@ -74,15 +74,21 @@ export async function searchWeb(ai,metadata){
   if(response.ok)body=await within(readCapped(response,500_000),SEARCH_TIMEOUT_MS);
  }catch(error){throw new SourceStop(/credit|balance|quota|402|429|limit/i.test(String(error?.message))?'quota':'api_error');}
  if(!response.ok)throw new SourceStop(response.status===402||response.status===429?'quota':'api_error');
- const rows=body?.results??body?.result?.results??[];
+ // The documented answer is {items:[{url,title,description}],metadata}. Any other shape is an outage, never an empty result:
+ // it was once read as one, and every paid search was thrown away unnoticed.
+ const rows=body?.items;
+ if(!Array.isArray(rows)){searchWarning('unknown_shape',{keys:Object.keys(body??{}).slice(0,10)});throw new SourceStop('api_error');}
  const out=[];let chars=0;
- for(const row of Array.isArray(rows)?rows:[]){
+ for(const row of rows){
   const url=String(row?.url||'').slice(0,600),text=String(row?.description||row?.snippet||row?.text||'').slice(0,2000);
   if(!/^https:\/\/\S{1,480}$/.test(url)||!text||chars+text.length>WEB_MAX_CHARS)continue;
   chars+=text.length;out.push({url,title:String(row.title||'').slice(0,200),text});
  }
+ // a paid search that gave no text is allowed (the Film may have none), but it must be visible in the logs
+ if(!out.length)searchWarning('no_text',{items:rows.length});
  return out;
 }
+const searchWarning=(reason,facts)=>console.warn(JSON.stringify({event:'prediction_search_empty',reason,...facts}));
 
 const RATED_FROM="FROM personal_fact p JOIN film f ON f.id=p.film_id LEFT JOIN film_metadata m ON m.film_id=p.film_id WHERE p.kind='rating' AND p.value IS NOT NULL AND p.film_id<>?";
 const RATED='SELECT p.film_id,p.value AS rating,f.original_title AS title,m.year';
