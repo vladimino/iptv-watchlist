@@ -78,6 +78,9 @@ for (const continuation of [null, interrupted]) {
     const stored = records();
     if (continuation) stored.set('epg/resolver-continuation.json', continuation);
     const run = harness(stored, {stream});
+    // The production route (`film_id`): the next hot ids come from the computed reader, never from the queue document (AIR-892).
+    run.live.PredictionComputedDiagnostics = {readerFor: () => ({operation: async paths => paths.filmId(), pending: async () => ({items: queue.pending.map(filmId => ({filmId, lane: 'hot'}))})})};
+    run.live.summaryOrCensusStatus = async () => null;
     const status = JSON.parse(JSON.stringify(await vm.runInContext('discoveryPipelineStatus(env)', run.live)));
     const label = `${continuation ? 'interrupted' : 'idle'} ${stream ? 'streamed' : 'parsed'}`;
     assert.equal(run.puts(), 0, label + ': the status writes nothing');

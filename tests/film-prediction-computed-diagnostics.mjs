@@ -479,10 +479,9 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  delete footer.PredictionComputedDiagnostics;
  keys.length=0;
  const unwired=await footer.footerStatus({});
- assert.equal(unwired.predictions.pendingHot,4);
- assert.equal(unwired.predictions.pendingCold,1);
+ assert.equal(unwired.predictions.outstanding,null,'no retry slice without the computed reader');
  assert.equal(unwired.predictions.nextBatchSize,0);
- assert.ok(keys.some(key=>key.includes('prediction-queue.json')));
+ assert.equal(keys.some(key=>key.includes('prediction-queue.json')),false,'no route of the footer reads the queue document (AIR-892)');
 }
 
 {

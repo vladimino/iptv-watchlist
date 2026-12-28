@@ -70,7 +70,7 @@ let queue=await reconcile();
 // the runner's next repairs the facet from the stored fingerprint without a model run (below).
 assert.deepEqual(pending(queue),['film002','film003']);
 assert.deepEqual(JSON.parse(JSON.stringify(queue.compatibility)),{mode:'selective',evaluatorVersion:1,profileVersion:1,films:4,missing:1,strict:{current:3,stale:0},selective:{current:3,compatible:0,stale:0},reasons:{exact:3},wouldKeep:0,wouldRequeue:0,strictDisagreements:0});
-assert.deepEqual((await api('enrichment/queue/status')).data.compatibility,queue.compatibility,'queue status exposes the counters');
+assert.equal((await api('enrichment/queue/status')).data.status,'not_initialized','the stored document is not read by the status route (AIR-892)');
 
 // v2: an approved selective edit of horror preferences.
 const h1=read('enrichment/profile/current.json').profileHash,changed={...profile,horrorPreferences:'Rules and causality matter'};

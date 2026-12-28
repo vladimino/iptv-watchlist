@@ -79,9 +79,9 @@ let queue=await reconcile(R1);
  assert.deepEqual(plain(v.compatibility),{profileMode:'selective',fingerprintMode:'selective',fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1});
  for(const id of ['A','B','C','E']){assert.equal(v.films[id].prediction.stale,false,id);assert.deepEqual(v.films[id].fingerprint.plotMechanics,mechanicsOf[id],id+' display facet');}
  assert.equal(v.films.D?.prediction??null,null,'a film never submitted has no index entry');
- const status=(await R1.api('enrichment/queue/status')).data;
- assert.equal(status.fingerprintCompatibility.mode,'selective');assert.deepEqual([status.fingerprintSchemaVersion,status.fingerprintPromptVersion,status.predictionPromptVersion],[1,1,1]);
- assert.deepEqual(plain(status.fingerprintCompatibility.classes),{unchanged:4,missing:1,prediction_only:0,fingerprint_and_prediction:0,migration:0,unknown:0});
+ assert.equal((await R1.api('enrichment/queue/status')).data.status,'not_initialized','the stored document is not read by the status route (AIR-892)');
+ assert.equal(queue.fingerprintCompatibility.mode,'selective');
+ assert.deepEqual(plain(queue.fingerprintCompatibility.classes),{unchanged:4,missing:1,prediction_only:0,fingerprint_and_prediction:0,migration:0,unknown:0});
  const runner=(await R1.api('enrichment/status')).data;
  assert.deepEqual([runner.fingerprintSchemaVersion,runner.fingerprintPromptVersion,runner.predictionPromptVersion,plain(runner.compatibility)],[1,1,1,{profileMode:'selective',fingerprintMode:'selective'}]);
  const a=await R1.diagnostics('A');
@@ -135,8 +135,7 @@ assert.deepEqual(queue.pending,['D','B','E']);
  assert.deepEqual(disagreements(o),[]);
  assert.deepEqual(plain(o.snapshot.fingerprint.queue.classes),{unchanged:2,missing:1,prediction_only:0,fingerprint_and_prediction:2,migration:2,unknown:0});
  assert.deepEqual([o.coverage.current,o.coverage.total,o.pending.total],[2,5,3]);
- const status=(await R2.api('enrichment/queue/status','GET',undefined,SELECTIVE)).data;
- assert.deepEqual(plain(status.fingerprintCompatibility.classes),plain(o.snapshot.fingerprint.queue.classes),'queue status and overview read the same block');
+ assert.deepEqual(plain(read('enrichment/prediction-queue.json').fingerprintCompatibility.classes),plain(o.snapshot.fingerprint.queue.classes),'the stored queue and the overview hold the same block');
 }
 
 // Mismatch between the prediction and the fingerprint it names: prediction_only, never current.

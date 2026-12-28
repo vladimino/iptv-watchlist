@@ -18,11 +18,11 @@ const item=id=>({filmId:id,fingerprint:w.fingerprint,prediction:w.prediction});
 assert.equal((await status()).state,'idle');
 assert.equal((await api('queue/reconcile',{})).status,200);
 let run=await start({manifestSize:3});assert.equal(run.status,'running');assert.equal(events().length,0,'a batch v2 start writes no start Event');
-let live=await status();assert.equal(live.state,'running');assert.equal(live.runId,run.runId);assert.equal(live.added,0);assert.equal(live.failed,0);assert.equal(live.hotRemaining,4);
+let live=await status();assert.equal(live.state,'running');assert.equal(live.runId,run.runId);assert.equal(live.added,0);assert.equal(live.failed,0);assert.equal(live.hotRemaining,null,'no count comes from the stored queue (AIR-892)');
 assert.equal((await start()).status,'already_running');assert.equal(events().length,0,'an overlapping trigger writes no run Event');assert.equal(allEvents().filter(e=>e.presentation==='batch_v2_skipped').length,1,'it leaves exactly one neutral skipped Event (AIR-548)');
 const ids=run.films.map(f=>f.filmId);
 setRun(run.runId,doc=>{doc.lastHeartbeatAt='2000-01-01T00:00:00Z';});
-await api('batch/submit',{runId:run.runId,epoch:run.lease.epoch,items:[item(ids[0])]});live=await status();assert.equal(live.added,1);assert.equal(live.hotRemaining,3);assert(live.lastHeartbeatAt>'2000-01-01T00:00:00Z');assert.equal(events().length,0);
+await api('batch/submit',{runId:run.runId,epoch:run.lease.epoch,items:[item(ids[0])]});live=await status();assert.equal(live.added,1);assert.equal(live.hotRemaining,null);assert(live.lastHeartbeatAt>'2000-01-01T00:00:00Z');assert.equal(events().length,0);
 await api('batch/submit',{runId:run.runId,epoch:run.lease.epoch,items:[{filmId:ids[1],failure:{kind:'parse_error',reason:'json_unparseable'}}]});live=await status();assert.equal(live.failed,1);assert.equal(live.added,1);assert.equal(live.state,'running');assert.equal(events().length,0);
 setRun(run.runId,doc=>{doc.lastHeartbeatAt='2000-01-01T00:00:00Z';doc.lastProgressAt='2000-01-01T00:00:00Z';});
 await api('heartbeat',{runId:run.runId});assert((await status()).lastHeartbeatAt>'2000-01-01T00:00:00Z');assert.equal(events().length,0,'a heartbeat writes no progress Event for a v2 run');
@@ -44,4 +44,4 @@ assert.equal((await api('queue/reconcile',{})).status,200);
 {const blocked=await start({capacity:{remainingPercent:0}});assert.equal(blocked.status,'blocked');assert.equal(blocked.reason,'quota');}
 // A v2 idle outcome takes no lease and creates no run: the live state still names the last real run, and no Event is written.
 assert.equal((await status()).state,'completed');assert.equal(events().length,2);
-console.log('Live telemetry (batch v2): no start/resume/progress Events, silent concurrent trigger/heartbeat, fresh added/failed/heartbeat/queue counters, one terminal Event sharing footer coverage idle/running/completed states and a blocked quota start passed');
+console.log('Live telemetry (batch v2): no start/resume/progress Events, silent concurrent trigger/heartbeat, fresh added/failed/heartbeat counters, one terminal Event sharing footer coverage idle/running/completed states and a blocked quota start passed');
