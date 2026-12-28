@@ -41,10 +41,12 @@ function relations(file,providers){
  return out;
 }
 const legacy=await flowWorld({films:1});
+// ADR 0319: the planner adds one rank to the live rules, for a deadline closer than three hours.
+const ranked=p=>p.rank===0&&p.expiresInMs<3*H?2:p.rank;
 // What the live rules say about one show list, in the columns of the relations. A Film is left out of the start relation only when its earliest start itself makes it Hot.
 function wanted(starts,now){
  const p=legacy.ctx.predictionPriority({shows:starts.map(start=>({start}))},now),earliest=starts.length?Math.min(...starts):null;
- return p.hot?{hot:{rank:p.rank,expires_in_ms:p.expiresInMs,available:p.availableNow||p.availableToday?1:0,earliest_start_ms:earliest},start:legacy.ctx.filmIsHot({shows:[{start:earliest}]},now)?null:earliest}:{hot:null,start:earliest};
+ return p.hot?{hot:{rank:ranked(p),expires_in_ms:p.expiresInMs,available:p.availableNow||p.availableToday?1:0,earliest_start_ms:earliest},start:legacy.ctx.filmIsHot({shows:[{start:earliest}]},now)?null:earliest}:{hot:null,start:earliest};
 }
 // `specs`: Film number -> the starts that count. Everything the database holds beyond them must not show.
 function equalToLegacy(file,providers,specs,now,label){
@@ -62,7 +64,7 @@ function equalToLegacy(file,providers,specs,now,label){
 for(const now of [NOW,Date.parse('2026-12-10T22:59:59.999Z'),Date.parse('2026-12-10T23:00:00.000Z'),Date.parse('2026-10-25T00:30:00.000Z'),Date.parse('2026-10-24T23:10:00.000Z'),Date.parse('2027-03-27T23:30:00.000Z'),Date.parse('2027-03-28T10:00:00.000Z')]){
  const file=migrated(),day=A.priorityClock(now),out=[generation('r',iso(now-H)),generation('other',iso(now-D)),pin('r')],specs=new Map();
  const midnight=[-1,0,1,2].map(k=>{const at=new Date(now+k*D);let t=Date.UTC(at.getUTCFullYear(),at.getUTCMonth(),at.getUTCDate(),0);return [t-H,t-2*H];}).flat();
- const edges=[now-72*H,now+24*H,now-48*H,now,...midnight].flatMap(at=>[at-1,at,at+1]);
+ const edges=[now-72*H,now-69*H,now+24*H,now-48*H,now,...midnight].flatMap(at=>[at-1,at,at+1]);
  let n=1000;
  for(const at of edges)specs.set(++n,[at]);                                                          // one show exactly at each edge
  for(const at of edges)specs.set(++n,[at,now-100*H]);                                                // the same beside a start before the window: the earliest start is not a window fact
@@ -72,7 +74,7 @@ for(const now of [NOW,Date.parse('2026-12-10T22:59:59.999Z'),Date.parse('2026-12
  exec(file,out);
  const got=equalToLegacy(file,A.availabilityProviders({programmeRunId:'r',nowMs:now}),specs,now,iso(now));
  // at local midnight the day is the rest of the window, so nothing Hot is "later than today"
- assert.deepEqual([...new Set([...got.hot.values()].map(f=>f.rank+'/'+f.available))].sort(),day.availableBeforeMs===day.toMs?['0/1','1/1']:['0/1','1/0','1/1'],iso(now)+': Last Chance, available, and later than today');
+ assert.deepEqual([...new Set([...got.hot.values()].map(f=>f.rank+'/'+f.available))].sort(),day.availableBeforeMs===day.toMs?['0/1','1/1','2/1']:['0/1','1/0','1/1','2/1'],iso(now)+': Last Chance, available, and later than today');
  assert.ok(day.availableBeforeMs<=now+D&&day.availableBeforeMs>now);
 }
 
@@ -119,6 +121,18 @@ const FILMS=90,specOf=(n,now)=>{
  return starts;
 };
 const discoveredOf=n=>NOW-40*D-(n%7)*D;
+// ---- 1b. ADR 0319: under three hours left goes behind every other Hot Film, and stays in front of the rest ------------------------------------------------------------------------------------------------
+{
+ const file=migrated(),out=[generation('r',iso(NOW-H)),pin('r')];
+ // Film: 1 = 2h59m left, 2 = 10 minutes left, 3 = exactly 3h left, 4 = 10h left, 5 = shows tomorrow (rank 1), 6 = not Hot
+ const starts=new Map([[1,NOW-69*H-60000],[2,NOW-72*H+600000],[3,NOW-69*H],[4,NOW-62*H],[5,NOW+20*H],[6,NOW+50*H]]);
+ for(const [n,at] of starts)out.push(...filmRow(n),show('r',at,{canon:film(n),tmdb:String(n)}));
+ exec(file,out);
+ const providers=A.availabilityProviders({programmeRunId:'r',nowMs:NOW}),hot=rowsOf(file,providers.hot);
+ assert.deepEqual([1,2,3,4,5].map(n=>hot.get(film(n)).rank),[2,2,0,0,1]);
+ assert.deepEqual(await ordered(file,providers,NOW,6),[3,4,5,2,1,6].map(film),'watchable first, then the ending ones, then the rest');
+}
+
 // a third of the Films air under a merged id
 const queueWorld=async now=>{
  const specs=new Map();for(let n=1;n<=FILMS;n++)specs.set(1000+n,specOf(n,now));
@@ -144,9 +158,10 @@ const store=(run,specs)=>{
  equalToLegacy(file,state.providers,specs,NOW,'queue world');
  const hot=queue.hotPending.map(legacyId),known=new Set([...specs].filter(([,s])=>s.length).map(([n])=>film(n)));
  assert.ok(hot.length>30&&new Set(hot.map(id=>queue.priority['tmdb_'+id.slice(5)].rank)).size===2,'both Hot ranks are present');
+ const ending=id=>ranked(queue.priority['tmdb_'+id.slice(5)])===2,expected=[...hot.filter(id=>!ending(id)),...hot.filter(ending)];
  for(const pageSize of [3,100]){
   const ids=await ordered(file,state.providers,NOW,FILMS,{pageSize});
-  assert.deepEqual(ids.slice(0,hot.length),[...hot],'the Hot order is the live order (page '+pageSize+')');
+  assert.deepEqual(ids.slice(0,hot.length),expected,'the Hot order is the live order with the ending Films behind it (page '+pageSize+')');
   // behind Hot the queue sorts a Film with no show FIRST and the accepted planner contract puts it last; the Films with a known start keep one order
   const cold=[...queue.coldPending].map(legacyId).filter(id=>known.has(id));
   assert.ok(cold.length>10,'Films with a known start behind Hot: '+cold.length);
@@ -174,8 +189,9 @@ const store=(run,specs)=>{
   assert.equal(carried.providers.start,undefined,'the carried priority knows no show');
   const got=relations(file,carried.providers).hot;
   for(const [n] of specs){const p=next.priority['tmdb_'+n],row=got.get(film(n));assert.equal(p.basis,'carried');
-   assert.deepEqual(row??null,p.hot?{rank:p.rank,expires_in_ms:p.expiresInMs,available:p.availableNow||p.availableToday?1:0,earliest_start_ms:null}:null,label+': '+film(n));}
-  assert.deepEqual((await ordered(file,carried.providers,now,FILMS)).slice(0,next.hotPending.length),[...next.hotPending].map(legacyId),label+': the carried Hot order is the live one');
+   assert.deepEqual(row??null,p.hot?{rank:ranked(p),expires_in_ms:p.expiresInMs,available:p.availableNow||p.availableToday?1:0,earliest_start_ms:null}:null,label+': '+film(n));}
+  const live=[...next.hotPending].map(legacyId),ends=id=>ranked(next.priority['tmdb_'+id.slice(5)])===2;
+  assert.deepEqual((await ordered(file,carried.providers,now,FILMS)).slice(0,live.length),[...live.filter(id=>!ends(id)),...live.filter(ends)],label+': the carried Hot order is the live one, ending Films behind it');
  }
  // the completed run has no age limit, as today
  exec(file,[pin('p2')]);

@@ -6,9 +6,22 @@ import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
-import {readExamples,readCollectionBacklog} from '../src/prediction-executor-sources.js';
+import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
+
+// The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
+async function searchCases(){
+ const answer=body=>({websearch:async()=>Response.json(body)}),film={title:'A',year:2000};
+ const item={url:'https://example.test/a',title:'A',description:'The crew plans a heist.'};
+ assert.deepEqual(await searchWeb(answer({items:[item],metadata:{}}),film),[{url:item.url,title:'A',text:item.description}]);
+ const warnings=[],real=console.warn;console.warn=line=>warnings.push(JSON.parse(line));
+ try{
+  await assert.rejects(searchWeb(answer({results:[item]}),film),{name:'SourceStop',reason:'api_error'},'an unknown shape is an outage, not an empty result');
+  assert.deepEqual(await searchWeb(answer({items:[{url:item.url,title:'A'}],metadata:{}}),film),[]);
+ }finally{console.warn=real;}
+ assert.deepEqual(warnings.map(row=>[row.event,row.reason]),[['prediction_search_empty','unknown_shape'],['prediction_search_empty','no_text']]);
+}
 
 export async function executorCase({file,profileHash}){
  // the target's own anchor is dropped however it is written; stored facts keep only known, clipped fields
@@ -17,6 +30,7 @@ export async function executorCase({file,profileHash}){
  assert.deepEqual(withoutTarget(anchors,{title:'Крепкий орешек'},'film:2').map(a=>a.title),['Ёлки (2010)','ELKI','Other','Same id']);
  const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
  assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
+ await searchCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env})=>{
   readyFilms(copy);
@@ -27,7 +41,7 @@ export async function executorCase({file,profileHash}){
    execution:{plot_engine:['strong',1],decision_logic:['medium',0],opposition_competence:['none',1],pace:['nonsense',1]},moodLabels:['напряжённый'],strengths:['план'],risks:[],confidence:'high'};
   const prediction={ratingBasis:'Хороший план',probability4PlusBasis:'Вероятно',probability4Plus:1.4,predictedRating:3.8,matchSignals:['heist'],mainRisk:'',moodLabels:[],tasteSignals:[{direction:'supports',signal:'план'}],risks:[],uncertainties:[]};
   env.AI={
-   websearch:async()=>{searches++;if(creditsEmpty)return new Response('',{status:402});return Response.json({results:[{url:'https://example.test/a',title:'A',description:'The crew plans a heist.'}]});},
+   websearch:async()=>{searches++;if(creditsEmpty)return new Response('',{status:402});return Response.json({items:[{url:'https://example.test/a',title:'A',description:'The crew plans a heist.'}],metadata:{query:'q'}});},
    run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?facts:prediction),usage:{prompt_tokens:1000,completion_tokens:500}};},
   };
   env.TMDB_API_READ_ACCESS_TOKEN='test';
@@ -76,6 +90,7 @@ export async function executorCase({file,profileHash}){
    assert.equal(real.status,'done',JSON.stringify(real));
    assert.equal(count('film_prediction_version'),versions+3,JSON.stringify(real));
    assert.deepEqual([count('film_prediction_research'),count('film_tmdb_collection')],[3,3]);
+   assert.equal(sql(copy,"SELECT MIN(json_extract(facts_json,'$.read.webChars')) n FROM film_prediction_research")[0].n,'The crew plans a heist.'.length,'the search text reaches the stored research');
 
    // an empty balance pauses the run: no Film is failed and the lease is given back
    sql(copy,'DELETE FROM film_prediction_research');creditsEmpty=true;

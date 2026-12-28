@@ -10,6 +10,10 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "admin-film-titles.mjs": {
+  "suite": "core",
+  "note": "AIR-1250: the owner read of TMDB titles of one Film; refusals ask TMDB nothing."
+ },
  "country-filter.mjs": {
   "suite": "core"
  },
@@ -36,6 +40,10 @@ export const FILES={
  },
  "display-counts.mjs": {
   "suite": "core"
+ },
+ "cast-facts-statement.mjs": {
+  "suite": "core",
+  "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
  },
  "migration-0118-person-alias-original-index.mjs": {
   "suite": "core",
@@ -1615,9 +1623,6 @@ export const FILES={
  "admin-film-metadata-api.mjs": {
   "suite": "core"
  },
- "admin-film-metadata-page.mjs": {
-  "suite": "core"
- },
  "d1-cost.mjs": {
   "suite": "core"
  },
@@ -2510,6 +2515,9 @@ export const FILES={
   "note": "AIR-721 library: the real browser renderer and toast code in a vm, fed with a response of the real Events route. Executing this file runs no check; discovery-title-source-events.mjs imports it."
  },
  "event-film-titles-ui.mjs": {
+  "suite": "core"
+ },
+ "event-rating-zones-ui.mjs": {
   "suite": "core"
  },
  "event-reference-d1.mjs": {

@@ -8,6 +8,7 @@
 **Amendment 2:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): how long a notification is shown and counted  
 **Amendment 3:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): no `person` reason for a Watchlist Film  
 **Amendment 4:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2289#issuecomment-8070045184): a shorter episode gap for a Film with an active «Особо жду» subscription  
+**Amendment 6:** Accepted 2026-12-28, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2495#issuecomment-8160682411): a read notification is shown for 24 hours  
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -315,3 +316,12 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 - A change applies from the next pass or load. Stored episodes, reasons and notifications are not recomputed or withdrawn; `find` stays once per Film ever. Lowering a find threshold can therefore notify several Films already in the programme.
 - The page asks for no confirmation: it names the consequence beside «Сохранить» and offers to take a save back (owner-approved mockup, 26 December 2026). The decision above is unchanged.
 - The one writer is the owner-verified `POST /api/admin/settings/values` (compare-and-swap on the revision). The migration's assignment authorizes no production apply.
+
+## Amendment 6 (2026-12-28, AIR-1251): a read notification is shown for 24 hours
+
+**Status:** Accepted, 2026-12-28. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2495#issuecomment-8160682411)
+
+1. A read notification is visible, and counted by every counter and read route, for 24 hours after `read_at`. This replaces "read or unread" in rule 1 of amendment 2 and "after that rule 1 applies" in its rule 2.
+2. Unread retention is unchanged: 14 days after `created_at`, and an unread notification with an `anticipated` reason until it is read. A notification marked unread again follows these rules.
+3. A notification that was no longer visible when it was marked read does not become visible again.
+4. Rows are not deleted, and no operation to clear notifications is added. Visibility is still derived at read time; no new state, migration or writer.

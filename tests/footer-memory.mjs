@@ -206,7 +206,8 @@ records.set('enrichment/prediction-queue.json',{schemaVersion:3,priorityCount:1}
 records.set('enrichment/latest-run.json',{runId:'r1',status:'complete',createdAt:T});
 const malformed=await footer({BUCKET:bucket,DB:db});
 assert.equal(malformed.status,200,'a queue without pending and a run without selectedIds no longer answer 502');
-assert.ok(malformed.body.degraded.includes('queue_view')&&malformed.body.degraded.includes('run'),JSON.stringify(malformed.body.degraded));
+// AIR-892: the queue document is never read, so a malformed one degrades nothing.
+assert.ok(!malformed.body.degraded.includes('queue_view')&&malformed.body.degraded.includes('run'),JSON.stringify(malformed.body.degraded));
 assert.equal(malformed.body.collection.state,'ok','the other blocks stay readable');
 assert.equal(malformed.body.lastRun.status,'completed','the run itself is still known');
 assert.equal(malformed.body.lastRun.added,null,'a run without reliable counts is unknown, not 0 added');
