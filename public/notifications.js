@@ -2,12 +2,15 @@
 // unread badge, the short list, the /notifications history page (the type settings are on /admin/settings, AIR-1188). A classic script shared by the programme page and the history page.
 //
 // Both lists are grouped by the reason («Особо жду», one group per favourite Person, exceptional finds); the server decides the group and counts it over the whole
-// feed (14 days, plus unread «Особо жду»; AIR-1150). The page shows the first rows of each group and loads the rest per group. The header list holds the unread groups only.
+// feed (unread 14 days, plus unread «Особо жду»; read ones 24 hours after the mark; AIR-1150, AIR-1251). The page shows the first rows of each group and loads the rest per group. The header list holds the unread groups only.
 // Nothing is drawn until the feed has answered. If the feed route answers 404, no control, badge or text exists.
 // Only an explicit button changes the read state, and marking a group or everything asks first: it cannot be undone with one press.
+// AIR-1251: the history page never reloads or reorders its list by itself. A focus or tab return reads the header only; newer notifications are offered by a button,
+// and Back from another page restores the list, its loaded pages and the scroll position.
 const Notifications=(()=>{
  const FEED='/api/notifications',PAGE='/notifications';
  const MENU=FEED+'?brief=1&unread=1';
+ const SNAPSHOT='notifications-view';
  const ZONE='Europe/Madrid';
  const svg=(path,size=16,width=2)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
  const MAILBOX=svg('M3 13l3-8h12l3 8v6H3zM3 13h5a4 4 0 0 0 8 0h5',22,1.7);
@@ -114,7 +117,7 @@ const Notifications=(()=>{
   // so `unread` and the group counts are what those buttons mark.
   const view=state.view={active:false,unreadOnly:false,status:'loading',groups:[],nextGroups:null,latestId:null,unread:0};
   // `writes` moves with every write, so an answer that crossed one is not believed; `epoch` moves when the view is started over.
-  const listeners=new Set();let writes=0,epoch=0,opened=0,menuReading=null,viewReading=null;const loadingMore=new Set();
+  const listeners=new Set();let writes=0,epoch=0,menuReading=null,viewReading=null;const loadingMore=new Set();
   const changed=()=>{for(const listener of listeners)listener(state);};
   async function call(url,body){
    const response=await request(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -139,57 +142,34 @@ const Notifications=(()=>{
    else state.status='unavailable';
    changed();
   }
-  // The pages the owner has opened, read again over a fresh first page: rows, titles, names, showings and groups are current. null: a page could not be read.
-  async function reopen(first){
-   const bound=first.latestId;let groups=first.groups,next=first.nextGroups;
-   while(next&&groups.length<view.groups.length){
-    const {data}=await fresh(viewUrl('cursor='+encodeURIComponent(next),bound));
-    if(!validFeed(data))return null;
-    const known=new Set(groups.map(group=>group.key));
-    groups=[...groups,...data.groups.filter(group=>!known.has(group.key))];next=data.nextGroups;
-   }
-   for(const group of groups){
-    const held=view.groups.find(found=>found.key===group.key);
-    while(held&&group.next&&group.items.length<held.items.length){
-     const {data}=await fresh(viewUrl('group='+encodeURIComponent(group.key)+'&cursor='+encodeURIComponent(group.next),bound));
-     if(!validFeed(data))return null;
-     const known=new Set(group.items.map(item=>item.id));
-     group.items=[...group.items,...data.items.filter(item=>!known.has(item.id))];group.next=data.next;
-    }
-   }
-   return {groups,nextGroups:next};
-  }
-  // `keep`: a background refresh keeps what the owner has opened.
-  async function readView(keep){
+  async function readView(){
    const at=epoch;
-   // A mark or a "show more" that finished meanwhile starts the read over; after a few tries the shown view stays.
-   for(let attempt=0;attempt<3;attempt++){
-    const before=writes+opened;
-    const {data}=await fresh(viewUrl());
-    if(at!==epoch)return;
-    if(!validFeed(data)){view.status='unavailable';break;}
-    let pages=data;
-    if(keep&&view.status==='ready'){
-     pages=await reopen(data);
-     if(at!==epoch)return;
-     if(!pages)break;
-     if(before!==writes+opened)continue;
-    }
+   const {data}=await fresh(viewUrl());
+   if(at!==epoch)return;
+   if(!validFeed(data))view.status='unavailable';
+   else{
     state.unread=data.unread;state.total=data.total;
-    Object.assign(view,{status:'ready',groups:pages.groups,nextGroups:pages.nextGroups,latestId:data.latestId,unread:data.unread});
-    break;
+    Object.assign(view,{status:'ready',groups:data.groups,nextGroups:data.nextGroups,latestId:data.latestId,unread:data.unread});
    }
    changed();
   }
   const loadMenu=()=>menuReading||(menuReading=readMenu().finally(()=>{menuReading=null;}));
-  function loadView(keep=true){
+  function loadView(){
    if(!view.active)return null;
    if(viewReading)return viewReading;
-   const mine=viewReading=readView(keep).finally(()=>{if(viewReading===mine)viewReading=null;});
+   const mine=viewReading=readView().finally(()=>{if(viewReading===mine)viewReading=null;});
    return mine;
   }
-  const load=()=>Promise.all([loadMenu(),loadView()]);
-  function restartView(){epoch++;viewReading=null;loadingMore.clear();return loadView(false);}
+  // The header is read again at any time; a shown view only when the owner asks (`refresh`), so nothing moves under their hands.
+  const load=()=>Promise.all([loadMenu(),view.status==='ready'?null:loadView()]);
+  function restartView(){epoch++;viewReading=null;loadingMore.clear();return loadView();}
+  const refresh=()=>Promise.all([loadMenu(),restartView()]);
+  const hasNewer=()=>view.active&&view.status==='ready'&&state.latestId!==null&&(view.latestId===null||state.latestId>view.latestId);
+  // What the page holds, for a return by Back.
+  const snapshot=()=>view.active&&view.status==='ready'?{view:{...view},unread:state.unread,total:state.total}:null;
+  function restore(held){
+   epoch++;Object.assign(view,held.view,{active:true,status:'ready'});state.unread=held.unread;state.total=held.total;
+  }
   function openView(unreadOnly){
    if(view.active&&view.unreadOnly===unreadOnly)return Promise.resolve();
    Object.assign(view,{active:true,unreadOnly,status:'loading',groups:[],nextGroups:null,latestId:null});
@@ -205,7 +185,7 @@ const Notifications=(()=>{
    const {data}=await fresh(url);
    if(at===epoch){
     loadingMore.delete(key);
-    if(validFeed(data)){state.error='';apply(data);opened++;}else state.error='Не удалось загрузить ещё. Попробуй ещё раз.';
+    if(validFeed(data)){state.error='';apply(data);}else state.error='Не удалось загрузить ещё. Попробуй ещё раз.';
     changed();
    }
   }
@@ -255,22 +235,38 @@ const Notifications=(()=>{
    changed();
    await readMenu();
   });
+  // A group mark or "mark all" is applied to the shown rows in place: no group moves and no loaded page is dropped. Rows newer than `upTo` stay unread.
+  function markShown(upTo,key){
+   const at=new Date(now()).toISOString(),whole=upTo>=view.latestId;
+   for(const group of view.groups){
+    if(key&&group.key!==key)continue;
+    for(const item of group.items)if(item.id<=upTo)item.readAt??=at;
+    const left=whole?0:group.items.filter(item=>!item.readAt).length;
+    view.unread-=group.unread-left;group.unread=left;
+    if(view.unreadOnly){group.items=group.items.filter(item=>!item.readAt);group.count=left;if(!left)group.next=null;}
+   }
+   if(view.unreadOnly)view.groups=view.groups.filter(group=>group.count>0);
+   if(!key&&whole){view.unread=0;if(view.unreadOnly)view.nextGroups=null;}
+  }
   // `upTo` is the newest notification the owner has seen; `group` narrows the mark to one group.
   const readAll=(upTo,group=null)=>{
    if(!upTo)return Promise.resolve();
    return write(group?'group:'+group:'all',FEED+'/read-all',group?{upTo,group}:{upTo},async data=>{
     state.unread=data.unread;
-    await Promise.all([readMenu(),view.active?restartView():null]);
+    if(view.active&&view.status==='ready')markShown(upTo,group);
+    changed();
+    if(view.unreadOnly&&!view.groups.length&&view.nextGroups)await moreGroups();
+    await readMenu();
    });
   };
-  return {state,now,load,openView,moreGroups,moreGroup,setRead,readAll,subscribe:listener=>{listeners.add(listener);}};
+  return {state,now,load,refresh,hasNewer,snapshot,restore,openView,moreGroups,moreGroup,setRead,readAll,subscribe:listener=>{listeners.add(listener);}};
  }
 
  // ---- the page ----
  const emptyText='Пока нет уведомлений.',emptyUnreadText='Непрочитанных уведомлений нет.';
  const faultHtml='<p class="notify-status" role="alert">Уведомления сейчас недоступны. <button type="button" class="notify-link" data-notify-retry>Повторить</button></p>';
  const badgeText=count=>count>99?'99+':String(count);
- const HELD=['data-notify-read','data-notify-all','data-notify-group-read','data-notify-group-more','data-notify-more','data-notify-close','data-notify-retry'];
+ const HELD=['data-notify-read','data-notify-all','data-notify-group-read','data-notify-group-more','data-notify-more','data-notify-close','data-notify-retry','data-notify-refresh'];
 
  function mount(doc,win,feed){
   const masthead=doc.querySelector('.masthead'),page=doc.getElementById('notify-page');
@@ -375,6 +371,7 @@ const Notifications=(()=>{
    if(page){
     const counted=state.view.status==='ready'||state.status==='ready';
     paint(doc.getElementById('notify-feed'),pageHtml(state));
+    doc.getElementById('notify-fresh').innerHTML=feed.hasNewer()?'<button type="button" class="notify-action is-primary" data-notify-refresh>Есть новые уведомления · Обновить</button>':'';
     doc.getElementById('notify-page-error').innerHTML=errorHtml(state);
     // aria-disabled, not disabled: a disabled button drops the keyboard focus after its own press.
     doc.getElementById('notify-read-all').setAttribute('aria-disabled',String(!state.view.unread));
@@ -382,6 +379,17 @@ const Notifications=(()=>{
     doc.getElementById('notify-count-unread').textContent=counted?String(state.unread):'';
     for(const [id,on] of [['notify-view-all',false],['notify-view-unread',true]])doc.getElementById(id).setAttribute('aria-pressed',String(state.view.unreadOnly===on));
    }
+  }
+  // Only a history traversal restores; a reload or a new visit shows fresh data.
+  function restoreView(unreadOnly){
+   let held=null;
+   try{if(win.performance?.getEntriesByType('navigation')[0]?.type==='back_forward')held=JSON.parse(win.sessionStorage.getItem(SNAPSHOT));}catch{return false;}
+   if(!held?.view||held.view.unreadOnly!==unreadOnly||!Array.isArray(held.view.groups))return false;
+   if(win.history)win.history.scrollRestoration='manual';
+   feed.restore(held);render();
+   const scroll=()=>win.scrollTo(0,held.scrollY||0);
+   scroll();win.addEventListener('load',scroll,{once:true});
+   return true;
   }
   // The choice stays in the address, as the filters of the other pages do, so a reload and Back keep it.
   function showOnly(unread){
@@ -397,6 +405,7 @@ const Notifications=(()=>{
    if(mark){feed.setRead(Number(mark.getAttribute('data-notify-read')),mark.getAttribute('data-read')==='true');return;}
    const group=target.closest('[data-notify-group-read]');
    if(group){if(group.getAttribute('aria-disabled')!=='true')askGroup(group,group.getAttribute('data-notify-group-read'));return;}
+   if(target.closest('[data-notify-refresh]')){feed.refresh();return;}
    const all=target.closest('[data-notify-all]');
    if(all){if(all.getAttribute('aria-disabled')!=='true')askAll(all,all.getAttribute('id')==='notify-read-all');return;}
    const view=target.closest('[data-notify-view]');
@@ -418,7 +427,13 @@ const Notifications=(()=>{
   feed.subscribe(render);
   render();
   if(page){
-   feed.openView(new URL(win.location.href).searchParams.get('show')==='unread');
+   const unreadOnly=new URL(win.location.href).searchParams.get('show')==='unread';
+   if(!restoreView(unreadOnly))feed.openView(unreadOnly);
+   // The list as it stands, kept for a return by Back (the browser builds the document again).
+   win.addEventListener('pagehide',()=>{
+    const held=feed.snapshot();
+    try{if(held)win.sessionStorage.setItem(SNAPSHOT,JSON.stringify({...held,scrollY:win.scrollY}));else win.sessionStorage.removeItem(SNAPSHOT);}catch{/* no storage: Back reads the list again */}
+   });
   }
   feed.load();
  }

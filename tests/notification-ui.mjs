@@ -85,7 +85,7 @@ for(const [name,fetch] of [
  await feed.readAll(31);await settle();
  assert.deepEqual([view.groups.length,feed.state.unread,feed.state.menu.length],[0,0,0]);
 }
-// ---- all view: a mark keeps the row, undo returns it; more groups load on request; a refresh with nothing new keeps opened rows ----
+// ---- all view: a mark keeps the row, undo returns it; more groups load on request; a focus never reloads the list, newer ones are offered (AIR-1251) ----
 {
  const rows=Array.from({length:12},(_,n)=>({id:n+1,group:'person:'+n,readAt:null}));
  rows.push(...Array.from({length:6},(_,n)=>({id:100+n,group:'find',readAt:null})));
@@ -98,14 +98,19 @@ for(const [name,fetch] of [
  await feed.moreGroup('find');
  assert.equal(view.groups[0].items.length,6);
  await feed.load();await settle();
- assert.equal(view.groups[0].items.length,6,'nothing new: opened rows stay');
+ assert.deepEqual([view.groups[0].items.length,feed.hasNewer()],[6,false],'nothing new: opened rows stay');
  await feed.setRead(105,true);
  assert.deepEqual([view.groups[0].count,view.groups[0].unread,!!view.groups[0].items[0].readAt],[6,5,true]);
  await feed.setRead(105,false);
  assert.deepEqual([view.groups[0].unread,view.groups[0].items[0].readAt],[6,null]);
- rows.push({id:200,group:'find',readAt:null});
+ // A newer notification and a mark made elsewhere, then what a tab switch or focus does: the header is read, the list is not touched.
+ rows.push({id:200,group:'person:3',readAt:null});rows.find(row=>row.id===105).readAt='x';
+ const before=JSON.stringify(view.groups),sent=calls.length;
  await feed.load();await settle();
- assert.equal(view.groups[0].count,7,'something new: the view is read again');
+ assert.deepEqual(calls.slice(sent).map(call=>call[1]),['/api/notifications?brief=1&unread=1']);
+ assert.deepEqual([JSON.stringify(view.groups)===before,feed.state.unread,feed.hasNewer()],[true,18,true],'counters move, the list does not');
+ await feed.refresh();await settle();
+ assert.deepEqual([view.groups[0].key,view.groups.length,feed.hasNewer()],['person:3',10,false],'the explicit refresh reads the view again');
 }
 // ---- a row whose 14 days are over leaves the «Все» view once it is read (AIR-1150) ----
 {
@@ -116,20 +121,26 @@ for(const [name,fetch] of [
  const [group]=feed.state.view.groups;
  assert.deepEqual([ids(group),group.count,group.unread,feed.state.view.unread],[[2],1,1,1]);
 }
-// ---- a background refresh keeps what was opened and replaces its content: only the showings changed ----
-{
+// ---- a group mark and "mark all" change the shown rows in place: nothing moves, loaded pages stay (AIR-1251) ----
+for(const unreadOnly of [false,true]){
  const rows=Array.from({length:30},(_,n)=>({id:n+1,group:'person:'+(n%12),readAt:null}));
  rows.push(...Array.from({length:30},(_,n)=>({id:100+n,group:'find',readAt:null})));
  const {calls,feed}=server(rows);
- await feed.load();await feed.openView(false);await settle();
+ await feed.load();await feed.openView(unreadOnly);await settle();
  const view=feed.state.view;
  await feed.moreGroups();await feed.moreGroup('find');
- assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23]);
- for(const row of rows)row.showing={state:'recording',startMs:NOW,channel:'Новый'};
- await feed.load();await settle();
- assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23],'the opened groups and rows stay');
- assert.ok(view.groups.every(group=>group.items.every(row=>row.showing.channel==='Новый')),'and every row is current');
- assert.ok(calls.some(call=>call[1].includes('group=find')&&call[1].includes('upTo=129')),'later pages are bounded by the view');
+ const order=()=>plain(view.groups.map(group=>group.key)),shownRows=()=>view.groups.map(group=>group.items.length);
+ const keys=order(),held=shownRows();
+ assert.deepEqual([keys.length,held[0]],[13,23]);
+ const reads=()=>calls.filter(call=>call[0]==='GET'&&!call[1].includes('brief=1')).length,sent=reads();
+ await feed.readAll(view.latestId,keys[2]);await settle();
+ assert.deepEqual(order(),unreadOnly?keys.filter(key=>key!==keys[2]):keys,'the other groups keep their places');
+ assert.equal(view.groups[0].items.length,23,'the loaded pages stay');
+ assert.equal(view.unread,60-rows.filter(row=>row.readAt).length);
+ assert.equal(reads(),sent,'the view is not read again');
+ await feed.readAll(view.latestId);await settle();
+ assert.deepEqual([view.unread,view.groups.length,view.groups.every(group=>!group.unread&&group.items.every(row=>row.readAt))],[0,unreadOnly?0:13,true]);
+ assert.equal(reads(),sent);
 }
 // ---- the count asked for is what gets marked, although a notification arrived before a later page of groups was loaded ----
 {
@@ -201,7 +212,7 @@ function element(attributes={}){
   contains:other=>other===node,focus(){node.doc.activeElement=node;},closest:()=>null,scrollIntoView(){}};
  return node;
 }
-async function mounted(href,answer,{history=false}={}){
+async function mounted(href,answer,{history=false,navigation='navigate',storage=new Map()}={}){
  const calls=[],listeners={},byId=new Map(),masthead=element(),dialogs=[];
  const doc={activeElement:null,hidden:false,querySelector:selector=>selector==='.masthead'?masthead:null,
   body:{appendChild(node){dialogs.push(node);}},
@@ -215,7 +226,12 @@ async function mounted(href,answer,{history=false}={}){
   addEventListener(type,listener){(listeners[type]??=[]).push(listener);}};
  const fetch=async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);const {status=200,body}=answer(url,options);return {status,ok:status<300,json:async()=>plain(body)};};
  const feed=N.store({fetch,now:()=>NOW});
- N.mount(doc,{location:{href,hash:''},addEventListener(){}},feed);
+ const windowListeners={},scrolls=[];
+ const win={location:{href,hash:''},scrollY:640,scrollTo:(x,y)=>scrolls.push(y),history:{replaceState(){}},performance:{getEntriesByType:()=>[{type:navigation}]},
+  sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
+  addEventListener(type,listener){(windowListeners[type]??=[]).push(listener);}};
+ N.mount(doc,win,feed);
+ const fire=async type=>{for(const listener of windowListeners[type]||[])listener({});await settle();};
  // A press on the element carrying these attributes.
  const press=async attributes=>{
   const target=element(attributes);target.doc=doc;target.closest=selector=>Object.keys(attributes).some(name=>selector.includes('['+name+']'))?target:null;
@@ -226,7 +242,7 @@ async function mounted(href,answer,{history=false}={}){
  const choose=async name=>{const node=dialogs.at(-1),target={closest:selector=>selector==='['+name+']'?target:null};for(const listener of node.listeners.click)listener({target});await settle();};
  await settle();
  const host=masthead.appended[0],part=name=>host.children.get(name);
- return {calls,doc,masthead,host,part,press,choose,dialogs,feed,byId,open:async()=>{for(const listener of part('.notify-button').listeners.click)listener();await settle();}};
+ return {calls,doc,masthead,host,part,press,choose,dialogs,feed,byId,fire,scrolls,storage,win,open:async()=>{for(const listener of part('.notify-button').listeners.click)listener();await settle();}};
 }
 const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:true}]};
 {
@@ -283,9 +299,33 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  assert.equal(queued.byId.get('notify-view-unread').getAttribute('aria-pressed'),'true');
  // AIR-1188: the type settings are on «Настройки»; this page only links there and never reads them.
  assert.ok(!history.calls.some(call=>String(call[1]).startsWith('/api/notification-settings')));
- assert.match(fs.readFileSync('public/notifications.html','utf8'),/<a href="\/admin\/settings">Что присылать/);
+ // AIR-1251: one settings link at the top, no block at the bottom, and the site footer the admin pages use.
+ const page=fs.readFileSync('public/notifications.html','utf8');
+ assert.deepEqual(page.match(/href="[^"]*settings[^"]*"/g),['href="/admin/settings"']);
+ assert.ok(!page.includes('Что присылать'));
+ assert.match(page,/<body class="admin-page">[\s\S]*<main class="admin-shell">[\s\S]*<script src="\/status-footer\.js">/);
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
  assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a feed route gone under an open page does not load for ever');
+}
+// ---- Back to the history page restores the loaded groups and the scroll position without reading the view; a reload reads it (AIR-1251) ----
+{
+ const rows=Array.from({length:30},(_,n)=>({id:n+1,group:n<20?'find':EVA.id,readAt:null}));
+ const {api}=server(rows),storage=new Map(),url='https://iptv.test/notifications?show=unread';
+ const viewReads=ui=>ui.calls.filter(call=>!call[1].includes('brief=1')).length;
+ const first=await mounted(url,api,{history:true,storage});
+ await first.press({'data-notify-group-more':'find'});
+ const html=first.byId.get('notify-feed').innerHTML;
+ await first.fire('focus');
+ assert.equal(first.byId.get('notify-feed').innerHTML,html,'a focus changes nothing in the list');
+ await first.fire('pagehide');
+ rows.push({id:31,group:EVA.id,readAt:null});
+ const back=await mounted(url,api,{history:true,storage,navigation:'back_forward'});
+ assert.deepEqual([viewReads(back),back.byId.get('notify-feed').innerHTML,back.scrolls[0],back.win.history.scrollRestoration],[0,html,640,'manual']);
+ assert.match(back.byId.get('notify-fresh').innerHTML,/data-notify-refresh/,'what arrived meanwhile is offered, not inserted');
+ await back.press({'data-notify-refresh':''});
+ assert.deepEqual([viewReads(back),back.byId.get('notify-fresh').innerHTML],[1,'']);
+ for(const options of [{navigation:'reload',storage},{navigation:'back_forward',storage:new Map()}])
+  assert.equal(viewReads(await mounted(url,api,{history:true,...options})),1);
 }
 // ---- the page: the bell is not this entry, and the history document is served whatever the retired binding holds ----
 {
