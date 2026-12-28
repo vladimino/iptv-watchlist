@@ -90,6 +90,14 @@ assert.equal((await verdictOf({pointer:{state:'conflict'}})).verdict,'generate')
 assert.equal((await verdictOf({pointer:{...pointer,currentGenerationId:'absent-event'}})).reason,'generation_unreadable');
 assert.equal((await P.createCompatibilityProvider({db,repository,rule,recovery:{deniesFingerprint:()=>null}})({filmId:id,pointer,record,context:CONTEXT})).reason,'recovery_unproven');
 
+// 2b. AIR-1233: a thin stored fingerprint is not reused. Declared low is weak; a legacy record without evidence is judged by its declared level only.
+assert.equal((await rule()).weak({confidence:'low'}),true);
+assert.equal((await rule()).weak({confidence:'medium',fingerprintHash:'c'.repeat(64)}),false);
+let asked;
+const thin=P.createCompatibilityProvider({db,repository,recovery,rule:async()=>({...await rule(),weak:fingerprint=>{asked=fingerprint;return true;}})});
+assert.deepEqual(await thin({filmId:id,pointer,record,context:CONTEXT}),{verdict:'generate',reason:'weak_fingerprint'});
+assert.match(asked.fingerprintHash,/^[0-9a-f]{64}$/);assert.equal(asked.confidence,'medium');
+
 // 3. a recovery denial, a material change and an invalidation each force a new fingerprint
 denied=true;assert.equal(await modeOf(),'generate');denied=false;
 setMeta({year:2012});

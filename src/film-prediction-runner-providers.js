@@ -21,7 +21,7 @@ const generationFingerprint=(generation,features)=>({fingerprintHash:generation.
  invalidatedAt:generation.row.invalidated_at,plotMechanics:Array.isArray(features.plotMechanics)?features.plotMechanics:undefined,
  execution:features.execution!==null&&typeof features.execution==='object'&&!Array.isArray(features.execution)?features.execution:undefined});
 
-// `rule()` answers {target:{fingerprintSchemaVersion,fingerprintPromptVersion,predictionPromptVersion}, usable(fingerprint,genres) -> boolean}: the code's target and "may this stored fingerprint be reused".
+// `rule()` answers {target:{fingerprintSchemaVersion,fingerprintPromptVersion,predictionPromptVersion}, usable(fingerprint,genres) -> boolean, weak?(fingerprint) -> boolean}: the code's target, "may this stored fingerprint be reused" and "is it too thin to be worth reusing".
 // `recovery` is the CANONICAL recovery provider (`deniesFingerprint({filmId,generationId,fingerprintHash}) -> boolean`, the shape of src/prediction-view-reader.js); it is required, never assumed empty.
 // The verdict is `generate`, `reuse` of the exact current (else bound) occurrence, or `unknown` with a reason: the runner skips an unknown Film and never regenerates it silently.
 export function createCompatibilityProvider({db,repository,rule,recovery}){
@@ -48,6 +48,11 @@ export function createCompatibilityProvider({db,repository,rule,recovery}){
   if(typeof denied!=='boolean')return unknown('recovery_unproven');
   if(denied)return generate('recovery_denied');
   if(current.usable(generationFingerprint(generation,features),record?.modelMetadata?.genres??null)!==true)return generate('contract_stale');
+  // AIR-1233: a thin stored fingerprint is generated anew, so a recalculation can improve the film's facts and confidence instead of carrying the gaps over
+  if(current.weak){
+   let evidence=features.evidence;try{if(generation.row.evidence_json)evidence=JSON.parse(generation.row.evidence_json);}catch{return unknown('content_unreadable');}
+   if(current.weak({...features,evidence,fingerprintHash:generation.row.fingerprint_hash})===true)return generate('weak_fingerprint');
+  }
   // decision 7: a proven change of the material input since this generation makes it stale. An unknown legacy basis is neither fresh by claim nor stale by that fact (B1).
   const basis=generation.basis?.generated_with??generation.basis?.observed_baseline??null;
   if(basis&&(await compareBasisProof(env,filmId,basisFromRow(basis),record)).status==='changed')return generate('material_changed');
@@ -59,7 +64,10 @@ export function createCompatibilityProvider({db,repository,rule,recovery}){
 export function workerFingerprintRule(){
  return async()=>{
   const freshness=await predictionFreshnessWith(NO_RECOVERY_OVERLAY,null,{excluded:true});
-  return {target:freshness.target,usable:(fingerprint,genres)=>freshness.fingerprintUsable(fingerprint,genres)};
+  return {target:freshness.target,usable:(fingerprint,genres)=>freshness.fingerprintUsable(fingerprint,genres),
+   // weak = its own declared confidence is low, or the ADR 0129 derivation over its evidence is (the level the owner sees)
+   // a legacy record without evidence has no derivation: only its declared level counts
+   weak:fingerprint=>{if(fingerprint.confidence==='low')return true;const derived=assessPredictionConfidence(fingerprint);return derived.status==='evidenced'&&derived.level==='low';}};
  };
 }
 
