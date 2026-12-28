@@ -2192,34 +2192,34 @@ async function refreshQueueCounts(env,{after=null,retryBy=0,keep=null,pause=ms=>
  }
  return census.inputs;
 }
-// AIR-920. Undefined global: today's queue document. Defined: one pinned route. `film_id` is the computed status and never reads the queue document; a missing reader throws and reads nothing.
+// AIR-920 / AIR-892. No status, pipeline or footer reader opens the queue document. `film_id` answers from the computed reader; any other route answers that there is no queue. A missing reader throws.
 async function queueStatus(env){
- if(typeof PredictionComputedDiagnostics==='undefined')return queueStatusView(await loadJSON(env,predictionQueueKey));
+ if(typeof PredictionComputedDiagnostics==='undefined')return null;
  const reader=PredictionComputedDiagnostics.readerFor(env);
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  const status=await reader.operation({
-  legacy:async()=>queueStatusView(await loadJSON(env,predictionQueueKey)),
+  legacy:async()=>null,
   filmId:async()=>summaryOrCensusStatus(env,reader),
  });
  return status;
 }
 // AIR-921. The pipeline status reads its queue counts and the next hot ids under ONE pinned route: `film_id` takes them from the computed reader and never decodes the queue document.
 async function pipelineQueueRead(env,pinned){
- if(typeof PredictionComputedDiagnostics==='undefined'){const [queue,persisted]=await Promise.all([queueStatus(env),loadJSON(pinned,predictionQueueKey)]);return {queue,nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};}
+ if(typeof PredictionComputedDiagnostics==='undefined')return {queue:null,nextIds:[]};
  const reader=PredictionComputedDiagnostics.readerFor(env);
  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
  return reader.operation({
-  legacy:async()=>{const persisted=await loadJSON(pinned,predictionQueueKey);return {queue:queueStatusView(persisted),nextIds:(persisted?.pending||[]).slice(0,persisted?.priorityCount||0)};},
+  legacy:async()=>({queue:null,nextIds:[]}),
   filmId:async()=>{const queue=await summaryOrCensusStatus(env,reader),page=await reader.pending({filter:'eligible',limit:5},Date.now());return {queue,nextIds:(page?.items||[]).filter(item=>item.lane==='hot').map(item=>item.filmId)};},
  });
 }
 async function footerQueueLoad(env){
- if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:await loadJSON(env,predictionQueueKey)};
+ if(typeof PredictionComputedDiagnostics==='undefined')return {computed:false,raw:null};
  const reader=PredictionComputedDiagnostics.readerFor(env);
  if(!reader)return {computed:true,refused:'reader_unavailable',status:null,slices:null};
  try{
   return await reader.operation({
-   legacy:async()=>({computed:false,raw:await loadJSON(env,predictionQueueKey)}),
+   legacy:async()=>({computed:false,raw:null}),
    // The computed queue census reads about a million rows per call and, asked for by every open tab, overloaded D1 (503 across the site). The public footer never computes it: its queue counts stay null and predictions health comes from the run history.
    // ADR 0315: the stored counts are for display only (`summary`); the verdicts keep their inputs, so `refused`, `status` and `slices` do not change.
    filmId:async()=>{const view=await queueSummaryView(env);return {computed:true,refused:'queue_census_not_computed',status:null,slices:null,...(view?{view,summary:reader.summarySlices(view,{serve:view.state==='ok'})}:{})};},
@@ -5870,7 +5870,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/batch/start'&&request.method==='POST'&&body?.dryRun!==true&&typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'predictions'))return json({status:'blocked',reason:'background_paused',error:'background_paused',code:'background_paused',recoverable:false,...scheduledRunFields()},409);
  if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchStartRoute(timed,body,requestId),()=>filmBatchStart(timed,body,requestId)));
  if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);return json(await diagnosticHistory(env,Number(text)));}
- if(path==='/api/enrichment/queue/reconcile'&&request.method==='POST'){if(await predictionQueueRetired(env))return json({error:'The prediction queue is retired: predictions are selected from the database, there is nothing to reconcile',code:'prediction_queue_retired'},409);const report=await loadJSON(env,'programme.json');let queue;try{queue=await refreshPredictionQueue(env,report,'manual_reconcile');}catch(e){if(e?.name==='PredictionQueueConflictError')return json({error:'Prediction queue changed during write; read it again',code:e.code},409);throw e;}return queue?json(await queueStatus(env)):json({error:'Programme or taste profile unavailable'},409);}
+ if(path==='/api/enrichment/queue/reconcile'&&request.method==='POST'){if(await predictionQueueRetired(env))return json({error:'The prediction queue is retired: predictions are selected from the database, there is nothing to reconcile',code:'prediction_queue_retired'},409);const report=await loadJSON(env,'programme.json');let queue;try{queue=await refreshPredictionQueue(env,report,'manual_reconcile');}catch(e){if(e?.name==='PredictionQueueConflictError')return json({error:'Prediction queue changed during write; read it again',code:e.code},409);throw e;}return queue?json(queueStatusView(queue)):json({error:'Programme or taste profile unavailable'},409);}
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});
  if(path==='/api/enrichment/footer/status'&&request.method==='GET'){
   const part=url.searchParams.get('part');

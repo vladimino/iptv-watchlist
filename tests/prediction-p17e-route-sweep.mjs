@@ -83,8 +83,8 @@ const failures=[];
 for(const scenario of scenarios){
  const dormant=await sweep(bundle,scenario);
  baselineEffects=Object.fromEntries(Object.entries(dormant).filter(([entry])=>entry.endsWith(' effects')));
- // Not blind: the legacy route of the same bundle reads its authority through the queue, footer, view and diagnostics readers.
- for(const entry of ['GET /api/enrichment/queue/status','MCP prediction_queue_overview','MCP prediction_film_diagnostics'])if(!dormant[entry])failures.push(scenario.name+': the dormant bundle does not read the legacy authority for '+entry+'; the sweep would be blind');
+ // Not blind: the legacy route of the same bundle reads its authority through the queue overview and diagnostics readers.
+ for(const entry of ['MCP prediction_queue_overview','MCP prediction_film_diagnostics'])if(!dormant[entry])failures.push(scenario.name+': the dormant bundle does not read the legacy authority for '+entry+'; the sweep would be blind');
  for(const route of [{route:'film_id',token:'sweep'},{route:'mystery',token:'sweep'}]){
   seamRoute=route;
   const found=await sweep(seamBundle,scenario);

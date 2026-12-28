@@ -40,16 +40,15 @@ const eventHTML=render('eventHTML',event);
 // A v2 terminal Event renders its per-film groups (ADR 0146): the saved films and the failed one, never a claim that the queue was processed completely.
 assert.match(eventHTML,/<dt>Осталось в очереди<\/dt><dd>hot 1 · cold 0<\/dd>/);assert.match(eventHTML,/Спрогнозировано 2 фильма/);assert.match(eventHTML,/Не удалось получить прогноз · 1/);
 assert.doesNotMatch(eventHTML,FORBIDDEN);assert.doesNotMatch(eventHTML,/приостановлен|прерван/);
-// The footer reads the same slices from the stored queue, read-only, and keeps the schedule estimate apart from the film retry time.
+// The footer never reads the stored queue (AIR-892): without the computed reader hot and cold come from coverage and the retry slices are unknown, never zero; the Event snapshot keeps the runner's slices.
 const writesBefore=revision;
 const footer=await (await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
 assert.equal(revision,writesBefore,'footer status is read-only');
 assert.equal(footer.lastRun.status,'completed');assert.equal(footer.lastRun.reason,'eligible_queue_empty');
-assert.deepEqual({pendingHot:footer.predictions.pendingHot,pendingCold:footer.predictions.pendingCold,outstanding:footer.predictions.outstanding,eligibleNow:footer.predictions.eligibleNow,deferredByRetry:footer.predictions.deferredByRetry,retryExhausted:footer.predictions.retryExhausted,nextRetryAt:footer.predictions.nextRetryAt},{pendingHot:1,pendingCold:0,outstanding:1,eligibleNow:0,deferredByRetry:1,retryExhausted:0,nextRetryAt:new Date(retryAt).toISOString()});
-assert.notEqual(footer.predictions.nextRetryAt,footer.predictions.nextScheduledRun);
+assert.deepEqual({pendingHot:footer.predictions.pendingHot,pendingCold:footer.predictions.pendingCold,outstanding:footer.predictions.outstanding,deferredByRetry:footer.predictions.deferredByRetry,nextRetryAt:footer.predictions.nextRetryAt},{pendingHot:1,pendingCold:0,outstanding:null,deferredByRetry:null,nextRetryAt:null},'the counts come from coverage; no retry fact is taken from the stored document');
 const painted=body=>{ui.value=body;return JSON.parse(vm.runInContext('JSON.stringify(footerView({state:value,index:value}))',ui));};
 const footerText=painted(footer);
-assert.equal(footerText.cards.find(card=>card.key==='predictions').queue,'1');
+assert.notEqual(footerText.cards.find(card=>card.key==='predictions').queue,'пуста','an unknown queue is not an empty one');
 assert.deepEqual([footerText.missing,footerText.local,footerText.window],['1','66,6%','66,6%']);
 assert.doesNotMatch(JSON.stringify(footerText),FORBIDDEN);
 assert.doesNotMatch(JSON.stringify(footer),FORBIDDEN);assert.doesNotMatch(JSON.stringify(footer),/Bearer|token/);
@@ -63,5 +62,5 @@ assert.equal(drained.snapshot.coverage.currentPredictionsTotal,3);assert.equal(d
 const drainedHTML=render('eventHTML',plain([...records].find(([key,value])=>key.startsWith('events/items/')&&value.id==='enrichment-'+start.runId)[1]));
 assert.match(drainedHTML,/<p class="event-title">Спрогнозирован/);assert.match(drainedHTML,/<dt>Осталось в очереди<\/dt><dd>hot 0 · cold 0<\/dd>/);assert.doesNotMatch(drainedHTML,/без (актуального )?прогноза|повторной попытки/);
 const drainedFooter=painted(await (await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json());
-assert.equal(drainedFooter.cards.find(card=>card.key==='predictions').queue,'пуста');assert.deepEqual([drainedFooter.missing,drainedFooter.local],['0','100%']);
-console.log('Deferred completion status (batch v2): one hot film deferred by retry → eligible_queue_empty with 2/3, queue slices in the Event snapshot and footer, honest v2 Event and footer texts without "processed completely", read-only footer, and a drained queue after the retry passed');
+assert.notEqual(drainedFooter.cards.find(card=>card.key==='predictions').queue,'1');assert.deepEqual([drainedFooter.missing,drainedFooter.local],['0','100%']);
+console.log('Deferred completion status (batch v2): one hot film deferred by retry → eligible_queue_empty with 2/3, queue slices in the Event snapshot, none in the footer, honest v2 Event and footer texts without "processed completely", read-only footer, and a drained queue after the retry passed');
