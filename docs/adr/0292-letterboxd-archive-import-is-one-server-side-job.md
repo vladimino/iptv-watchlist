@@ -9,7 +9,8 @@
 **Superseded by:** None
 
 Amendment 2026-12-24 ([an empty `ratings.csv`](#amendment-2026-12-24-an-empty-ratingscsv-is-refused-when-ratings-are-stored)) adds one refusal to section 2.  
-Amendment 2026-12-24 ([the progress bar](#amendment-2026-12-24-the-progress-bar-follows-the-run-time)) changes the progress screen of section 1.
+Amendment 2026-12-24 ([the progress bar](#amendment-2026-12-24-the-progress-bar-follows-the-run-time)) changes the progress screen of section 1.  
+Amendment 2026-12-28 ([a Film absent from the archive loses its marks](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)), **Accepted** 2026-12-28, replaces the absent-film rule of section 4.
 
 ## Context
 
@@ -60,7 +61,7 @@ The export time (the archive generation time) is the `observedAt` of every ratin
 
 - A rating row writes the rating and `watched: true`.
 - A **removal** is a film that is identified, is present in `watched.csv`, has no row in an intact `ratings.csv`, and has a stored rating older than the archive. Only then is an empty rating written, with a history entry that keeps the previous value. A film with no stored rating gets no empty rating.
-- A film absent from the archive altogether is left untouched and keeps its stored rating (Product Owner, 2026-12-24).
+- A film absent from the archive altogether is left untouched and keeps its stored rating (Product Owner, 2026-12-24; replaced by the [amendment of 2026-12-28](#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks)).
 - An equal value adds no history. Its confirmation at the export time is written in bulk, so that an older later observation cannot override it.
 
 ### 5. Viewing history, in the first version
@@ -152,3 +153,27 @@ Under section 4 a `ratings.csv` with a header and no rows is intact, so it would
 ## Amendment 2026-12-24: the progress bar follows the run time
 
 Owner feedback after the first import: the bar showed about 90% while 39 of 238 films were checked. Checking takes nearly the whole run and the ratings take seconds. On the progress screen of section 1 the bar now gives identification and ratings the first 5% and the film checks the other 95%; with nothing to check it is full after the ratings. It never goes back within a job. The row "new films N of M" reads «Проверяем фильмы», because M counts the films that need an identity check, not the films that turn out new. The done screen keeps «Новые фильмы».
+
+## Amendment 2026-12-28: a Film absent from the archive loses its marks
+
+**Status of this amendment:** Accepted 2026-12-28 (owner decision in chat)  
+**Approval source:** [Controller record on PR 2466](https://github.com/vladimino/iptv-watchlist/pull/2466#issuecomment-8147614972)  
+**Related work:** [AIR-1224](https://trello.com/c/etbEEFCI)
+
+The owner's words: the Letterboxd archive is at present the fullest source of their ratings and viewings, the site is a shell over it, and no independent management of viewings and ratings is planned; so a film that the imported archive does not hold with a rating and a viewing must not have those marks on the site. This replaces the rule of section 4 and of the decision of 2026-12-24 that such a Film keeps its rating.
+
+**Decision.**
+
+1. As the last step of a job that dealt with every film, a Film that the archive does not hold loses its rating, its watched mark and its Diary viewings, whatever source wrote them, including a mark pressed on the site. A failed or unfinished job removes nothing.
+2. Absence is absence from the archive, never a failure to recognise. A Film is held by the archive when a row of the job was written to it, a claim or remembered code names one of the archive's codes (followed through merges), or one of its viewings names such a code.
+3. Fail closed. A Film is also left as it is when an entry of the archive that was not recognised could be it: the entry led to the Film's TMDB id, or matches its name and year (one year apart or unknown counts); for a Film without a trusted Letterboxd code, any such entry of a compatible year is enough. These Films are listed on the result screen.
+4. Nothing is removed at all when `watched.csv` has no film or an invalid or conflicting row, or `diary.csv` has a row that cannot be read.
+5. A Film with a mark, floor or viewing learned or written at or after the export time is left as it is.
+6. A removed rating is a new observation of the export time, so the rating history keeps the previous value. The job's retained list records, per Film, the previous rating, watched mark and viewing rows.
+7. The result screen gives the number and the names of the Films whose marks were removed; a job that fails part way shows those already cleared.
+8. A limit against a wrong or partial archive: when the Films to clear, counted over the whole set before the first is cleared, are more than the larger of 50 and 5% of the Films that hold a mark, nothing is removed and the screen says so.
+9. Nothing is removed when the user name in the export file name differs from the configured `LETTERBOXD_USERNAME` (compared without case; no check when it is not configured).
+
+**Unchanged.** A Film that the archive holds follows sections 4 and 5, including that a viewing count is never lowered. No schema change and no flag.
+
+**Consequences.** The first import after delivery removes the marks without asking. Undoing it needs the retained records; a code revert restores nothing. An entry that stays unrecognised for good can keep the marks of a few Films. «Убрать из каталога» becomes possible for a cleared Film.

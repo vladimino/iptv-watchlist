@@ -39,9 +39,7 @@ const TABLES = ['film_prediction_fingerprint', 'film_prediction_fingerprint_gene
   assert.deepEqual(hits, [], 'no runtime source or script references the new tables (the dormant P2 repository, the dormant P5 selection planner, the dormant P17d computed diagnostics, the dormant P10 baseline and its offline operator, the dormant P11a W1 work relations, the inert P8 production caller/schema package, the offline X3 cost measurement, the read-only P9 parity report the offline AIR-891 selection cost harness, and the numbered 0084-0086 apply window are the allowed exceptions)');
   // AIR-891: the Finds page at the `film_id` route applies its floor and order before the LIMIT, so its one read statement joins the pointer and the current version; nothing else there names them.
   const finds = fs.readFileSync(path.join('src', 'published-epg.js'), 'utf8').split('\n').filter(line => !line.trimStart().startsWith('//') && /film_prediction_|prediction_profile_chunk|prediction_profile_record/.test(line));
-  assert.equal(finds.length, 2, 'the Finds page names the tables on two lines: its read join, and the floor that narrows the by-film show read (AIR-1155)');
-  assert.match(finds[1], /\bSELECT 1 FROM film_prediction_pointer/);
-  assert.doesNotMatch(finds[1], /INSERT|UPDATE|DELETE/);
+  assert.equal(finds.length, 1, 'the Finds page names the tables on one line: the read join shared by its page statement and its kept candidate set');
   assert.match(finds[0], /^const FINDS_FILM_PREDICTION=" CROSS JOIN /, 'and only in its read join');
   assert.doesNotMatch(finds[0], /INSERT|UPDATE|DELETE/);
   // AIR-921: the offline profiler only COUNTS statements that name the tables (one classifier pattern); it issues no statement of its own on them.

@@ -119,9 +119,9 @@ const PublishedEpg={
  async currentGeneration(){return {programmeRunId:G1,phase:'published',fence:'fence',generation:1};},
  async readDocumentAt(_env,_run,name){return name==='programme'?programme:watchlist;},
  // The page path (AIR-1155): the page is every shown Film, and its showings come from the by-`film.id` reader, stubbed with the same showings.
- async readFindsPage(_env,_input,{execute}){await execute('',[]);return {tmdbIds:programmeFilms.map(film=>String(film.tmdbId)),carryRunId:null};},
+ async readFindsPage(_env,_input,{execute}={}){if(execute)await execute('',[]);return {tmdbIds:programmeFilms.map(film=>String(film.tmdbId)),carryRunId:null};},
  async readSealedDocumentAt(){return watchlist;},
- findsCandidateRows(){return {sql:'',params:[]};},
+ findsShowingsRows(){return {sql:'',params:[]};},
  async completeProgramme(_env,value){return value;},
 };
 const priorMode={value:false};

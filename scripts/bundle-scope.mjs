@@ -12,8 +12,12 @@ const exportedNames=source=>[...source.matchAll(/^export\s+(?:(?:async\s+)?funct
 const SCHEMA_FACT_IMPORT=/^import\s+\{[^}]+\}\s+from\s+'\.\/schema-fact\.js';\r?\n/m;
 // AIR-1195: `./film-removal-sql.js` is pure in the same way and is taken the same way.
 const REMOVAL_SQL_IMPORT=/^import\s+\{[^}]+\}\s+from\s+'\.\/film-removal-sql\.js';\r?\n/m;
+// The active-profile subquery is one constant: a scope that imports only it takes that line of the store, because the store's own scope is declared later in the bundle.
+const ACTIVE_PROFILE_IMPORT=/^import\s+\{ACTIVE_PROFILE_SQL\}\s+from\s+'\.\/prediction-profile-store\.js';\r?\n/m;
+const activeProfileLine=()=>fs.readFileSync(new URL('../src/prediction-profile-store.js',import.meta.url),'utf8').match(/^export (const ACTIVE_PROFILE_SQL=.*)$/m)[1]+'\n';
 export function readScopeSource(file){
  let source=fs.readFileSync(file,'utf8');
+ if(file.endsWith('published-epg.js'))source=source.replace(ACTIVE_PROFILE_IMPORT,activeProfileLine);
  source=source.replace(REMOVAL_SQL_IMPORT,()=>fs.readFileSync(new URL('../src/film-removal-sql.js',import.meta.url),'utf8').replace(/^export\s+(?=const |async function)/gm,''));
  return SCHEMA_FACT_IMPORT.test(source)?source.replace(SCHEMA_FACT_IMPORT,()=>fs.readFileSync(new URL('../src/schema-fact.js',import.meta.url),'utf8').replace(/^export\s+(?=const )/gm,'').replace(/^export\s+(?=async function)/gm,'')):source;
 }
