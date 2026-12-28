@@ -59,7 +59,7 @@ export async function archiveTarget(env,links){
  return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,archive=false,companions=null}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,archive=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
@@ -88,7 +88,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  }
  const outcomes=[];
  for(const item of personal){
-  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,guards,companions:companions?companions(item.fact,filmId):[]});
+  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,guards});
   outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
  // An archive import does not publish a legacy scan floor into the open stage. Scan producers call this without `archive` and keep their floor write.
@@ -202,12 +202,6 @@ export async function previewArchiveFacts(env,linksList){
   byKey[linkKey(links)]={filmId:id,rating:mapped('rating',facts.get(id+'\0rating')),watched:mapped('watched',facts.get(id+'\0watched')),ratingFloor:mapped('rating',floors.get(id+'\0rating')),watchedFloor:mapped('watched',floors.get(id+'\0watched'))};
  });
  return {authority:'d1',generation,byKey};
-}
-
-export async function effectiveWatched(env,tmdb){
- const db=database(env);
- const row=await db.prepare("SELECT f.value AS value FROM personal_fact f JOIN film_external_id e ON e.film_id=f.film_id WHERE e.scheme='tmdb' AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND f.kind='watched'").bind(String(tmdb)).first();
- return row?{value:Number(row.value)===1}:null;
 }
 
 async function personalRows(db){

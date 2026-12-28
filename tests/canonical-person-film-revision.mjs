@@ -162,7 +162,7 @@ const openReader = file => exec(file, `UPDATE canonical_person_authority SET mod
 const reader = (file, writer) => {
   let fired = false;
   return d1Standin(file, {onBatch: statements => {
-    if (fired || !statements.some(item => /holder_revision/.test(item.text))) return;
+    if (fired || !statements.some(item => /0 AS guard|holder_revision/.test(item.text))) return;
     fired = true;
     return writer();
   }});
@@ -174,7 +174,7 @@ const afterSelection = (file, writer) => {
   let fired = false;
   db.batch = async statements => {
     const answers = await batch(statements);
-    if (!fired && statements.some(item => /holder_revision/.test(item.text))) {
+    if (!fired && statements.some(item => /0 AS guard|holder_revision/.test(item.text))) {
       fired = true;
       await writer();
     }

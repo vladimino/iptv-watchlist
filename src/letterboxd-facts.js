@@ -452,10 +452,10 @@ function recordRatingChange(record,incoming,effective){
   return (back.inferredPairs||[]).some(entry=>namesPair(entry,links))||statesPair(back,links);
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
- async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,archive=false,companions=null}={}){
+ async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,archive=false}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
   if(typeof PersonalStageA!=='undefined'){
-   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,archive,companions});
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,archive});
    if(routed.handled)return routed.result;
   }
   let key=factKey;
@@ -736,9 +736,7 @@ function recordRatingChange(record,incoming,effective){
   return summary;
  }
 
- // The owner's watched mark on a verified catalog film (ADR-0032) is the one writer that may create a record with only a trusted
- // TMDB alias: the identity is the catalog film the owner marked, never a Letterboxd id, a slug or a title. An existing record
- // that already holds tmdb:<n> is reused; no record is ever merged here.
+ // A record with only a trusted TMDB alias (ADR-0032). Its former caller, the owner's watched mark, is removed; the existing records stay.
  // Movie ids already linked to a fact. A rated-archive identity check uses this so a second short code cannot claim the same movie.
  async function knownMovieIds(env){
   const marker=await flippedOrLegacy(env);
@@ -758,49 +756,6 @@ function recordRatingChange(record,incoming,effective){
   const alias='tmdb:'+tmdb;let factKey=null;
   await withLinks(env,index=>{factKey=index[alias]||factKeyFor({tmdb});if(index[alias])return null;index[alias]=factKey;return index;});
   return factKey;
- }
- // Writes only the `watched` fact from the owner. A value equal to the current effective value (stored, or the films-list scan
- // summary of a linked Letterboxd id) writes nothing, so a repeated click or a retry is `unchanged`.
- // ADR 0285 decision 4: a manual `watched: true` removes the Film's «Особо жду» subscription. While the table is absent nothing changes.
- async function recordOwnerWatchedMark(env,tmdb,watched,{observedAt}){
-  if(typeof watched!=='boolean')throw new FactsError('invalid_observation','watched must be a boolean');
-  const anticipating=watched&&typeof FilmAnticipation!=='undefined'&&await FilmAnticipation.anticipationPresent(env);
-  // The mark that writes nothing (already watched): the delete is the only statement.
-  const clearOnly=async()=>{
-   const owner=await PersonalStageA.claimedFilm(env,{tmdb:String(tmdb)});
-   if(owner.state==='owned')await FilmAnticipation.clearAnticipation(env,owner.filmId);
-  };
-  if(typeof PersonalStageA!=='undefined'){
-   const marker=await PersonalStageA.stageAMarker(env);
-   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable','Stage A is not open');
-   if(marker.authority==='d1'){
-    const current=await PersonalStageA.effectiveWatched(env,String(tmdb));
-    if(current&&current.value===watched){if(anticipating)await clearOnly();return {factKey:'tmdb:'+tmdb,outcome:'unchanged',watched};}
-    const incoming=await observation({factKey:'tmdb:'+tmdb,fact:'watched',value:watched,observedAt,source:'owner'});
-    const result=await recordObservations(env,'tmdb:'+tmdb,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{},companions:anticipating?(fact,filmId)=>fact==='watched'?FilmAnticipation.anticipationClearStatements(filmId):[]:null});
-    const outcome=result.outcomes[0]?.outcome;
-    // Nothing was written but the effective value is true (a concurrent writer): the delete stands alone. An effective `false` deletes nothing.
-    if(anticipating&&(outcome==='unchanged'||outcome==='older'&&current?.value===true))await clearOnly();
-    return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:outcome==='older'&&current?current.value:watched};
-   }
-  }
-  let key=await linkTmdbOnly(env,tmdb),{value:record}=await readJSON(env,recordKey(key));
-  const next=record?.redirectTo||record?.migrating?.to;
-  if(next){key=next;({value:record}=await readJSON(env,recordKey(key)));}
-  const lid=record?.links?.letterboxd||null,{value:filmsList}=lid?await readJSON(env,FACTS_KEYS.filmsList):{value:null};
-  const floor=(await summaryObservations('films-list',filmsList,lid,key)).watched||null,effective=greater(record?.watched||null,floor);
-  // Before the Stage A flip the fact is a document, so the delete cannot share its batch; it follows the accepted mark.
-  const legacyClear=async()=>{if(anticipating&&typeof PersonalStageA!=='undefined')await clearOnly();};
-  if(effective&&effective.value===watched){await legacyClear();return {factKey:key,outcome:'unchanged',watched};}
-  const incoming=await observation({factKey:key,fact:'watched',value:watched,observedAt,source:'owner'});
-  const result=await recordObservations(env,key,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{watched:floor}});
-  const outcome=result.outcomes[0]?.outcome;
-  const saved=outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged';
-  if(result.relational){if(saved!=='older'||effective?.value===true)await legacyClear();return {factKey:result.factKey,outcome:saved,watched:saved==='saved'?watched:(effective?effective.value:null)};}
-  await projectRecords(env,[result.record]);
-  const current=greater(result.record?.watched||null,floor);
-  if(current?.value===true)await legacyClear();
-  return {factKey:result.factKey,outcome:saved,watched:current?current.value:null};
  }
 
  // ---- Baseline import (contract "Baseline import protocol"): a permanent owner-only maintenance route behind the Worker's
@@ -1236,5 +1191,5 @@ function recordRatingChange(record,incoming,effective){
   return {schemaVersion:1,archiveSha256:sha,chunk,itemsHash:liveHash,origin:extra.origin||{generatedAt:stored.intent?.origin_generated_at,generatedAtSource:stored.intent?.origin_generated_source,archiveSha256:sha},committedAt:receipt.committed_at,films:Number(receipt.item_count),conflicts:Number(receipt.conflict_count),outcomes:extra.counts||{},entries,viewBefore:null,replay:false};
  }
 
- return {confirmedFilmRatings,stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {confirmedFilmRatings,stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly};
 })();

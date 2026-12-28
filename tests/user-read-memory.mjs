@@ -94,7 +94,7 @@ const freshness={indexed:(item,film)=>!!item?.prediction&&(film?.genres||[]).inc
 }
 // 1c. Finds, completed-only (D1 published run) and record shows, with and without the title exclusion (both rule tags)
 for(const completedOnly of [true,false])for(const exclusion of [{state:'unavailable',keys:null},{state:'applied',rule:'strict_original_exact_year',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])},{state:'applied',rule:'strict_original_exact_year_v2',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])}]){
- const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,showsByTmdb:completedOnly?B.completedShowsByTmdb(programme):null,now:NOW,titleExclusion:exclusion,freshness,watchedMarkEnabled:true});
+ const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,showsByTmdb:completedOnly?B.completedShowsByTmdb(programme):null,now:NOW,titleExclusion:exclusion,freshness});
  const projection=B.availableCatalogProjection(completedOnly?B.completedShowsByTmdb(programme):null,completedOnly);
  const kept=B.projectCatalogObject(clone(catalog),projection);
  assert.equal(Object.keys(kept).length,Object.keys(catalog).length,'every film stays for the identity bridge and the title exclusion');

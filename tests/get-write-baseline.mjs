@@ -31,7 +31,6 @@ export const PREFIX_ROUTES={
  '/api/admin/discovery-recovery':['/api/admin/discovery-recovery?key=hot%20film%7C2020'],
  '/api/admin/discovery-recovery/':['/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/identity-receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],
  '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/import'],
- '/api/catalog/watched':['/api/catalog/watched'],
  '/api/anticipated':['/api/anticipated'],
  '/api/channel-favourites':['/api/channel-favourites'],
  '/api/notifications':['/api/notifications'], // AIR-1072: reads over a seeded store are also held to no write by tests/notification-api.mjs

@@ -388,12 +388,30 @@ async function assignedRows(env,source,sql,params){
 }
 // ADR 0267 decision 5: the signature of exactly the rows this read merged travels with the programme as a NON-ENUMERABLE property (`assignedShowsSignature`), so the document bytes
 // and JSON are unchanged and the Prediction queue pairs its report and its signature from one read. A copy of the object loses it; the queue then reads the signature itself.
+// Read cost (owner direction 28 Dec 2026). The page read of the programme (`env.keepAssignedShows`, set by GET /api/programme only) keeps these rows in this isolate under the published run, generation, carry run and Discovery
+// generation, which every Discovery write of show rows moves (an owner assign among them), for at most an hour. Without a readable generation nothing is kept. The hour is the backstop for what moves none of them
+// (the identity claims a carried row is compared with). Every other reader reads the rows each time.
+export const ASSIGNED_ROWS_TTL_MS=3600000;
+const assignedRowsMemory=new WeakMap();
+const ASSIGNED_MARKS_SQL='SELECT (SELECT generation FROM published_epg_authority WHERE id=1) AS publication,(SELECT generation FROM discovery_authority WHERE id=1) AS discovery';
+async function keptAssignedRows(env,programmeRunId,carry){
+ const read=()=>carry?assignedRows(env,'completed',ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):assignedRows(env,'completed',ASSIGNED_SHOWS_SQL,[programmeRunId]);
+ if(env?.keepAssignedShows!==true)return read();
+ let marks=null;
+ try{marks=await one(database(env),ASSIGNED_MARKS_SQL);}catch{/* no Discovery authority: nothing is kept */}
+ if(marks?.publication==null||marks.discovery==null)return read();
+ const owner=env.BUCKET||database(env),key=JSON.stringify([programmeRunId,marks.publication,carry,marks.discovery]),at=Date.now(),held=assignedRowsMemory.get(owner);
+ if(held&&held.key===key&&at>=held.at&&at-held.at<ASSIGNED_ROWS_TTL_MS)return held.rows;
+ const rows=await read();
+ assignedRowsMemory.set(owner,{key,at,rows});
+ return rows;
+}
 export async function readCompletedProgramme(env,programmeRunId){
  const sealed=await readDocument(env,programmeRunId,'programme');
  if(!sealed)return null;
  const carry=await resolveCarryOver(env,programmeRunId);
  let rows;
- try{rows=carry?await assignedRows(env,'completed',ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):await assignedRows(env,'completed',ASSIGNED_SHOWS_SQL,[programmeRunId]);}
+ try{rows=await keptAssignedRows(env,programmeRunId,carry);}
  catch(error){throw failed('published_epg_unavailable',error);}
  const programme=completeProgramme(sealed,rows);
  if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
