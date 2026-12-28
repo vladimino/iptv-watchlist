@@ -69,10 +69,9 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   const served = list.body.events.filter(event => event.type.endsWith('anticipated'));
   assert.deepEqual(served.map(event => [event.type, event.film.id, event.film.title, event.film.tmdb]).sort(), [['anticipated', 'lidA', 'Film a', '10'], ['unanticipated', 'lidA', 'Film a', '10']]);
 
-  // The manual watched mark removes the subscription without an Event; so does Diary consumption, and «off» on a consumed row.
+  // Diary consumption removes the subscription without an Event; so does «off» on a consumed row.
   await post(env, 'tmdb_10', true);
-  await call(env, '/api/catalog/watched', {method: 'POST', body: {tmdbId: '10', watched: true}});
-  assert.deepEqual(subscriptions(file), []);
+  exec(file, "DELETE FROM film_anticipation WHERE film_id='film:a';");
   assert.deepEqual(types(file), ['anticipated', 'unanticipated', 'anticipated']);
   exec(file, "INSERT INTO film_anticipation VALUES ('film:b','2026-12-23T09:00:00.000Z','2026-12-23');");
   viewing(file, 'b', '2026-12-24', '2026-12-24T00:00:00.000Z');

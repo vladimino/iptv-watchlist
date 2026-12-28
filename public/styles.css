@@ -357,11 +357,8 @@ html.film-screen .page-heading,html.film-screen .demo-note,html.film-screen .sea
 .finds-match{margin:0;padding:0 17px 8px;font-size:12px;color:#9fd3ad}
 .finds-airing{margin:0;padding:0 17px 15px;font-size:13px;color:#cde7d1}.finds-airing[data-airing=live]{color:var(--lime);font-weight:600}
 .finds-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:auto;padding:0 17px 15px}
-.finds-watched,.finds-undo{min-height:36px;padding:6px 14px;border:1px solid #3f7a52;border-radius:8px;background:transparent;color:#d7f5dc;font:inherit;font-size:13px;font-weight:600;cursor:pointer}.finds-watched:hover,.finds-undo:hover{border-color:var(--lime);color:var(--lime)}.finds-watched:focus-visible,.finds-undo:focus-visible{outline:2px solid var(--lime);outline-offset:2px}.finds-watched[disabled],.finds-undo[disabled]{opacity:.6;cursor:progress}
-.finds-mark-error{font-size:12px;color:#ffb4a8}
 /* The title link's ::after stretches over the whole positioned card. Lift the other controls above it so they take their own clicks. */
-.finds-card .letterboxd-link,.finds-card .finds-watched,.finds-card .finds-mark-error{position:relative;z-index:1}
-.finds-notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#223a2b;color:#d7f5dc;font-size:13px}.finds-notice[hidden]{display:none}
+.finds-card .letterboxd-link{position:relative;z-index:1}
 .finds-person-status{grid-column:1/-1;margin:0;padding:4px 2px 8px;font-size:13px;color:#cde7d1}.finds-person-status[role=alert]{color:#ffb4a8}
 @media(max-width:760px){.finds{padding:14px}.finds-cards{grid-template-columns:1fr}.finds-card{max-width:none}.finds-card .film-head{padding-right:110px}}
 @media(max-width:410px){.finds-card .film-head{padding-right:17px}.finds-card:has(.film-score-badges) .film-head{padding-top:84px}.finds-card.has-both-scores .film-head{padding-top:156px}}
@@ -370,7 +367,7 @@ html.film-screen .page-heading,html.film-screen .demo-note,html.film-screen .sea
 .activity-event li a{color:#dce8d2;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:2px}.activity-event li a:hover{color:var(--lime);text-decoration-color:var(--lime)}.activity-event li a:focus-visible{outline:1px solid var(--lime);outline-offset:2px;border-radius:2px}
 
 .refresh-note{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 12px;font-size:14px;color:var(--muted)}.refresh-note[hidden]{display:none}.refresh-note button{min-height:40px;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.refresh-note button:hover{border-color:var(--lime);color:var(--lime)}.refresh-note button:disabled{opacity:.6}
-.film-retry{margin:8px 0;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.film-retry:hover{border-color:var(--lime);color:var(--lime)}.film-retry[hidden]{display:none}.started-button:disabled,.finds-watched:disabled{opacity:.6;cursor:not-allowed}
+.film-retry{margin:8px 0;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.film-retry:hover{border-color:var(--lime);color:var(--lime)}.film-retry[hidden]{display:none}.started-button:disabled{opacity:.6;cursor:not-allowed}
 /* AIR-557: result marker of an event: icon + text + a restrained colour accent, never colour alone. Shared by the compact feed and /events. */
 .event-status{--st:#a2ada2;display:inline-flex;align-items:center;gap:6px;margin:0 0 7px;padding:1px 9px 1px 3px;border:1px solid var(--st);border-radius:999px;color:var(--st);font-size:12px;line-height:1.5;font-weight:500}.event-status-icon{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--st);color:#101411;font-size:10px;font-weight:700;line-height:1}.event-status-success{--st:#9fd47a}.event-status-warning{--st:#e6c35c}.event-status-interrupted{--st:#abc7e0}.event-status-error{--st:#f08a7e}
 .events-type-options button{display:flex;align-items:center;gap:8px}.events-type-options button[aria-pressed=true]{font-weight:700;box-shadow:inset 0 0 0 1px currentColor}.events-type-options button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}

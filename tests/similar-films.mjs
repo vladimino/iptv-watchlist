@@ -73,8 +73,8 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  ui.filmsList=films;
  ui.enrichmentFilms=enrichment;
  ui.catalogFilms=catalogFilms||[];
- const source=catalogFilms?`findsSource={films:catalogFilms,programmeRunId:'${runId}',generatedAt:'2026-06-15T10:00:00Z',ready:true,error:false,watchedMarkEnabled:false}`:`findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false}`;
- vm.runInContext(`films=filmsList;enrichment={profile:null,films:enrichmentFilms};report={runId:'${runId}',films:[]};${source};findsMarks.clear();state.channels.clear();state.period='all';state.genres.clear();state.mechanics.clear();state.moods.clear();state.directors='';state.actors='';state.startedOnly=false;state.viewing='any';startedIds=new Set();filmScreen='${filmId}'`,ui);
+ const source=catalogFilms?`findsSource={films:catalogFilms,programmeRunId:'${runId}',generatedAt:'2026-06-15T10:00:00Z',ready:true,error:false}`:`findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false}`;
+ vm.runInContext(`films=filmsList;enrichment={profile:null,films:enrichmentFilms};report={runId:'${runId}',films:[]};${source};state.channels.clear();state.period='all';state.genres.clear();state.mechanics.clear();state.moods.clear();state.directors='';state.actors='';state.startedOnly=false;state.viewing='any';startedIds=new Set();filmScreen='${filmId}'`,ui);
  const seed=id=>{
   const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id);
   ui.typedSeed={state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:tmdb?'film:tmdb:'+tmdb[1]:'film:'+id,display:{state:'resolved',title:{value:''}},claims:tmdb?[{scheme:'tmdb',value:tmdb[1]}]:[{scheme:'letterboxd',value:id}],sections:seedSections(id,films,enrichment,catalogFilms)}};
@@ -269,7 +269,7 @@ load({films:[open,listed,rated,started,watch('program-only',{title:'Только
  rated:stored({mechanics:['heist'],actualRating:5,prediction:strong(4.9,.99)}),
  started:stored({mechanics:['heist']}),
 },catalogFilms:[outside,expired,far,edge,soon,catalog('tmdb_13',13,{title:'Оценён в каталоге',mechanics:['heist'],prediction:strong(4.4,.8)}),catalog('tmdb_14',14,{title:'<Скрипт>',mechanics:['scam'],url:'https://evil.example/movie/14',prediction:strong(4.4,.8)})]});
-vm.runInContext("enrichment.films.tmdb_13={actualRating:4,prediction:null};startedIds=new Set(['started']);findsMarks.set('12',{state:'marked'})",ui);
+vm.runInContext("enrichment.films.tmdb_13={actualRating:4,prediction:null};startedIds=new Set(['started'])",ui);
 const mixed=rows();
 same(ids(mixed),['rated','started','listed','tmdb_11','tmdb_14'],'watchlist films come first, then finds; expired, future-edge, marked and rated catalog rows do not');
 assert.equal(mixed.find(row=>row.film.id==='program-only'),undefined,'a loaded catalog-only programme row is neither watchlist nor a second catalog card');
@@ -487,7 +487,6 @@ nodes['#finds']={hidden:true,setAttribute(){}};
 nodes['#finds-cards']={innerHTML:''};
 nodes['#finds-title']={textContent:''};
 nodes['#finds-caption']={textContent:''};
-nodes['#finds-notice']={innerHTML:'',hidden:true};
 ui.document.activeElement=null;
 load({films:[open,watch('peer',{title:'Сосед',shows:[show(-1)]})],enrichment:{open:openStored,peer:stored({mechanics:['heist']})},catalogFilms:[catalog('tmdb_40',40,{title:'Снаружи',mechanics:['investigation'],shows:[show(-1)],prediction:strong(4.4,.8)})]});
 vm.runInContext('similarMarkup=""',ui);

@@ -2303,7 +2303,7 @@ function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node
 // With a channel filter the section becomes channel-scoped: only shows on a selected channel (OR across channels) inside the selected period of the
 // effective viewing window count, so a film airing only on another channel, outside the period or in the black zone is not a find.
 const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CACHE=8,SIMILAR_LIMIT=8,SIMILAR_WATCHLIST_CAP=4;
-let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false},findsLoading=false;
+let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false;
 // One identity GET per selected actor or director. The cache keeps a few answers for this programme generation.
 // A generation change drops them. An in-flight answer for another generation or another selection is not shown.
 let findsPeople={generation:undefined,reader:undefined,cache:new Map(),inflight:new Set()};
@@ -2453,9 +2453,6 @@ async function loadFindsPerson(route,cacheKey,generation,readerKey){
  findsPeople.cache.set(cacheKey,entry);
  renderFinds();
 }
-// The owner's «Смотрел» mark (ADR-0032): POST /api/catalog/watched with the card's TMDB id only. A marked film leaves Finds at once,
-// before the catalog answer is refreshed; the notice offers an undo, which posts watched: false.
-const findsMarks=new Map();let findsNotice=null;
 // AIR-435 (ADR 0114): the client reads the film availability lifecycle through the same module the Worker embeds (`/film-availability.js`, loaded before this
 // file), so a card, the Finds section and the catalog API never disagree. `filmAvail` is the one reading: the shows given (all of the film's by default),
 // the film runtime as the fallback for a show without a valid end, and the clock of the caller. It is computed at render time, so the state changes with the
@@ -2615,7 +2612,6 @@ function findsMatched(film,context){
 }
 function findsEligible(film,now=nowMs(),known=watchlistIdentities(),scope=findsScope()){
  if(!film||film.id===undefined||film.id===null)return false;
- if(film.tmdbId&&findsMarks.get(String(film.tmdbId))?.state==='marked')return false;
  if(known.ids.has(String(film.id))||(film.tmdbId&&known.tmdb.has(String(film.tmdbId))))return false;
  const local=enrichment.films?.[String(film.id)];
  const typed=typedPersonalOf(filmEnrichmentItem(film));
@@ -2819,7 +2815,7 @@ function buildSimilar(source,now=nowMs()){
  };
  const {consumed,unproved}=similarTmdbSets();
  for(const film of films||[])if(film.catalogOnly!==true)consider(film,similarWatchlistView(film),'watchlist');
- if(findsFresh())for(const film of findsSource.films||[]){if(similarOnWatchlist(film))continue;if(film.tmdbId&&findsMarks.get(String(film.tmdbId))?.state==='marked')continue;if(similarCatalogBlocked(film,consumed,unproved))continue;consider(film,similarCatalogView(film),'catalog');}
+ if(findsFresh())for(const film of findsSource.films||[]){if(similarOnWatchlist(film))continue;if(similarCatalogBlocked(film,consumed,unproved))continue;consider(film,similarCatalogView(film),'catalog');}
  watchlist.sort(similarCompare);
  catalog.sort(similarCompare);
  const state={seen:new Set(),signatures:new Map(),mechanics:new Map(),franchises:new Map()},both=watchlist.length>0&&catalog.length>0;
@@ -2934,62 +2930,14 @@ function findsCard(film,now=nowMs(),scope=findsScope(),context=null){
  const p=film.prediction,scores=scoreBadgesHTML(ownRatingOf(film),p?.predictedRating,chance4Plus(p)),airing=findsAiring(film,now,scope),labels=findsLabels(film),match=findsMatchText(film,context),chance=chance4Plus(p),view=filmTitleView(film),original=film.original&&film.original!==view.text?film.original:'';
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${escapeHTML(String(film.year||'Кино'))}</div>`;
  const title=filmLinkHTML(film,filmTitleHTML(film));
- return `<article class="finds-card${scores.includes('score-actual')&&scores.includes('score-predicted')?' has-both-scores':''}" data-finds-film="${escapeHTML(film.id)}">${scores}<div class="film-head"><div class="finds-poster">${catalogIsDiscoveryNew(film)?'<span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW</span>':''}${airing.availability?.state==='soon'?soonBadge(film,{now,shows:findsWindowShows(film,now,scope)}):''}${poster}</div><div class="film-info"><h3>${title}${letterboxdLink(film,{catalog:true})}</h3>${original?`<p class="original">${escapeHTML(original)}</p>`:''}<span class="film-year">${escapeHTML(String(film.year||'Год не указан'))}${Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:''}</span>${countriesLine(film)}<div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div></div></div>${labels.length?`<div class="film-moods finds-labels">${labels.map(label=>`<span>${escapeHTML(label)}</span>`).join('')}</div>`:''}${match?`<p class="finds-match">Совпадает с фильтрами: ${escapeHTML(match)}</p>`:''}<p class="finds-airing" data-airing="${airing.kind}">${escapeHTML(airing.text)}</p>${findsMarkAction(film)}</article>`;
+ return `<article class="finds-card${scores.includes('score-actual')&&scores.includes('score-predicted')?' has-both-scores':''}" data-finds-film="${escapeHTML(film.id)}">${scores}<div class="film-head"><div class="finds-poster">${catalogIsDiscoveryNew(film)?'<span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW</span>':''}${airing.availability?.state==='soon'?soonBadge(film,{now,shows:findsWindowShows(film,now,scope)}):''}${poster}</div><div class="film-info"><h3>${title}${letterboxdLink(film,{catalog:true})}</h3>${original?`<p class="original">${escapeHTML(original)}</p>`:''}<span class="film-year">${escapeHTML(String(film.year||'Год не указан'))}${Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:''}</span>${countriesLine(film)}<div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div></div></div>${labels.length?`<div class="film-moods finds-labels">${labels.map(label=>`<span>${escapeHTML(label)}</span>`).join('')}</div>`:''}${match?`<p class="finds-match">Совпадает с фильтрами: ${escapeHTML(match)}</p>`:''}<p class="finds-airing" data-airing="${airing.kind}">${escapeHTML(airing.text)}</p>${findsActions(film)}</article>`;
 }
-function findsMarkAction(film){
- const bell=startedButton(film)+bellHTML(film);
- if(!findsSource.watchedMarkEnabled||!film.tmdbId)return `<div class="finds-actions">${bell}</div>`;
- const mark=findsMarks.get(String(film.tmdbId)),saving=mark?.state==='saving',title=filmTitleView(film).text;
- return `<div class="finds-actions"><button type="button" class="finds-watched" data-finds-watched="${escapeHTML(String(film.tmdbId))}" ${saving?'disabled aria-busy="true"':''} aria-label="Отметить «${escapeHTML(title)}» как просмотренный">${saving?'Сохраняю…':'Смотрел'}</button>${mark?.state==='error'?`<span class="finds-mark-error" role="alert">${escapeHTML(mark.message)}</span>`:''}${bell}</div>`;
-}
-function findsNoticeHTML(){
- if(!findsNotice)return '';
- const {tmdbId,title,state,message}=findsNotice;
- if(state==='error')return `<span role="alert">${escapeHTML(message)}</span>`;
- if(state==='undone')return `<span>«${escapeHTML(title)}» снова в «Находках».</span>`;
- return `<span>«${escapeHTML(title)}» отмечен как просмотренный.</span> <button type="button" class="finds-undo" data-finds-undo="${escapeHTML(tmdbId)}" ${state==='saving'?'disabled aria-busy="true"':''}>${state==='saving'?'Отменяю…':'Отменить'}</button>`;
-}
-async function postWatchedMark(tmdbId,watched){
- const response=await fetch('/api/catalog/watched',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tmdbId,watched})});
- const data=await response.json().catch(()=>null);
- if(!response.ok||!data||typeof data.watched!=='boolean')throw new Error(data?.code==='film_not_in_catalog'?'Фильм уже не в каталоге, обновляю «Находки»':'Не удалось сохранить, попробуй ещё раз');
- // A «смотрел» mark ends an «Особо жду» subscription on the server (ADR 0285 decision 4).
- if(typeof reloadAnticipated==='function')reloadAnticipated();
- return data;
-}
-async function markFindWatched(tmdbId){
- const film=(findsSource.films||[]).find(item=>String(item.tmdbId)===tmdbId);if(!film||findsMarks.get(tmdbId)?.state==='saving')return;
- const title=filmTitleView(film).text;
- findsMarks.set(tmdbId,{state:'saving'});renderFinds();
- try{
-  const data=await postWatchedMark(tmdbId,true);
-  if(!data.watched)throw new Error('Отметка не сохранилась: более новое значение говорит «не смотрел»');
-  findsMarks.set(tmdbId,{state:'marked'});findsNotice={tmdbId,title,state:'marked'};
- }catch(error){findsMarks.set(tmdbId,{state:'error',message:error.message});}
- renderFinds();
- // The marked card is gone, so keyboard focus moves to the undo; after an error it stays on the card's button.
- (findsMarks.get(tmdbId)?.state==='marked'?$('#finds-notice [data-finds-undo]'):document.querySelector(`[data-finds-watched="${tmdbId}"]`))?.focus();
- if(findsMarks.get(tmdbId)?.state==='marked'||/каталоге/.test(findsMarks.get(tmdbId)?.message||''))loadCatalog();
-}
-async function undoFindWatched(tmdbId){
- if(!findsNotice||findsNotice.tmdbId!==tmdbId||findsNotice.state==='saving')return;
- findsNotice={...findsNotice,state:'saving'};renderFinds();
- try{
-  const data=await postWatchedMark(tmdbId,false);
-  if(data.watched)throw new Error('Отмена не сохранилась: более новое значение говорит «смотрел»');
-  findsMarks.delete(tmdbId);findsNotice={...findsNotice,state:'undone'};
- }catch(error){findsNotice={...findsNotice,state:'error',message:error.message};}
- renderFinds();
- // The undone film comes back with the next catalog answer; focus follows it there.
- await loadCatalog();
- (document.querySelector(`[data-finds-watched="${tmdbId}"]`)||$('#finds-notice [data-finds-undo]'))?.focus();
-}
+function findsActions(film){return `<div class="finds-actions">${startedButton(film)+bellHTML(film)}</div>`;}
 function onFindsClick(event){
  const opener=event.target.closest?.('a.film-open');
  if(opener){if(!plainFilmActivation(event))return;event.preventDefault?.();openFilm(opener.dataset?.filmId||filmIdFromLocation(opener.href||''));return;}
  const started=event.target.closest('[data-started-id]');if(started){toggleStarted(started.dataset.startedId);return;}
- const mark=event.target.closest('[data-finds-watched]');if(mark&&!mark.disabled){markFindWatched(mark.dataset.findsWatched);return;}
- const undo=event.target.closest('[data-finds-undo]');if(undo&&!undo.disabled)undoFindWatched(undo.dataset.findsUndo);
+
 }
 // The cached catalog answer is usable only for the generation the loaded programme is on. A generation change with no catalog
 // answer for it yet (or a 409 while the new generation is still copying) hides the section instead of showing the old shows.
@@ -3030,16 +2978,12 @@ function renderFinds(now=nowMs()){
  // AIR-1051: a refused or failed «Особо жду» read leaves the earlier page, which may be uncut and so only client-narrowed: it is never shown as the complete filtered result.
  const anticipatedPartial=context.anticipatedOnly&&anticipatedState()==='ready'&&findsSource.error&&findsSource.ready;
  const status=catalogUnavailable?'<p class="finds-person-status" role="alert">Каталог сейчас недоступен. Это не пустой список.</p>':anticipatedPartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по фильтру «Особо жду». Список может быть неполным.</p>':!shown?'':person.reason==='checking'?'<p class="finds-person-status" role="status">Проверяем фильмы этого человека…</p>':person.reason==='error'?'<p class="finds-person-status" role="alert">Не удалось проверить фильмы этого человека. Список watchlist не изменён.</p>':person.reason==='refused'?'<p class="finds-person-status" role="status">Связь этого человека с каталогом не подтверждена. Список watchlist не изменён.</p>':person.ready&&list.length===0?'<p class="finds-person-status" role="status">В «Находках» нет подходящих фильмов этого человека. Список watchlist не изменён.</p>':'';
- // A re-render replaces the buttons; keyboard focus on a mark or undo button is put back on its replacement.
- const active=document.activeElement,refocus=active?.dataset?.findsWatched?`[data-finds-watched="${active.dataset.findsWatched}"]`:active?.dataset?.findsUndo?`[data-finds-undo="${active.dataset.findsUndo}"]`:null;
- const notice=$('#finds-notice');if(notice){const html=findsNoticeHTML();if(notice.innerHTML!==html)notice.innerHTML=html;notice.hidden=!findsNotice;}
  if(typeof node.setAttribute==='function')node.setAttribute('aria-busy',pending?'true':'false');
- node.hidden=list.length===0&&!findsNotice&&!status;
+ node.hidden=list.length===0&&!status;
  const title=$('#finds-title');if(title)title.textContent=findsTitle(scope);
  const cards=$('#finds-cards');if(cards)cards.innerHTML=status+list.map(film=>findsCard(film,now,scope,context)).join('');
  const caption=$('#finds-caption');if(caption)caption.textContent=findsCaption(list.length,scope,findsContextActive(context));
  syncResultSections(list.length,!!status);
- if(refocus&&document.activeElement!==active)document.querySelector(refocus)?.focus();
  renderSimilar(now);
  return list;
 }
@@ -3076,7 +3020,7 @@ async function loadCatalogNow(signal){
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
   const personFence=data.personReader;
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
+  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
   catalogFilterKey=wanted;
   renderFinds();
   return true;

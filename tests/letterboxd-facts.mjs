@@ -227,20 +227,4 @@ for(const stale of [undefined,'on','off','On',{token:'x'}]){
  assert.equal(b.records.has(F.recordKey('lb-newfilm')),false);
 }
 
-// Owner rating edit, always through the facts (ADR 0055): facts first; a rejected observation leaves actual.json alone and says so.
-{
- const b=bucket(),records=b.records;
- const ctx3=vm.createContext({Response,Request,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console,setTimeout:fn=>fn(),fetch:async()=>{throw new Error('no network');},ASSETS:{},INITIAL_PERSONAL_RATINGS:{}});
- vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx3);
- for(const file of ['src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx3);installRawViewProjection(ctx3);
- const env={BUCKET:b,LETTERBOXD_FACTS:'off',LETTERBOXD_USERNAME:'demo-user',EPG_XML_URL:'https://example.test/epg.xml'};
- const put=async items=>{const r=await ctx3.worker.fetch(new Request('https://site.example/api/enrichment/actual-ratings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})}),env);return (await r.json()).results;};
- let results=await put([{filmId:'heat',rating:4}]);assert.equal(results[0].status,'saved');
- assert.equal(records.get('enrichment/films/heat/actual.json').rating,4);assert.equal(records.get('enrichment/view-index.json').heat.actualRating,4);
- const future=new Date(Date.now()+86400000).toISOString();
- await b.put('letterboxd/facts/scans/films-list.json',JSON.stringify({schemaVersion:1,scanId:'later',observedAt:future,total:1,films:{heat:2}}));
- results=await put([{filmId:'heat',rating:5}]);
- assert.equal(results[0].status,'older');assert.equal(records.get('enrichment/films/heat/actual.json').rating,4,'a rejected edit does not touch actual.json');
- assert.ok(records.has(F.recordKey('lb-heat')),'the stale off binding did not bring back the legacy writer');
-}
 console.log('Letterboxd facts: order and ties, null and before-image, overlay, alias index and CAS retry, redirects and fences, films-list and watchlist summaries, floor, staged publication and crash resume with the stage context, conflict registry, facts-first owner edit, writers inert to the retired switch passed');

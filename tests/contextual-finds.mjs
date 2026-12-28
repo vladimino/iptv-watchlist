@@ -130,9 +130,7 @@ reset();set(`state.genres=new Set(['Драма'])`);
 const weak=film('tmdb_50',{rating:3.9});assert.deepEqual(finds([weak]),[],'a weak prediction is not a find whatever the filters');
 set(`films=[{id:'lb_1',tmdbId:'2',title:'Тихий дом',year:2015,genres:['Драма'],shows:[]}]`);
 assert.deepEqual(finds(catalog),['tmdb_3'],'a watchlist film stays excluded');
-set(`films=[];findsMarks.set('3',{state:'marked'})`);
-assert.deepEqual(finds(catalog),['tmdb_2'],'a film marked «Смотрел» stays excluded');
-set(`findsMarks.clear();enrichment={films:{tmdb_2:{actualRating:4}}}`);
+set(`films=[];enrichment={films:{tmdb_2:{actualRating:4}}}`);
 assert.deepEqual(finds(catalog),['tmdb_3'],'a rated film stays excluded');
 set(`enrichment={films:{}}`);
 assert.deepEqual(finds([catalog[1],{...catalog[1],id:'tmdb_2b'}]),['tmdb_2'],'one entry per canonical identity');
@@ -141,7 +139,7 @@ assert.deepEqual(finds([film('tmdb_60',{moods:['dark'],shows:[show(-72)]})]),[],
 
 // Render: stale generation, URL restore and no second request.
 const before=fetches;
-set(`findsSource={films:${JSON.stringify(catalog)},programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};resultsView={visible:0,valid:true};`);
+set(`findsSource={films:${JSON.stringify(catalog)},programmeRunId:'G1',generatedAt:null,ready:true,error:false};resultsView={visible:0,valid:true};`);
 reset();
 assert.deepEqual(ids(vm.runInContext(`renderFinds(${now})`,ui)),['tmdb_1','tmdb_2','tmdb_3','tmdb_4','tmdb_5']);
 set(`Object.assign(state,readUrlState(new URL('https://iptv.local/?mood=dark&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0')))`);
@@ -196,10 +194,9 @@ assert.match(vm.runInContext('findsCard(input,now,findsScope(),findsContext())',
 assert.match(vm.runInContext('findsCard(input,now,findsScope(),findsContext())',ui),/Science Fiction/,'the card still shows the catalog genre as stored');
 // Unchanged without a genre filter; watched exclusion and the single request hold with a genre selected.
 reset();assert.deepEqual(finds(tmdb),baseline(tmdb));
-set(`state.genres=new Set(['Криминал']);findsMarks.set('70',{state:'marked'})`);assert.deepEqual(finds(tmdb),[],'a marked film stays excluded under a genre filter');
-set(`findsMarks.clear();films=[{id:'lb_70',tmdbId:'70',title:'x',year:2020,genres:[],shows:[]}]`);assert.deepEqual(finds(tmdb),[],'a watchlist film stays excluded');
+set(`state.genres=new Set(['Криминал']);films=[{id:'lb_70',tmdbId:'70',title:'x',year:2020,genres:[],shows:[]}]`);assert.deepEqual(finds(tmdb),[],'a watchlist film stays excluded');
 set(`films=[]`);
-const fetchesBeforeGenre=fetches;set(`findsSource={films:${JSON.stringify(tmdb)},programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};report={...report,runId:'G1'};`);
+const fetchesBeforeGenre=fetches;set(`findsSource={films:${JSON.stringify(tmdb)},programmeRunId:'G1',generatedAt:null,ready:true,error:false};report={...report,runId:'G1'};`);
 set(`Object.assign(state,readUrlState(new URL('https://iptv.local/?genre=%D0%9A%D1%80%D0%B8%D0%BC%D0%B8%D0%BD%D0%B0%D0%BB')))`);
 assert.deepEqual(ids(vm.runInContext(`renderFinds(${now})`,ui)),['tmdb_70'],'the URL genre parameter (raw label) selects by canonical key');
 assert.equal(fetches,fetchesBeforeGenre,'no request for a genre change');
@@ -224,7 +221,7 @@ const personBody=(id,role,catalog,{state='trusted',cross='verified',bounded=fals
  const surface=(which,ids)=>({state,crossSource:cross,humanId:'human:1',watchlist:[],catalog:ids});
  return {source:'d1',authoritative:false,recordId:'person:'+id,bounded,limitations,reference:{state,crossSource:cross,humanId:'human:1',formerIds:[],memberIds:[],links:evidence,reviews:[],externalIds:[],reversal:{destructive:false,stored:false,formerIds:[],splits:[]}},films:{actor:surface('actor',actorCatalog||(role==='actor'?catalog:[])),director:surface('director',directorCatalog||(role==='director'?catalog:[]))}};
 };
-const arm=()=>{set(`findsPeople={generation:undefined,cache:new Map(),inflight:new Set()};findsSource={films:${JSON.stringify(catalog)},programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};report={...report,runId:'G1',people:{directors:[{id:'director/nolan',name:'Кристофер Нолан'}],actors:[{id:'actor/hardy',name:'Том Харди'},{id:'actor/<b>',name:'<b>Харди</b>'}]}};`);};
+const arm=()=>{set(`findsPeople={generation:undefined,cache:new Map(),inflight:new Set()};findsSource={films:${JSON.stringify(catalog)},programmeRunId:'G1',generatedAt:null,ready:true,error:false};report={...report,runId:'G1',people:{directors:[{id:'director/nolan',name:'Кристофер Нолан'}],actors:[{id:'actor/hardy',name:'Том Харди'},{id:'actor/<b>',name:'<b>Харди</b>'}]}};`);};
 const showFinds=()=>ids(vm.runInContext(`renderFinds(${now})`,ui));
 for(const item of Object.values(nodes)){item.attributes={};item.setAttribute=(name,value)=>{item.attributes[name]=value;};item.getAttribute=name=>item.attributes[name]??null;}
 const quiet=fetches;
@@ -358,7 +355,7 @@ assert.deepEqual([...bind(['film:tmdb:8'],[{...movie,id:'other',canonicalIdentit
 function personFilms(count){return Array.from({length:count},(_,i)=>film('tmdb_'+(100+i),{title:'Человек '+i,rating:4.2+i/100}));}
 async function withActor(rows,catalogIds){
  reset();arm();
- set(`findsSource={films:${JSON.stringify(rows)},programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};state.actors='actor/hardy'`);
+ set(`findsSource={films:${JSON.stringify(rows)},programmeRunId:'G1',generatedAt:null,ready:true,error:false};state.actors='actor/hardy'`);
  showFinds();
  reply('/api/d1/persons/actor/hardy/identity',http(200,personBody('actor/hardy','actor',catalogIds)));
  await flush();

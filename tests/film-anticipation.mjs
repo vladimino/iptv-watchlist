@@ -175,51 +175,13 @@ const post = (env, body, options) => call(env, '/api/anticipated', {method: 'POS
   assert.equal((await call(env, '/api/anticipated')).body.code, 'anticipated_unavailable');
 }
 {
-  // Code before the migration: typed unavailable, nothing written, the manual mark works as before.
+  // Code before the migration: typed unavailable, nothing written.
   const {file, env} = world({upTo: 94});
   const read = await call(env, '/api/anticipated');
   assert.equal(read.status, 503);
   assert.equal(read.body.code, 'anticipated_unavailable');
   assert.equal((await call(env, '/api/anticipated', {method: 'HEAD'})).status, 503);
   assert.equal((await post(env, {id: 'tmdb_10', anticipated: true})).status, 503);
-  const mark = await call(env, '/api/catalog/watched', {method: 'POST', body: {tmdbId: '10', watched: true}});
-  assert.deepEqual(mark.body, {outcome: 'saved', watched: true}, JSON.stringify(mark.body));
-  assert.equal(rows(file, "SELECT value FROM personal_fact WHERE film_id='film:a' AND kind='watched'").length, 1);
-}
-
-// ---- the manual watched mark ----
-{
-  const {file, env} = world();
-  const mark = watched => call(env, '/api/catalog/watched', {method: 'POST', body: {tmdbId: '10', watched}});
-  const fact = () => rows(file, "SELECT value FROM personal_fact WHERE film_id='film:a' AND kind='watched'");
-  const on = () => post(env, {id: 'tmdb_10', anticipated: true});
-  await on();
-  await post(env, {id: 'tmdb_20', anticipated: true});
-  // An injected failure of the delete changes neither: both are one batch.
-  exec(file, "CREATE TRIGGER fail_delete BEFORE DELETE ON film_anticipation BEGIN SELECT RAISE(ABORT,'injected'); END;");
-  assert.ok((await mark(true).catch(() => ({status: 500}))).status >= 500);
-  assert.deepEqual(fact(), [], 'the fact was not written');
-  assert.equal(stored(file).length, 2);
-  exec(file, 'DROP TRIGGER fail_delete;');
-  assert.deepEqual((await mark(true)).body, {outcome: 'saved', watched: true});
-  assert.deepEqual(stored(file).map(row => row.film_id), ['film:b'], 'saved removes this Film only');
-  await on();
-  assert.deepEqual((await mark(true)).body, {outcome: 'unchanged', watched: true});
-  assert.deepEqual(stored(file).map(row => row.film_id), ['film:b'], 'already watched removes it too');
-  await on();
-  assert.equal((await mark(false)).body.watched, false);
-  assert.equal(stored(file).length, 2, 'unmark removes nothing');
-  await post(env, {id: 'tmdb_10', anticipated: false});
-  assert.equal((await mark(true)).status, 200);
-  assert.equal(stored(file).length, 1, 'unmark never restores');
-  // An older mark leaves the effective value false, and a refused mark leaves everything.
-  await mark(false);
-  await on();
-  exec(file, "UPDATE personal_fact SET observed_at='2099-01-01T00:00:00.000Z' WHERE film_id='film:a' AND kind='watched';");
-  assert.deepEqual((await mark(true)).body, {outcome: 'older', watched: false});
-  assert.equal(stored(file).length, 2);
-  assert.equal((await call(env, '/api/catalog/watched', {method: 'POST', body: {tmdbId: '999', watched: true}})).status, 409);
-  assert.equal(stored(file).length, 2);
 }
 
 // ---- Diary: the real feed merge and writeHistory ----
