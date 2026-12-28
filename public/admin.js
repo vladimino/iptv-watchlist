@@ -157,17 +157,34 @@ function adminFilmLetterboxdLink(claims, url) {
   const target = typeof letterboxdTarget === 'function' ? letterboxdTarget({letterboxdUrl: url, letterboxdLid: one('letterboxd'), tmdbId, canonicalIdentity: 'tmdb:' + tmdbId}, {catalog: true}) : null;
   return target ? `<a href="${adminEscape(target.href)}" target="_blank" rel="noopener noreferrer">Letterboxd ↗</a>` : '';
 }
-// The owner's own variants (AIR-1122): what «Добавить вариант» has stored.
-function adminFilmVariants(metadata) {
-  const values = metadata && Array.isArray(metadata.otherTitles) ? metadata.otherTitles : [];
-  return values.map(adminEscape).join(' · ');
+const adminIcon = shape => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shape}</svg>`;
+// The house marks the main name: filled on it, outlined on the button that moves it to another one.
+const ADMIN_ICON_HOME = adminIcon('<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.6V20h13V9.6"/><path d="M10 20v-5.5h4V20"/>');
+const ADMIN_ICON_HOME_MAIN = adminIcon('<path d="M12 3 2.6 10.8l1.3 1.5 1.1-.9V21h5.2v-5.8h3.6V21H19v-9.6l1.1.9 1.3-1.5z" stroke="none" fill="currentColor"/>');
+// The first line of the list of names. A Film without a Russian title has no main one: its original stands there without the mark.
+function adminMainName(heading, titled) {
+  const mark = titled ? `<span class="fc-home is-main" role="img" aria-label="Главное название" title="Главное название">${ADMIN_ICON_HOME_MAIN}</span>` : '<span class="fc-home"></span>';
+  return `<div class="fc-main">${mark}<h2 id="admin-detail-title" tabindex="-1">${adminEscape(heading)}</h2></div>`;
+}
+function adminFilmTitlesButton(tmdb) {
+  return tmdb ? '<button type="button" class="pc-link" data-film-titles-toggle aria-expanded="false">Названия на других языках</button>' : '';
+}
+function adminFilmTitlesSlot(tmdb) {
+  return tmdb ? '<div class="fc-all" data-film-titles role="status" hidden></div>' : '';
 }
 const ADMIN_CAST_SHOWN = 6;
-function adminFilmCredits(credits) {
-  if (!credits) return '';
-  if (credits.state !== 'resolved' || !Array.isArray(credits.people)) return '<p class="pl-note">Режиссёр и актёры не прочитаны.</p>';
+function adminFilmFact(label, html) {
+  return html ? `<div><dt>${label}</dt><dd>${html}</dd></div>` : '';
+}
+// Genres, countries, director and cast. A fact that is not known has no row.
+function adminFilmFacts(metadata, credits) {
+  const genres = (Array.isArray(metadata.genres) ? metadata.genres : []).filter(value => typeof value === 'string' && value.trim())
+    .map(value => adminEscape(value.trim().charAt(0).toLocaleUpperCase('ru') + value.trim().slice(1))).join(', ');
+  const codes = Array.isArray(metadata.countries) ? metadata.countries : [];
+  const countries = codes.length && typeof Countries !== 'undefined' ? adminEscape(Countries.all(codes)) : '';
+  const read = credits && credits.state === 'resolved' && Array.isArray(credits.people);
   const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
-  const rows = ['director', 'actor'].map(role => {
+  const people = read ? ['director', 'actor'].map(role => {
     const names = credits.people.filter(person => person?.role === role).map(person => {
       const name = personName(person);
       if (!name) return '';
@@ -175,12 +192,16 @@ function adminFilmCredits(credits) {
       // Only a canonical Person id makes a link; a name is never matched to an identity.
       return typeof person.personId === 'string' && person.personId ? `<a href="/person/${adminEscape(encodeURIComponent(person.personId))}">${text}</a>` : text;
     }).filter(Boolean);
-    if (!names.length) return '';
     const label = role === 'actor' ? 'В ролях' : (names.length > 1 ? 'Режиссёры' : 'Режиссёр');
     const rest = role === 'actor' && names.length > ADMIN_CAST_SHOWN ? ` и ещё ${names.length - ADMIN_CAST_SHOWN}` : '';
-    return `<div><dt>${label}</dt><dd>${(rest ? names.slice(0, ADMIN_CAST_SHOWN) : names).join(', ')}${rest}</dd></div>`;
-  }).join('');
-  return rows ? `<dl class="pc-credits">${rows}</dl>` : '';
+    return adminFilmFact(label, (rest ? names.slice(0, ADMIN_CAST_SHOWN) : names).join(', ') + rest);
+  }).join('') : '';
+  const rows = adminFilmFact('Жанры', genres) + adminFilmFact('Страны', countries) + people;
+  return (rows ? `<dl class="pc-credits">${rows}</dl>` : '') + (credits && !read ? '<p class="pl-note">Режиссёр и актёры не прочитаны.</p>' : '');
+}
+function adminFilmAbout(metadata) {
+  const text = typeof metadata.synopsis === 'string' ? metadata.synopsis.trim() : '';
+  return text ? `<p class="fc-about" data-film-about>${adminEscape(text)}</p><button type="button" class="pc-link fc-more" data-film-more aria-expanded="false" hidden>ещё</button>` : '';
 }
 
 // Why the card has no title form. Two reasons do not go away by repeating, so they say so and what to do.
@@ -194,7 +215,8 @@ function adminTitleClosed(detail) {
   return say('Изменить название сейчас нельзя: повторите позже.');
 }
 
-function adminCanonicalPanel(detail, form = '') {
+// `record` is the review record of an editable card: its names are then the title form, else the list is read only.
+function adminCanonicalPanel(detail, record = null, navigation = null) {
   if (!detail) return '';
   const verdictText = ADMIN_VERDICT_TEXT[detail.verdict] || ADMIN_VERDICT_TEXT.unavailable;
   if (detail.verdict !== 'found' && detail.verdict !== 'redirected') {
@@ -207,15 +229,18 @@ function adminCanonicalPanel(detail, form = '') {
   // The original title is the heading only when no canonical title exists; a conflict or an unavailable title keeps its own state.
   const fallback = !title && display.state === 'title_missing' && original;
   const heading = title || (fallback ? original : (ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия'));
-  const meta = [metadata.year ? adminEscape(metadata.year) : '', adminFilmTmdbLink(detail.claims), adminFilmLetterboxdLink(detail.claims, metadata.url)].filter(Boolean).join('<span aria-hidden="true">·</span>');
+  const meta = [metadata.year ? adminEscape(metadata.year) : '', metadata.runtime ? adminEscape(metadata.runtime) + ' мин' : '', adminFilmTmdbLink(detail.claims), adminFilmLetterboxdLink(detail.claims, metadata.url)].filter(Boolean).join('<span aria-hidden="true">·</span>');
   const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="pc-warn">Варианты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
   const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="pc-warn">Открыт фильм, с которым объединили запрошенный.</p>' : '';
-  const closed = adminTitleClosed(detail);
-  const head = `<header class="pc-head">${adminFilmPoster(metadata, heading)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(heading)}</h2><p class="pc-original" data-film-original${original && original !== heading ? '' : ' hidden'}>${adminEscape(original || '')}</p><p class="pc-meta">${meta}</p>${redirected}${conflict}</div></header>`;
-  const variants = adminFilmVariants(metadata);
-  // On an editable card the variants are chips under the title field.
-  const others = !form && variants ? `<p class="pc-variants" data-film-variants>Другие названия: <span>${variants}</span></p>` : '';
-  return `<section data-admin-canonical="found">${head}${form || closed}${others}${adminFilmCredits(detail.sections && detail.sections.credits)}</section>`;
+  const tmdb = !!adminFilmTmdbLink(detail.claims);
+  const main = adminMainName(heading, !!title);
+  let names = record ? adminTitleForm(record, navigation, main, tmdb) : '';
+  if (!names) {
+    const others = (Array.isArray(metadata.otherTitles) ? metadata.otherTitles : []).map(value => `<li class="pc-other"><span class="fc-home"></span><span class="fc-name">${adminEscape(value)}</span></li>`).join('');
+    names = `${main}${others ? `<ul class="fc-names" data-film-variants>${others}</ul>` : ''}${tmdb ? `<div class="fc-under">${adminFilmTitlesButton(tmdb)}</div>` : ''}${adminFilmTitlesSlot(tmdb)}${adminTitleClosed(detail)}`;
+  }
+  const head = `<header class="pc-head fc-head">${adminFilmPoster(metadata, heading)}<div class="fc-title">${names}</div><div class="fc-meta"><p class="pc-original" data-film-original${original && original !== heading ? '' : ' hidden'}>${adminEscape(original || '')}</p><p class="pc-meta">${meta}</p>${redirected}${conflict}</div><div class="fc-cred">${adminFilmFacts(metadata, detail.sections && detail.sections.credits)}${adminFilmAbout(metadata)}</div></header>`;
+  return `<section data-admin-canonical="found">${head}</section>`;
 }
 
 // AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
@@ -397,7 +422,8 @@ function adminDetail(view) {
   }
   if (!view.entity && view.canonicalDetail) {
     const own = adminNavigation(view);
-    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminTmdbReplaceSlot(own.canonicalId) + adminFilmCheckSlot(own.canonicalId) + adminRemovalSlot(own.canonicalId) : ''}</div>`;
+    host.innerHTML = `<div class="pc" data-film-card="${adminEscape(own ? own.canonicalId : '')}">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminTmdbReplaceSlot(own.canonicalId) + adminFilmActions(own.canonicalId) : ''}</div>`;
+    adminBindFilmCard(host);
     adminBindTmdbReplace(host);
     adminBindFilmCheck(host);
     if (own && view.kind !== 'person' && typeof adminBindRemoval === 'function') adminBindRemoval(host);
@@ -411,15 +437,83 @@ function adminDetail(view) {
   }
   const record = view.entity;
   const navigation = adminNavigation(view);
-  const form = adminTitleForm(record, navigation);
-  const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, form) : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>${form}`;
-  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminTmdbReplaceSlot(navigation.canonicalId) + adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}${navigation ? adminRemovalSlot(navigation.canonicalId) : ''}</div>`;
+  const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, record, navigation)
+    : adminTitleForm(record, navigation, adminMainName(record.preferred || record.originalTitle || 'без названия', !!adminFilmCurrentTitle(record.titleReview))) || adminMainName(record.preferred || record.originalTitle || 'без названия', false);
+  host.innerHTML = `<div class="pc pc-film-card" data-film-card="${adminEscape(navigation ? navigation.canonicalId : '')}">${head}${navigation ? adminTmdbReplaceSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${navigation ? adminFilmActions(navigation.canonicalId) : ''}</div>`;
   adminBindTitleReview(host);
+  adminBindFilmCard(host);
   adminBindTmdbReplace(host);
   adminBindFilmCheck(host);
-  adminBindFilmMetadata(host);
   if (navigation && typeof adminBindRemoval === 'function') adminBindRemoval(host);
   adminPlaceCatalog();
+}
+
+// The actions on the Film itself, apart from its names: a wrong match and removal from the catalogue.
+function adminFilmActions(filmId) {
+  return `<div class="fc-actions">${adminFilmCheckSlot(filmId)}${adminRemovalSlot(filmId)}</div>`;
+}
+// «ещё» of a long description and «Названия на других языках», which are read from TMDB on a press and kept only on this card.
+const ADMIN_TITLES_SHOW = 'Названия на других языках';
+function adminLanguageName(code) {
+  // TMDB's own code for Cantonese, and its code for no language.
+  if (code === 'cn') return 'Кантонский';
+  if (!code || code === 'xx') return 'Без языка';
+  let name = code;
+  try { name = new Intl.DisplayNames(['ru'], {type: 'language'}).of(code) || code; } catch { /* the code stays */ }
+  return name.charAt(0).toLocaleUpperCase('ru') + name.slice(1);
+}
+function adminFilmTitleRows(body) {
+  const country = code => (code && typeof Countries !== 'undefined' ? Countries.name(code) : code || '');
+  const translations = Array.isArray(body.translations) ? body.translations : [];
+  const rows = body.original && body.original.title ? [[adminLanguageName(body.original.language), body.original.title]] : [];
+  for (const item of translations) {
+    // A region is named only when one language has several of them.
+    const several = translations.filter(other => other.language === item.language).length > 1;
+    rows.push([adminLanguageName(item.language) + (several && item.region ? ' (' + country(item.region) + ')' : ''), item.title]);
+  }
+  // An alternative title names a country, not a language.
+  for (const item of Array.isArray(body.alternatives) ? body.alternatives : []) rows.push([country(item.region), item.title]);
+  const seen = new Set();
+  return rows.filter(row => !seen.has(row.join('\n')) && seen.add(row.join('\n')));
+}
+function adminBindFilmCard(host) {
+  const about = host.querySelector && host.querySelector('[data-film-about]');
+  const more = host.querySelector && host.querySelector('[data-film-more]');
+  if (about && more && about.classList) {
+    if (about.scrollHeight > about.clientHeight) more.hidden = false;
+    more.addEventListener('click', () => {
+      const open = more.getAttribute('aria-expanded') !== 'true';
+      about.classList.toggle('is-open', open);
+      more.setAttribute('aria-expanded', String(open));
+      more.textContent = open ? 'свернуть' : 'ещё';
+    });
+  }
+  const toggle = host.querySelector && host.querySelector('[data-film-titles-toggle]');
+  const slot = host.querySelector && host.querySelector('[data-film-titles]');
+  const card = host.querySelector && host.querySelector('[data-film-card]');
+  if (!toggle || !slot || !card) return;
+  let held = null, open = false, busy = false;
+  const show = html => {
+    slot.innerHTML = open ? html : '';
+    slot.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? 'Скрыть названия на других языках' : ADMIN_TITLES_SHOW;
+  };
+  toggle.addEventListener('click', () => {
+    if (busy) return;
+    open = !open;
+    if (!open || held) return show(held || '');
+    busy = true;
+    show('<p class="pl-note">Читаем TMDB…</p>');
+    adminCall('/films/' + encodeURIComponent(card.getAttribute('data-film-card')) + '/titles', {}).then(answer => {
+      busy = false;
+      // A failed read is not kept: the next press asks again.
+      if (!answer.ok || !answer.body || answer.body.state !== 'ready') return show('<p class="pl-note">TMDB сейчас не отвечает. Нажми ещё раз позже.</p>');
+      const rows = adminFilmTitleRows(answer.body);
+      held = rows.length ? `<dl>${rows.map(([name, title]) => `<div><dt>${adminEscape(name)}</dt><dd>${adminEscape(title)}</dd></div>`).join('')}</dl>` : '<p class="pl-note">TMDB не знает других названий.</p>';
+      show(held);
+    });
+  });
 }
 
 function adminRemovalSlot(filmId) {
@@ -443,43 +537,32 @@ function adminFilmCurrentTitle(review) {
   return value;
 }
 
-// The stored audit keeps the original UTC instant. The card shows Madrid civil time only.
-function adminMadridWhen(value) {
+// The stored audit keeps the original UTC instant. The card shows the Madrid date only.
+function adminMadridDay(value) {
   if (value == null || value === '') return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const formatted = new Intl.DateTimeFormat('ru-RU', {
-    timeZone: 'Europe/Madrid',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-  return formatted.replace(/[\u00a0\u202f]/g, ' ') + ' (Мадрид)';
+  return new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric'}).format(date);
 }
 
+// One row per stored change, the newest first: the date and what changed, old → new.
 function adminTitleHistory(review) {
-  return ((review && review.reviews) || []).map(entry => {
-    const whenText = adminMadridWhen(entry.at);
-    const when = whenText ? ' · ' + adminEscape(whenText) : '';
-    const basis = entry.basis ? ' · ' + adminEscape(entry.basis) : '';
-    if (entry.effect === 'alias_removed') return `<li>удалён вариант «${adminEscape(entry.to && entry.to.value || '')}»${when}${basis}</li>`;
-    if (entry.effect === 'alias_added') return `<li>добавлен вариант «${adminEscape(entry.to && entry.to.value || '')}»${when}${basis}</li>`;
+  return ((review && review.reviews) || []).slice().reverse().map(entry => {
     const from = entry.from && entry.from.value;
     const to = entry.to && entry.to.value || '';
-    const change = from && from !== to ? `${adminEscape(from)} → ${adminEscape(to)}` : adminEscape(to);
-    return `<li>${change}${when}${basis}</li>`;
+    const change = entry.effect === 'alias_removed' ? `Удалено название «${adminEscape(to)}»`
+      : entry.effect === 'alias_added' ? `Добавлено название «${adminEscape(to)}»`
+        : 'Название: ' + (from && from !== to ? `${adminEscape(from)} → ${adminEscape(to)}` : adminEscape(to));
+    const basis = entry.basis ? ' · ' + adminEscape(entry.basis) : '';
+    return `<li><time>${adminEscape(adminMadridDay(entry.at))}</time><span>${change}${basis}</span></li>`;
   }).join('');
 }
 
-// The audit is not part of the form. An empty trail adds nothing. A trail is one closed
-// disclosure, and the card places it after every other film section.
+// The audit is not part of the form. An empty trail shows nothing; its place stays for the first change.
 function adminTitleJournal(record) {
   const review = record && record.titleReview;
-  const entries = (review && review.reviews) || [];
-  if (!entries.length) return '';
-  return `<details class="title-review-journal"><summary>Журнал (${entries.length})</summary><ul>${adminTitleHistory(review)}</ul></details>`;
+  const rows = adminTitleHistory(review);
+  return `<section class="fc-log" data-title-journal${rows ? '' : ' hidden'}>${rows ? `<h3>Журнал</h3><ol>${rows}</ol>` : ''}</section>`;
 }
 
 
@@ -524,16 +607,30 @@ function adminRussianChoices(review) {
 function adminTitleRows(review, extra = []) {
   const items = adminRussianChoices(review);
   for (const value of extra) if (value !== adminFilmCurrentTitle(review) && !items.some(item => item.value === value)) items.push({value});
-  return adminVariantRows(items, 'data-title-variant', 'data-title-remove');
+  return items.map(item => {
+    const value = adminEscape(item.value);
+    const remove = item.remove ? `<button type="button" class="pc-other-x" data-title-remove="${value}" aria-label="Удалить вариант «${value}»" title="Удалить вариант"><span aria-hidden="true">×</span></button>` : '';
+    return `<li class="pc-other"><button type="button" class="fc-home" data-title-variant="${value}" aria-label="Сделать главным «${value}»" title="Сделать главным">${ADMIN_ICON_HOME}</button><span class="fc-name">${value}${item.mark ? ` <small>${adminEscape(item.mark)}</small>` : ''}</span>${remove}</li>`;
+  }).join('');
 }
 
-function adminTitleForm(record, navigation) {
+// The list of names with its two controls. A Film without a Russian title shows the field at once: typing it is what the card is opened for.
+function adminTitleForm(record, navigation, main = '', tmdb = false) {
   const review = record.titleReview;
   if (!review || !review.version || !record.storedId) return '';
   const current = adminFilmCurrentTitle(review);
   const label = current || record.originalTitle || 'без названия';
   const rows = adminTitleRows(review);
-  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}" data-label="${adminEscape(label)}"><div class="pc-name"><label for="admin-film-title">Название по-русски</label>${adminCurrentValue(current, 'data-title-current')}<div class="pc-field"><input class="pc-input" id="admin-film-title" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Новое название по-русски" data-title-manual><button class="pc-button" type="submit" data-title-add>Добавить</button></div><ul class="pc-others" data-title-variants${rows ? '' : ' hidden'}>${rows}</ul></div><p class="title-review-result" data-title-result role="status"></p></form></section>`;
+  const hint = current ? 'Ещё одно название' : 'Название по-русски';
+  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}" data-label="${adminEscape(label)}">${main}<ul class="fc-names" data-title-variants${rows ? '' : ' hidden'}>${rows}</ul><div class="fc-under"><button type="button" class="pc-link" data-title-open${current ? '' : ' hidden'}>+ Добавить название</button><div class="pc-field fc-add" data-title-field${current ? ' hidden' : ''}><input class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="${hint}" aria-label="Новое название по-русски" data-title-manual><button class="pc-button" type="submit" data-title-add>Добавить</button></div>${adminFilmTitlesButton(tmdb)}</div>${adminFilmTitlesSlot(tmdb)}<p class="title-review-result" data-title-result role="status"></p></form></section>`;
+}
+// «+ Добавить название»: the field takes the place of the link.
+function adminTitleOpenField(form) {
+  const field = form.querySelector('[data-title-field]');
+  if (!field) return;
+  field.hidden = false;
+  const link = form.querySelector('[data-title-open]');
+  if (link) link.hidden = true;
 }
 
 // The command that was posted and whose outcome is still unknown. A refresh replaces the card and
@@ -606,7 +703,10 @@ function adminTitleRefusalText(reason){
 function adminRestoreTitleAttempt(form, kept) {
   if (!form || !kept || !kept.requestId) return;
   const input = form.querySelector('[data-title-manual]');
-  if (input && !kept.picked) input.value = kept.value || '';
+  if (input && !kept.picked) {
+    input.value = kept.value || '';
+    adminTitleOpenField(form);
+  }
   delete form.dataset.busy;
   form.dataset.requestId = kept.requestId;
   const result = form.querySelector('[data-title-result]');
@@ -758,10 +858,7 @@ function adminTitleRelease(form, requestId) {
 // Would leaving the card lose something the owner typed on it, or an opened block of it?
 function adminTitleDraftElsewhere(form, sent = '') {
   const typed = adminTitleTyped(form);
-  if (typed && typed !== sent) return true;
-  const detail = document.querySelector('#admin-detail');
-  const metadata = detail && detail.querySelector('[data-film-metadata]');
-  return !!(metadata && metadata.open);
+  return !!typed && typed !== sent;
 }
 async function adminTitleReadCard(form) {
   const answer = await adminCall('/film-id/' + encodeURIComponent(form.dataset.canonicalId || form.dataset.filmId), {}, {});
@@ -784,15 +881,12 @@ async function adminTitleRefreshSaved(form, kept) {
   form.dataset.current = current;
   const field = form.querySelector('[data-title-manual]');
   if (field && kept && !kept.picked && adminTitleTyped(form) === kept.value) field.value = '';
-  const shownCurrent = form.querySelector('[data-title-current]');
-  if (shownCurrent) {
-    shownCurrent.textContent = current || 'нет';
-    if (shownCurrent.classList) shownCurrent.classList.toggle('is-empty', !current);
-  }
   const detail = document.querySelector('#admin-detail');
   const heading = detail.querySelector('#admin-detail-title');
   if (heading && current) {
     heading.textContent = current;
+    const mark = detail.querySelector('.fc-main .fc-home');
+    if (mark && !before) mark.outerHTML = `<span class="fc-home is-main" role="img" aria-label="Главное название" title="Главное название">${ADMIN_ICON_HOME_MAIN}</span>`;
     const original = detail.querySelector('[data-film-original]');
     if (original && original.textContent && original.textContent !== current) original.hidden = false;
     const row = document.querySelector('#admin-results [data-admin-id="' + String(form.dataset.canonicalId || form.dataset.filmId).replace(/["\\]/g, '\\$&') + '"] .pl-name');
@@ -804,7 +898,7 @@ async function adminTitleRefreshSaved(form, kept) {
     others.hidden = !html;
     others.innerHTML = html;
   }
-  const journal = detail.querySelector('.title-review-journal');
+  const journal = detail.querySelector('[data-title-journal]');
   if (journal && view.entity) journal.outerHTML = adminTitleJournal(view.entity);
   if (review) delete form.dataset.stale;
   else form.dataset.stale = '1';
@@ -892,6 +986,12 @@ function adminBindTitleReview(detail) {
   };
   form.addEventListener('input', edited);
   form.addEventListener('click', event => {
+    if (event.target && event.target.closest && event.target.closest('[data-title-open]')) {
+      adminTitleOpenField(form);
+      const input = form.querySelector('[data-title-manual]');
+      if (input && input.focus) input.focus();
+      return;
+    }
     const cross = event.target && event.target.closest ? event.target.closest('[data-title-remove]') : null;
     if (cross) return void adminTitleRemove(form, cross.getAttribute('data-title-remove'));
     const pick = event.target && event.target.closest ? event.target.closest('[data-title-variant]') : null;

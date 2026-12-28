@@ -11,7 +11,7 @@ sqlite(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:ol
 vm.runInContext(fs.readFileSync('src/domain/film-title-review.js', 'utf8'), adminContext);
 const route = vm.runInContext('adminReadRoute', adminContext);
 const read = fs => fs;
-const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-metadata-client.js', 'src/admin/film-letterboxd-check-client.js', 'src/admin/film-tmdb-replace-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-letterboxd-check-client.js', 'src/admin/film-tmdb-replace-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 const loose = () => new Proxy(function () {}, {get: (t, key) => (key === 'hidden' || key === 'disabled' ? false : key === 'classList' ? {add() {}, remove() {}, toggle() {}, contains: () => false} : key === 'style' ? {} : key === 'dataset' ? {} : key === 'textContent' || key === 'value' || key === 'innerHTML' ? '' : () => null), set: () => true, apply: () => null});
@@ -56,7 +56,7 @@ const attrs = (html, tag) => {
   return out;
 };
 
-// 1. the rendered card for the canonical, the legacy typed and the redirected URL: command subject unchanged, canonical navigation identity and metadata target distinct and proven
+// 1. the rendered card for the canonical, the legacy typed and the redirected URL: command subject unchanged, canonical navigation identity distinct and proven
 const views = {};
 for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   const view = await open(id);
@@ -70,14 +70,9 @@ for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   assert.equal(form.canonicalId, 'film:m1', id + ': the verified canonical Film is tracked separately');
   assert.equal(form.navIds.split(' ').includes(id), true, id + ': the URL id the card was opened by is a recognised navigation id');
   assert.equal(form.navIds.split(' ').includes('film:m1'), true);
-  const meta = attrs(detailHtml, 'details class="admin-meta"');
-  assert.equal(meta.filmId, 'film:m1', id + ': metadata is bound to the proven canonical Film, not the snapshot record id');
 }
 assert.equal(views['film:old'].canonicalDetail.verdict, 'redirected');
 assert.equal(attrs((await open('film:old'), detailHtml), 'form data-title-review').navIds.includes('film:old'), true, 'the redirect lineage is a navigation id');
-// the snapshot page (no canonical detail) is unchanged
-assert.match(call('adminFilmMetadataSection', {id: 'film:heatlid', preferred: 'x'}), /data-film-id="film:heatlid"/);
-assert.match(call('adminFilmMetadataSection', {id: 'film:heatlid', preferred: 'x'}, 'film:m1'), /data-film-id="film:m1"/);
 
 // 2. readback correlation
 const formFor = html => {
