@@ -250,7 +250,7 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  body.sections.metadata={state:'resolved',countries:['US','DE']};
  w.answers.set(DETAIL,async()=>body);
  w.run("openFilm('tmdb_7')");await settle();
- assert.equal(w.query('#film-screen-countries').innerHTML,'<span class="film-countries-label">Производство:</span> Соединенные Штаты, Германия'.replace('Соединенные Штаты',new Intl.DisplayNames(['ru'],{type:'region'}).of('US')),'stored order, Russian names');
+ assert.equal(w.query('#film-screen-countries').innerHTML,'<span class="film-countries-label">Производство:</span> США, Германия','stored order, Russian names');
  const notes=()=>[...w.people().matchAll(/<span class="person-card-note">(.*?)<\/span>/g)].map(match=>match[1]);
  assert.deepEqual(notes().slice(0,3),['Shrek / &lt;b&gt;Мышь&lt;/b&gt; · голос','голос','A / B · голос']);
  assert.equal(notes().length,9,'ten actors shown, one of them without data');
