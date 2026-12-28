@@ -4836,6 +4836,9 @@ function predictionExecutorPorts(env){
  const activity=async now=>{
   const [lease,[latest]]=await Promise.all([loadJSON(env,RUNNER_LEASE_KEY),predictionRunHistory(env,1)]);
   const busy=!!lease?.runId&&Number(lease.expiresAt)>now;
+  // AIR-1246: a run of a standing Scheduled Task is not the executor's: however it ended, or if it was abandoned, it holds nothing once its lease is gone
+  const task=latest?.taskId??(latest?.runId?(await PredictionAux.readManifest(auxDb(env),latest.runId))?.invocation?.task:null);
+  if(isTaskId(task))return {busy,stop:null,endedAt:null};
   // a run still open without a live lease: its instance died; it ended when its lease ran out
   if(!busy&&(latest?.status??latest?.state)==='running'){
    const expired=lease?.runId===latest.runId&&Number(lease.expiresAt)>0?Number(lease.expiresAt):Date.parse(latest.createdAt??latest.startedAt)+RUNNER_LEASE_TTL;
