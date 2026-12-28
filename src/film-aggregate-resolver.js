@@ -595,18 +595,21 @@ export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger
 
 // The footer's set-wise identity (incident of 26 December 2026): the storage keys of a whole-catalogue reader, classified by ONE D1 batch instead of one snapshot per few keys. It answers only the two cases that
 // need no evaluation, and is deliberately narrower than `evaluate`; every other key is left out and the caller resolves it with `resolveFilmIdentityBatch` as before.
-//  - `clean`: the authority is open and the key has a claim whose Film exists, is no redirect source, has at most SET_CLEAN_CLAIMS claims, ALL of them trusted, not conflicting, claimed by no other Film and
+//  - `clean`: the authority is open and the key has a claim whose Film exists, is no redirect source, has at most SET_CLEAN_CLAIMS claims, every claim of a section scheme (`SECTION_SCHEMES`) trusted, not conflicting,
+//    claimed by no other Film (another scheme, such as the never trusted letterboxd_slug, is only reported by `evaluate`; its value must not be claimed more than SET_CLEAN_CLAIMS times) and
 //    naming no movie id of the retirement ledger, and no (lid, movie) pair that the identity-mode ledger reduction refuses (asserting and lifted-restriction rows are no refusal). `evaluate` with the pair veto answers `found` with that Film. `facts`: `flag`: the value of the caller's SQL expression over `e.film_id`.
 //  - `absent`: the authority is open and no Film claims the key: no Film, so no facts.
 export const SET_CLEAN_CLAIMS=8;
 export const SET_CLEAN_KEY_CHUNK=4000;
+const SECTION_SCHEME_LIST=[...SECTION_SCHEMES].map(scheme=>"'"+scheme+"'").join(',');
 const setKeysStatement=flag=>'SELECT json_extract(j.value,\'$[0]\') AS k,e.film_id AS film,a.generation AS generation,'
  +'CASE WHEN e.film_id IS NULL THEN (json_extract(j.value,\'$[1]\')=\'tmdb\' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=json_extract(j.value,\'$[2]\'))) WHEN NOT EXISTS (SELECT 1 FROM film f WHERE f.id=e.film_id)'
  +' OR EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=e.film_id)'
  +' OR (SELECT COUNT(*) FROM (SELECT 1 FROM film_external_id n WHERE n.film_id=e.film_id LIMIT '+(SET_CLEAN_CLAIMS+1)+'))>'+SET_CLEAN_CLAIMS
- +' OR EXISTS (SELECT 1 FROM film_external_id o WHERE o.film_id=e.film_id AND (o.trusted<>1 OR o.conflicting<>0'
+ +' OR EXISTS (SELECT 1 FROM film_external_id o WHERE o.film_id=e.film_id AND CASE WHEN o.scheme IN ('+SECTION_SCHEME_LIST+') THEN o.trusted<>1 OR o.conflicting<>0'
  +' OR EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=o.scheme AND x.value=o.value AND x.film_id<>o.film_id)'
- +" OR (o.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=o.value))))"
+ +" OR (o.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=o.value))"
+ +' ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM film_external_id y WHERE y.scheme=o.scheme AND y.value=o.value LIMIT '+(SET_CLEAN_CLAIMS+1)+'))>'+SET_CLEAN_CLAIMS+' END)'
  +' THEN 1 ELSE 0 END AS other,'
  +'CASE WHEN e.film_id IS NULL THEN 0 ELSE '+flag+' END AS flag'
  +' FROM (SELECT generation FROM film_person_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\') a CROSS JOIN json_each(?) j'
