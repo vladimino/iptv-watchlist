@@ -302,8 +302,8 @@ function gardenShared() {
   return year ? '' : `<p class="gd-why">Года в программе нет: позже под тем же названием могут показать другой фильм.${later(' Если не уверен, жми «Позже».')}</p>`;
 }
 const gardenHead = (question, why) => `<h2 class="gd-q">${question}</h2>${why ? `<p class="gd-why">${why}</p>` : ''}`;
-// What one answer covers: the same plate as in «Другой», right above the answer buttons.
-const gardenFoot = () => `<div class="wz-scope gd-scope">${gardenScope()}</div>`;
+// What one answer covers: the same plate as in «Другой», at the top of the card, before the question.
+const gardenTop = () => `<div class="wz-scope gd-scope">${gardenScope()}</div>`;
 const gardenActs = list => `<div class="gd-acts">${list.join('')}</div>`;
 
 // «Другой» is two steps: choose a film next to what the programme says, then check it and write. Nothing is written before the second.
@@ -351,7 +351,7 @@ function gardenScope() {
   const names = (gd.card.wrong ? gd.wrong.records : [gd.card.row.key]).map(gardenRecordName);
   const list = names.map(name => `<span>«${gardenEscape(name)}»</span>`);
   const titles = list.length > 1 ? `${list.slice(0, -1).join(', ')} и ${list[list.length - 1]}` : list[0];
-  return `<strong>${list.length > 1 ? 'Ответ исправит все показы' : 'Ответ запомнится для всех показов'} ${titles}</strong>${gardenShared()}`;
+  return `<strong>${list.length > 1 ? 'Ответ исправит все показы' : 'Ответ запомнится для всех показов'} ${titles}</strong>${gd.card.programme ? gardenShared() : ''}`;
 }
 // Said before anything is pressed: the writing buttons are off while it holds. In «Другой» it sits under the header the page scrolls to.
 function gardenHoldLine() {
@@ -394,7 +394,7 @@ function gardenCardHtml() {
   }
   if (card.unknown) return gardenHead(name) + error + gardenActs([gardenButton('drop', 'Дальше', true)]);
   if (!card.programme) {
-    if (card.loading) return gardenHead(name) + gardenWait('Ищу фильм…');
+    if (card.loading) return gardenTop() + gardenHead(name) + gardenWait('Ищу фильм…');
     const gone = card.error === 'not_found';
     return gardenHead(name, gone ? 'Этой записи уже нет в программе.' : 'Не получилось прочитать запись.')
       + gardenActs(gone ? [gardenButton('drop', 'Дальше', true)] : [gardenButton('retry', 'Ещё раз', true), gardenButton('later', 'Позже')]);
@@ -404,10 +404,10 @@ function gardenCardHtml() {
   const films = card.candidates || [];
   if (!films.length) {
     const failed = !card.query && card.searchFailed;
-    return gardenHead(failed ? 'Поиск не отвечает' : 'Какой это фильм?', failed ? 'Подобрать фильм сейчас нечем.' : 'Поиск фильма с таким названием не нашёл.')
+    return gardenTop() + gardenHead(failed ? 'Поиск не отвечает' : 'Какой это фильм?', failed ? 'Подобрать фильм сейчас нечем.' : 'Поиск фильма с таким названием не нашёл.')
       + error + gardenEpg() + gardenLinks() + gardenFind('Нашёл? Вставь название (можно по-английски) или ссылку на фильм в TMDB')
       + gardenBox('Фильма нет в TMDB?', 'Тогда добавить его нельзя: жми «Позже».')
-      + gardenFoot() + gardenActs(failed ? [gardenButton('retry', 'Ещё раз', true), notFilm, gardenButton('later', 'Позже')] : [notFilm, gardenButton('later', 'Позже', true)]);
+      + gardenActs(failed ? [gardenButton('retry', 'Ещё раз', true), notFilm, gardenButton('later', 'Позже')] : [notFilm, gardenButton('later', 'Позже', true)]);
   }
   const best = films[0];
   const match = gardenMatch(best, p, card.row);
@@ -416,7 +416,7 @@ function gardenCardHtml() {
   const same = films.filter(film => gardenMatch(film, p, card.row).title);
   // Several films of this title and nothing in the programme picks one: show them side by side.
   if (!card.row.follow && same.length > 1 && (card.row.group === 'same' || !p.year)) {
-    return gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenFoot() + gardenGrid(same)
+    return gardenTop() + gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenGrid(same)
       + gardenLinks() + gardenActs([gardenButton('other', 'Другой'), notFilm, gardenButton('later', 'Позже')]);
   }
   const why = match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
@@ -430,9 +430,9 @@ function gardenCardHtml() {
   const blocked = !best.refusal ? '' : best.refusal === 'film_absent'
     ? gardenBox('Этого фильма ещё нет в каталоге', 'Если это он, добавлю его. «Отменить» уберёт обратно.')
     : gardenBox(gardenRefusal(best), 'Выбери другой или отложи.');
-  return gardenHead(card.row.follow ? 'А это тоже он?' : match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
+  return gardenTop() + gardenHead(card.row.follow ? 'А это тоже он?' : match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
     + `<div class="gd-pair">${gardenEpg()}<div class="gd-guess${gardenChosen(best)}">${gardenPoster(best)}<div class="gd-info"><h3>${gardenEscape(best.title)}</h3><p class="gd-sub">${gardenEscape(gardenFacts(best))}</p>${people ? `<p class="gd-sub">${gardenEscape(people)}</p>` : ''}<div class="gd-chips">${chips}</div>${best.overview ? `<p class="gd-long">${gardenEscape(best.overview)}</p>` : ''}${gardenTmdb(best)}</div></div></div>`
-    + blocked + gardenLinks() + gardenFoot()
+    + blocked + gardenLinks()
     + gardenActs([...(gardenPickable(best) ? [gardenPickButton(best, true)] : []), gardenButton('other', 'Другой', !gardenPickable(best)), notFilm, gardenButton('later', 'Позже')]);
 }
 

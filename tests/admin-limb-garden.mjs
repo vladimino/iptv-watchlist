@@ -196,7 +196,7 @@ const cards = {
   assert.match(page.html(), shown);
 }
 
-// A film found by the field of a card without candidates is checked before it is written; on the grid the scope comes before the buttons.
+// A film found by the field of a card without candidates is checked before it is written; on the card and the grid the scope comes first.
 {
   const all = {'c|2020': answer('Шоу', 2020, []), 'b|': cards['b|']};
   const page = await boot({rows: [rows[2]], cards: all});
@@ -211,7 +211,8 @@ const cards = {
   await page.click('data-act', 'back');
   assert.match(page.html(), /Какой это фильм\?/);
   const grid = await boot({rows: [rows[1]], cards: all});
-  assert.match(grid.html(), /Какой из них[\s\S]*Ответ запомнится для всех показов[\s\S]*data-pick="3"/);
+  assert.match(grid.html(), /Ответ запомнится для всех показов[\s\S]*Какой из них[\s\S]*data-pick="3"/);
+  assert.equal(grid.html().split('gd-scope').length, 2, 'one plate, at the top only');
 }
 
 // The card's own search failed: a typed search and «Назад» leave «Ещё раз» in place.
