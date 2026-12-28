@@ -485,6 +485,8 @@ html:not(.events-screen) .event-head .event-status{position:relative;gap:0;paddi
 .activity-event .event-films{list-style:none;padding:0;margin:6px 0 0;font-size:14px}
 .activity-event .event-films li{display:flex;justify-content:space-between;gap:10px;margin:0;padding:2px 0}
 .event-stars{white-space:nowrap}
+.event-stars.is-low,.event-stars.is-mid,.event-stars.is-high{color:var(--zone);background:color-mix(in srgb,var(--zone) 14%,transparent);border-radius:999px;padding:0 8px;font-weight:700;align-self:flex-start;flex:none}
+.event-stars.is-low{--zone:#f08a7e}.event-stars.is-mid{--zone:#e6c35c}.event-stars.is-high{--zone:#9fd47a}
 .activity-event a{color:#dce8d2;text-underline-offset:2px}
 .activity-event .event-stuck{margin:6px 0 0;padding-left:18px;font-size:13px;color:#cfd5cb;overflow-wrap:anywhere}.activity-event .event-stuck li{margin:2px 0}
 .activity-event .event-details{margin-top:6px}.activity-event .event-details summary{color:#abc7e0;font-size:12.5px;padding:6px 0}

@@ -37,7 +37,7 @@ assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin
 // The owner card links Letterboxd by the public film card's own rule: the same text of public/app.js, not a second copy of it.
 const appScript=fs.readFileSync('public/app.js','utf8'),letterboxdFrom=appScript.indexOf('const LETTERBOXD_FILM_URL='),letterboxdTo=appScript.indexOf('function letterboxdHref(');
 if(letterboxdFrom<0||letterboxdTo<letterboxdFrom)throw new Error('Letterboxd link rule not found in public/app.js');
-assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxdTo),fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/film-tmdb-replace-client.js','utf8'),fs.readFileSync('src/admin/film-removal-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
+assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxdTo),fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/film-tmdb-replace-client.js','utf8'),fs.readFileSync('src/admin/film-removal-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
 // AIR-1110: «Фильмы» and «Люди» are sections of one page. `/admin` itself is «Панель управления», the admin home.
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
@@ -345,7 +345,7 @@ writeAtomic('dist/server/index.js',[
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')}),
- scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+ scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {resolvePersonId}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\n'+
@@ -852,6 +852,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/admin/film-letterboxd-check.js','utf8'),
  fs.readFileSync('src/admin/film-tmdb-replace.js','utf8'),
  fs.readFileSync('src/admin/film-removal.js','utf8'),
+ fs.readFileSync('src/admin/film-titles.js','utf8'),
  fs.readFileSync('src/admin/person-name-route.js','utf8'),
  scoped('src/watchlist-discovery-ack.js','WatchlistDiscoveryAck'),
  scoped('src/watchlist-discovery-coverage.js','WatchlistDiscoveryCoverage'),
@@ -869,13 +870,14 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scoped('src/prediction-executor-prompt.js','PredictionExecutorPrompt'),
  scopedImports('src/prediction-executor-sources.js','PredictionExecutorSources','const {database,many}=FilmPersonAuthority;'),
  scopedImports('src/prediction-executor.js','PredictionExecutor','const {backgroundHeld}=BackgroundPause;\n'+
+  'const {d1ErrorClass}=D1Cost;\n'+
   'const {costOf,readReply}=PersonEnrichmentAi;\n'+
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
   'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget}=PredictionExecutorPrompt;\n'+
   'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
- 'async function runPredictionExecutorWorkflow(env,payload,step){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env));}\n'+
+ 'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
   'async function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\n'+

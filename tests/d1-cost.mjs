@@ -1,3 +1,5 @@
+import {pathToFileURL} from 'node:url';
+import {workerBundle} from './worker-bundle.mjs';
 // The `d1_cost` line (src/d1-cost.js): what a user read and an enrichment slice cost D1, with no SQL text, literal or id; written on a throw too; the D1 error class on the overload lines.
 import assert from 'node:assert/strict';
 import {d1ErrorClass,statementFamily,withD1Cost} from '../src/d1-cost.js';
@@ -72,7 +74,7 @@ for(const [scope,run] of [['film_slice',()=>drain({DB:refusing},{runId:'r'})],['
 }
 // ---- the Worker: one line per user read of the page, and the class on its refusal line ----
 {
- const worker=(await import('../dist/server/index.js')).default;
+ const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
  const env={DB:refusing,BUCKET:{get:async()=>null,head:async()=>null,list:async()=>({objects:[]})}};
  for(const path of ['/api/programme','/api/catalog/available','/api/enrichment/view','/api/enrichment/footer/status']){
   lines.length=0;
