@@ -61,6 +61,14 @@ for (const [label, file, proof] of [['absent (schema 61)', migrated(61), 'not_in
 assert.equal((await Authority.readEventAuthority({})).proof, 'not_installed');
 assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy');
 
+// A `sqlite_master` statement reads the whole catalog (about a thousand rows on D1), so one authority read asks it exactly once: the marker objects and the write-admission table together.
+{
+ const real=d1Standin(migrated()),asked=[];
+ const authority=await Authority.readEventAuthority({DB:{prepare:text=>{asked.push(text);return real.prepare(text);},batch:list=>real.batch(list)}});
+ assert.equal(authority.installed,true);
+ assert.equal(asked.filter(text=>text.includes('sqlite_master')).length,1,'one catalog scan per authority read');
+}
+
 // ---- Invalid and unavailable fail closed: never the legacy route ----------------------------------------------------------------
 {
   const unavailable = async (label, e) => {

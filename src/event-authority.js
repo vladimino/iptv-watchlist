@@ -39,15 +39,10 @@ export const eventAuthorityLegacyError=()=>failed('event_authority_legacy');
 // A legacy path refused after the switch (`d1`): the legacy journal is never written again.
 export const eventAuthorityD1Error=()=>failed('event_authority_d1');
 
-const list=values=>values.map(name=>"'"+name+"'").join(',');
-// One probe row: the contract row, every object of the marker by name (any of them present counts as residue), the tables and the five triggers on their own tables, and the text of the
-// fence trigger (the named abort that makes an assertion fail) and of the one-way, chain and no-replace triggers (the integrity contract), so a missing, wrong-target or stripped object
-// is never taken for an installed authority, and trigger-only residue below the version is never taken for legitimate absence.
+// One probe row: the contract row and ONE scan of the catalog that returns every object of the marker by name (any of them present counts as residue) with its type, table and text, and the
+// write-admission table. A `sqlite_master` statement reads the whole catalog, so the counts, the pinned texts and the admission presence are taken from this one answer and not from a scan each.
 const HEAD_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,(SELECT COUNT(*) FROM schema_contract) AS contract_rows,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'event_authority%') AS reserved,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("+list(EVENT_AUTHORITY_TABLES)+")) AS tables,"
- +"(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND ((name='event_authority_assert_insert' AND tbl_name='"+FENCE_TABLE+"') OR (name IN ('event_authority_one_way','event_authority_chain','event_authority_no_replace','event_authority_keep') AND tbl_name='"+TABLE+"'))) AS triggers";
-const DEFS_SQL="SELECT name,tbl_name,sql FROM sqlite_master WHERE name LIKE 'event_authority%'";
+ +"(SELECT json_group_array(json_object('type',type,'name',name,'tbl_name',tbl_name,'sql',sql)) FROM sqlite_master WHERE name LIKE 'event_authority%' OR (type='table' AND name='event_write_admission')) AS objects";
 // The pinned contract: the normalized stored definition of every object of migration 0062 (comments dropped, whitespace collapsed). The probe compares the live sqlite_master text with it, so a
 // same-named but stripped, no-op or re-targeted trigger, or a sink without its CHECK, is never taken for an installed authority. tests/migration-0062-event-authority.mjs proves these texts equal the migration's.
 export const normalizeSql=text=>String(text||'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').trim();
@@ -71,7 +66,10 @@ export async function readEventAuthority(env){
  let head;
  try{head=await one(db,HEAD_SQL);}catch(error){throw unavailable(error,'read_failed');}
  if(!head||Number(head.contract_rows)!==1||head.version_type!=='integer'||!Number.isInteger(Number(head.version)))throw unavailable(new Error('event_authority_contract_invalid'),'contract_invalid');
- const version=Number(head.version),reserved=Number(head.reserved);
+ let catalog;
+ try{catalog=JSON.parse(head.objects??'[]');}catch(error){throw unavailable(error,'read_failed');}
+ const defs=catalog.filter(item=>item.name!==ADMISSION_TABLE);
+ const version=Number(head.version),reserved=defs.length;
  if(reserved===0){
   // The only legitimate absence is a schema BELOW the migration AND no object of it at all (trigger-only or index-only residue is a damaged install, never absence). At 62 or later
   // a missing marker is a damaged schema.
@@ -80,9 +78,9 @@ export async function readEventAuthority(env){
  }
  // Something of the marker exists: all of it must, with the integrity contract (tables, the five triggers on their own tables, the named fence abort, the one-way, chain, no-replace
  // and keep guards). A partial, stripped or wrong-target install never authorizes a route.
- if(reserved!==EVENT_AUTHORITY_TABLES.length+EVENT_AUTHORITY_TRIGGERS.length||Number(head.tables)!==EVENT_AUTHORITY_TABLES.length||Number(head.triggers)!==EVENT_AUTHORITY_TRIGGERS.length)throw unavailable(new Error('event_authority_partial'),'partial');
- let defs;
- try{defs=await many(db,DEFS_SQL);}catch(error){throw unavailable(error,'read_failed');}
+ const tables=defs.filter(d=>d.type==='table'&&EVENT_AUTHORITY_TABLES.includes(d.name)).length;
+ const triggers=defs.filter(d=>d.type==='trigger'&&EVENT_AUTHORITY_TRIGGERS.includes(d.name)&&d.tbl_name===(d.name==='event_authority_assert_insert'?FENCE_TABLE:TABLE)).length;
+ if(reserved!==EVENT_AUTHORITY_TABLES.length+EVENT_AUTHORITY_TRIGGERS.length||tables!==EVENT_AUTHORITY_TABLES.length||triggers!==EVENT_AUTHORITY_TRIGGERS.length)throw unavailable(new Error('event_authority_partial'),'partial');
  const found=new Map(defs.map(d=>[d.name,d]));
  const intact=Object.keys(EVENT_AUTHORITY_CANONICAL).every(name=>found.has(name)&&normalizeSql(found.get(name).sql)===EVENT_AUTHORITY_CANONICAL[name]);
  if(!intact||found.size!==Object.keys(EVENT_AUTHORITY_CANONICAL).length)throw unavailable(new Error('event_authority_integrity'),'integrity');
@@ -94,16 +92,14 @@ export async function readEventAuthority(env){
  const generation=Number(row.generation);
  const valid=(row.mode==='r2'&&generation===0&&row.switched_at==null)||(row.mode==='d1'&&generation===1&&typeof row.switched_at==='string');
  if(!valid)throw unavailable(new Error('event_authority_row_invalid'),'invalid_row');
- const admission=await readWriteAdmission(db);
+ const admission=await readWriteAdmission(db,catalog.some(item=>item.name===ADMISSION_TABLE));
  return {mode:row.mode,proof:row.mode==='r2'?'explicit_r2':'d1',generation,installed:true,version,admission,switchedAt:row.switched_at??null};
 }
 
 // The TEMPORARY write-admission control of the C2 window (staged carrier migrations/staged/event-write-admission.sql). It is NOT part of the routing contract: `eventRoute` and every reader ignore it, so closing
 // writes never interrupts the legacy feed. -> {installed, closed}. Absent table = {installed:false,closed:false}; an unreadable or invalid row is `event_authority_unavailable` (never "open").
-async function readWriteAdmission(db){
- let present;
- try{present=await one(db,"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='"+ADMISSION_TABLE+"') AS n");}catch(error){throw unavailable(error,'read_failed');}
- if(!present||Number(present.n)===0)return {installed:false,closed:false};
+async function readWriteAdmission(db,present){
+ if(!present)return {installed:false,closed:false};
  let row;
  try{row=await one(db,'SELECT closed FROM '+ADMISSION_TABLE+' WHERE id=1');}catch(error){throw unavailable(error,'read_failed');}
  if(!row||(Number(row.closed)!==0&&Number(row.closed)!==1))throw unavailable(new Error('event_write_admission_invalid'),'admission_invalid');
