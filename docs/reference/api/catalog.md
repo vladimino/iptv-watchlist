@@ -405,7 +405,17 @@ Without the schema the base batch is repeated without these statements and the a
 
 ### Countries on the list cards
 
-Every Film card shows the production countries beside the year (`1995 · США · 170 мин`): Russian names by `public/countries.js` (the Film page uses the same helper; the card line alone shortens `US` to «США»), stored order, the first two and then `+N`, nothing without data. The answers carry an additive `countries` field (ISO 3166-1 codes, all of them) only for a Film with a stored row:
+Film cards show the production countries: Russian names by `public/countries.js` (the Film page uses the same helper; `US` is «США»), stored order, the first two and then `+N`, no line and no separator without data.
+
+| Page | Layout |
+| --- | --- |
+| Home grids, «Что посмотреть», Finds, Similar films | year · duration, then the countries on their own line |
+| `/films` catalog | original title · year · duration, then the countries on their own line |
+| Person filmography | the same two lines, with the full country list (no `+N`) |
+| Notifications page | the year stays beside the title, the countries on their own line |
+| Programme (`/guide`) | one line: year · duration · countries |
+
+The `/films` and filmography duration is `runtime` (minutes, only when known) in `film-cards/1` and `person-filmography/1`, from the `film_metadata` row those reads already take: no added statement or row read. The answers carry an additive `countries` field (ISO 3166-1 codes, all of them) only for a Film with a stored row:
 
 | Read | Field | Films keyed by |
 | --- | --- | --- |

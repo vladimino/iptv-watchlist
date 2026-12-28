@@ -225,6 +225,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 #film-screen-countries{margin:0 0 6px;color:#d5dece;overflow-wrap:anywhere}
 #film-screen-countries:empty{display:none}
 .film-countries-label{color:var(--muted)}
+.film-info>.film-countries{display:block;font-size:13px;color:#d3ddcd}.shortlist-meta>.film-countries{display:block}
 #film-screen-meta,#film-screen-genres{color:#d5dece}
 #film-screen-original:empty,#film-screen-meta:empty,#film-screen-genres:empty,#film-screen-status:empty{display:none}
 #film-screen-status{color:var(--lime);font-size:13px;letter-spacing:.04em}

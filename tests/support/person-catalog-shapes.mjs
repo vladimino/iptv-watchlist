@@ -49,7 +49,7 @@ export function filmRow(value,at='film'){
   watched:(item,path)=>exact(item,{mark:oneOf('watched','unmarked','unavailable'),coverage:oneOf('complete','partial','conflict','unavailable')},path),
   rating:(item,path)=>{exact(item,{state:oneOf('rated','none','unavailable'),value:nullable(number)},path);assert.equal(item.value!==null,item.state==='rated',path);},
   prediction:(item,path)=>{exact(item,{state:oneOf('current','stale','none','unavailable'),predictedRating:nullable(number),probability4Plus:nullable(number),confidence:nullable(string)},path);if(item.state==='none'||item.state==='unavailable')assert.equal(item.predictedRating,null,path);},
-  watchlist:nullable(boolean),programme:nullable(oneOf('archive','soon'))},at,{countries:item=>Array.isArray(item)&&item.length>0&&item.every(string)});
+  watchlist:nullable(boolean),programme:nullable(oneOf('archive','soon'))},at,{countries:item=>Array.isArray(item)&&item.length>0&&item.every(string),runtime:item=>number(item)&&item>0});
 }
 export function filmography(body){
  if(body.verdict==='found'||body.verdict==='redirected')return exact(body,{contract:oneOf('person-filmography/1'),verdict:string,personId:string,order:oneOf('new','old','rating','title'),films:each(filmRow),programme},'filmography',{...(body.verdict==='redirected'?{requestedId:string}:{}),next:string,predictions:oneOf('incomplete')});

@@ -207,14 +207,15 @@ const CatalogSearch=(()=>{
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
   if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
-  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):'',typeof Countries==='undefined'?'':Countries.short(facts?.countries)].filter(Boolean).join(' · ');
+  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):'',Number(facts?.runtime)>0?`${Math.round(facts.runtime)} мин`:''].filter(Boolean).join(' · ');
+  const countries=typeof Countries==='undefined'?'':Countries.short(facts?.countries);
   const credits=facts&&person?person.creditsHTML(facts):'';
   const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
   const prediction=facts&&person?person.predictionText(facts.prediction):'';
   const letterboxd=facts&&person?person.letterboxdHTML(facts):'';
   const match=matchNote(item),how=entry.how;
   const notes=[how,match].filter(Boolean).map(line=>`<p class="catalog-note${item.matchedStale&&line===match?' catalog-note-stale':''}">${esc(line)}</p>`).join('');
-  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${credits}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
+  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${countries?`<p class="original film-countries">${esc(countries)}</p>`:''}${credits?`<p class="catalog-credits">${credits}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
  }
  function verdictHTML(entry){
   const view=verdictView(entry.entry);
