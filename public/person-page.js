@@ -109,7 +109,7 @@ const PersonPage=(()=>{
    note?`<span class="person-film-note">${esc(note)}</span>`:''].join('');
   return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-seen">Просмотрен</span>':''}</span>`
    +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}${letterboxdHTML(film)}</h4>`
-   +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):''].filter(Boolean).map(esc).join(' · ')}</p>`
+   +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):'',typeof Countries==='undefined'?'':Countries.short(film.countries)].filter(Boolean).map(esc).join(' · ')}</p>`
    +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${creditsHTML(film)}</p><p class="person-film-tags">${tags}</p></div>`
    +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }

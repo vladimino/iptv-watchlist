@@ -207,7 +207,7 @@ const CatalogSearch=(()=>{
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
   if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
-  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):''].filter(Boolean).join(' · ');
+  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):'',typeof Countries==='undefined'?'':Countries.short(facts?.countries)].filter(Boolean).join(' · ');
   const credits=facts&&person?person.creditsHTML(facts):'';
   const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
   const prediction=facts&&person?person.predictionText(facts.prediction):'';

@@ -445,6 +445,18 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join('\n');
  assert.doesNotMatch(plan,/SCAN (c|r|film_person_credit_record|person_record|film_external_id)\b/,plan);
 }
+// ---- production countries travel with the card lists (ADR 0244 amendment); without the table or a row nothing is added ----
+{
+ const world=copy('countries','CREATE TABLE IF NOT EXISTS film_production_country (film_id TEXT,country_code TEXT,position INTEGER,PRIMARY KEY (film_id,country_code));'
+  +`INSERT INTO film_production_country VALUES (${q(F[50])},'US',1),(${q(F[50])},'FR',0);`);
+ const env={DB:d1Standin(world)};
+ const card=(await filmCardFacts(env,new URLSearchParams([['id',F[50]],['id',F[51]]]),{nowMs:NOW})).body.films;
+ assert.deepEqual(card.map(film=>film.countries),[['FR','US'],undefined]);
+ const row=(await list(env,SURVIVOR,{limit:50})).body.films.find(film=>film.filmId===F[50]);
+ assert.deepEqual(row.countries,['FR','US']);
+ assert.deepEqual((await guideFilmCards(env,[F[50]])).films[F[50]].metadata.countries,['FR','US']);
+}
+
 // ---- the card composition of «Программа» (AIR-1042, ADR 0284 decision 3) ----
 {
  const world=copy('guide',"UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;"

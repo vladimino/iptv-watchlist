@@ -68,6 +68,16 @@ for(const flag of [undefined,'off','ON','on']){
  }
 }
 
+// ---- production countries travel with the page rows, not with the header list (ADR 0244 amendment) ----
+{
+ exec("INSERT INTO film_production_country (film_id,country_code,position) VALUES ('film:b','US',1),('film:b','FR',0);");
+ const rows=(await call('/api/notifications?group=find')).body.items;
+ assert.deepEqual([rows.find(item=>item.filmId==='film:b').film.countries,rows.find(item=>item.filmId==='film:c').film.countries],[['FR','US'],undefined]);
+ const menu=(await call('/api/notifications?brief=1')).body.groups.flatMap(group=>group.items);
+ assert.ok(menu.every(item=>item.film.countries===undefined),'the popup carries none');
+ exec('DELETE FROM film_production_country;');
+}
+
 // ---- the group list, and GET/HEAD writing nothing ----
 const rowIds=group=>group.items.map(item=>item.id);
 const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);

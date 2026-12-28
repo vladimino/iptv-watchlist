@@ -75,7 +75,8 @@ const Notifications=(()=>{
  function rowHtml(item,group,{now=Date.now(),home='/',busy=false,dot=true}={}){
   const unread=!item.readAt,film=item.film||{},title=titleOf(film),path=filmHref(item.filmId);
   const href=path&&typeof ReturnHome!=='undefined'?ReturnHome.withReturn(path,home):path;
-  const name=escape(title.text)+(film.year?` <span class="notify-year">${escape(film.year)}</span>`:'');
+  const made=[film.year,typeof Countries==='undefined'?'':Countries.short(film.countries)].filter(Boolean).join(' · ');
+  const name=escape(title.text)+(made?` <span class="notify-year">${escape(made)}</span>`:'');
   const poster=typeof film.poster==='string'&&/^https:\/\/[^\s"'<>]+$/.test(film.poster)?`<img src="${escape(film.poster)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'';
   const sub=subLine(item,group);
   return `<li class="notify-item${unread?' is-unread':''}">`

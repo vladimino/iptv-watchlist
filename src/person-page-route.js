@@ -18,6 +18,7 @@ import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {listAnticipated} from './film-anticipation.js';
+import {readCountriesByFilm} from './film-tmdb-detail.js';
 import {compareFilmSearchText,genreKey,genresOf as genreNamesOf,startedFilmsStatement} from './film-search-reader.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReaderMode} from './canonical-read-model.js';
@@ -195,14 +196,14 @@ const orNull=promise=>promise.catch(()=>null);
 // The facts of a page of Films, shared by the filmography and the /films cards: Map-free `of(filmId)` in the order of the public row, and the programme set the marks came from.
 // `rows` is the FILM_ROWS_SQL read of the same ids; `directors` is false where no canonical Person read is allowed.
 async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,directors=true}){
- const [byId,personal,listed,marks,forecast,named,links]=await Promise.all([rows,
+ const [byId,personal,listed,marks,forecast,named,links,countries]=await Promise.all([rows,
   readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
   predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
-  directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),
+  directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),orNull(readCountriesByFilm(env,ids)),
  ]);
  // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
  const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
-  ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
+  ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null,...(countries?.has(filmId)?{countries:countries.get(filmId)}:{})});
  return {programme:marks,of,linksRead:!!links};
 }
 const filmRowsOf=(env,ids)=>removalAware(sql=>many(database(env),sql(FILM_ROWS_SQL),[JSON.stringify(ids)])).then(list=>new Map(list.map(row=>[row.film_id,row])));
@@ -516,10 +517,10 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
   const steady=name=>sameFactAuthorities({[name]:authorities[name]},{[name]:factsNow[name]});
   const personalSteady=steady('personal'),watchlistSteady=steady('watchlist');
   cards=new Map(found.map(filmId=>{
-   const row=rows.get(filmId),{prediction:answered,watched,rating,watchlist,letterboxdLid,tmdbId,genres}=facts.of(filmId),{presentation,...mark}=answered;
+   const row=rows.get(filmId),{prediction:answered,watched,rating,watchlist,letterboxdLid,tmdbId,genres,countries}=facts.of(filmId),{presentation,...mark}=answered;
    const stored=row.metadata_id!==null||text(row.original_title)!==null;
    return [filmId,{filmId,title:cardTitle(titled,filmId),
-    metadata:{state:stored?'present':'absent',originalTitle:text(row.original_title),year:row.year??null,runtime:row.runtime??null,genres,synopsis:text(row.synopsis),poster:text(row.poster)},
+    metadata:{state:stored?'present':'absent',originalTitle:text(row.original_title),year:row.year??null,runtime:row.runtime??null,genres,synopsis:text(row.synopsis),poster:text(row.poster),...(countries?{countries}:{})},
     credits:cardCredits(same?directors:null,same?actors:null,filmId),
     links:{state:!facts.linksRead?'unavailable':letterboxdLid||tmdbId?'present':'absent',letterboxdLid,tmdbId},
     prediction:{state:mark.state==='unavailable'?'unavailable':mark.state==='none'?'absent':'present',mark},
