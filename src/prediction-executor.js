@@ -92,8 +92,9 @@ async function ask(env,now,alive,messages,usable,maxTokens,patient){
 
 // One Film of a started run: research, facts, prediction, shaped as one item of the submit contract.
 export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct}){
+ // `search` rises when stored research must be read again: 2 = all research before it saw no web text (AIR-1233)
  const metadata=film.modelMetadata||{},tmdbId=tmdbIdOf(metadata),failure={filmId:film.filmId,prediction:{}};
- const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,title:metadata.title??null,original:metadata.original??null,year:metadata.year??null,synopsis:metadata.synopsis??null,directors:metadata.directors??null,actors:metadata.actors??null}));
+ const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,search:2,title:metadata.title??null,original:metadata.original??null,year:metadata.year??null,synopsis:metadata.synopsis??null,directors:metadata.directors??null,actors:metadata.actors??null}));
  const tmdb=await readTmdbMovie(env,tmdbId,fetchImpl);
  if(write&&tmdb.known)await patient(()=>writeFilmCollection(env,{filmId,tmdbId,collectionId:tmdb.collectionId,now:now()}));
  let research=await patient(()=>readResearch(env,filmId));
