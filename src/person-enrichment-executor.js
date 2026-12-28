@@ -11,6 +11,7 @@ import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
+import {readPersonFooterCounts} from './person-footer-counts.js';
 import {priorityWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
 import {runNameCheck} from './person-name-check.js';
@@ -142,8 +143,9 @@ async function personSlice(rawEnv,{runId,clock,fetchImpl:rawFetch,coordinator=nu
    if(canStart())try{await mootSignals(env,{generation,leaseId,now:clock()});}catch{counts.personErrors++;spared++;}
    if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
    if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
-   // the unindexed coverage read runs at most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0
-   if(canStart())try{if(await claimMetrics(env,{now:clock()})){const m=await metrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}
+   // At most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0. Once the trigger-maintained totals of ADR 0309 are ready they are the
+   // measurement: one row, counted in people. The whole-table aggregate of work rows runs only while they are not; a failed totals read does not fall back to it.
+   if(canStart())try{if(await claimMetrics(env,{now:clock()})){const people=await readPersonFooterCounts(env);if(people){counts.personPeople=people.total;counts.personPeopleQueued=people.queued;counts.personPeopleNameQueue=people.nameQueue;counts.personPeoplePortraitQueue=people.portraitQueue;counts.personPeopleRuName=people.ruName;counts.personPeoplePortrait=people.portrait;counts.personPeopleDeferred=people.deferred;counts.personPeopleAttention=people.attention;}else{const m=await metrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}}catch{/* a failed measurement is simply not reported */}
   });
   // ADR 0296: one bounded pass of the name check per slice; off unless its switch is on
   if(room())try{const checked=await runNameCheck(env,{runner:personAi,generation,leaseId,now:clock()});tallyNameCheck(counts,checked);aiCost(checked.cost);}catch(error){spared++;failed('name_check',error);}

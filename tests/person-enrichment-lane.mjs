@@ -480,4 +480,21 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  sqlite(w.file,"UPDATE projection_run SET summary_json='x' WHERE projection='person_enrichment_metrics'");
  assert.equal(await PStore.claimMetrics(w.env,{now:T}),true);assert.equal(await PStore.claimMetrics(w.env,{now:T}),false);
 }
+// ADR 0309: once the footer totals are ready the hourly measurement is their one row, in people; the whole-table aggregate does not run.
+{
+ const w=await world();let scans=0,broken=false;
+ const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=sql=>{if(/FROM person_enrichment_state WHERE part<>'person' GROUP BY cohort|FROM person_portrait_source GROUP BY/.test(sql))scans++;if(broken&&/FROM person_footer_totals/.test(sql))throw new Error('d1_overloaded');return prepare(sql);};
+ const at=ms=>{let t=Date.parse(T)+ms;return()=>new Date(t+=1000).toISOString();};
+ assert.equal(sqlite(w.file,'UPDATE person_footer_totals SET ready=1,listed=7,queued=3,name_queue=2,portrait_queue=1,ru_name=4,portrait=5 WHERE id=1').status,0);
+ const ready=await run(w,upstream(),{clock:at(0)});
+ assert.equal(scans,0,'no whole-table read');
+ assert.equal(ready.counts.personPeople,rows(w.file,'SELECT listed FROM person_footer_totals WHERE id=1')[0].listed);
+ assert.ok(Number.isInteger(ready.counts.personPeopleQueued)&&Number.isInteger(ready.counts.personPeoplePortrait));
+ assert.ok(!('personBacklog' in ready.counts)&&!('personTotal' in ready.counts),'work-row keys are not reused for people');
+ // a failed totals read reports nothing and does not fall back to the aggregate
+ broken=true;
+ const failed=await run(w,upstream(),{clock:at(2*3600e3)});
+ assert.equal(scans,0);assert.ok(!('personPeople' in failed.counts));
+}
 console.log('person enrichment lane ok');
