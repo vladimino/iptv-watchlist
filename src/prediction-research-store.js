@@ -31,6 +31,7 @@ export const readSpend=(env,now)=>inert(async()=>{
  return {month:now.slice(0,7),usd:Number(row.micro)/1e6,firstMonth:row.first??null};
 },null);
 
+// observed_at is when the current value was first observed; an unchanged re-observation does not move it, so it is not a refresh age.
 export const writeFilmCollection=(env,{filmId,tmdbId,collectionId,now})=>inert(async()=>{
  await database(env).prepare('INSERT INTO film_tmdb_collection (film_id,tmdb_id,collection_id,observed_at) VALUES (?,?,?,?) ON CONFLICT (film_id) DO UPDATE SET tmdb_id=excluded.tmdb_id,collection_id=excluded.collection_id,observed_at=excluded.observed_at WHERE film_tmdb_collection.tmdb_id<>excluded.tmdb_id OR film_tmdb_collection.collection_id IS NOT excluded.collection_id')
   .bind(filmId,String(tmdbId),collectionId??null,now).run();
