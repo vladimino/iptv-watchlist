@@ -25,6 +25,14 @@ export const recordSpend=(env,{service,usd,now})=>inert(async()=>{
  return 'written';
 },'inert');
 
+// Settles a reservation against what the call really cost (or gives it back); the call stays counted.
+export const adjustSpend=(env,{service,usd,now})=>inert(async()=>{
+ const micro=Math.round(Number(usd)*1e6);
+ if(!Number.isSafeInteger(micro))throw new Error('invalid_spend');
+ await database(env).prepare('UPDATE prediction_spend SET micro_usd=MAX(0,micro_usd+?),updated_at=? WHERE month=? AND service=?').bind(micro,now,now.slice(0,7),service).run();
+ return 'written';
+},'inert');
+
 // The month's total over both services, and the first month with any spend (the limit of ADR 0318 differs for it). null: no schema, so no spending is allowed.
 export const readSpend=(env,now)=>inert(async()=>{
  const row=await one(database(env),'SELECT COALESCE((SELECT SUM(micro_usd) FROM prediction_spend WHERE month=?),0) AS micro,(SELECT MIN(month) FROM prediction_spend) AS first',[now.slice(0,7)]);

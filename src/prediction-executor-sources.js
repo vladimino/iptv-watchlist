@@ -6,13 +6,32 @@ export const USER_AGENT='iptv-watchlist-bot/1.0 (https://github.com/vladimino/ip
 export const SEARCH_PROVIDER='ceramic';
 export const SEARCH_USD=0.002;          // the ADR 0318 estimate per query; the billed amount is in the AI Gateway
 const WIKI_MAX_CHARS=12000,WEB_MAX_CHARS=6000,TIMEOUT_MS=10000;
+const MAX_BODY_BYTES=2_000_000,SEARCH_TIMEOUT_MS=60000;
+
+// Both far below the 12-minute runner lease.
+export async function within(work,ms){
+ let timer;
+ try{return await Promise.race([work,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(new Error('timeout')),ms);})]);}
+ finally{clearTimeout(timer);}
+}
+export async function readCapped(response,max=MAX_BODY_BYTES){
+ const chunks=[];let size=0;
+ for await(const chunk of response.body??[]){
+  size+=chunk.length;
+  if(size>max)throw new Error('response_too_large');
+  chunks.push(chunk);
+ }
+ const bytes=new Uint8Array(size);let at=0;
+ for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length;}
+ return JSON.parse(new TextDecoder().decode(bytes));
+}
 
 export class SourceStop extends Error{constructor(reason){super(reason);this.name='SourceStop';this.reason=reason;}}
 
 async function getJson(fetchImpl,url,headers){
  try{
   const response=await fetchImpl(url,{headers,signal:AbortSignal.timeout(TIMEOUT_MS)});
-  return {status:response.status,body:response.ok?await response.json():null};
+  return {status:response.status,body:response.ok?await readCapped(response):null};
  }catch{return {status:0,body:null};}
 }
 export const tmdbIdOf=metadata=>/themoviedb\.org\/movie\/(\d+)/.exec(String(metadata?.tmdbUri??''))?.[1]??null;
@@ -39,7 +58,8 @@ export async function readWikipedia({wikidataId,language},fetchImpl=fetch){
   const page=await getJson(fetchImpl,'https://'+lang+'.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles='+encodeURIComponent(title),headers);
   if(page.status===429||page.status===503)break;
   const text=String(page.body?.query?.pages?.[0]?.extract||'').slice(0,WIKI_MAX_CHARS);
-  if(text.length>best.text.length)best={ref:'https://'+lang+'.wikipedia.org/wiki/'+encodeURIComponent(title.replaceAll(' ','_')),text};
+  const ref='https://'+lang+'.wikipedia.org/wiki/'+encodeURIComponent(title.replaceAll(' ','_'));
+  if(ref.length<=500&&text.length>best.text.length)best={ref,text};
  }
  return best;
 }
@@ -48,15 +68,16 @@ export async function readWikipedia({wikidataId,language},fetchImpl=fetch){
 export async function searchWeb(ai,metadata){
  if(typeof ai?.websearch!=='function')throw new SourceStop('api_error');
  const query=[metadata.original||metadata.title,metadata.year,'film plot ending review'].filter(Boolean).join(' ');
- let response;
- try{response=await ai.websearch({gatewayId:'default',provider:SEARCH_PROVIDER,query,limit:5});}
- catch(error){throw new SourceStop(/credit|balance|quota|402|429|limit/i.test(String(error?.message))?'quota':'api_error');}
+ let response,body;
+ try{
+  response=await within(ai.websearch({gatewayId:'default',provider:SEARCH_PROVIDER,query,limit:5}),SEARCH_TIMEOUT_MS);
+  if(response.ok)body=await within(readCapped(response,500_000),SEARCH_TIMEOUT_MS);
+ }catch(error){throw new SourceStop(/credit|balance|quota|402|429|limit/i.test(String(error?.message))?'quota':'api_error');}
  if(!response.ok)throw new SourceStop(response.status===402||response.status===429?'quota':'api_error');
- const body=await response.json();
  const rows=body?.results??body?.result?.results??[];
  const out=[];let chars=0;
  for(const row of Array.isArray(rows)?rows:[]){
-  const url=String(row?.url||''),text=String(row?.description||row?.snippet||row?.text||'').slice(0,2000);
+  const url=String(row?.url||'').slice(0,600),text=String(row?.description||row?.snippet||row?.text||'').slice(0,2000);
   if(!/^https:\/\/\S{1,480}$/.test(url)||!text||chars+text.length>WEB_MAX_CHARS)continue;
   chars+=text.length;out.push({url,title:String(row.title||'').slice(0,200),text});
  }

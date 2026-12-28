@@ -22,10 +22,30 @@ export const PREDICT_SYSTEM=`Ты предсказываешь личную оц
 const clip=(value,max)=>typeof value==='string'?value.trim().slice(0,max):'';
 const list=(value,count,max)=>(Array.isArray(value)?value:[]).map(item=>clip(item,max)).filter(Boolean).slice(0,count);
 export function parseAnswer(text){
- try{const raw=String(text??''),value=JSON.parse(raw.slice(raw.indexOf('{'),raw.lastIndexOf('}')+1));return value&&typeof value==='object'&&!Array.isArray(value)?value:null;}
+ try{const raw=String(text??'').slice(0,40000),value=JSON.parse(raw.slice(raw.indexOf('{'),raw.lastIndexOf('}')+1));return value&&typeof value==='object'&&!Array.isArray(value)?value:null;}
  catch{return null;}
 }
 export const usableFacts=facts=>!!facts&&!!facts.execution&&typeof facts.execution==='object';
+
+// ADR 0318 decision 5: only these fields of the model's answer are kept, each clipped (the whole stays far below the 24000 characters of the column).
+export function cleanFacts(facts){
+ const execution={};
+ for(const key of Object.keys(DIMENSIONS)){
+  const answer=Array.isArray(facts.execution?.[key])?facts.execution[key]:[facts.execution?.[key]];
+  if(typeof answer[0]==='string')execution[key]=[answer[0].slice(0,20),Number.isInteger(answer[1])&&answer[1]>0&&answer[1]<10?answer[1]:0];
+ }
+ return {setup:clip(facts.setup,600),goals:clip(facts.goals,600),events:list(facts.events,6,300),scenes:list(facts.scenes,4,300),ending:clip(facts.ending,600),tone:clip(facts.tone,200),
+  plotMechanics:[...new Set((Array.isArray(facts.plotMechanics)?facts.plotMechanics:[]).filter(m=>MECHANICS_VALUES.includes(m)))].slice(0,4),execution,
+  moodLabels:list(facts.moodLabels,4,45),strengths:list(facts.strengths,3,300),risks:list(facts.risks,3,300),confidence:['low','medium','high'].includes(facts.confidence)?facts.confidence:'low'};
+}
+
+// The target never comes back through the profile's anchor films: matched by id when the anchor has one, else by either title, ignoring year suffix, case, punctuation and ё.
+const titleKey=title=>String(title??'').toLowerCase().replaceAll('ё','е').replace(/\(\s*\d{4}\s*\)/g,' ').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export function withoutTarget(anchors,metadata,filmId){
+ const own=new Set([metadata.title,metadata.original].map(titleKey).filter(Boolean));
+ const tmdb=/\/movie\/(\d+)/.exec(String(metadata.tmdbUri??''))?.[1];
+ return (Array.isArray(anchors)?anchors:[]).filter(anchor=>!(anchor.filmId&&anchor.filmId===filmId)&&!(anchor.tmdbId&&String(anchor.tmdbId)===tmdb)&&![anchor.title,...String(anchor.title??'').split('/')].some(title=>own.has(titleKey(title))));
+}
 
 // Two to four distinct mood labels are required by both contracts; the second source and then placeholders fill a short list.
 function moods(first,second){

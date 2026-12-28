@@ -256,7 +256,9 @@ There is one protocol and no feature flag; clients that omit `manifestSize` get 
 
 `PredictionExecutorWorkflow` takes `{size?, key?}`: `size` 1-10 Films (default 5), `key` the invocation key of the batch start. It answers `{status: off | paused | idle | done | stopped, reason?, mode, runId?, results}`. It calls `batch/start` (`scope: watchlist_all`, `mode: queued`), `heartbeat`, `batch/submit` per Film and `complete`, in-process. A profile may carry `predictionInstruction` (at most 4000 characters) for the prediction call.
 
-`{task: 'collections', limit?, after?}` fills `film_tmdb_collection` for Films that have none (at most 200 per instance, one TMDB request each). It runs only while `PREDICTION_COLLECTION_BACKFILL` is `on`, answers `{status: more | complete | rate_limited, written, unknown, after}`, and is continued by passing `after` back.
+`{task: 'collections', limit?, after?}` fills `film_tmdb_collection` for Films that have none (at most 200 per instance, one TMDB request each). It runs only while `PREDICTION_COLLECTION_BACKFILL` is `on`, answers `{status: more | complete | rate_limited, written, unknown, after}`, and is continued by passing `after` back. It also stops while the `predictions` background pause is on (`status: paused`).
+
+A run heartbeats before every paid call and stops on a lost lease, a refused submit, the pause or the spend limit; a Film step is never repeated, and the run is completed. Each paid call is reserved in `prediction_spend` before it is made and then settled to the reported usage.
 
 ## Operator procedure
 

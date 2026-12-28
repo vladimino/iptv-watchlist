@@ -871,9 +871,9 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
   'const {costOf,readReply}=PersonEnrichmentAi;\n'+
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
-  'const {recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
-  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,parseAnswer,usableFacts}=PredictionExecutorPrompt;\n'+
-  'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf}=PredictionExecutorSources;\n'),
+  'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
+  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget}=PredictionExecutorPrompt;\n'+
+  'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
  'async function runPredictionExecutorWorkflow(env,payload,step){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env));}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+

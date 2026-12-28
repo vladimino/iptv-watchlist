@@ -5,9 +5,17 @@ import {pathToFileURL} from 'node:url';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
+import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
+import {readExamples,readCollectionBacklog} from '../src/prediction-executor-sources.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 export async function executorCase({file,profileHash}){
+ // the target's own anchor is dropped however it is written; stored facts keep only known, clipped fields
+ const anchors=['Ёлки (2010)','ELKI','Die Hard / Крепкий орешек','Other','Same id'].map(title=>({title,rating:5,...(title==='Same id'?{filmId:'film:1'}:{})}));
+ assert.deepEqual(withoutTarget(anchors,{title:'Елки',original:'Elki'},'film:1').map(a=>a.title),['Die Hard / Крепкий орешек','Other']);
+ assert.deepEqual(withoutTarget(anchors,{title:'Крепкий орешек'},'film:2').map(a=>a.title),['Ёлки (2010)','ELKI','Other','Same id']);
+ const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
+ assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env})=>{
   readyFilms(copy);
@@ -31,6 +39,9 @@ export async function executorCase({file,profileHash}){
    return realFetch(input,init);
   };
   try{
+   // the owner's own rating of the target is never an example
+   const rated=sql(copy,"SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL LIMIT 1")[0]?.film_id;
+   if(rated){const examples=await readExamples(env,rated,[rated]);assert.deepEqual(examples.series,[],'the target is excluded even when listed in its series');}
    const count=table=>Number(sql(copy,'SELECT COUNT(*) n FROM '+table)[0].n),run=payload=>runPredictionExecutorWorkflow(env,payload,step);
    const versions=count('film_prediction_version'),manifests=count('prediction_run_manifest');
    assert.deepEqual(await run({}),{status:'off'},'absent variable');
@@ -63,6 +74,37 @@ export async function executorCase({file,profileHash}){
    assert.equal(sql(copy,"SELECT json_extract(document_json,'$.status') s FROM prediction_lease")[0]?.s==='running',false,'the lease is given back');
    creditsEmpty=false;
 
+   // the pause, before a run and in the middle of one
+   const pause=paused=>sql(copy,"INSERT INTO background_pause (process,paused,revision,changed_at,changed_by) VALUES ('predictions',"+paused+",1,'2026-12-28T00:00:00.000Z','owner') ON CONFLICT (process) DO UPDATE SET paused="+paused+",revision=revision+1");
+   const leaseFree=()=>sql(copy,"SELECT json_extract(document_json,'$.status') s FROM prediction_lease")[0]?.s!=='running';
+   pause(1);let calls=prompts.length+searches;
+   assert.deepEqual(await run({}),{status:'paused',reason:'background_paused'});
+   assert.equal(prompts.length+searches,calls);
+   env.PREDICTION_COLLECTION_BACKFILL='on';
+   assert.equal((await run({task:'collections'})).status,'paused','the backfill honours the pause');
+   delete env.PREDICTION_COLLECTION_BACKFILL;pause(0);
+   const search=env.AI.websearch,model=env.AI.run;
+   env.AI.websearch=async input=>{pause(1);return search(input);};
+   calls=prompts.length;
+   const held=await run({size:3,key:'instance-3'});
+   assert.deepEqual([held.status,held.reason,held.results],['stopped','background_paused',[]],JSON.stringify(held));
+   assert.equal(prompts.length,calls,'no model call after the pause');assert.ok(leaseFree());
+   pause(0);
+   // a lost lease stops the paid calls
+   env.AI.websearch=async input=>{sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.runId','00000000-0000-4000-8000-000000000000')");return search(input);};
+   calls=prompts.length;
+   const lost=await run({size:3,key:'instance-4'});
+   assert.deepEqual([lost.status,lost.reason],['stopped','lease_lost'],JSON.stringify(lost));
+   assert.equal(prompts.length,calls,'no model call after the lease is lost');
+   sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
+   // any other error stops the run, closes it, and is not retried
+   env.AI.websearch=search;env.AI.run=async()=>({get usage(){throw new Error('boom');}});
+   calls=searches;
+   const crashed=await run({size:3,key:'instance-5'});
+   assert.deepEqual([crashed.status,crashed.reason],['stopped','runner_aborted'],JSON.stringify(crashed));
+   assert.equal(searches,calls+1);assert.ok(leaseFree(),'the lease is given back');
+   env.AI.run=model;
+
    sql(copy,"INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES ('2000-01','model',1,1,'2000-01-01T00:00:00.000Z')");
    sql(copy,"UPDATE prediction_spend SET micro_usd=20000000 WHERE service='search'");
    assert.deepEqual(await run({}),{status:'paused',reason:'spend_limit'},'20 USD after the first month');
@@ -72,6 +114,14 @@ export async function executorCase({file,profileHash}){
    env.PREDICTION_COLLECTION_BACKFILL='on';
    const page=await run({task:'collections',limit:1});
    assert.deepEqual([page.status,page.written],['more',1],JSON.stringify(page));
+   sql(copy,'DELETE FROM film_tmdb_collection');
+   const fetching=globalThis.fetch;
+   globalThis.fetch=async(input,init)=>String(input).includes('themoviedb')?new Response('',{status:429}):fetching(input,init);
+   const backlog=await readCollectionBacklog(env,{limit:200});
+   const limited=await run({task:'collections',after:''});
+   assert.ok(backlog.length>0);
+   assert.deepEqual(limited,{status:'rate_limited',written:0,unknown:0,after:null},JSON.stringify(backlog));
+   globalThis.fetch=fetching;
   }finally{globalThis.fetch=realFetch;}
  }});
  console.log('film prediction Worker executor: ok');
