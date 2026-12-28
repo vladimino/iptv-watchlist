@@ -345,10 +345,33 @@ export const CANONICAL_CREDIT_SELECTION_SQL=`SELECT rank,role,ordinal,person_id,
 // the membership and the name facts), and canonicalCastSelection to select in code what CANONICAL_CREDIT_PROBE selects in SQL.
 // CANONICAL_CAST_ROWS_SQL: every director and actor credit row of the Films with the record's current holder, per Film and role in the probe order (the order of
 // film_person_credit_record_by_rank). A mode that is not 'canonical' at statement time gives one row with `guard` 1 instead. Parameter: the film id list.
-// CANONICAL_CAST_FACTS_SQL: role_id, holder_revision, name_facts and original of the named holders, once each. Parameter: the Person id list.
+// CANONICAL_CAST_FACTS_SQL: what the name of each named holder is derived from, as flat rows, and canonicalCastFacts to assemble them. Parameter: the Person id list (no id twice).
 const CAST_ROWS_FROM=`FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor') CROSS JOIN person_record r ON r.record_id=c.record_id`;
 export const CANONICAL_CAST_ROWS_SQL=`SELECT c.film_id AS film_id,c.role AS role,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal AS source_ordinal,c.record_id AS record_id,c.source AS source,r.person_id AS person_id,0 AS guard ${CAST_ROWS_FROM} WHERE ${CREDIT_MODE}='canonical' UNION ALL SELECT '','',0,0,'','','',1 WHERE ${CREDIT_MODE} IS NOT 'canonical' ORDER BY film_id,role,sr,source_ordinal,record_id,source`;
-export const CANONICAL_CAST_FACTS_SQL=`SELECT u.person_id AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.person_id) AS holder_revision,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT value AS person_id FROM json_each(?)) u CROSS JOIN person p ON p.id=u.person_id`;
+// AIR-764 read cost: D1 counts every row of a correlated subquery, its co-routine and its sorter, so the two subqueries of PERSON_NAME_FACTS_SQL and PERSON_ORIGINAL_SQL cost about twice the rows they use.
+// This statement walks each holder's member records once: one row per record and localization source (a record has at most one localization dimension), with the first name alias of the record in the order of
+// PERSON_ORIGINAL_SQL. canonicalCastFacts gives per holder exactly the `name_facts` and `original` of those two subqueries. A change to either of them must be made here too.
+// The scope check is the one of PERSON_NAME_FACTS_SQL; a scope entry equal to the source's own record is a member by the join, so the member list is read only for another entry.
+const CAST_ORIGINAL_ORDER=`CASE WHEN a.record_id GLOB 'person:tmdb_*' AND a.value GLOB '*[А-Яа-яЁё]*' THEN 0 ELSE 1 END,CASE a.type WHEN 'original' THEN 0 WHEN 'credit' THEN 1 WHEN 'legacy' THEN 2 ELSE 3 END,a.value`;
+export const CANONICAL_CAST_FACTS_SQL=`SELECT u.value AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.value) AS holder_revision,m.record_id AS record_id,d.person_id AS d_record,d.status AS d_status,d.source AS d_source,d.authority AS d_authority,d.value AS d_value,d.provenance_json AS d_provenance,d.updated_at AS d_observed,s.source AS s_source,s.value AS s_value,s.provenance_json AS s_provenance,s.source_version AS s_version,s.observed_at AS s_observed,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value<>s.person_id AND j.value NOT IN (SELECT o.record_id FROM person_record o WHERE o.person_id=u.value)) THEN 1 ELSE 0 END AS s_spans,(SELECT json_array(a.value,a.type,a.record_id) FROM person_record_alias a WHERE a.record_id=m.record_id AND a.kind='name' ORDER BY ${CAST_ORIGINAL_ORDER} LIMIT 1) AS original FROM json_each(?) u CROSS JOIN person p ON p.id=u.value LEFT JOIN person_record m ON m.person_id=u.value LEFT JOIN person_dimension d ON d.person_id=m.record_id AND d.dimension='localization' LEFT JOIN person_localization_source s ON s.person_id=m.record_id`;
+// SQLite's BINARY text order (UTF-8 bytes) is the code point order.
+const byCodePoint=(a,b)=>{const left=[...a],right=[...b];for(let i=0;i<left.length&&i<right.length;i++){const d=left[i].codePointAt(0)-right[i].codePointAt(0);if(d)return d;}return left.length-right.length;};
+const ORIGINAL_TYPE_RANK={original:0,credit:1,legacy:2};
+const originalRank=([value,type,record])=>[record.startsWith('person:tmdb_')&&/[А-Яа-яЁё]/.test(value)?0:1,Object.hasOwn(ORIGINAL_TYPE_RANK,type)?ORIGINAL_TYPE_RANK[type]:3,record];
+const originalOrder=(a,b)=>a.rank[0]-b.rank[0]||a.rank[1]-b.rank[1]||byCodePoint(a.rank[2],b.rank[2]);
+// rows: CANONICAL_CAST_FACTS_SQL answers, in any order. Returns [{person_id,role_id,holder_revision,name_facts,original}]; the facts are the localization dimensions in record order, then the sources in record and source order.
+export function canonicalCastFacts(rows){
+ const holders=new Map();
+ for(const row of rows){
+  let holder=holders.get(row.person_id);
+  if(!holder)holders.set(row.person_id,holder={row,dimensions:new Map(),sources:[],original:null});
+  if(row.d_record!=null)holder.dimensions.set(row.d_record,['dimension',row.d_record,row.d_status,row.d_source,row.d_authority,row.d_value,row.d_provenance,null,row.d_observed,0]);
+  if(row.s_source!=null)holder.sources.push(['source',row.record_id,null,row.s_source,null,row.s_value,row.s_provenance,row.s_version,row.s_observed,row.s_spans]);
+  if(row.original!=null){const found={text:row.original,rank:originalRank(JSON.parse(row.original))};if(!holder.original||originalOrder(found,holder.original)<0)holder.original=found;}
+ }
+ return [...holders.values()].map(({row,dimensions,sources,original})=>({person_id:row.person_id,role_id:row.role_id,holder_revision:row.holder_revision,
+  name_facts:JSON.stringify([...[...dimensions.values()].sort((a,b)=>byCodePoint(a[1],b[1])),...sources.sort((a,b)=>byCodePoint(a[1],b[1])||byCodePoint(a[3],b[3]))]),original:original?.text??null}));
+}
 // rows: CANONICAL_CAST_ROWS_SQL answers (in its order). Returns Map film_id -> the selected {role,person_id,probe_full}:
 // per role and source rank at most CREDIT_RAW_FACTOR x limit rows; a full legacy probe excludes rank 1 and either full probe marks the role partial; one row per holder, at most `limit`.
 export function canonicalCastSelection(rows,limit){
