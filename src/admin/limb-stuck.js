@@ -1,9 +1,12 @@
 // The two owner reads of the Limb «Застряло» list (ADR 0306), behind the existing Cloudflare Access application. Both write nothing.
 //   GET /api/admin/limb/stuck?after=          one bounded window of active observations, the unresolved ones with a plain reason group
+//   GET /api/admin/limb/answers               «Мои ответы»: the owner's «Это он» answers that still hold, newest first
 //   GET /api/admin/limb/candidates?key=&q=    what the programme says about one observation and TMDB movies to compare with it
 // Choosing a candidate is the existing identity confirm and execute pair; these reads only say whether that gate would accept it.
 const LIMB_STUCK_WINDOW=1500;
 const LIMB_CANDIDATES_MAX=6;
+// «Мои ответы» is read whole, so the page searches and unfolds it without another request.
+const LIMB_ANSWERS_MAX=2000;
 function limbReasonGroup(decision){
  const reason=String(decision.reason||decision.scoring?.reason||'');
  if(decision.status==='ambiguous'||reason.startsWith('ambiguous')||reason==='detail_competing_version')return 'same';
@@ -35,6 +38,16 @@ async function adminLimbNotFilm(env,url){
   rows.push({key,title:observation.title??key,year:observation.year??null,decisionHash:await DiscoveryAuthority.decisionHash(decision)});
  }
  return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
+}
+async function adminLimbAnswers(env){
+ const read=await DiscoveryAuthority.readOwnerAnswers(env,{limit:LIMB_ANSWERS_MAX});
+ if(!read.handled)return adminError('not_authoritative',409);
+ const answers=read.rows.map(row=>{
+  const observation=row.observation_json?JSON.parse(row.observation_json):null,tmdbId=String(row.tmdb_id);
+  return {key:row.observation_key,requestId:row.request_id,tmdbId,at:row.answered_at??null,filmAdded:!!row.film_added,
+   title:observation?.rawTitles?.[0]||observation?.title||row.observation_key.split('|')[0],film:read.films.get(tmdbId)||null};
+ });
+ return json({answers,truncated:read.truncated,hold:await limbHoldBeside(env,read.gate)});
 }
 async function adminLimbStuck(env,url){
  // «Проверить» on the pause line: the state alone, no window.
@@ -117,6 +130,7 @@ async function adminLimbRoute(request,env,url){
  if(typeof DiscoveryAuthority==='undefined')return adminError('not_authoritative',409);
  try{
   if(url.pathname==='/api/admin/limb/not-film')return await adminLimbNotFilm(env,url);
+  if(url.pathname==='/api/admin/limb/answers')return await adminLimbAnswers(env);
   if(url.pathname==='/api/admin/limb/stuck')return await adminLimbStuck(env,url);
   if(url.pathname==='/api/admin/limb/candidates')return await adminLimbCandidates(env,url);
   return adminError('not_found',404);

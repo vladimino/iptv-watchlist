@@ -10,6 +10,8 @@
 
 **Amended by ADR 0313:** Amended in part by [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) (Accepted 2026-12-26; accepted design only, the runtime described here is unchanged until its cards deliver it): for one owner assign from the browser, a movie outside the catalogue is added instead of being refused. The original decision remains historical and binding for every other path.
 
+**Amended 2026-12-28 (Accepted 2026-12-28):** the earlier queues and per-record recovery at `/admin/limb/all` and the owner page `/admin/identity/revoke` are removed, and both addresses redirect to `/admin/limb`. Past owner assignments are listed there and revoked by the existing revoke routes; the list is one bounded read of D1 that starts from the owner actions in `discovery_intent`, with no stored projection and no migration. The server routes and MCP actions of the removed pages stay. Reconsideration, rejecting an id, replacing a saved answer, policy exclusion and prediction recovery have no browser control. Approval source: https://github.com/vladimino/iptv-watchlist/pull/2470#issuecomment-8149895509 (removing the «Все очереди» page and the «Мои ответы» list; the consequences for other browser controls are stated here, not quoted from that decision).
+
 ## Context
 
 An owner assign refused a Film when the release year differed by more than one (`year_conflict`), when the observation or the Film had no year (`year_unknown`, `film_year_unknown`) and when the decision was ambiguous between several candidates (`ambiguous_needs_stronger`, `identity_ambiguous`). The programme feed often states no year or a wrong one, and several same-title works are exactly what a person can tell apart, so those observations could not be resolved by anyone.
@@ -21,6 +23,8 @@ On one observation, chosen by the owner by TMDB movie id on the admin page, none
 Unchanged: every automated path (resolver, scorer, revalidation, admissions, [ADR 0304](0304-search-tmdb-when-no-catalogue-year-is-compatible.md)), the MCP action and the group assign keep their rules. All other refusals stay: a Film outside the catalogue, a television id, conflicting or inconsistent identity, an already current assignment.
 
 The same pull request adds the «Застряло» list at `/admin/limb`: a read of one primary-key window of 1,500 active observations per request (bounded, [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) ceiling), no stored projection and no total. The earlier queues and per-record recovery move to `/admin/limb/all`. The identity write now reads the two admission rows of the chosen id by primary key instead of the whole catalogue.
+
+The move of the earlier queues to `/admin/limb/all` is superseded by the amendment of 2026-12-28 above.
 
 ## Alternatives considered
 

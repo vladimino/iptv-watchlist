@@ -1,4 +1,4 @@
-// ADR 0178 / AIR-132: the browser client of the owner revoke workflow. One GET (read-only preview) and two POSTs
+// ADR 0178 / AIR-132: the browser client of the owner revoke of one saved answer. One GET (read-only preview) and two POSTs
 // (confirmation, execution) of the discovery-recovery routes. No other request, no TMDB, no retry: an unknown outcome is
 // shown, never repeated. The action header is the one the existing identity writes carry.
 const REVOKE_API = '/api/admin/discovery-recovery/';
@@ -37,16 +37,6 @@ async function revokePost(path, body, options = {}) {
 
 function revokeConfirmPost(body, options = {}) {
   return revokePost('revoke-confirm', {...body, idempotencyKey: options.idempotencyKey || revokeIdempotencyKey(), accepted: true}, options);
-}
-
-// A supersede is an ordinary owner assign or reject that names the saved action it replaces (ADR 0178, section 3): the same
-// two identity routes, the same header, and the server proves the original again at execute.
-function supersedeConfirmPost(body, options = {}) {
-  return revokePost('identity-confirm', {...body, idempotencyKey: options.idempotencyKey || revokeIdempotencyKey(), accepted: true}, options);
-}
-
-function supersedeExecutePost(confirmation, options = {}) {
-  return revokePost('identity-correct', {confirmation}, options);
 }
 
 function revokeExecutePost(confirmation, options = {}) {

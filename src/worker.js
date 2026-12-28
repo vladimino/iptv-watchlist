@@ -4290,9 +4290,8 @@ async function routeRequest(request,env,execution){
   if(['/api/sync/metadata','/api/sync/epg'].includes(url.pathname)&&request.method==='POST'){const body=await request.json();return await postSync(env,execution,url.pathname,body);}
   return json({error:'Not found'},404);
  }
- if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname=['kind','subsystem','cause','causes','age','attention'].some(name=>target.searchParams.has(name))?'/admin/limb/all':'/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
- // ADR 0306: a filtered Limb link written before «Застряло» still opens the queues it names.
- if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limb'&&['kind','subsystem','cause','causes','age','attention'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,'/admin/limb/all');
+ // ADR 0306 amendment: the queue page and the revoke page are retired; their addresses lead to the Limb.
+ if((request.method==='GET'||request.method==='HEAD')&&['/admin/limbo','/admin/limb/all','/admin/identity/revoke'].includes(url.pathname))return adminPageRedirect(url,'/admin/limb');
  // «Панель управления» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/health')return adminPageRedirect(url,'/admin');
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin'&&['kind','q','id'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,url.searchParams.get('kind')==='person'?'/admin/people':'/admin/films');

@@ -230,4 +230,16 @@ await undo(field,unattached.requestId);
 assert.deepEqual([attached(field),both()],[0,2]);
 await execute(unattached.confirmed);
 assert.equal(attached(field),0);
+// «Мои ответы»: the applied assigns the decision still carries, newest first, with the catalogue's own film name; revoked ones are gone.
+const listed=await call('/api/admin/limb/answers');
+assert.equal(listed.status,200,JSON.stringify(listed.body));
+assert.deepEqual(listed.body.answers.map(a=>a.key).sort(),[wood,river,hill,namesake].sort(),JSON.stringify(listed.body));
+assert.deepEqual(listed.body.answers.map(a=>a.at),listed.body.answers.map(a=>a.at).sort().reverse(),'newest first');
+const woodAnswer=listed.body.answers.find(a=>a.key===wood);
+assert.deepEqual([woodAnswer.title,woodAnswer.tmdbId,woodAnswer.filmAdded,woodAnswer.requestId,!!Date.parse(woodAnswer.at)],['Лес','800',true,again.requestId,true],JSON.stringify(woodAnswer));
+assert.ok(woodAnswer.film.title);
+assert.equal(listed.body.truncated,false);
+// A record that left the programme keeps its title.
+sqlite(file,`UPDATE discovery_observation SET residence='archive', source_key='archive:x' WHERE observation_key='${wood}'`);
+assert.equal((await call('/api/admin/limb/answers')).body.answers.find(a=>a.key===wood).title,'Лес');
 console.log('limb-add-film: ok');

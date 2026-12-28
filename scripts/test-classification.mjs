@@ -101,9 +101,6 @@ export const FILES={
  "admin-actions.mjs": {
   "suite": "core"
  },
- "admin-discovery-recovery-page.mjs": {
-  "suite": "core"
- },
  "admin-film-title-api.mjs": {
   "suite": "core"
  },
@@ -193,9 +190,6 @@ export const FILES={
  "admin-live-review.mjs": {
   "suite": "core"
  },
- "admin-limbo-page.mjs": {
-  "suite": "core"
- },
  "admin-channels-api.mjs": {
   "suite": "core"
  },
@@ -218,9 +212,6 @@ export const FILES={
   "suite": "core"
  },
  "admin-prediction-recovery-api.mjs": {
-  "suite": "core"
- },
- "admin-prediction-recovery-page.mjs": {
   "suite": "core"
  },
  "admin-programme-read-guard.mjs": {
@@ -2006,9 +1997,6 @@ export const FILES={
   "note": "8,312-film write stays in core. newTrips*350<60000 is a cap on round trips at a fixed 350ms model, not the runner clock. localMs is only logged."
  },
  "admin-identity-owner-action.mjs": {
-  "suite": "core"
- },
- "admin-identity-revoke-page.mjs": {
   "suite": "core"
  },
  "discovery-catalog-read-census.mjs": {
