@@ -26,6 +26,14 @@ for(const file of ['public/app.js','public/status-footer.js']){
  assert.deepEqual([keep(unread,now).people,keep(unread,now).keptAt],[read.people,{people:now-HOUR}],file+': unread people counts keep the last read ones');
  assert.equal(keep(read,now),read,file);
  assert.equal(keep(unread,now+23*HOUR),unread,file+': a day old people count is dropped');
+ const found={active:9,recognized:4,ready:1,retry:0},withFinds={...read,epgTmdb:{finds:found}};
+ kept={at:now-HOUR,data:withFinds};
+ const restored=keep({...read},now);
+ assert.deepEqual([restored.epgTmdb.finds,restored.keptAt],[found,{finds:now-HOUR}],file+': unread «Находки» counts keep the last read ones');
+ assert.equal(keep(withFinds,now),withFinds,file);
+ kept={at:now,data:restored};
+ assert.deepEqual(keep({...read},now+HOUR).keptAt,{finds:now-HOUR},file+': their age is that of the read');
+ assert.equal(keep({...read},now+24*HOUR).epgTmdb.finds,null,file+': a day old «Находки» count is not restored');
 }
 for(const file of ['public/app.js','public/status-footer.js']){
  const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function dropExpiredFooter'),to=source.indexOf('function storeFooterPart');
@@ -33,6 +41,7 @@ for(const file of ['public/app.js','public/status-footer.js']){
  const data={coverage:{},keptAt:{coverage:now-25*HOUR}};
  assert.deepEqual(drop(data,now),{coverage:null,keptAt:{}},file+': a copy does not extend the age of a kept block');
  assert.equal(at({keptAt:{coverage:now-HOUR}},now),now-HOUR,file+': the data is as old as its oldest block');
+ assert.deepEqual(drop({epgTmdb:{finds:{active:1},other:1},keptAt:{finds:now-25*HOUR}},now),{epgTmdb:{finds:null,other:1},keptAt:{}},file+': an expired kept «Находки» block is cleared where it lives');
 }
 for(const file of ['public/app.js','public/status-footer.js']){
  const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function oldestFooterAt'),oldest=new Function(source.slice(from,source.indexOf('\n',from))+';return oldestFooterAt;')();
