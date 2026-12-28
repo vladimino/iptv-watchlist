@@ -275,6 +275,9 @@ async function catalogAttentionFilms(env){
 const OWNER_SETTING_ACTION='owner_setting';
 const OWNER_RULE_KEYS={'find.rating':'findRating','find.high_rating':'findHighRating','reminder.gap_days':'gapDays','reminder.anticipated_gap_days':'anticipatedGapDays'};
 const ownerRuleDefault=key=>NotificationReconciler.NOTIFICATION_RULE_DEFAULTS[OWNER_RULE_KEYS[key]];
+// The numbers of /admin/settings: the notification rules above and the home «Находки» block.
+const ownerNumberNames=()=>({...OWNER_RULE_KEYS,...OwnerSettings.HOME_FINDS_KEYS});
+const ownerNumberDefault=key=>key in OWNER_RULE_KEYS?ownerRuleDefault(key):OwnerSettings.HOME_FINDS_DEFAULTS[OwnerSettings.HOME_FINDS_KEYS[key]];
 async function ownerSettingsState(env){
  try{return await OwnerSettings.readOwnerSettings(env);}catch{return {available:false,reason:'unreadable',rows:{}};}
 }
@@ -282,14 +285,14 @@ async function adminSettingsValuesOf(env,owner){
  const text=name=>typeof env[name]==='string'?env[name].trim():'',https=name=>/^https:\/\/\S+$/.test(text(name));
  const flag=name=>FEATURE_FLAGS.find(item=>item.name===name).effective(env),username=text('LETTERBOXD_USERNAME');
  const stored=await ownerSettingsState(env),row=key=>stored.rows[key],unread=stored.reason==='unreadable';
- const effective=key=>row(key)?.value??ownerRuleDefault(key);
- const items=Object.fromEntries(Object.keys(OWNER_RULE_KEYS).map(key=>[key,{value:effective(key),default:ownerRuleDefault(key),custom:row(key)?.value!=null,revision:row(key)?.revision??0}]));
+ const effective=key=>row(key)?.value??ownerNumberDefault(key);
+ const items=Object.fromEntries(Object.keys(ownerNumberNames()).map(key=>[key,{value:effective(key),default:ownerNumberDefault(key),custom:row(key)?.value!=null,revision:row(key)?.revision??0}]));
  items['epg.xml_url']={custom:row('epg.xml_url')?.value!=null,revision:row('epg.xml_url')?.revision??0};
  return {contract:'admin-settings-values/1',owner,
   set:{access:!!(text('ADMIN_ACCESS_AUD')&&text('MCP_ACCESS_TEAM_DOMAIN')),epgXmlUrl:row('epg.xml_url')?.value!=null?true:unread?null:https('EPG_XML_URL'),tmdbToken:!!text('TMDB_API_READ_ACCESS_TOKEN'),telegram:!!(text('MONITOR_TELEGRAM_BOT_TOKEN')&&text('MONITOR_TELEGRAM_CHAT_ID')),heartbeat:https('MONITOR_HEARTBEAT_URL')},
   letterboxdUsername:/^[a-zA-Z0-9_-]{1,80}$/.test(username)?username:null,
   schedule:{epg:{...OrchestrationPolicy.EPG_SCHEDULE},letterboxd:LetterboxdSlots.LETTERBOXD_SLOT_TIMES.map(time=>({...time}))},
-  rules:unread?null:Object.fromEntries(Object.entries(OWNER_RULE_KEYS).map(([key,name])=>[name,effective(key)])),
+  rules:unread?null:Object.fromEntries(Object.entries(ownerNumberNames()).map(([key,name])=>[name,effective(key)])),
   editable:stored.available?{available:true,items}:{available:false,reason:stored.reason},
   features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),personNameCheck:flag('PERSON_NAME_CHECK'),localization:flag('LIFECYCLE_LOCALIZATION')},
   technical:{footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};

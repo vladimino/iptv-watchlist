@@ -130,7 +130,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const body={...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,metadata,filmId)};
  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
- const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ПОХОЖИХ ФИЛЬМОВ:\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
+ const answer=await ask(env,now,alive,[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
  const predicted=buildPrediction(answer,{facts,sources,confidence:built.confidence,model:EXECUTOR_MODEL});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};
  return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted},webChars:read?.webChars??null,color:tmdb.blackAndWhite?'чёрно-белый':null};

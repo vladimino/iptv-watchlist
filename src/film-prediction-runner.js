@@ -685,7 +685,10 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
      // the exact reuse is re-proven now: the authorized stored occurrence AND the current ADR 0035 verdict for this film and context
      const generation=await repository.readGeneration(id,item.reuse.eventId);
      let verdict=null;try{verdict=await compat({filmId:id,pointer,record:inputs.get(id),context:contextNow,profile:manifest.profile});}catch{verdict=null;}
-     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:'reuse_moved'};continue;}
+     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){const weak=verdict?.reason==='weak_fingerprint';results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:weak?'reuse_weak':'reuse_moved'};
+     // a held row over a thin fingerprint would never pass: it is dropped, so the planner can select the Film again
+     if(weak&&staged){await drop(item);}
+     continue;}
     }
     const pinned=replayOf?null:await pinProblem(item,inputs.get(id),pointer);
     if(pinned){

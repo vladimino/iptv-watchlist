@@ -163,7 +163,7 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
-    schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3},
+    schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3, findsRating: 4, findsChance: 70, findsCards: 5},
     editable: {available: false, reason: 'schema_missing'},
     features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
@@ -204,8 +204,8 @@ const rows = view => view.panel().split('<li ').slice(1);
 // The owner's values: changed in place with no write; one bar saves them as single writes in an order the server takes; a failure stops, re-reads and waits; undo is new writes.
 {
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
-  const defaults = {'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3};
-  const names = {'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays'};
+  const defaults = {'home_finds.rating': 4, 'home_finds.chance': 70, 'home_finds.cards': 5, 'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3};
+  const names = {'home_finds.rating': 'findsRating', 'home_finds.chance': 'findsChance', 'home_finds.cards': 'findsCards', 'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays'};
   // A small server with the real pair rules. `fail(n)` answers the n-th write: 'lost' (stored, no answer), 'conflict', 'offline'.
   const open = async ({stored = {}, fail = () => null, readable = () => true} = {}) => {
     const rows = Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, {value, revision: 1}]));
@@ -249,27 +249,56 @@ const rows = view => view.panel().split('<li ').slice(1);
   };
 
   const page = await open({stored: {'reminder.gap_days': 21}});
-  assert.equal(page.html().match(/role="spinbutton"/g).length, 4);
+  assert.equal(page.html().match(/role="spinbutton"/g).length, 7);
+  assert.match(page.html(), /Порог исключительной находки[\s\S]*«Находки» на главной[\s\S]*Карточек/);
+  page.step('c', -1, 2); page.step('n', 1);
+  assert.deepEqual([page.node('#i-c').value, page.node('#i-n').value], ['60', '6']);
+  assert.match(page.bar(), /2 изменения не сохранены.*Блок на главной изменится/);
+  await page.press('data-cancel');
   assert.doesNotMatch(page.html(), /i-letterboxd/);
   assert.equal(page.bar(), '');
   assert.match(page.node('#c-g').innerHTML, /обычно 14 · .*сбросить/);
   assert.equal(page.node('#dec-a').disabled, false);
-  page.step('h', -1, 2);
-  assert.equal(page.node('#i-h').value, '3,8');
+  page.step('h', -1);
+  assert.equal(page.node('#i-h').value, '3,5');
   assert.equal(page.node('#row-h').className, 'sv-row dirty');
-  assert.match(page.bar(), /1 изменение не сохранено.*Находок станет больше/);
+  assert.match(page.bar(), /1 изменение не сохранено.*Исключительных находок станет больше/);
   assert.equal(page.posts.length, 0, 'nothing is written before «Сохранить»');
   await page.press('data-cancel');
   assert.deepEqual([page.bar(), page.node('#i-h').value], ['', '4,0']);
 
   // Both of a pair down, then both up: each order keeps the pair valid (the server above checks every write).
-  page.step('h', -1, 5); page.step('r', -1, 8);
+  page.step('h', -1); page.step('r', -1, 2);
   await page.press('data-save');
-  assert.deepEqual(page.posts.map(p => [p.key, p.value]), [['find.high_rating', 3.5], ['find.rating', 3.7]]);
+  assert.deepEqual(page.posts.map(p => [p.key, p.value]), [['find.high_rating', 3.5], ['find.rating', 3.5]]);
   assert.match(page.bar(), /Сохранено.*Вернуть как было/);
   await page.press('data-undo');
   assert.deepEqual(page.posts.slice(2).map(p => [p.key, p.value, p.expectedRevision]), [['find.rating', null, 1], ['find.high_rating', null, 1]]);
   assert.equal(page.bar(), '');
+
+  // A value stored in tenths is shown as it is; the first step puts it on the half-star grid, and only that grid is accepted.
+  const tenths = await open({stored: {'find.high_rating': 4.3}});
+  assert.deepEqual([tenths.node('#i-h').value, tenths.node('#row-h').className, tenths.bar()], ['4,3', 'sv-row', '']);
+  tenths.step('h', 1);
+  assert.equal(tenths.node('#i-h').value, '4,5');
+  tenths.type('h', '4,2');
+  assert.match(tenths.node('#c-h').innerHTML, /шаг 0,5/);
+  await tenths.press('data-cancel');
+  tenths.step('h', -1);
+  assert.equal(tenths.node('#i-h').value, '4,0');
+  await tenths.press('data-save');
+  assert.doesNotMatch(tenths.bar(), /data-undo/);
+
+  // Beside a paired value in tenths a press never goes the other way, and «Вернуть как было» does not offer half a pair.
+  const pair=await open({stored:{'find.rating':4.4,'find.high_rating':4.3}});
+  assert.deepEqual([pair.node('#dec-r').disabled,pair.node('#inc-h').disabled,pair.node('#inc-r').disabled],[true,true,false]);
+  pair.step('r',-1);pair.step('h',1);
+  assert.deepEqual([pair.node('#i-r').value,pair.node('#i-h').value,pair.bar()],['4,4','4,3','']);
+  const both=await open({stored:{'find.high_rating':4.3}});
+  both.step('r',1);both.step('h',1);both.step('h',1);
+  await both.press('data-save');
+  assert.match(both.bar(),/Сохранено/);
+  assert.doesNotMatch(both.bar(),/data-undo/);
 
   // Typed values: below the floor or across the pair is said on the row and cannot be saved.
   page.type('g', '10');
