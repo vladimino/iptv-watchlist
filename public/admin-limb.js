@@ -726,7 +726,7 @@ function gardenAnswerRow(row) {
   else if (!row.done && !row.unknown) side = `<button type="button" class="pc-link" data-ask="${gardenEscape(id)}"${gd.busy || gd.hold ? ' disabled' : ''}>Отозвать</button>`;
   const line = row.note ? `<em class="${row.done ? 'is-done' : ''}"${row.done ? ' role="status"' : ' role="alert"'}>${gardenEscape(row.note)}</em>`
     : asked ? `<em>Связь снимется${row.filmAdded ? ', а добавленный фильм уберётся из каталога' : ''}</em>` : '';
-  return `<li${row.done ? ' class="is-gone"' : ''}><div class="gd-answer"><b>${gardenEscape(row.title)}</b><span><span aria-hidden="true">→</span> <a href="https://www.themoviedb.org/movie/${gardenEscape(row.tmdbId)}" target="_blank" rel="noopener">${gardenEscape(gardenFilmName(row))}</a></span>${line}</div>${side}</li>`;
+  return `<li${row.done ? ' class="is-gone"' : ''}><div class="gd-answer"><b>${gardenEscape(row.title)}</b> <span><span aria-hidden="true">→</span>&nbsp;<a href="https://www.themoviedb.org/movie/${gardenEscape(row.tmdbId)}" target="_blank" rel="noopener">${gardenEscape(gardenFilmName(row))}</a></span>${line}</div>${side}</li>`;
 }
 function gardenAnswersList() {
   const answers = gd.answers;

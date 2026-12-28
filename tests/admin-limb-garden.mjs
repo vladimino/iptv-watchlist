@@ -514,6 +514,8 @@ for (const [refusal, label] of [['film_absent', 'Добавляю фильм…'
   assert.match(html, /TMDB 2</, 'a film outside the catalogue is named by its id');
   assert.match(html, /Показать ещё 5/);
   assert.doesNotMatch(html, /Передача 20<|Отмеченные «не фильм»/);
+  // Title, arrow and film are one inline line of text, a change read left to right.
+  assert.match(html, /<b>Передача 0<\/b> <span><span aria-hidden="true">→<\/span>&nbsp;<a [^>]+>Фильм 0 \(2001\)<\/a><\/span>/);
   await page.click('data-act', 'answers-more');
   assert.match(page.html(), /Передача 24</);
   // Asked first; «Нет» writes nothing; then the existing preview, confirm and execute, and the added film is removed.
