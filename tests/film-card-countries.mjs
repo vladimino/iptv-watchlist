@@ -30,7 +30,7 @@ const ru = code => new Intl.DisplayNames(['ru'], {type: 'region'}).of(code);
 assert.equal(line(['US']), 'США', 'the short card name');
 assert.equal(line(['FR', 'US']), ru('FR') + ', США');
 assert.equal(line(['US', 'FR', 'DE', 'IT']), 'США, ' + ru('FR') + ' +2');
-assert.equal(vm.runInContext("Countries.all(['US'])", context), ru('US'), 'the Film page keeps the full name');
+assert.equal(vm.runInContext("Countries.all(['US'])", context), 'США', 'the Film page writes the same short name');
 assert.equal(line(['SU', 'CS']), 'СССР, Сербия и Черногория');
 assert.equal(line([]), '');
 assert.equal(line(undefined), '');
