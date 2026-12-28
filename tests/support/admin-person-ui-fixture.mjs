@@ -10,6 +10,7 @@ import {world, canonize, seedPerson, bulkPersons, ownerName, films, credit, exec
 import * as Members from '../../src/canonical-person-membership.js';
 import * as SearchReader from '../../src/person-search-reader.js';
 import * as DetailRoute from '../../src/person-detail-route.js';
+import * as PersonPageRoute from '../../src/person-page-route.js';
 import * as FilmSearchReader from '../../src/film-search-reader.js';
 import * as FilmDetailRoute from '../../src/film-detail-route.js';
 import * as CanonicalReadModel from '../../src/canonical-read-model.js';
@@ -77,7 +78,7 @@ export function adminRoute(file, options = {}) {
   const context = vm.createContext({
     Response, Request, Headers, URL, URLSearchParams, Date, Intl, Map, Set, JSON, Promise, Object, Array, Number, String, Error, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, console,
     json: (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}),
-    PersonSearchReader: SearchReader, PersonDetailRoute: DetailRoute, CanonicalPersonOwnerPreview, FilmSearchReader, FilmDetailRoute, CanonicalReadModel, FilmAggregateResolver,
+    PersonSearchReader: SearchReader, PersonDetailRoute: DetailRoute, PersonPageRoute, CanonicalPersonOwnerPreview, FilmSearchReader, FilmDetailRoute, CanonicalReadModel, FilmAggregateResolver,
     fetch: () => { counters.fetch += 1; throw new Error('network must not be touched'); },
   });
   vm.runInContext(fs.readFileSync(JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}')['src/admin/read.js'] ?? 'src/admin/read.js', 'utf8'), context);

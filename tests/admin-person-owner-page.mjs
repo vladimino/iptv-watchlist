@@ -63,18 +63,23 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.doesNotMatch(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {value: '"><script>'}}), /<script>/, 'the value is escaped');
   // an original kept in Russian is never shown as the original when a Latin name is on record, and not at all without one
   const russian = {...detail, person: {...detail.person, name: {value: 'Эбби Ли Кершоу', tier: 'owner'}, originalName: 'Эбби Ли', aliases: [{value: 'Эбби Ли', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]}};
-  assert.match(api.adminPersonDetailPanel({detail: russian, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /<p class="pc-original">Abbey Lee<\/p>/);
-  assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /pc-original/);
+  assert.match(api.adminPersonDetailPanel({detail: russian, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /<p class="pc-original" data-person-original>Abbey Lee<\/p>/);
+  assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /class="pc-original" data-person-original>/);
 }
 
 // Other Russian names (accepted, stored as Russian or added by the owner; never guessed by script) are listed read-only under the field, each with «Сделать главным».
 {
   const person = {...detail.person, name: {value: 'Эбби Ли'}, aliases: [{value: 'Эбби Ли', kind: 'name', accepted: true}, {value: 'Эбби Ли Кершоу', kind: 'name', accepted: true, source: 'tmdb'}, {value: 'Эбби Кершо', kind: 'name', source: 'owner', language: null, accepted: false}, {value: 'Еббі Лі', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]};
   const html = api.adminPersonOwnerEditor(person, {phase: 'idle'});
-  assert.match(html, /<p class="pc-current" data-owner-current>Эбби Ли<\/p>/);
+  assert.match(html, /<h2 id="admin-detail-title" tabindex="-1">Эбби Ли<\/h2>/, 'the main name heads the list');
   assert.match(html, /data-owner-value value=""/, 'the field is empty');
-  assert.match(html, /<span>Эбби Ли Кершоу<\/span><small>TMDB<\/small><button [^>]*data-owner-variant="Эбби Ли Кершоу"[^>]*>Сделать главным/);
-  assert.match(html, /<span>Эбби Кершо<\/span><small>добавлен тобой<\/small>/);
+  assert.match(html, /data-owner-variant="Эбби Ли Кершоу"[^>]*title="Сделать главным"[^>]*>.*?<\/button><span class="fc-name">Эбби Ли Кершоу<\/span><small>TMDB<\/small>/);
+  assert.match(html, /<span class="fc-name">Эбби Кершо<\/span><small>добавлен тобой<\/small>/);
+  assert.match(html, /<div class="pc-field fc-add" hidden>/, 'the field waits for «+ Добавить имя»');
+  // «Другие написания»: the TMDB spellings already on the card that are not in the list of names, closed until pressed.
+  const spelt = {...person, aliases: [...person.aliases, {value: 'Abbey Lee Kershaw', kind: 'name', source: 'tmdb'}]};
+  assert.match(api.adminPersonOwnerEditor(spelt, {phase: 'idle'}), /aria-expanded="false">Другие написания<\/button>.*<ul class="fc-all pj-all" data-person-spellings-list hidden><li>Abbey Lee Kershaw<\/li><\/ul>/);
+  assert.match(api.adminPersonOwnerEditor(spelt, {phase: 'idle', spellings: true}), /data-person-spellings-list><li>/);
   assert.doesNotMatch(html, /data-owner-variant="(Эбби Ли|Еббі Лі|Abbey Lee)"/);
 }
 
@@ -184,7 +189,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.equal(posts('ownerConfirm').at(-1)[2].ownerConfirm.input.action, 'add_alias');
   const added = await read();
   assert.equal(added.person.name.value, name);
-  assert.match(api.adminPersonOwnerEditor(added.person, {phase: 'idle'}), /<span>Клинтон Иствуд<\/span><small>добавлен тобой<\/small>/);
+  assert.match(api.adminPersonOwnerEditor(added.person, {phase: 'idle'}), /<span class="fc-name">Клинтон Иствуд<\/span><small>добавлен тобой<\/small>/);
   const again = slotFor(added);
   again.field.value = 'Клинтон Иствуд';
   await again.press(attrs('add'));
@@ -201,6 +206,10 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const switched = await read();
   assert.equal(switched.person.name.value, 'Клинтон Иствуд');
   assert.ok(api.adminPersonOwnerEditor(switched.person, {phase: 'idle'}).includes('data-owner-variant="' + name + '"'), 'the previous name stays to switch back to');
+  // AIR-1253: the journal of the card proves the switch from what the writer stored.
+  const main = switched.person.aliases.find(item => item.preferred);
+  assert.ok(main.namedAt);
+  assert.equal(switched.person.aliases.find(item => item.value === name).previousAt, main.namedAt, 'the replaced name is stored at the moment the new one is set');
 }
 
 // 7. a second «Добавить» while the card is being read again waits for it: the first name became the main one, so the second is a variant
@@ -244,7 +253,7 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {v
   const carrier = rows(world, "SELECT person_id FROM person_dimension WHERE dimension='localization' AND value='Первое Имя'")[0].person_id;
   assert.equal(sqliteSync(['-bail', world], {input: `INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${carrier}','name','Первое Имя',NULL);`, encoding: 'utf8'}).status, 0);
   await prefer('Второе Имя');
-  assert.match(api.adminPersonOwnerEditor((await card()).person, {phase: 'idle'}), /<span>Первое Имя<\/span><small>было раньше<\/small>/);
+  assert.match(api.adminPersonOwnerEditor((await card()).person, {phase: 'idle'}), /<span class="fc-name">Первое Имя<\/span><small>было раньше<\/small>/);
   assert.match(rows(world, "SELECT provenance_json FROM person_alias WHERE value='Первое Имя'")[0].provenance_json, /"source":"previous"/);
 }
 

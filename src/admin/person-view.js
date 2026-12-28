@@ -43,6 +43,12 @@ function adminPersonTitle(card) {
   return card.nameFallback || ADMIN_PERSON_NAME_STATE_TEXT[card.nameState] || 'без имени';
 }
 
+// The heading of the card: the Russian name, else the Latin one.
+function adminPersonHeading(person) {
+  const latin = adminPersonLatinName(person.originalName, person.aliases);
+  return adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: latin || (person.nameFallback && person.nameFallback.value)});
+}
+
 // A row of the canonical Person search: one line, name and role. Every row is one canonical person.id; a typed verdict without a Person is a row with no link and no competing id.
 function adminPersonHit(row, state) {
   if (!row.id) {
@@ -160,6 +166,13 @@ function adminPersonDetailTyped(detail) {
   const reason = detail.reason ? `<p class="pl-note">${adminEscape(adminPersonReason(detail.reason))}</p>` : '';
   return `<section class="admin-person-card pc" data-admin-person-detail="${adminEscape(detail.verdict)}"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(text[0])}</h2><p class="pl-note">${adminEscape(text[1])}</p>${reason}</section>`;
 }
+// Roles and the two counts. A count that could not be read has no row.
+function adminPersonFacts(person) {
+  const counters = person.counters || {};
+  const rows = [['Роли', adminPersonRoles(person.roles)], ['Фильмы', counters.films], ['Ты видел', counters.watched]]
+    .filter(([, value]) => value !== '' && value !== null && value !== undefined).map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
+  return rows ? `<dl class="pc-credits">${rows}</dl>` : '';
+}
 function adminPersonDetailPanel(model, state) {
   const detail = model.detail;
   if (!detail || !detail.person) return adminPersonDetailTyped(detail || {verdict: 'unavailable', reason: 'person_read_unavailable'});
@@ -167,14 +180,15 @@ function adminPersonDetailPanel(model, state) {
   // The name editor and the merge are offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
   const editable = detail.authority && detail.authority.mode === 'canonical' && (detail.verdict === 'found' || detail.verdict === 'conflict') && Number.isSafeInteger(person.revision);
   const latin = adminPersonLatinName(person.originalName, person.aliases);
-  const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: latin || (person.nameFallback && person.nameFallback.value)});
-  const original = latin && latin !== title ? `<p class="pc-original">${adminEscape(latin)}</p>` : '';
-  const meta = [adminPersonRoles(person.roles), adminPersonTmdbLink(person.externalIds)].filter(Boolean).join('<span aria-hidden="true">·</span>');
+  const title = adminPersonHeading(person);
+  const original = `<p class="pc-original" data-person-original${latin && latin !== title ? '' : ' hidden'}>${adminEscape(latin || '')}</p>`;
+  const meta = adminPersonTmdbLink(person.externalIds);
   const redirected = detail.verdict === 'redirected' && detail.redirectedFrom
     ? '<p class="pc-warn" data-admin-person-redirect>Открыт человек, с которым объединили запрошенного.</p>' : '';
   const nameConflict = detail.conflicts && detail.conflicts.name
     ? `<p class="pc-warn" data-admin-person-name-conflict>Есть другой вариант имени: ${detail.conflicts.name.candidates.map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
-  const head = `<header class="pc-head">${adminPersonPortrait(detail.portrait, title)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>${original}<p class="pc-meta">${meta}</p>${redirected}${nameConflict}</div></header>`;
-  return `<section class="admin-person-card pc" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : '<p class="pl-note">Здесь ничего изменить нельзя.</p>'}`
-    + `${adminPersonFilmography(model, state)}${editable ? adminPersonMergeEditor(person) : ''}</section>`;
+  const names = editable ? adminPersonOwnerEditor(person, {phase: 'idle'})
+    : `<div class="fc-main">${adminPersonMainMark(Boolean(person.name && person.name.value))}<h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2></div><p class="pl-note">Здесь ничего изменить нельзя.</p>`;
+  const head = `<header class="pc-head fc-head">${adminPersonPortrait(detail.portrait, title)}<div class="fc-title">${names}</div><div class="fc-meta">${original}<p class="pc-meta">${meta}</p>${redirected}${nameConflict}</div><div class="fc-cred">${adminPersonFacts(person)}</div></header>`;
+  return `<section class="admin-person-card pc" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${adminPersonFilmography(model, state)}${editable ? adminPersonMergeEditor(person) : ''}</section>`;
 }

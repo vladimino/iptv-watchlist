@@ -75,10 +75,13 @@ function adminPersonOwnerMount(host, person, deps) {
     const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;
     const act = target && target.getAttribute('data-owner-act');
     if (!act) {
+      const spell = event.target && event.target.closest ? event.target.closest('[data-person-spellings]') : null;
+      if (spell && spell.getAttribute('data-person-spellings') !== null) { read(); state.spellings = !state.spellings; paint(); return undefined; }
       const pick = event.target && event.target.closest ? event.target.closest('[data-owner-variant]') : null;
       const value = pick && pick.getAttribute('data-owner-variant');
       return value ? write(value) : undefined;
     }
+    if (act === 'open') { state.open = true; paint(); const field = host.querySelector('[data-owner-value]'); if (field && field.focus) field.focus(); return undefined; }
     if (act === 'add') return write();
     if (act === 'reload' && deps.reload) await deps.reload();
   };

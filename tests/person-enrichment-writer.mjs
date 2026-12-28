@@ -181,7 +181,7 @@ console.log('person-enrichment-writer: ok');
  exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
  const command=async(action,value)=>{const input={action,personId:PID,revision:rev(file),value};const preview=await previewOwnerCommand(env,input);const done=await confirmOwnerCommand(env,{input,digest:preview.digest});assert.equal(done.state,'applied');};
  const {adminPersonNameRows}=new Function('adminEscape',fs.readFileSync('src/admin/person-owner-view.js','utf8')+'\nreturn {adminPersonNameRows};')(value=>String(value));
- const listed=async()=>{const person=await readCanonicalPerson(env,PID);return {name:person.name.value,rows:[...adminPersonNameRows(person).matchAll(/<span>([^<]*)<\/span><small>([^<]*)<\/small>/g)].map(found=>found[1]+' | '+found[2]),person};};
+ const listed=async()=>{const person=await readCanonicalPerson(env,PID);return {name:person.name.value,rows:[...adminPersonNameRows(person).matchAll(/<span class="fc-name">([^<]*)<\/span><small>([^<]*)<\/small>/g)].map(found=>found[1]+' | '+found[2]),person};};
 
  // a variant of the owner without a language (the shape of «Сандра Баллок»): accepted false, language null, still listed as theirs
  await command('prefer','Брюс Уиллис');
@@ -222,7 +222,7 @@ console.log('person-enrichment-writer: ok');
  exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
  const prefer=async value=>{const input={action:'prefer',personId:PID,revision:rev(file),value};const preview=await previewOwnerCommand(env,input);assert.equal((await confirmOwnerCommand(env,{input,digest:preview.digest})).state,'applied');};
  const {adminPersonNameRows}=new Function('adminEscape',fs.readFileSync('src/admin/person-owner-view.js','utf8')+'\nreturn {adminPersonNameRows};')(value=>String(value));
- const marked=async value=>(adminPersonNameRows(await readCanonicalPerson(env,PID)).match(new RegExp('<span>'+value+'</span><small>([^<]*)</small>'))||[])[1];
+ const marked=async value=>(adminPersonNameRows(await readCanonicalPerson(env,PID)).match(new RegExp('<span class="fc-name">'+value+'</span><small>([^<]*)</small>'))||[])[1];
  const record=(value,source)=>exec(file,`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES ('${PID}','${PID}','name','${value}','${source}',NULL,'name','${AT}',NULL);`);
  await prefer('Первое Имя');
  // a legacy row of the carrier record without provenance
