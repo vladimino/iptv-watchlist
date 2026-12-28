@@ -10,6 +10,10 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "admin-film-titles.mjs": {
+  "suite": "core",
+  "note": "AIR-1250: the owner read of TMDB titles of one Film; refusals ask TMDB nothing."
+ },
  "country-filter.mjs": {
   "suite": "core"
  },
@@ -1613,9 +1617,6 @@ export const FILES={
   "suite": "core"
  },
  "admin-film-metadata-api.mjs": {
-  "suite": "core"
- },
- "admin-film-metadata-page.mjs": {
   "suite": "core"
  },
  "d1-cost.mjs": {

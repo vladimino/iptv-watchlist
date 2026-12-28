@@ -49,14 +49,15 @@ function adminRemovalMarkup(view,busy){
  if(view.state!=='live')return '';
  if(view.found)return adminRemovalConfirm(view.found,busy);
  if(view.refusal)return `<div class="pc-error" role="alert" tabindex="-1">${view.refusal}</div>`;
- return `${note}<div class="pc-check-actions"><button type="button" class="pc-button is-quiet" data-removal-action="preview"${busy?' disabled':''}>${busy==='preview'?'Проверяю…':'Убрать из каталога'}</button></div><p class="pc-check-note">Если это не фильм или мусорная запись. Потом можно вернуть.</p>`;
+ const cross=typeof adminIcon==='function'?adminIcon('<path d="M6 6l12 12M18 6 6 18"/>'):'';
+ return `${note}<div class="pc-check-actions"><button type="button" class="fc-act is-remove" data-removal-action="preview"${busy?' disabled':''}>${cross}${busy==='preview'?'Проверяю…':'Убрать из каталога'}</button></div>`;
 }
 // A removed Film's card keeps its name, links and credits, and offers only the way back: every other control of the card goes.
 function adminRemovalStrip(host){
  const card=host.querySelector('.pc');
  if(!card)return;
- for(const node of card.querySelectorAll('.pc > section:not([data-film-removal]), .pc > details, [data-admin-canonical] > *:not(.pc-head):not(.pc-credits), [data-tmdb-stopped], .pc-warn')){
-  if(!node.matches('[data-admin-canonical]'))node.remove();
+ for(const node of card.querySelectorAll('.pc > section:not([data-admin-canonical]), [data-film-check], .fc-names, .fc-under, .fc-all, [data-title-result], [data-admin-canonical] [data-admin-review-unavailable], [data-tmdb-stopped], .pc-warn, .fc-main .fc-home')){
+  node.remove();
  }
 }
 function adminRemovalStatus(host,removedAt){

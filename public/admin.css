@@ -320,9 +320,6 @@
 .admin-technical{min-width:0;margin:12px 0}
 .admin-technical summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
 .admin-technical summary:focus{outline:2px solid var(--lime);outline-offset:2px}
-.title-review-journal{margin:12px 0}
-.title-review-journal summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
-.title-review-journal summary:focus{outline:2px solid var(--lime);outline-offset:2px}
 .admin-technical dl,.admin-technical ul{overflow-wrap:anywhere}
 
 /* Unified identity queue on /admin/limb (read-only). */
@@ -369,24 +366,6 @@
 .ch-summary{margin:14px 0 8px}
 @media(max-width:800px){.ch-filters .f-seg,.ch-editor .f-seg,.ch-bulk .f-seg{width:100%;display:grid;grid-template-columns:1fr 1fr}.ch-filters .ch-select{flex:1 1 100%}.ch .f-seg button,.ch .f-chip,.ch-select{min-height:44px}.ch-select{font-size:16px}.ch-editor{padding-left:12px}.ch-editor .ch-select{width:100%}.ch-row .pl-row{flex-wrap:wrap;gap:4px 10px}.ch-row .pl-name{white-space:normal}.ch-row .pl-name i{display:block;margin:0}.ch-groups label{grid-template-columns:minmax(0,1fr)}.ch-bulk{bottom:8px;padding:10px}}
 
-/* AIR-635: provenance of the film metadata */
-.admin-meta{margin-top:18px;max-width:100%}
-.admin-meta summary{cursor:pointer;font-weight:600}
-.admin-meta-fields{list-style:none;margin:12px 0;padding:0;display:flex;flex-direction:column;gap:12px}
-.admin-meta-field{border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
-.admin-meta-field h4{margin:0 0 6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.admin-meta-value{margin:0 0 6px;overflow-wrap:anywhere}
-.admin-meta-lineage{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:0 0 8px}
-.admin-meta-lineage dt{color:var(--muted)}
-.admin-meta-lineage dd{margin:0;overflow-wrap:anywhere}
-.admin-meta-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
-.admin-meta-controls label{display:flex;flex-direction:column;gap:2px;flex:1 1 220px;min-width:0}
-.admin-meta-controls input{width:100%;box-sizing:border-box}
-.admin-meta-status{min-height:1.4em;margin:8px 0}
-.admin-meta-history-row{margin-bottom:10px;overflow-wrap:anywhere}
-@media(max-width:800px){.admin-meta-controls button{width:100%}.admin-meta-lineage{grid-template-columns:minmax(0,1fr)}}
-.admin-meta-pending{border:2px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
-.admin-meta-controls textarea{width:100%;box-sizing:border-box;font:inherit;resize:vertical}
 /* AIR-982 S5: canonical Person group and card (read only) */
 .admin-film-list{list-style:none;margin:8px 0;padding:0}
 .import-card{max-width:640px}
@@ -514,7 +493,7 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 @media(max-width:560px){.pc-head{gap:16px}.pc-photo,.pc-photo img{width:84px}.pc-photo img{height:126px}.admin-card .pc h2{font-size:25px;letter-spacing:-.4px}.pc-field{flex-direction:column;align-items:stretch}.pc-input{flex:none;width:100%}.pc-film{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.pc-film-title{grid-column:1 / -1}.pc-film-role{text-align:right}.pc-confirm{padding:14px}.pc-sides{gap:8px}.pc-side{padding:10px}}
 @media(max-width:760px){.admin-is-catalog .admin-shell .admin-workspace{gap:14px;margin-top:16px}.admin-is-catalog .admin-views{flex-direction:row;flex-wrap:wrap;gap:6px}.admin-is-catalog .admin-views a{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px}.admin-is-catalog .admin-views a[aria-current=page]{border-color:#748e47}}
 /* The Film card on the same template: a quiet second field, compact credits, and the two closed blocks without the former controls. */
-.pc-original[hidden],.pc-variants[hidden]{display:none}
+.pc-original[hidden]{display:none}
 .pc-current{margin:0 0 14px;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
 .pc-current.is-empty{color:var(--muted)}
 .admin-card .pc-others,.pc-others{list-style:none;margin:14px 0 0;padding:0}
@@ -528,15 +507,8 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .title-review-result{margin:10px 0 0;color:var(--lime);font-size:14px}
 .title-review-result:empty{display:none}
 .title-review-result.is-failed{color:#ffcfbd}
-.pc-variants{margin:16px 0 0;font-size:14px;color:var(--muted)}
 .admin-card .pc-credits{margin:28px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:14px;line-height:1.5}
 .admin-card .pc-credits div{grid-template-columns:6.5em minmax(0,1fr);gap:12px;padding:3px 0;border:0}
-.pc .title-review-journal,.pc .admin-meta{margin:8px 0 0;font-size:14px;color:var(--muted)}
-.pc .title-review-journal summary,.pc .admin-meta summary{min-height:36px;display:flex;align-items:center;font-weight:400;cursor:pointer}
-.pc .admin-meta input,.pc .admin-meta textarea{min-height:44px;padding:8px 12px;border:1px solid #495440;border-radius:10px;background:var(--bg);color:var(--text);font:inherit}
-.pc .admin-meta button{min-height:44px;padding:8px 16px;border:1px solid #495440;border-radius:10px;background:none;color:var(--text);font:inherit;cursor:pointer}
-.pc .admin-meta button:hover:enabled{border-color:var(--lime);color:var(--lime)}
-.pc .admin-meta button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:800px){.admin-card .pc-credits div{grid-template-columns:5.5em minmax(0,1fr)}}
 .pc-credits a{color:inherit;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:3px}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}
@@ -660,9 +632,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .admin-technical{min-width:0;margin:12px 0}
 .admin-technical summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
 .admin-technical summary:focus{outline:2px solid var(--lime);outline-offset:2px}
-.title-review-journal{margin:12px 0}
-.title-review-journal summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
-.title-review-journal summary:focus{outline:2px solid var(--lime);outline-offset:2px}
 .admin-technical dl,.admin-technical ul{overflow-wrap:anywhere}
 
 /* Unified identity queue on /admin/limb (read-only). */
@@ -709,24 +678,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .ch-summary{margin:14px 0 8px}
 @media(max-width:800px){.ch-filters .f-seg,.ch-editor .f-seg,.ch-bulk .f-seg{width:100%;display:grid;grid-template-columns:1fr 1fr}.ch-filters .ch-select{flex:1 1 100%}.ch .f-seg button,.ch .f-chip,.ch-select{min-height:44px}.ch-select{font-size:16px}.ch-editor{padding-left:12px}.ch-editor .ch-select{width:100%}.ch-row .pl-row{flex-wrap:wrap;gap:4px 10px}.ch-row .pl-name{white-space:normal}.ch-row .pl-name i{display:block;margin:0}.ch-groups label{grid-template-columns:minmax(0,1fr)}.ch-bulk{bottom:8px;padding:10px}}
 
-/* AIR-635: provenance of the film metadata */
-.admin-meta{margin-top:18px;max-width:100%}
-.admin-meta summary{cursor:pointer;font-weight:600}
-.admin-meta-fields{list-style:none;margin:12px 0;padding:0;display:flex;flex-direction:column;gap:12px}
-.admin-meta-field{border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
-.admin-meta-field h4{margin:0 0 6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.admin-meta-value{margin:0 0 6px;overflow-wrap:anywhere}
-.admin-meta-lineage{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:0 0 8px}
-.admin-meta-lineage dt{color:var(--muted)}
-.admin-meta-lineage dd{margin:0;overflow-wrap:anywhere}
-.admin-meta-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
-.admin-meta-controls label{display:flex;flex-direction:column;gap:2px;flex:1 1 220px;min-width:0}
-.admin-meta-controls input{width:100%;box-sizing:border-box}
-.admin-meta-status{min-height:1.4em;margin:8px 0}
-.admin-meta-history-row{margin-bottom:10px;overflow-wrap:anywhere}
-@media(max-width:800px){.admin-meta-controls button{width:100%}.admin-meta-lineage{grid-template-columns:minmax(0,1fr)}}
-.admin-meta-pending{border:2px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
-.admin-meta-controls textarea{width:100%;box-sizing:border-box;font:inherit;resize:vertical}
 /* AIR-982 S5: canonical Person group and card (read only) */
 .admin-film-list{list-style:none;margin:8px 0;padding:0}
 .import-card{max-width:640px}
@@ -854,7 +805,7 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 @media(max-width:560px){.pc-head{gap:16px}.pc-photo,.pc-photo img{width:84px}.pc-photo img{height:126px}.admin-card .pc h2{font-size:25px;letter-spacing:-.4px}.pc-field{flex-direction:column;align-items:stretch}.pc-input{flex:none;width:100%}.pc-film{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.pc-film-title{grid-column:1 / -1}.pc-film-role{text-align:right}.pc-confirm{padding:14px}.pc-sides{gap:8px}.pc-side{padding:10px}}
 @media(max-width:760px){.admin-is-catalog .admin-shell .admin-workspace{gap:14px;margin-top:16px}.admin-is-catalog .admin-views{flex-direction:row;flex-wrap:wrap;gap:6px}.admin-is-catalog .admin-views a{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px}.admin-is-catalog .admin-views a[aria-current=page]{border-color:#748e47}}
 /* The Film card on the same template: a quiet second field, compact credits, and the two closed blocks without the former controls. */
-.pc-original[hidden],.pc-variants[hidden]{display:none}
+.pc-original[hidden]{display:none}
 .pc-current{margin:0 0 14px;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
 .pc-current.is-empty{color:var(--muted)}
 .admin-card .pc-others,.pc-others{list-style:none;margin:14px 0 0;padding:0}
@@ -868,15 +819,8 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .title-review-result{margin:10px 0 0;color:var(--lime);font-size:14px}
 .title-review-result:empty{display:none}
 .title-review-result.is-failed{color:#ffcfbd}
-.pc-variants{margin:16px 0 0;font-size:14px;color:var(--muted)}
 .admin-card .pc-credits{margin:28px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:14px;line-height:1.5}
 .admin-card .pc-credits div{grid-template-columns:6.5em minmax(0,1fr);gap:12px;padding:3px 0;border:0}
-.pc .title-review-journal,.pc .admin-meta{margin:8px 0 0;font-size:14px;color:var(--muted)}
-.pc .title-review-journal summary,.pc .admin-meta summary{min-height:36px;display:flex;align-items:center;font-weight:400;cursor:pointer}
-.pc .admin-meta input,.pc .admin-meta textarea{min-height:44px;padding:8px 12px;border:1px solid #495440;border-radius:10px;background:var(--bg);color:var(--text);font:inherit}
-.pc .admin-meta button{min-height:44px;padding:8px 16px;border:1px solid #495440;border-radius:10px;background:none;color:var(--text);font:inherit;cursor:pointer}
-.pc .admin-meta button:hover:enabled{border-color:var(--lime);color:var(--lime)}
-.pc .admin-meta button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:800px){.admin-card .pc-credits div{grid-template-columns:5.5em minmax(0,1fr)}}
 .pc-credits a{color:inherit;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:3px}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}
@@ -1147,3 +1091,54 @@ a.wz-back{display:inline-flex;align-items:center;text-decoration:none}
 .pl-toggle::before{content:'▸';width:12px;font-size:14px}
 .pl-toggle[aria-expanded=true]::before{content:'▾'}
 .pl-toggle:hover{color:var(--lime)}
+/* AIR-1250: the Film card. The list of names beside the poster, the facts under it, the log, and the actions on the Film in a panel of their own. */
+.fc-head{display:grid;grid-template-columns:160px minmax(0,1fr);grid-template-areas:"photo title" "photo meta" "photo cred";grid-template-rows:auto auto 1fr;gap:0 24px;align-items:start}
+.fc-head .pc-photo{grid-area:photo;width:160px}.fc-head .pc-photo img{width:160px;height:240px}
+.fc-title{grid-area:title;min-width:0}.fc-meta{grid-area:meta;min-width:0}.fc-cred{grid-area:cred;min-width:0}
+.fc-main{display:flex;gap:6px;align-items:flex-start}.fc-main h2{align-self:center;min-width:0;overflow-wrap:anywhere}
+.fc-home{flex:none;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:8px;background:none;color:var(--muted)}
+button.fc-home{cursor:pointer}button.fc-home:hover:enabled{color:var(--lime);background:var(--raised)}button.fc-home:disabled{opacity:.5}
+.fc-home.is-main{color:var(--lime)}
+.admin-card .fc-names,.fc-names{list-style:none;margin:4px 0 0;padding:0}.fc-names[hidden]{display:none}
+.fc-names .pc-other{flex-wrap:nowrap;gap:6px;min-height:36px;padding:0;border:0;font-size:17px}
+.fc-names .pc-other>.fc-name{flex:0 1 auto}.fc-names .pc-other>span.fc-home{flex:none}
+.pc .fc-names .pc-other-x{margin-left:auto}
+.fc-under{display:flex;flex-wrap:wrap;gap:0 18px;align-items:center;min-height:40px;margin-left:42px}
+.fc-under .pc-link{min-height:40px}.fc-under [hidden]{display:none}
+.fc-add{width:100%;padding:2px 0}
+.fc-add .pc-input{height:40px;font-size:16px;padding:0 12px}.fc-add .pc-button{height:40px;min-height:40px;padding:0 16px}
+.fc-title .title-review-result{margin:4px 0 0 42px}
+.fc-title>.pl-note,.fc-title [data-admin-review-unavailable]{margin-left:42px;padding-left:0}
+.fc-all{margin:4px 0 6px 42px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:14px}
+.fc-all[hidden]{display:none}.admin-card .fc-all .pl-note{margin:0;padding:0}
+.admin-card .fc-all dl div{grid-template-columns:minmax(0,9em) minmax(0,1fr);gap:10px;padding:3px 0;border:0;overflow-wrap:anywhere}
+.fc-meta .pc-original,.fc-meta .pc-meta,.fc-meta .pc-warn{margin:6px 0 0 42px}
+.admin-card .fc-cred .pc-credits{margin:12px 0 0 42px;padding-top:10px}
+.fc-cred>.pl-note{margin:8px 0 0 42px;padding:0}
+.admin-card .fc-about{margin:12px 0 0 42px;max-width:52em;font-size:14px;line-height:1.55;color:#c3ccbe;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.admin-card .fc-about.is-open{display:block}
+.fc-more{margin-left:42px}.fc-more[hidden]{display:none}
+.fc-log{margin:24px 0 0;padding-top:14px;border-top:1px solid var(--line)}.fc-log[hidden]{display:none}
+.admin-card .pc .fc-log h3{margin:0 0 6px;font-size:13px;color:var(--muted)}
+.fc-log ol{list-style:none;margin:0;padding:0;font-size:14px}
+.admin-card .fc-log li{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:12px;padding:6px 0;border-top:1px solid #242b24}
+.admin-card .fc-log li:first-child{border-top:0}
+.fc-log time{color:var(--muted);font-variant-numeric:tabular-nums}
+.fc-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;justify-content:space-between;min-height:41px;margin:24px 0 0;padding-top:16px;border-top:1px solid var(--line)}
+.fc-actions>.pc-check{margin:0;padding:0;border:0;min-width:0}.fc-actions>[data-film-removal]{margin-left:auto}
+.fc-actions>.pc-check:has(.pc-confirm,.pc-error,.pc-ok){flex:1 1 100%}
+.fc-actions .pc-check-actions{margin:0}.fc-actions .pc-ok+.pc-check-actions,.fc-actions .pc-check-actions+.pc-ok,.fc-actions .pc-check-actions+.pc-error{margin-top:10px}
+.fc-act{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:10px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.fc-act:disabled{opacity:.55}.fc-act.is-wrong{background:transparent;border:1px solid #7a6a2f;color:#f3e3a6}
+.fc-act.is-remove{background:#2a1d19;border:1px solid #88665b;color:#ffcfbd}
+@media(max-width:800px){.fc-act{min-height:44px}}
+@media(max-width:560px){
+.fc-head{grid-template-columns:72px minmax(0,1fr);grid-template-areas:"title title" "photo meta" "cred cred";grid-template-rows:auto auto auto;gap:0 14px}
+.fc-head .pc-photo{width:72px;margin-top:10px}.fc-head .pc-photo img{width:72px;height:108px}
+.fc-head:not(:has(.pc-photo)){grid-template-areas:"title title" "meta meta" "cred cred"}
+.fc-meta{align-self:center}.fc-meta .pc-original,.fc-meta .pc-meta,.fc-meta .pc-warn,.admin-card .fc-cred .pc-credits,.fc-cred>.pl-note,.admin-card .fc-about,.fc-more{margin-left:0}
+.fc-main,.fc-names .pc-other{gap:2px}.fc-home{width:32px}.fc-under,.fc-title .title-review-result,.fc-title>.pl-note,.fc-title [data-admin-review-unavailable]{margin-left:34px}.fc-all{margin-left:0}
+.admin-card .pc .fc-title h2{font-size:22px}.fc-names .pc-other{font-size:16px}
+.fc-actions{gap:8px}.fc-act{padding:0 10px;gap:6px;font-size:13px}
+.fc-add{flex-direction:row;align-items:center}.fc-add .pc-input{flex:1;width:auto}.fc-add .pc-button{width:auto}
+}
