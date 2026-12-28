@@ -1336,9 +1336,9 @@ The list cards read `film_production_country` in bulk ([countries on the list ca
 
 All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of a character is the holder of the `tmdb_person` key of `record_id` (`holderSql`: the native actor or director record, else the only Person with trusted evidence; none when they disagree).
 
-## Prediction research, spend and series (migration 0117, not applied)
+## Prediction research, spend and series (migration 0117)
 
-[`migrations/0117_prediction_research_spend_collection.sql`](../../../migrations/0117_prediction_research_spend_collection.sql) ([ADR 0318](../../adr/0318-the-worker-computes-predictions-on-workers-ai.md)) follows a complete version 116 and adds three empty STRICT tables. Without them every entry point of [`src/prediction-research-store.js`](../../../src/prediction-research-store.js) does nothing; nothing calls it yet.
+[`migrations/0117_prediction_research_spend_collection.sql`](../../../migrations/0117_prediction_research_spend_collection.sql) ([ADR 0318](../../adr/0318-the-worker-computes-predictions-on-workers-ai.md)) follows a complete version 116 and adds three STRICT tables (applied 28 December 2026, [evidence](../../evidence/d1-migration/0117-apply-2026-12-28.md)). Without them every entry point of [`src/prediction-research-store.js`](../../../src/prediction-research-store.js) does nothing; the only caller is the [prediction executor](../../architecture/prediction-pipeline.md#worker-executor-adr-0318-disabled), disabled by default.
 
 | Table | Key | Holds |
 | --- | --- | --- |

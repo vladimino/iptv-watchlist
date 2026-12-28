@@ -627,7 +627,7 @@ const walk = async (env, input) => {
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
   // the Worker integration point is the Person executor (ADR 0290), itself a person-enrichment module; the name check it runs (ADR 0296, off by default) is the only other importer. The Film drain imports none of them
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-name-check.js'], 'only the name check outside the Person Enrichment modules imports them');
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-name-check.js', 'src/prediction-executor.js'], 'only the ADR 0318 prediction executor (price and reply reading) and the name check outside the Person Enrichment modules imports them');
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai', 'executor']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
   assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/person-enrichment-executor.js'"), 'the lane is scoped before the executor that calls it');
   // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it

@@ -70,6 +70,11 @@
       "class_name": "PredictionStartWorkflow"
     },
     {
+      "name": "iptv-prediction-executor",
+      "binding": "PREDICTION_EXECUTOR_WORKFLOW",
+      "class_name": "PredictionExecutorWorkflow"
+    },
+    {
       "name": "iptv-catalog-enrichment",
       "binding": "CATALOG_ENRICHMENT_WORKFLOW",
       "class_name": "CatalogEnrichmentWorkflow"

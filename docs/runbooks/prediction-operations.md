@@ -28,6 +28,10 @@ When original full text is unavailable, verify a meaningful alternate-title/auth
 
 **Batch v2 deferred submit integrity.** A `deferred_budget` result is an expected per-call budget boundary, not a generation failure. Preserve the exact submit-ready item accepted by `prediction_batch_validate` when re-grouping into the next submit. Do not reconstruct, omit or truncate its fingerprint, prediction, assessment or evidence. If that item is lost or modified, invoke authoritative `prediction_batch_validate` on the actual content before submitting and correct only returned Worker issues. No parallel client-side enum validator. This is not authorization for a manual production retry.
 
+## Worker executor (ADR 0318, disabled)
+
+Nothing runs until the owner approves a variable and creates an instance of `iptv-prediction-executor` ([executor](../architecture/prediction-pipeline.md#worker-executor-adr-0318-disabled)). Order: `shadow` with a small `size`, compare the Workflow output with current predictions, then `on`. Stop it by removing `PREDICTION_EXECUTOR` or with the `predictions` background pause; a started run completes at its next Film. `status: paused` with `spend_limit` means the month reached 50 USD (first month) or 20 USD; `stopped` with `quota` means the AI Gateway balance or a limit. Do not top up credits without the owner.
+
 ## Proportionate triage
 
 For persistent loss of durable progress, repeated owned-run failures or premature Scheduled Task completion, follow the dedicated [Prediction incident response runbook](prediction-incident-response.md). It defines the last-good/first-bad RCA, controlled read-only diagnostic ladder, evidence requirements, stop conditions and owner-gated recovery canary.

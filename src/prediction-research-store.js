@@ -1,5 +1,5 @@
 // ADR 0318: what the Worker prediction executor keeps: the facts extracted for a Film, its spend, and the TMDB collection of a Film (migration 0117).
-// Nothing calls these yet. Before the schema exists every entry point does nothing.
+// The caller is src/prediction-executor.js, disabled by default. Before the schema exists every entry point does nothing.
 import {database,many,one} from './film-person-authority.js';
 
 const NO_SCHEMA=/no such table: (main\.)?(film_prediction_research|prediction_spend|film_tmdb_collection)\b/;
@@ -22,6 +22,14 @@ export const recordSpend=(env,{service,usd,now})=>inert(async()=>{
  if(!Number.isSafeInteger(micro)||micro<0)throw new Error('invalid_spend');
  await database(env).prepare('INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES (?,?,1,?,?) ON CONFLICT (month,service) DO UPDATE SET calls=calls+1,micro_usd=micro_usd+excluded.micro_usd,updated_at=excluded.updated_at')
   .bind(now.slice(0,7),service,micro,now).run();
+ return 'written';
+},'inert');
+
+// Settles a reservation against what the call really cost (or gives it back); the call stays counted.
+export const adjustSpend=(env,{service,usd,now})=>inert(async()=>{
+ const micro=Math.round(Number(usd)*1e6);
+ if(!Number.isSafeInteger(micro))throw new Error('invalid_spend');
+ await database(env).prepare('UPDATE prediction_spend SET micro_usd=MAX(0,micro_usd+?),updated_at=? WHERE month=? AND service=?').bind(micro,now,now.slice(0,7),service).run();
  return 'written';
 },'inert');
 
