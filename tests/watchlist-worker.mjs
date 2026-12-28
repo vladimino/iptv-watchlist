@@ -304,8 +304,24 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  // a cast the reader refuses leaves the members without credits and the run still starts
  reset();await seed(made,[member('old1','Cached Film',2000)],Date.parse(T));
  context.CanonicalCatalogReader={...CatalogReader,catalogEmbeddedCast:async()=>{throw Object.assign(new Error('canonical_read_unavailable'),{code:'canonical_read_unavailable'});}};
+ const pauses=[],timer=context.setTimeout;context.setTimeout=(done,ms)=>{pauses.push(ms);done();};
  await run('beginSync')(step(env));
  assert.equal(records.get('sync.json').watchlist[0].actors,undefined);
+ assert.deepEqual(pauses,[5000,12000],'two bounded retries, each pause past the D1 window');
+ // the cast of many members is read in batches: a D1 overload window costs a retry, not the credits, and a batch that stays refused costs only its own members
+ const many=Array.from({length:250},(_,i)=>({id:'m'+i}));
+ const overloaded=()=>Object.assign(new Error('canonical_read_unavailable'),{code:'canonical_read_unavailable',cause:new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.')});
+ for(const [label,refuses,missing] of [['transient',(_batch,call)=>call===2,[]],['one batch stays refused',batch=>batch.some(item=>item.id==='m100'),many.slice(100,200).map(item=>item.id)]]){
+  let calls=0;const sizes=[],films=structuredClone(many),lines=[],log=context.console;
+  context.console={...console,log:line=>lines.push(JSON.parse(line))};
+  context.CanonicalCatalogReader={...CatalogReader,catalogEmbeddedCast:async(_env,batch)=>{sizes.push(batch.length);if(refuses(batch,++calls))throw overloaded();return {cast:new Map(batch.map(item=>[item.id,{directors:people('director',1),actors:people('actor',1)}]))};}};
+  await run('epgMemberCredits')(env,films);
+  context.console=log;
+  assert.deepEqual(sizes.slice(0,3),[100,100,50],label);
+  assert.deepEqual(films.filter(item=>!item.actors).map(item=>item.id),missing,label);
+  assert.equal(lines[0].class,'d1_overloaded',label);assert.equal(lines[0].films,100,label);
+ }
+ context.setTimeout=timer;
  // removals and rated-admission retention: the identity is the canonical one, never a stored copy's
  const tmdb=await run('letterboxdTmdbOf')(env,['new1','old1','bad1','none1','tv1','ret1']);
  assert.deepEqual(plain([...tmdb]),[['new1','1540936'],['old1','10'],['bad1',null],['none1',null],['tv1',null],['ret1',null]]);
