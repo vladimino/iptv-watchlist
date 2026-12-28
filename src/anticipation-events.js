@@ -1,7 +1,7 @@
 // AIR-1066: the «Особо жду» bell write and its `anticipated` / `unanticipated` Event, ONE D1 batch (ADR 0240 decision 2 (a)). The only writer of an owner bell change, of one Film or of a list.
 // The Event insert of the shared publisher carries the subscription change as its checked witness: the statement must change exactly one row, else the whole batch (Event included) is rolled back.
 // So a change and its Event are both committed or neither is: nothing can be owed, there is no second witness, outbox or census carrier, and nothing can be published twice.
-// A request that changes nothing publishes nothing. The manual watched mark, the Diary consumption and the merge rule do not come here and publish nothing.
+// A request that changes nothing publishes nothing. The Diary consumption and the merge rule do not come here and publish nothing.
 import {database} from './film-person-authority.js';
 import {eventWitnessStatements,planEventInsert,publishEvent} from './event-record-store.js';
 import {anticipationChangeStatement,clearAnticipation,clearInertAnticipation,listAnticipated,readAnticipation} from './film-anticipation.js';

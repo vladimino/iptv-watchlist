@@ -2,7 +2,7 @@
 // the Finds card offers no «Смотрел».
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const read=file=>fs.readFileSync(file,'utf8');
+const read=file=>fs.readFileSync(new URL('../'+file,import.meta.url),'utf8');
 for(const file of ['src/worker.js','src/enrichment.js','src/letterboxd-facts.js','public/app.js','public/index.html','public/styles.css']){
  assert.doesNotMatch(read(file),/catalog\/watched|actual-ratings|recordOwnerWatchedMark|watchedMarkEnabled|finds-watched|finds-notice|>Смотрел</,file);
 }

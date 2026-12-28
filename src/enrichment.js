@@ -5407,7 +5407,9 @@ async function canonicalEnrichmentView(env,scope,request){
  const {pageFilms,watchlistOverlay,memberIds,wbox}=await viewScreen(pinned,request,scope);
  const keys=findsRatingsAliasIds({},{films:pageFilms},{films:watchlistOverlay.films||[]},{});
  const [profile,personal]=await Promise.all([loadJSON(pinned,profileKey),personalViewIndex(env,keys)]);
- const answer=await scope.read(keys,canonicalMoodFacet);
+ // Read cost (28 Dec 2026): identity is classified set-wise, as the footer does (incident of 26 December). Per key it cost a snapshot statement per few keys, read again by `scope.still()`, on every view load. A clean or
+ // unclaimed key answers the same, every other key still goes through the resolver, and the closing fence classifies the set again. Nothing is kept between requests.
+ const answer=await scope.read(keys,canonicalMoodFacet,null,{setWise:true});
  const stored={};
  for(const key of [...keys].sort()){
   const entry=answer.byKey[key]?.entry??null,own=personal[key];

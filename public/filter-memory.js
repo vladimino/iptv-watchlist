@@ -6,8 +6,8 @@ const FilterMemory=(()=>{
  const PREFIX='iptv.filters.',MAX=4000;
  // `keys` are remembered; `search` keys are not, but an address that has one is not a bare one.
  const PAGES={
-  main:{keys:['shortlist','view','period','sort','genre','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','director','actor','prediction','chance','rating'],search:['q','searchIn']},
-  films:{keys:['cwatch','canticipated','cstarted','carchive','csoon','cgenre','cyfrom','cyto','cseen','crate','csort'],search:['q']},
+  main:{keys:['shortlist','view','period','sort','genre','country','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','director','actor','prediction','chance','rating'],search:['q','searchIn']},
+  films:{keys:['cwatch','canticipated','cstarted','carchive','csoon','cgenre','ccountry','cyfrom','cyto','cseen','crate','csort'],search:['q']},
   people:{keys:['role','subscribed','watched','watchlist','archive','soon','programme','sort','dir'],search:['q']},
   person:{keys:['role','status','watchlist','programme','anticipated','started','min_prediction','genre','order'],search:[]},
  };

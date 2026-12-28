@@ -121,7 +121,11 @@ async function findsSearch(args,{env}){
  const set=(name,value)=>{if(value!==null)params.append(name,String(value));};
  set('q',textArg(args,'q'));
  const channels=listArg(args,'channels');
- for(const [name,param] of [['genres','genre'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[])params.append(param,value);
+ for(const [name,param] of [['genres','genre'],['countries','country'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[]){
+   // AIR-1236: the route drops a value that is not an ISO code, which would answer unfiltered; refuse it here.
+   need(param!=='country'||/^[A-Z]{2}$/.test(value),'countries are ISO 3166-1 alpha-2 codes such as US');
+   params.append(param,value);
+  }
  set('period',optional(args,'period',v=>['all','archive','soon'].includes(v),'must be all, archive or soon'));
  set('prediction',optional(args,'minPrediction',v=>[3.5,4,4.5].includes(v),'must be 3.5, 4 or 4.5'));
  set('chance',optional(args,'minProbability',v=>[0.5,0.7,0.85].includes(v),'must be 0.5, 0.7 or 0.85'));
@@ -181,8 +185,8 @@ mcpPublish('/mcp/site',{
    {date:STRING,after:STRING,before:STRING,q:STRING,channels:STRINGS,nextPerFilm:BOOL,watched:BOOL,watchlist:BOOL,favouritesOnly:BOOL,limit:INTEGER,cursor:STRING},programmeSearch),
   tool('watchlist_get','Watchlist','The Films of the Watchlist, filtered and paged, with prediction and watched facts. available=true keeps Films watchable now. At most '+WATCHLIST_MAX+' Films a page.',
    {q:STRING,genre:STRING,yearMin:INTEGER,yearMax:INTEGER,runtimeMax:INTEGER,watched:BOOL,rated:BOOL,available:BOOL,sort:STRING,limit:INTEGER,cursor:STRING},watchlistGet),
-  tool('finds_search','Finds search','The Finds (unwatched discoveries predicted highly that are on TV), with the filters of the Finds page: every listed genre must match (AND), channels are any of them. truncated=true means narrower filters are needed to see everything. At most '+FINDS_MAX+' Films a page.',
-   {q:STRING,channels:STRINGS,genres:STRINGS,actorIds:STRINGS,directorIds:STRINGS,period:STRING,minPrediction:{type:'number'},minProbability:{type:'number'},yearFrom:INTEGER,yearTo:INTEGER,runtimeMax:INTEGER,lastChance:BOOL,anticipated:BOOL,started:BOOL,limit:INTEGER,cursor:STRING},findsSearch),
+  tool('finds_search','Finds search','The Finds (unwatched discoveries predicted highly that are on TV), with the filters of the Finds page: every listed genre must match (AND), channels are any of them, countries (ISO 3166-1 codes) are any of them. truncated=true means narrower filters are needed to see everything. At most '+FINDS_MAX+' Films a page.',
+   {q:STRING,channels:STRINGS,genres:STRINGS,countries:STRINGS,actorIds:STRINGS,directorIds:STRINGS,period:STRING,minPrediction:{type:'number'},minProbability:{type:'number'},yearFrom:INTEGER,yearTo:INTEGER,runtimeMax:INTEGER,lastChance:BOOL,anticipated:BOOL,started:BOOL,limit:INTEGER,cursor:STRING},findsSearch),
   tool('events_search','Events search','History Events, newest first, optionally of one type and/or referencing a Film whose title matches q. At most '+EVENTS_MAX+' Events a page, '+EVENT_FILMS+' Films per Event.',
    {type:STRING,q:STRING,limit:INTEGER,cursor:STRING},eventsSearch),
  ]});
