@@ -84,6 +84,8 @@ nonFunctional('prediction-p17e-production-size',()=>{
    assert.ok(view.d1Invocations<200,route+' view: D1 calls bounded by the screen: '+view.d1Invocations);
    assert.ok(view.bodyBytes[0]<1e6,route+' view: body bounded by the screen: '+view.bodyBytes[0]);
    if(route==='film_id')assert.equal(view.legacyPredictionQueries,0,'view: no legacy prediction table');
+   // Set-wise identity: 465 statements before (one identity snapshot per few keys, read again by the closing fence), 99 after.
+   if(route==='film_id')assert.ok(view.d1Queries<200,'view: identity is classified set-wise: '+view.d1Queries);
   }
  }
  const limboDir=path.join(root,'fx-9300');
