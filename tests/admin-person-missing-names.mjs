@@ -12,7 +12,7 @@ const ctx = vm.createContext({console, setTimeout, AbortSignal, URL, URLSearchPa
 vm.runInContext(pick('adminEscape') + '\nfunction adminUrl(state){return "/admin/people?id="+encodeURIComponent(state.id||"");}\n' + sources
   + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}function adminRefreshSaved(p){calls.push("refresh:"+p.personId)}\n'
   + pick('adminNameSaved')
-  + '\nglobalThis.api={adminListRead,adminNameless,adminNamelessBind,adminNamelessLoad,adminNamelessClick,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
+  + '\nglobalThis.api={adminNamelessShow,adminListRead,adminNameless,adminNamelessBind,adminNamelessLoad,adminNamelessClick,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
 const api = ctx.api;
 
 const people = {'person:a': {original: 'Эбби Ли', aliases: ['Эбби Ли', 'Abbey Lee']}, 'person:b': {original: 'Jane <b>Doe</b>', aliases: []}, 'person:c': {original: 'Name C', aliases: []}, 'person:named': {original: 'Old', aliases: [], name: 'Есть'}};
@@ -57,15 +57,34 @@ await settle();
 assert.equal(requests.length, 0, 'the walk waits for the answer of the duplicates');
 release();
 await settle();
+// AIR-1243: the block is collapsed, and nothing is read until the owner opens it.
+const toggle = () => api.adminNamelessClick({target: {closest: selector => (selector === '[data-nameless-toggle]' ? {} : null)}});
+assert.equal(requests.length, 0, 'nothing is read on page load');
+assert.equal(host.hidden, false);
+assert.match(html, /<button[^>]*aria-expanded="false">Без русского имени<\/button>/);
+assert.doesNotMatch(html, /data-nameless-list|data-nameless-foot/);
+toggle();
+await settle();
+assert.match(html, /aria-expanded="true"/);
 assert.deepEqual(pauses, [400], 'a pause between two requests of a walk');
 assert.equal(host.hidden, false);
 assert.match(html, /Без русского имени/);
 assert.ok(requests.some(item => item.query.includes('cursor=c1')), 'the next batch is read on its own');
 assert.ok(requests.filter(item => item.path.startsWith('/api/admin/people')).every(item => item.path === '/api/admin/people/name-dead-end'), 'the list reads only the dead-end route');
 assert.match(html, /<span class="pl-name">Abbey Lee<\/span><span class="pl-role">актёр<\/span>/, 'the Latin name and the role');
-assert.doesNotMatch(html, /Эбби Ли|<b>Doe|<button|<input|<small>|data-nameless-row="person:named"/, 'escaped; no control, no counter; a named Person is not listed');
+assert.doesNotMatch(html.split('data-nameless-body>')[1], /Эбби Ли|<b>Doe|<button|<input|<small>|data-nameless-row="person:named"/, 'escaped; no control, no counter; a named Person is not listed');
 assert.deepEqual(ready, ['person:a']);
 assert.ok(requests.every(item => item.method === 'GET' && !item.path.endsWith('/filmography')));
+
+// Closing hides the list and reads nothing; opening again shows what was read.
+const read = requests.length;
+toggle();
+await settle();
+assert.doesNotMatch(html, /data-nameless-row/);
+toggle();
+await settle();
+assert.equal(requests.length, read, 'read once per visit');
+assert.match(html, /data-nameless-row="person:a"/);
 
 // The saved card is open and nothing was touched: the next Person is opened.
 api.open('person:a');

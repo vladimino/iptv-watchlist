@@ -1142,3 +1142,8 @@ a.wz-back{display:inline-flex;align-items:center;text-decoration:none}
 .wz-actions .wz-btn{flex:1;min-width:0;padding:6px 12px;white-space:normal;line-height:1.25}
 }
 @media(max-width:360px){.wz-top{gap:8px;font-size:12px}.wz-back{font-size:13px}.wz-steps{gap:6px}.wz-steps li{gap:5px}.wz-steps li+li::before{width:8px}}
+.admin-nameless .pl-title{margin-bottom:4px}
+.pl-toggle{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0;border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left;cursor:pointer}
+.pl-toggle::before{content:'▸';width:12px;font-size:14px}
+.pl-toggle[aria-expanded=true]::before{content:'▾'}
+.pl-toggle:hover{color:var(--lime)}
