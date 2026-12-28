@@ -164,7 +164,7 @@ async function filtersOf(env,query,authorities,nowMs){
  }
  return {filters,authorities,programme};
 }
-const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,'+notRemoved('f.id')+' AS live FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
+const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.runtime,'+notRemoved('f.id')+' AS live FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
 const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(list)?list:[];}catch{return [];}};
 // AIR-1030. The directors of the page Films in ONE statement with one bind: the source order of the canonical credit selection (legacy rows first), one row per holder, at most
 // PERSON_PAGE_DIRECTOR_CAP per Film; the name is the shared credit name policy (canonicalCreditName), as on the Film page. A holder without a usable name is left out.
@@ -203,7 +203,7 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
  ]);
  // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
  const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
-  ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null,...(countries?.has(filmId)?{countries:countries.get(filmId)}:{})});
+  ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null,...(countries?.has(filmId)?{countries:countries.get(filmId)}:{}),...(byId.get(filmId)?.runtime>0?{runtime:byId.get(filmId).runtime}:{})});
  return {programme:marks,of,linksRead:!!links};
 }
 const filmRowsOf=(env,ids)=>removalAware(sql=>many(database(env),sql(FILM_ROWS_SQL),[JSON.stringify(ids)])).then(list=>new Map(list.map(row=>[row.film_id,row])));
