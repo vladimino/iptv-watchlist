@@ -14,6 +14,7 @@
 // REST body, and it does not write Film, candidate or prediction rows.
 import {readSchemaFact} from './schema-fact.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
+import {ACTIVE_PROFILE_SQL} from './prediction-profile-store.js';
 
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
@@ -508,10 +509,11 @@ function findsAdmissionJsonEach(key,field,params,needles){
 // (uncorrelated, evaluated once) answers for every row.
 const FINDS_NOT_REMOVED=" AND ("+notRemoved('rm.film_id')+" OR NOT EXISTS (SELECT 1 FROM film_external_id tmdb WHERE "+FINDS_TMDB_CLAIM+" AND NOT "+notRemoved('tmdb.film_id')+"))";
 // Read cost (owner direction 28 Dec 2026). The page statement used to join every show of the window to its Film, its prediction and its exclusions on every request. The programme-wide part, which Films
-// of the window have a prediction over the floor at all, is now read once per published run, generation, carry run, prediction route, floor and active profile version and kept in this isolate for
+// of the window have a prediction over the floor at all, is now read once per published run, generation, carry run, prediction route, floor, active profile version and Discovery generation and kept in this isolate for
 // at most an hour; the page statement then seeks only those Films' shows by `canonical_film_id`. The set is a superset on purpose: it applies no user fact, no watchlist, no removal and no query
-// filter. All of those, and the floor itself, stay in the live page statement, so a user's action applies at once. The one lag: a Film that newly gets a prediction over the floor, or a first
-// show in the window, appears up to an hour later. Nothing is stored: a GET writes nothing (ADR 0107).
+// filter. All of those, and the floor itself, stay in the live page statement, so a user's action applies at once. The Discovery generation moves with every Discovery write of show rows (the showings an
+// owner assign attaches at once, AIR-1187, and the availability correction among them), so those are seen by the next request. The lag that stays: a Film that newly gets a prediction over the floor, or
+// whose identity claims changed outside Discovery (a merge, a replaced TMDB id), appears up to an hour later. Nothing is stored: a GET writes nothing (ADR 0107).
 export const FINDS_CANDIDATES_TTL_MS=3600000;
 const FINDS_CANDIDATES_ENTRIES=8;
 const findsCandidatesCache=new WeakMap();
@@ -524,12 +526,14 @@ export function findsCandidatesQuery(input,carryRunId){
  // The window reaches one lifetime further, so the shows that slide into it while the set is kept are already counted.
  return {sql:'SELECT DISTINCT s.canonical_film_id AS id FROM published_epg_show s INDEXED BY published_epg_show_by_generation '+floor,params:[...lead,Number(input.from),Number(input.to)+FINDS_CANDIDATES_TTL_MS,Number(input.minRating),Number(input.minProbability)]};
 }
+// Two keyed reads in one statement: the active profile of the store that serves (the switched store included, AIR-1192) and the Discovery generation.
+const FINDS_CANDIDATES_MARKS_SQL='SELECT (SELECT version FROM '+ACTIVE_PROFILE_SQL+' LIMIT 1) AS profile,(SELECT generation FROM discovery_authority WHERE id=1) AS discovery';
 async function findsCandidates(env,input,carryRunId){
  const db=database(env),owner=env?.BUCKET||db,now=Number(input.now);
- let profile;
- try{profile=(await one(db,'SELECT version FROM prediction_profile WHERE active=1'))?.version??null;}
+ let marks;
+ try{marks=await one(db,FINDS_CANDIDATES_MARKS_SQL);}
  catch(error){throw failed('published_epg_unavailable',error);}
- const key=JSON.stringify([input.programmeRunId,input.generation,carryRunId,input.predictionAuthority||'legacy',Number(input.minRating),Number(input.minProbability),profile]);
+ const key=JSON.stringify([input.programmeRunId,input.generation,carryRunId,input.predictionAuthority||'legacy',Number(input.minRating),Number(input.minProbability),marks?.profile??null,marks?.discovery??null]);
  const fresh=entry=>now>=entry.at&&now-entry.at<FINDS_CANDIDATES_TTL_MS;
  const held=(findsCandidatesCache.get(owner)||[]).find(entry=>entry.key===key&&fresh(entry));
  if(held)return held.ids;

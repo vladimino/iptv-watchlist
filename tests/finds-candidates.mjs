@@ -1,5 +1,5 @@
 // The Finds page seeks the shows of a kept candidate set (the Films of the window that have a prediction over the floor) instead of joining every show of the window. The set is read once per run,
-// generation, carry, prediction route, floor and profile version and kept for an hour in the isolate. The page must answer as before, a user's own facts must apply at once, and the by-film read of
+// generation, carry, prediction route, floor, profile version and Discovery generation and kept for an hour in the isolate. The page must answer as before, a user's own facts must apply at once, and the by-film read of
 // the page's Films must list the same showings as the whole-window read. Offline sqlite stand-in over the real migration chain.
 import assert from 'node:assert/strict';
 import * as PublishedEpg from '../src/published-epg.js';
@@ -69,4 +69,20 @@ for(let n=1;n<=3;n++)sql(file,filmPredictionSql(rawSql(file,`SELECT canonical_fi
 const byFilm={generation:2,predictionAuthority:'film_id'};
 assert.equal(await page({...base},input({...byFilm,cachedCandidates:true})),'3,2,1');
 assert.equal(await page({...base},input(byFilm)),'3,2,1');
+// 7. The switched store (AIR-1192): its active version keys the set, the legacy `prediction_profile` row does not move any more.
+const switched={...base,BUCKET:{}},byStore=()=>page(switched,input({cachedCandidates:true,generation:2}));
+await byStore();
+sql(file,"UPDATE prediction_pointer SET predicted_rating=4.97,display_json='{\"predictedRating\":4.97,\"probability4Plus\":0.9,\"confidence\":\"high\",\"stale\":false}' WHERE film_id='tmdb_9'");
+assert.ok(!(await byStore()).split(',').includes('9'));
+sql(file,"INSERT INTO prediction_profile_record (version,profile_hash,active,origin,content_sha256,total_bytes,chunk_count,created_at) VALUES (8,'"+'a'.repeat(64)+"',1,'d1','"+'b'.repeat(64)+"',2,1,'2026-12-21T00:00:00.000Z')");
+assert.ok((await byStore()).split(',').includes('9'),'a publication on the switched store reads the set again');
+
+// 8. Showings attached at once (AIR-1187) move the Discovery generation and nothing else of the key: the next request lists the Film.
+const assigned={...base,BUCKET:{}},byAssign=()=>page(assigned,input({cachedCandidates:true,generation:2}));
+pointer(14,4.99);
+assert.ok(!(await byAssign()).split(',').includes('14'),'no showing yet');
+shows([show(14,1)]);
+assert.ok(!(await byAssign()).split(',').includes('14'));
+sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');
+assert.equal((await byAssign()).split(',')[0],'14','the Discovery generation is part of the key');
 console.log('finds candidates: ok');

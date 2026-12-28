@@ -1089,11 +1089,11 @@ async function catalogAvailableRoute(env,request,options={}){
    try{
     if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
     const input=findsPageInput(publication,query,now,predictionScope);
-    // The page is picked first, so the by-film read covers the showings of its Films only, not of every Film of the window.
-    let page=await PublishedEpg.readFindsPage(env,input),showings=null;
+    // The page is picked first, so the by-film read covers the showings of its Films only, not of every Film of the window. It runs for an empty page too: a window that cannot be read is refused, not empty.
+    let page=await PublishedEpg.readFindsPage(env,input),showings;
     // AIR-1155: the page statement runs again in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay
     // mark written between the two picks, or a page that gained a Film between the two reads, is read once more.
-    for(let attempt=0;attempt<2&&page.tmdbIds.length;attempt++){
+    for(let attempt=0;attempt<2;attempt++){
      const asked=new Set(page.tmdbIds),only=PublishedEpg.findsShowingsRows(page.tmdbIds);
      page=await PublishedEpg.readFindsPage(env,input,{execute:async(sql,params)=>{
       showings=await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:pinnedRunId,only,also:{sql,params}});
@@ -1106,7 +1106,7 @@ async function catalogAvailableRoute(env,request,options={}){
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
-    showsByTmdb=showings?showings.showsByTmdb:new Map();
+    showsByTmdb=showings.showsByTmdb;
    }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
   const projection=availableCatalogProjection(showsByTmdb,completedOnly,pageTmdbIds);

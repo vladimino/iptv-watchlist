@@ -13,10 +13,12 @@ const bucket=new MemoryBucket();
 for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});
 
 // The bound show-Film set of every Finds page statement the request ran (null: the request ran none).
-async function call(path){
+async function call(path,{noShowings=false}={}){
  const db=d1Standin(scenario.dbFile),pages=[];
  const prepare=db.prepare.bind(db);
  db.prepare=text=>{
+  // Only the window read asks for the run's unattached rows.
+  if(noShowings&&/canonical_film_id IS NULL/.test(text))throw new Error('showings unreadable');
   const statement=prepare(text);
   if(!/ AS k1,/.test(text))return statement;
   const bind=statement.bind.bind(statement);
@@ -30,7 +32,7 @@ const FILTERED='/api/catalog/available?anticipated=1';
 
 const plain=await call('/api/catalog/available');
 assert.equal(plain.status,200,JSON.stringify(plain.body));
-// A page with Films is read twice: it is picked, then read again in the batch of its showings. An empty page is read once.
+// The page is read twice: it is picked, then read again in the batch of its showings, an empty page too.
 const cuts=pages=>[...new Set(pages.map(page=>page.cut))],bound=(pages,value)=>pages.length>0&&pages.every(page=>page.cut&&page.values.includes(value));
 assert.deepEqual(cuts(plain.pages),[false],'without the filter the page is not cut');
 
@@ -38,6 +40,7 @@ const empty=await call(FILTERED);
 assert.equal(empty.status,200,JSON.stringify(empty.body));
 assert.deepEqual(empty.body.films,[]);
 assert.ok(bound(empty.pages,'[]'),'an empty list is an empty page, not no filter');
+assert.equal((await call(FILTERED,{noShowings:true})).status,503,'showings that cannot be read refuse an empty page too');
 
 const at='2026-10-01T00:00:00.000Z';
 d1Standin(scenario.dbFile).sql(`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'${at}');
