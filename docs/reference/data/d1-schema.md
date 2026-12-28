@@ -1193,7 +1193,7 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 [`migrations/0095_film_anticipation.sql`](../../../migrations/0095_film_anticipation.sql) carries decision 1 of [ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md): STRICT `film_anticipation` (`film_id` primary key referencing `film`, `subscribed_at` 24-character UTC epoch, `subscribed_on` Europe/Madrid date). It follows a complete version 94; it was applied on 23 Dec 2026 20:28 UTC ([evidence](../../evidence/d1-migration/air-1048-0095-apply-2026-12-23.md), [plan](../../runbooks/film-anticipation-0095-apply.md)). One row is one subscription; there is no state, history or queue. The table holds owner intent only.
 
 - **Active subscription.** One statement, `ACTIVE_ANTICIPATION_SQL` in [`src/film-anticipation.js`](../../../src/film-anticipation.js): a row is active unless a `personal_viewing` of the Film has a watched date after `subscribed_on` and was first observed after `subscribed_at`. A consumed row is inert.
-- **Writers.** `POST /api/anticipated`, the manual watched mark (delete, same batch as the fact) and `mergeFilms` (moves the row to the survivor). Before the table exists the mark and merges behave as before and the [route](../api/anticipated.md) answers `503`.
+- **Writers.** `POST /api/anticipated` and `mergeFilms` (moves the row to the survivor). Before the table exists merges behave as before and the [route](../api/anticipated.md) answers `503`.
 - **Code rollback.** The table stays, unread. A merge run by older code is refused by the foreign key if the retired Film has a row.
 
 ## Letterboxd archive import (migration 0101, applied 24 Dec 2026)

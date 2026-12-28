@@ -2944,7 +2944,6 @@ function onFindsClick(event){
  const opener=event.target.closest?.('a.film-open');
  if(opener){if(!plainFilmActivation(event))return;event.preventDefault?.();openFilm(opener.dataset?.filmId||filmIdFromLocation(opener.href||''));return;}
  const started=event.target.closest('[data-started-id]');if(started){toggleStarted(started.dataset.startedId);return;}
-
 }
 // The cached catalog answer is usable only for the generation the loaded programme is on. A generation change with no catalog
 // answer for it yet (or a 409 while the new generation is still copying) hides the section instead of showing the old shows.

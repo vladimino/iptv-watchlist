@@ -152,6 +152,22 @@ await assert.rejects(F.observation({factKey:'k',fact:'watched',value:true,observ
  assert.equal(result.conflicts,1);
 }
 
+// TMDB-only records left by the removed owner watched mark stay: a later Letterboxd id joins one, a films-list scan never writes one.
+{
+ const b=bucket(),env={BUCKET:b};
+ const key=await F.linkTmdbOnly(env,'13');assert.equal(key,'tmdb-13');
+ const mark=await F.observation({factKey:key,fact:'watched',value:true,observedAt:at(0),source:'owner'});
+ await F.recordObservations(env,key,{letterboxd:null,tmdb:'13'},[{fact:'watched',observation:mark}]);
+ const before=structuredClone(b.records.get(F.recordKey(key)));
+ assert.deepEqual(before.links,{letterboxd:null,tmdb:'13'});
+ await F.applyFilmsListScan(env,{scanId:'s1',observedAt:at(1),films:{stranger:3},total:1},{watchlistFilms:[]});
+ assert.deepEqual(b.records.get(F.recordKey(key)),before,'absence from the scan changes nothing');
+ assert.equal(await F.linkFilm(env,{letterboxd:'thirteen',tmdb:'13'}),key,'a later Letterboxd id joins the TMDB-only record');
+ assert.equal(b.records.get('letterboxd/facts/links.json')['letterboxd:thirteen'],key);
+ await F.linkTmdbOnly(env,'10');await F.linkFilm(env,{letterboxd:'other'});
+ await assert.rejects(F.linkFilm(env,{letterboxd:'other',tmdb:'10'}),error=>error.code==='alias_conflict','never merged');
+}
+
 // Watchlist scan: listed films become true, a previously listed film becomes false; unchanged films are not rewritten.
 {
  const b=bucket(),env={BUCKET:b};
