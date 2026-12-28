@@ -1045,15 +1045,16 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
   assert.equal(out.ok,true,upto+' '+JSON.stringify(out));
  };
  const measureRoute=async(made,pathname)=>{
-  const rowStats={read:0,written:0};let statements=0,invocations=0,credits=0,names=0,counts=0,proofs=0,other=0;const otherKinds=new Map();
-  const classify=text=>{if(/holder_revision/.test(text))credits++;else if(/person_dimension|person_record_alias|person_localization_source/.test(text))names++;else if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))counts++;else if(/canonical_revision|canonical_person_authority/.test(text))proofs++;else {other++;const key=text.replace(/\s+/g,' ').slice(0,72);otherKinds.set(key,(otherKinds.get(key)||0)+1);}};
+  const rowStats={read:0,written:0};let statements=0,invocations=0,creditRows=0,credits=0,names=0,counts=0,proofs=0,other=0;const otherKinds=new Map();
+  const classify=text=>{if(/0 AS guard/.test(text))creditRows++;else if(/holder_revision/.test(text))credits++;else if(/person_dimension|person_record_alias|person_localization_source/.test(text))names++;else if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))counts++;else if(/canonical_revision|canonical_person_authority/.test(text))proofs++;else {other++;const key=text.replace(/\s+/g,' ').slice(0,72);otherKinds.set(key,(otherKinds.get(key)||0)+1);}};
   const db=d1Standin(made.file,{rowStats,onBatch:async list=>{invocations++;statements+=list.length;for(const item of list)classify(item.text);},onQuery:async text=>{invocations++;statements++;classify(text);}});
   const bucketWrites=made.bucket.writes.length;
-  const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+  // The reader keeps the cast per bucket object (tests/programme-read-memory.mjs covers that); a bucket object of its own makes every measured request a full read.
+  const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:Object.create(made.bucket),DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
   const body=await response.json();
   const pick=id=>(body.films||[]).find(film=>film.id===id)||null;
   const cast=film=>film&&{directors:film.directors,actors:film.actors};
-  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,ids:(body.films||[]).map(film=>film.id),early:cast(pick('c0')),late:cast(pick('c1001')),offer:cast(pick('tmdb_91')),holders:(body.films||[]).filter(film=>/^c\d+$/.test(film.id)).map(film=>[film.id,film.directors?.[0]?.holder,film.actors?.[0]?.holder]),error:body.error||body.reason||null,statements,invocations,rows:rowStats.read,written:rowStats.written,bucketWrites:made.bucket.writes.length-bucketWrites,credits,names,counts,proofs,other,otherTop:[...otherKinds.entries()].sort((a,b)=>b[1]-a[1]).slice(0,5)};
+  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,ids:(body.films||[]).map(film=>film.id),early:cast(pick('c0')),late:cast(pick('c1001')),offer:cast(pick('tmdb_91')),holders:(body.films||[]).filter(film=>/^c\d+$/.test(film.id)).map(film=>[film.id,film.directors?.[0]?.holder,film.actors?.[0]?.holder]),error:body.error||body.reason||null,statements,invocations,rows:rowStats.read,written:rowStats.written,bucketWrites:made.bucket.writes.length-bucketWrites,creditRows,credits,names,counts,proofs,other,otherTop:[...otherKinds.entries()].sort((a,b)=>b[1]-a[1]).slice(0,5)};
  };
  const prepare=async mode=>{
   const made=await arrange({typed:true,cohort:cohortSize,admitted:400,canonical:'trusted',storedCast:true});
@@ -1104,7 +1105,7 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const storedEarly={directors:[{id:'stored-d0',name:'Stored director 0'}],actors:[{id:'stored-a0',name:'Stored actor 0'}]};
  const storedLate={directors:[{id:'stored-d1',name:'Stored director 1'}],actors:[{id:'stored-a1',name:'Stored actor 1'}]};
  const storedOffer={directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}]};
- const brief=item=>({status:item.status,films:item.films,statements:item.statements,invocations:item.invocations,rows:item.rows,written:item.written,bucketWrites:item.bucketWrites,credits:item.credits,names:item.names,counts:item.counts,proofs:item.proofs,other:item.other,otherTop:item.otherTop});
+ const brief=item=>({status:item.status,films:item.films,statements:item.statements,invocations:item.invocations,rows:item.rows,written:item.written,bucketWrites:item.bucketWrites,creditRows:item.creditRows,credits:item.credits,names:item.names,counts:item.counts,proofs:item.proofs,other:item.other,otherTop:item.otherTop});
  console.log('AIR-946 cohort cast '+JSON.stringify({canonicalProgramme:brief(canonicalProgramme),canonicalWatch:brief(canonicalWatch),canonicalFinds:brief(canonicalFinds),legacyProgramme:brief(legacyProgramme),legacyWatch:brief(legacyWatch),legacyFinds:brief(legacyFinds)}));
  const assertList=(item,early,late)=>{assert.equal(item.status,200);assert.deepEqual(item.ids,expected);assert.deepEqual(item.early,early);assert.deepEqual(item.late,late);assert.equal(item.written,0);assert.equal(item.bucketWrites,0);};
  const assertFinds=(item,offer)=>{assert.equal(item.status,200);assert.deepEqual(item.ids,['tmdb_91']);assert.deepEqual(item.offer,offer);assert.equal(item.written,0);assert.equal(item.bucketWrites,0);};
@@ -1113,8 +1114,13 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  for(const item of [canonicalFinds,together[2]])assertFinds(item,canonicalCast);
  for(const item of [legacyFinds,together[5]])assertFinds(item,storedOffer);
  assert.deepEqual(canonicalProgramme.holders,Array.from({length:cohortSize},(_,i)=>['c'+i,roster[i%2][0],roster[2+i%2][0]]),'each cohort film is read with its own credits');
- assert.equal(canonicalProgramme.credits,Math.ceil(canonicalProgramme.films/CAST_FILMS_CHUNK),'the cast is read in sets, one holder statement per set');
- assert.equal(legacyProgramme.credits,0);
+ // A ceiling, not an exact count: the cast is read in sets, never per Film or per Person, and a cheaper read stays allowed (the line above proves that every Film was read).
+ const setMax=Math.ceil(canonicalProgramme.films/CAST_FILMS_CHUNK);
+ for(const item of [canonicalProgramme,canonicalWatch,together[0],together[1]]){
+  assert.ok(item.creditRows>=1&&item.creditRows<=setMax,'credit rows are read in sets of Films: '+item.creditRows+' of at most '+setMax);
+  assert.ok(item.credits>=1&&item.credits<roster.length,'name facts are read for a set of Persons, not one by one: '+item.credits+' for '+roster.length);
+ }
+ for(const kind of ['creditRows','credits'])assert.equal(legacyProgramme[kind],0,'legacy reads no '+kind);
  if(process.env.AIR764_BASELINE!=='1')for(const item of [canonicalProgramme,canonicalWatch,canonicalFinds,together[0],together[1],together[2],legacyProgramme,legacyWatch,legacyFinds,together[3],together[4],together[5]])assert.equal(item.counts,0,'no measured route counts credit rows');
  assert.equal(canonicalProgramme.written,0);
  assert.equal(legacyProgramme.written,0);

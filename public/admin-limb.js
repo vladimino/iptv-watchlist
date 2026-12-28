@@ -126,6 +126,7 @@ async function gardenRecheck() {
 const gardenName = row => [row.title, row.year].filter(Boolean).join(', ');
 const gardenFold = text => String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const GARDEN_NO_RUNTIME = 'В TMDB не указана длительность';
+const GARDEN_NO_OTHERS = 'Других фильмов с таким названием нет';
 function gardenCountry(code) {
   try { return new Intl.DisplayNames(['ru'], {type: 'region'}).of(code) || code; } catch { return code; }
 }
@@ -233,6 +234,8 @@ async function gardenSearch(query) {
     card.programme = body.programme;
     card.decisionHash = body.decisionHash;
     card.searchFailed = body.searchFailed;
+    card.onlyCurrent = !!body.onlyCurrent;
+    if (!query) card.ownOnlyCurrent = card.onlyCurrent;
     // The card's own search failing is remembered: «Назад» from a typed search brings «Ещё раз» back.
     if (!query) card.ownFailed = body.searchFailed;
     card.found = gardenRank(body.candidates, body.programme, card.row);
@@ -331,12 +334,12 @@ function gardenChoices() {
   else if (card.query) {
     found = card.found || [];
     answer = found.length ? gardenGroup(link ? 'Нашёл по твоей ссылке' : 'Нашёл по твоему запросу', gardenList(found, true), true)
-      : gardenGroup('Поиск', `<div class="wz-empty" role="status"><b>${link ? 'По этой ссылке фильм не прочитался' : `По «${gardenEscape(card.query)}» ничего не нашлось`}</b>${gardenLinks()}</div>`);
+      : gardenGroup('Поиск', `<div class="wz-empty" role="status"><b>${link ? 'По этой ссылке фильм не прочитался' : card.current && card.onlyCurrent ? GARDEN_NO_OTHERS : `По «${gardenEscape(card.query)}» ничего не нашлось`}</b>${gardenLinks()}</div>`);
   }
   const before = (card.candidates || []).filter(film => !found.some(other => other.tmdbId === film.tmdbId));
   const same = before.filter(film => gardenMatch(film, card.programme, card.row).title).length;
   if (before.length) return answer + gardenGroup(answer ? 'Были раньше' : same > 1 ? `С таким названием: ${same}` : 'Варианты', gardenList(before));
-  return answer || gardenGroup('Варианты', `<div class="wz-empty" role="status"><b>Поиск фильма с таким названием не нашёл</b>${gardenLinks()}</div>`);
+  return answer || gardenGroup('Варианты', `<div class="wz-empty" role="status"><b>${card.current && card.ownOnlyCurrent ? GARDEN_NO_OTHERS : 'Поиск фильма с таким названием не нашёл'}</b>${gardenLinks()}</div>`);
 }
 function gardenProgramme() {
   const p = gd.card.programme;

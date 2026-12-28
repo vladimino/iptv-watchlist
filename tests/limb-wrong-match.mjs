@@ -45,10 +45,12 @@ await Authority.releaseLease(authorityEnv,lease.lease);
 
 // TMDB: one movie per id; 99 is a documentary, 404 does not exist.
 const tmdb=[];
+let searched=null;
 const movie=id=>({id,title:'Фильм '+id,original_title:'Film '+id,release_date:'2001-05-05',runtime:95,overview:'О фильме.',genres:id===99?[{id:99,name:'документальный'}]:[{id:18,name:'драма'}],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}});
 const realFetch=globalThis.fetch;
 globalThis.fetch=async(input,init)=>{
  const url=String(input?.url??input),found=/themoviedb\.org\/3\/movie\/(\d+)/.exec(url);
+ if(searched&&/themoviedb\.org\/3\/search\/movie/.test(url))return Response.json({results:searched.map(movie)});
  if(!found)return realFetch(input,init);
  tmdb.push(found[1]);
  return found[1]==='404'?new Response('{}',{status:404}):Response.json(movie(Number(found[1])));
@@ -87,6 +89,13 @@ assert.ok(!('record' in section.shows[0]));
 let view=await card(fog);
 assert.equal(view.current.tmdbId,'500');
 assert.ok(!view.candidates.some(film=>film.tmdbId==='500'));
+// An empty list says why: only the current film was found, which is not the same as nothing found at all.
+for(const [results,only,count] of [[[500],true,0],[[],undefined,0],[[500,600],undefined,1]]){
+ searched=results;
+ const read=await card(fog);
+ assert.deepEqual([read.searchFailed,read.onlyCurrent,read.candidates.length],[false,only,count],JSON.stringify(read));
+}
+searched=null;
 
 // Replace: the showing moves; the film left behind has none and names no record.
 const replaced=await write(fog,'assign','600');

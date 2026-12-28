@@ -87,6 +87,12 @@ async function boot({records = ['белый шум|'], read = card(), lost = fal
   assert.match(page.html(), /убран из каталога.*Вернуть/);
   assert.equal(page.sent.find(call => call.path.startsWith('/films/')).path, '/films/film%3Atmdb%3A1/removal');
 }
+// No other choices: «нет других» only when the search found the current film and nothing else.
+for (const [extra, text] of [[{onlyCurrent: true}, /Других фильмов с таким названием нет/], [{}, /Поиск фильма с таким названием не нашёл/]]) {
+  const page = await boot({read: card({candidates: [], ...extra})});
+  assert.match(page.html(), text);
+  assert.match(page.html(), /Проверить самому/);
+}
 // «Только отвязать» is one rejection; «Не фильм» is that and then the mark over the new decision.
 for (const [action, writes, head] of [['unlink', ['identity-confirm', 'identity-correct'], 'Отвязал'], ['notfilm', ['identity-confirm', 'identity-correct', 'not-film'], 'Не фильм']]) {
   const page = await boot();
