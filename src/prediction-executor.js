@@ -225,21 +225,22 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
   const answer=await patient(()=>ports.post('/api/enrichment/batch/submit',{...run,items:rows.map(row=>row.item)}));
   // a refused submit (no results) means the run is no longer ours to write
   if(!answer.results)return {stop:answer.code==='lease_lost'||answer.status==='lease_lost'?'lease_lost':'storage_error'};
-  return {statuses:rows.map((row,at)=>answer.results[at]?.status??'unknown'),...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
+  const statusOf=new Map(answer.results.map(result=>[plain(result.filmId),result.status]));
+  return {statuses:rows.map(row=>statusOf.get(plain(row.filmId))??'unknown'),...(answer.mustComplete?{stop:answer.stopReason||'storage_error'}:{})};
  });
  try{
   for(let first=0;first<plan.films.length&&!stop;first+=CONCURRENCY){
    // every Film of the group is let finish, so no paid call is left running behind a stop
    const settled=await Promise.allSettled(plan.films.slice(first,first+CONCURRENCY).map((film,at)=>compute(film,first+at)));
-   const broken=settled.find(one=>one.status==='rejected');
-   if(broken)throw broken.reason;
-   const outs=settled.map(one=>one.value),ready=outs.filter(out=>out.filmId);
+   const outs=settled.filter(one=>one.status==='fulfilled').map(one=>one.value),ready=outs.filter(out=>out.filmId);
    for(const out of outs){
     if(out.stop)stop??=out.stop;
     if(!out.filmId)continue;
     unexpected=out.unexpected?unexpected+1:0;
     if(unexpected>=MAX_UNEXPECTED)stop??='runner_aborted';
    }
+   // a Film step that itself failed ends the portion, after its neighbours' items are submitted
+   if(outs.length<settled.length)stop??='runner_aborted';
    if(!write){results.push(...ready);continue;}
    // what is already paid for is submitted even when a neighbour stopped the portion
    if(stop==='lease_lost')break;
