@@ -7,7 +7,7 @@
 **Related work:** [AIR-768](https://trello.com/c/rYrPyzwa) (this record), [AIR-748](https://trello.com/c/awpxoPlJ) (held; OOM fix and implementation of selection, refresh, submit, recovery and diagnostics against this contract), [AIR-712](https://trello.com/c/pL31RhTn) (superseded architecture part; its evidence is kept), [AIR-775](https://trello.com/c/JrqUlFXd) (identity), [AIR-769](https://trello.com/c/z96Skw6c) (enrichment), [AIR-654](https://trello.com/c/ikRazN31) (rollback context [AIR-649](https://trello.com/c/AmxRHJOS)); input: [ADR 0237](0237-d1-native-target-architecture.md) (Accepted) and the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md); trace: [AIR-768 actual-state trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)  
 **Supersedes:** None as a whole. It amends, clarifies and supersedes in part the clauses listed in decision 13; each affected record carries an `Amended by ADR 0245` cross-reference. Effective on Acceptance; the runtime described is unchanged until its cards deliver it.  
 **Superseded by:** None  
-**Amended by:** [ADR 0315](0315-display-counts-come-from-one-stored-summary.md) (2026-12-26): display counts are persisted as one summary; selection still stores nothing
+**Amended by:** [ADR 0315](0315-display-counts-come-from-one-stored-summary.md) (2026-12-26): display counts are persisted as one summary; selection still stores nothing; [ADR 0319](0319-hot-films-ending-within-three-hours-rank-behind-other-hot-films.md) (2026-12-28): inside Hot, a Film with less than three hours of archive left ranks behind the other Hot Films
 
 ## Context
 

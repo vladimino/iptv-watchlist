@@ -1,8 +1,8 @@
 // AIR-854 (X3, E5b): the Hot and start relations of the P5 selection planner, read from the published EPG rows by canonical Film id (ADR 0245 decision 6 rule 1, ADR 0248 decisions 6 to 11). src/film-prediction-runtime.js composes them.
 // It only builds SELECT text and reads: no write, no stored projection, no per-Film copy, no queue, no R2. EPG here is PRIORITY only: nothing in this module says whether a Film is eligible, ready or stale.
 //
-// THE FACTS (the accepted `predictionPriority`, unchanged). Over the valid shows of one Film in the window [now-72h, now+24h): Hot = any; `expires_in_ms` = latest start + 72h - now; `available` = a start that is past, or on the
-// current Europe/Madrid day; rank 0 (Last Chance) = the deadline is at most 24h away, which implies a past start; `earliest_start_ms` = the first start of the WHOLE publication, not of the window. `start` is the same earliest
+// THE FACTS (the accepted `predictionPriority`, plus the ending rank of ADR 0319). Over the valid shows of one Film in the window [now-72h, now+24h): Hot = any; `expires_in_ms` = latest start + 72h - now; `available` = a start that is past, or on the
+// current Europe/Madrid day; rank 0 (Last Chance) = the deadline is at most 24h away, which implies a past start; rank 2 = the deadline is less than 3h away, too late to watch, so it follows the other Hot Films (ADR 0319); `earliest_start_ms` = the first start of the WHOLE publication, not of the window. `start` is the same earliest
 // start for the Films that are not Hot. A Film whose earliest start lies inside the window is Hot by definition, so the start relation leaves it out and an ordered page steps over the window on index entries alone.
 //
 // IDENTITY. A row counts for the SURVIVOR of its `canonical_film_id` (forward walk over film_redirect, at most IDENTITY_MAX_REDIRECT_HOPS; a cycle or a longer chain has no survivor and counts for nobody) and only while EVERY
@@ -24,6 +24,7 @@ const HOUR=3600000;
 export const HOT_BACK_MS=72*HOUR;             // the accepted window and archive life (ADR 0114, filmIsHot)
 export const HOT_AHEAD_MS=24*HOUR;
 export const LAST_CHANCE_MS=24*HOUR;
+export const ENDING_MS=3*HOUR;            // ADR 0319: a deadline closer than this ranks after every other Hot Film (rank 2)
 export const PRIORITY_CARRY_MS=36*HOUR;       // ADR 0154 decision 3, inclusive
 
 const literal=value=>typeof value==='number'?String(value):"'"+value.replace(/'/g,"''")+"'";
@@ -65,7 +66,8 @@ export function availabilityProviders({programmeRunId,nowMs,carryRunId=null,with
  // one value over the valid rows of a Film, through the by-film index
  const over=(film,value,extra='')=>`(${ancestorsOf(film)} SELECT ${value} FROM anc CROSS JOIN published_epg_show e INDEXED BY published_epg_show_by_film WHERE e.canonical_film_id=anc.id AND ${counted('e')}${extra} AND ${validFor('e',film)})`;
  const window=film=>value=>over(film,value,' AND '+inWindow('e'));
- const facts=(last,first,earliest)=>`CASE WHEN ${last}<=${clock.nowMs+LAST_CHANCE_MS-HOT_BACK_MS} THEN 0 ELSE 1 END AS rank, ${last}+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN ${first}<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, ${earliest} AS earliest_start_ms`;
+ const rank=last=>`WHEN ${last}<${clock.nowMs+ENDING_MS-HOT_BACK_MS} THEN 2 WHEN ${last}<=${clock.nowMs+LAST_CHANCE_MS-HOT_BACK_MS} THEN 0 ELSE 1 END AS rank`;
+ const facts=(last,first,earliest)=>`CASE ${rank(last)}, ${last}+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN ${first}<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, ${earliest} AS earliest_start_ms`;
  const earliest=film=>withStarts?over(film,'MIN(e.start_ms)'):'NULL',ofFilm=window('y.id');
  const current='NOT EXISTS (SELECT 1 FROM film_redirect z WHERE z.from_id=y.id)';
  // The whole publication in ONE pass: the rows are grouped by the three values validity depends on (stored Film id and the two references), so the survivor walk and the claim probes run once per group and not once per
@@ -86,7 +88,7 @@ export function availabilityProviders({programmeRunId,nowMs,carryRunId=null,with
   full:{sql:`SELECT g.film_id AS film_id, g.earliest_ms AS earliest_start_ms FROM (${onePassPerFilm}) g WHERE ${outside('g.earliest_ms')}`,binds:[]},
  };
  // A statement over many Films needs both relations: one pass carries both. A Film that is not Hot has no rank, and its earliest start is the whole publication's, which is the start relation's row.
- hot.full={sql:`SELECT g.film_id AS film_id, CASE WHEN g.last_ms IS NULL THEN NULL WHEN g.last_ms<=${clock.nowMs+LAST_CHANCE_MS-HOT_BACK_MS} THEN 0 ELSE 1 END AS rank, g.last_ms+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN g.first_ms<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, g.earliest_ms AS earliest_start_ms FROM (${onePassPerFilm}) g`,binds:[],carriesStarts:true};
+ hot.full={sql:`SELECT g.film_id AS film_id, CASE WHEN g.last_ms IS NULL THEN NULL ${rank('g.last_ms')}, g.last_ms+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN g.first_ms<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, g.earliest_ms AS earliest_start_ms FROM (${onePassPerFilm}) g`,binds:[],carriesStarts:true};
  return {hot,start};
 }
 
