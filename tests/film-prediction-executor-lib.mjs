@@ -7,7 +7,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog} from '../src/prediction-executor-sources.js';
-import {ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
+import {runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 export async function executorCase({file,profileHash}){
@@ -185,6 +185,27 @@ export async function executorCase({file,profileHash}){
    assert.equal(patient.status,'done',JSON.stringify(patient));
    assert.deepEqual(waits,[2000,10000]);
    assert.equal(prompts.length-paid,2,'facts and prediction once each');
+   // two instances that really die: the second start closes the first run, and the wait escalates
+   env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
+   addFilms(41,42);
+   const dying={do:async(name,config,work)=>{if(/^(film|complete)/.test(name))throw new Error('instance died');return work();}};
+   const expire=at=>sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.expiresAt',"+at+")");
+   sql(copy,"UPDATE prediction_run SET document_json=json_set(document_json,'$.stopReason','manifest_spent') WHERE latest=1");
+   for(const n of [1,2]){await assert.rejects(runPredictionExecutorWorkflow(env,{size:1,key:'instance-dies-'+n},dying),/instance died/);expire(Date.now()-1);}
+   const stops=sql(copy,'SELECT document_json d FROM prediction_run ORDER BY rowid DESC LIMIT 2').map(row=>JSON.parse(row.d).stopReason??null);
+   assert.deepEqual(stops,[null,'lease_lost_recovered']);
+   assert.equal(await tick(),0,'the second death in a row waits its tier');
+   expire(Date.now()-5*60000-1);
+   assert.equal(await tick(),1);
+   // a Scheduled Task run after the executor's own quota stop does not cancel that wait
+   sql(copy,"UPDATE prediction_run SET document_json=json_set(document_json,'$.taskId','task45') WHERE latest=1");
+   sql(copy,"UPDATE prediction_run SET document_json=json_set(document_json,'$.stopReason','quota','$.completedAt','"+new Date().toISOString()+"') WHERE rowid=(SELECT rowid FROM prediction_run ORDER BY rowid DESC LIMIT 1 OFFSET 1)");
+   assert.equal(await tick(),0,'the quota wait stays');
+   sql(copy,"UPDATE prediction_run SET document_json=json_set(document_json,'$.stopReason','manifest_spent') WHERE rowid IN (SELECT rowid FROM prediction_run ORDER BY rowid DESC LIMIT 2)");
+   // a start refused for load is asked again under the same invocation key
+   const asked=[];
+   await runPredictionExecutor(env,{size:1,key:'instance-load'},step,{post:async(path,body)=>{asked.push(body.invocationKey);return asked.length<2?{status:'blocked',retryable:true}:{status:'already_running'};}},{sleep:async()=>{}});
+   assert.equal(asked.length,2);assert.equal(asked[0],asked[1]);
    // a portion with progress starts its successor; an empty or stopped one does not
    created.length=0;
    addFilms(23,24);

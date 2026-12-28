@@ -4815,6 +4815,8 @@ async function filmBatchWrite(env,body,requestId,kind){
  });
 }
 // AIR-1232 (ADR 0318): what the Worker executor uses of this module: the batch API itself, and for the shadow run the read-only selection with its model view and the submit's pure validators.
+// enough to see past a few Scheduled Task runs
+const EXECUTOR_HISTORY=12;
 function predictionExecutorPorts(env){
  const post=async(path,body)=>{
   const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
@@ -4834,21 +4836,27 @@ function predictionExecutorPorts(env){
   ...predictionIssues(item.prediction),...assessmentIssues(item.assessment,film.modelMetadata)];
  // whether a run holds the lease, and how the latest run ended: what the executor's tick needs, from records that already exist
  const activity=async now=>{
-  const [lease,history]=await Promise.all([loadJSON(env,RUNNER_LEASE_KEY),predictionRunHistory(env,PredictionExecutor.RETRY_MINUTES.length)]);
-  const latest=history[0];
-  // runs in a row that committed nothing and ended abnormally: the tier of the next wait
-  let streak=0;
-  for(const run of history){const stop=run.stopReason??run.reason??((run.status??run.state)==='running'?'crashed':null);if(!(PredictionExecutor.INTERRUPTED_STOPS.has(stop)||PredictionExecutor.OUTAGE_STOPS.has(stop))||Object.keys(run.results||{}).length)break;streak++;}
+  const [lease,history]=await Promise.all([loadJSON(env,RUNNER_LEASE_KEY),predictionRunHistory(env,EXECUTOR_HISTORY)]);
   const busy=!!lease?.runId&&Number(lease.expiresAt)>now;
-  // AIR-1246: a run of a standing Scheduled Task is not the executor's: however it ended, or if it was abandoned, it holds nothing once its lease is gone
-  const task=latest?.taskId??(latest?.runId?(await PredictionAux.readManifest(auxDb(env),latest.runId))?.invocation?.task:null);
-  if(isTaskId(task))return {busy,stop:null,endedAt:null};
+  // AIR-1246: a run of a standing Scheduled Task is not the executor's: it neither holds the start nor cancels the executor's own wait, so it is skipped
+  const ofTask=async run=>isTaskId(run.taskId??(run.runId?(await PredictionAux.readManifest(auxDb(env),run.runId))?.invocation?.task:null));
+  const stopOf=run=>run.stopReason??run.reason??((run.status??run.state)==='running'?'crashed':null);
+  // runs in a row that committed nothing and ended abnormally: the tier of the next wait
+  let latest=null,streak=0;
+  for(const run of history){
+   if(await ofTask(run))continue;
+   latest??=run;
+   const stop=stopOf(run);
+   if(!(PredictionExecutor.INTERRUPTED_STOPS.has(stop)||PredictionExecutor.OUTAGE_STOPS.has(stop))||Object.keys(run.results||{}).length)break;
+   if(++streak>=PredictionExecutor.RETRY_MINUTES.length)break;
+  }
+  if(!latest)return {busy,stop:null,endedAt:null};
   // a run still open without a live lease: its instance died; it ended when its lease ran out
-  if(!busy&&(latest?.status??latest?.state)==='running'){
+  if(!busy&&(latest.status??latest.state)==='running'){
    const expired=lease?.runId===latest.runId&&Number(lease.expiresAt)>0?Number(lease.expiresAt):Date.parse(latest.createdAt??latest.startedAt)+RUNNER_LEASE_TTL;
    return {busy,stop:'crashed',runId:latest.runId,streak,endedAt:Number.isFinite(expired)?new Date(expired).toISOString():null};
   }
-  return {busy,runId:latest?.runId,streak,stop:latest?.stopReason??latest?.reason??null,endedAt:latest?.completedAt??latest?.endedAt??null};
+  return {busy,runId:latest.runId,streak,stop:latest.stopReason??latest.reason??null,endedAt:latest.completedAt??latest.endedAt??null};
  };
  return {post,shadowPlan,validate,activity};
 }

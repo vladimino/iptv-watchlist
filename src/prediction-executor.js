@@ -19,7 +19,8 @@ export const KICK_BUCKET_MS=10*60000;
 // After an abnormal stop it waits as the other background processes do (the 1, 5, 15, 60 minute tiers of ADR 0098), by how many runs in a row ended that way; the first interrupted portion is revived at the next tick.
 export const RETRY_MINUTES=Object.freeze([1,5,15,60]);
 // a run left open (`crashed`, `lease_expired`) or interrupted by storage
-export const INTERRUPTED_STOPS=new Set(['runner_aborted','storage_error','crashed','lease_expired']);
+// `lease_lost_recovered`: what the next start writes on a run that died with the lease
+export const INTERRUPTED_STOPS=new Set(['runner_aborted','storage_error','crashed','lease_expired','lease_lost_recovered']);
 // retrying a provider outage at once would pay for the same calls, so it starts a tier higher; an exhausted quota would surely fail again
 export const OUTAGE_STOPS=new Set(['api_error','model_unavailable','quota']);
 export function retryDelayMs(stop,streak=1){
@@ -160,7 +161,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  // one key per instance, so a later instance never rejoins an earlier, finished run
  const own=payload?.key?String(payload.key):await step.do('key',STEP,async()=>crypto.randomUUID());
  const key=('executor-'+own.replace(/[^A-Za-z0-9._:-]/g,'-')).slice(0,100).padEnd(16,'0');
- const plan=await step.do('start',STEP,()=>write?ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key}):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
+ // a repeated start joins its own run by the invocation key
+ const plan=await step.do('start',STEP,()=>write?patient(()=>ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key})):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
  const run=write&&plan.status==='running'?{runId:plan.runId,epoch:plan.lease.epoch}:null;
  // Retried, so one failed answer does not leave the lease held until its TTL.
  const complete=async reason=>{
