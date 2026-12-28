@@ -37,6 +37,10 @@ export const FILES={
  "display-counts.mjs": {
   "suite": "core"
  },
+ "migration-0118-person-alias-original-index.mjs": {
+  "suite": "core",
+  "note": "Numbered 0118 original-name index: refusals, one index, same names, planner and rows read on local D1."
+ },
  "migration-0115-display-count-summary.mjs": {
   "suite": "core",
   "note": "ADR 0315. Numbered 0115 display count summary: refusals, one empty table, two groups, no downgrade."

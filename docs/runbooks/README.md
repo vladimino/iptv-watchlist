@@ -168,5 +168,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Catalogue removal decisions: apply migration 0113 (AIR-1195, applied 26 Dec 2026)](film-catalog-removal-apply.md)
 - [Display count summary: number, apply and read back (migration 0115, applied 26 Dec 2026)](display-count-summary-apply.md)
 - [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
+- [Original-name index of the Person aliases: apply migration 0118 (not applied)](person-alias-original-index-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).
