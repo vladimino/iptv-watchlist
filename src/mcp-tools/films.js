@@ -100,9 +100,9 @@ mcpPublish('/mcp/site',{instructions:'Films, Persons and taste: find an id with 
  tool('film_search','Search films','Search every known film by title or id (original, alternative, TMDB, Letterboxd), one result per film, or browse with filters. Paged by cursor, limit 1-50.',schema({
   q:str(200,'Title or id; omit to browse.'),limit:int(1,50,'Page size, default 25.'),cursor:str(2000,'`next` of the previous page.'),sort:oneOf(['relevance','alphabetical','recent','availability'],'Order.'),direction:oneOf(['asc','desc'],'Order direction.'),
   watchlist:bool('Watchlist members or non-members.'),watched:bool('Watched or proven not watched.'),rated:bool('Rated or proven not rated.'),ratingMin:{type:'number',minimum:0.5,maximum:5,description:'Own rating from.'},
-  yearMin:int(0,9999,'Year from.'),yearMax:int(0,9999,'Year to.'),runtimeMin:int(0,99999,'Minutes from.'),runtimeMax:int(0,99999,'Minutes to.'),genre:str(80,'Genre.'),available:bool('Filter by availability in the programme.'),soon:bool('Filter by upcoming showings.'),
+  yearMin:int(0,9999,'Year from.'),yearMax:int(0,9999,'Year to.'),runtimeMin:int(0,99999,'Minutes from.'),runtimeMax:int(0,99999,'Minutes to.'),genre:str(80,'Genre.'),countries:str(150,'Production countries, ISO 3166-1 codes separated by commas; a film with any of them matches.'),available:bool('Filter by availability in the programme.'),soon:bool('Filter by upcoming showings.'),
  }),async(args,{env})=>{
-  const input=queryOf(args,[['q'],['limit'],['cursor'],['sort'],['direction'],['watchlist'],['watched'],['rated'],['ratingMin','rating_min'],['yearMin','year_min'],['yearMax','year_max'],['runtimeMin','runtime_min'],['runtimeMax','runtime_max'],['genre'],['available'],['soon']]);
+  const input=queryOf(args,[['q'],['limit'],['cursor'],['sort'],['direction'],['watchlist'],['watched'],['rated'],['ratingMin','rating_min'],['yearMin','year_min'],['yearMax','year_max'],['runtimeMin','runtime_min'],['runtimeMax','runtime_max'],['genre'],['countries','country'],['available'],['soon']]);
   const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
   return payload(answered.http,answered.body);
  }),

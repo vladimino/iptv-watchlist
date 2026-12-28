@@ -13,7 +13,7 @@
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
 //  - only the filters the reader answers are offered (Watchlist, genre, year, «Скоро», the programme order; AIR-1035, AIR-856), so nothing can broaden silently.
 const CatalogSearch=(()=>{
- const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
+ const PATH='/api/catalog/search',COUNTRIES_PATH='/api/catalog/countries',COUNTRY_MAX=50,CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
  const SORTS=['recent','relevance','alphabetical','availability'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
  const SORT_LABELS={recent:'Недавно изменялись',relevance:'По релевантности',alphabetical:'По названию',availability:'Сначала доступные'};
@@ -23,15 +23,17 @@ const CatalogSearch=(()=>{
 
  // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
  const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
- const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',soon:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',soon:'',genre:'',country:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ // Countries are one comma list of ISO codes (OR), sorted, so one selection has one address.
+ const countryList=value=>[...new Set(String(value??'').split(',').filter(code=>/^[A-Z]{2}$/.test(code)))].sort().slice(0,COUNTRY_MAX);
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
  const TOGGLES=['watchlist','anticipated','started','archive','soon'];
  // AIR-1106: the lists are switches; «Показы» is one segmented control over `archive` and `soon`.
  const SWITCHES=['watchlist','anticipated','started'];
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
- const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
- const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
+ const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',country:'ccountry',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
+ const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',country:'country',yearFrom:'year_min',yearTo:'year_max'};
  const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
  // A value the panel cannot show is no filter.
  function filtersOf(read){
@@ -39,7 +41,7 @@ const CatalogSearch=(()=>{
   const on=Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':'']));
   // A Film cannot be both in the archive and «Скоро» (ADR 0114): an address that names both keeps «Есть в архиве».
   if(on.archive)on.soon='';
-  return {...on,genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
+  return {...on,genre:GENRES.includes(genre)?genre:'',country:countryList(read('country')).join(','),yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
  // The filters a stored scenario names; every other one is off.
  const scenarioFilters=query=>{const params=new URLSearchParams(String(query||''));return filtersOf(name=>params.get(FILTER_KEYS[name]));};
@@ -157,7 +159,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.',availability:'Не удалось прочитать программу. Это не значит, что фильмов в ней нет. Без «Скоро» и порядка «Сначала доступные» каталог ищет как обычно.'};
+ const REFUSED_TEXT={country:'Не удалось прочитать страны. Это не значит, что фильмов нет.',watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.',availability:'Не удалось прочитать программу. Это не значит, что фильмов в ней нет. Без «Скоро» и порядка «Сначала доступные» каталог ищет как обычно.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -293,14 +295,26 @@ const CatalogSearch=(()=>{
    if(view.loading)view.loading.hidden=!(model.loading&&model.auto);
    tail?.arm(view.sentinel,waiting());
   }
+  // The list of countries is read once, when the owner first opens that group; a failed read is asked again on the next opening.
+  const countries={state:'idle',codes:[]};
+  async function loadCountries(){
+   if(countries.state==='loading'||countries.state==='ready')return;
+   countries.state='loading';
+   let body=null;
+   try{const response=await fetcher(COUNTRIES_PATH,{headers:{Accept:'application/json'}});const answered=await response.json();if(response.status===200&&answered?.contract==='film-countries/1'&&Array.isArray(answered.countries))body=answered;}catch{}
+   countries.state=body?'ready':'failed';countries.codes=body?body.countries:[];
+   deps.onFilters?.();
+  }
   function paintFilters(){
    scenarios?.refresh();
+   deps.onFilters?.();
    if(deps.filterSummary){const count=selectedCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
    if(!panel)return;
    panel.hidden=!model.on;
    for(const name of Object.keys(NO_FILTERS)){
     const control=field(name);
     if(!control)continue;
+    if(name==='country')continue;
     if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
     else if(SWITCHES.includes(name))control.setAttribute('aria-checked',String(!!model.filters[name]));
     else if(TOGGLES.includes(name))continue;
@@ -409,7 +423,10 @@ const CatalogSearch=(()=>{
    model.loading=false;model.next=null;model.failure=null;model.phase='idle';
   }
   return {
-   model,
+   model,loadCountries,
+   countries:()=>countryList(model.filters.country),
+   countryOptions:()=>countries.codes,
+   countryState:()=>countries.state,
    // The programme's search box is the one input. `app.js` calls this after every render; only a changed query starts a request.
    // `write` is true only for the owner's own typing. Renders, URL restoration and the Film sidebar call it without `write`, so they
    // can never overwrite an incoming location (mode, order and query are restored from it by `syncFromLocation`).
