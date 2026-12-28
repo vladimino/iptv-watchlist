@@ -258,5 +258,12 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  assert.deepEqual([notes().length,notes().at(-1)],[10,'Роль 12'],'the unfolded cast keeps the lines');
  assert.doesNotMatch(block(w.people(),'directors'),/person-card-note/);
  assert.equal((await page(section(cast.slice(0,1),role(),role('empty')),undefined,{check:false})).query('#film-screen-countries').innerHTML,'','no data, no line');
+ // A Film with a loaded programme, Watchlist or Finds row keeps the line; states that no longer exist keep their own names.
+ const rowed=world(),past=answer(section(cast.slice(0,1),role(),role('empty')));
+ rowed.run(watchlistRow);
+ past.body=past.sections.metadata={state:'resolved',countries:['SU','YU','XC','XG','CS','DD']};
+ rowed.answers.set(DETAIL,async()=>past);
+ rowed.run("openFilm('tmdb_7')");await settle();
+ assert.match(rowed.query('#film-screen-countries').innerHTML,/СССР, Югославия, Чехословакия, ГДР, Чехословакия, ГДР$/);
 }
 console.log('Film people block: names, states, overlays, repeat, Person links, the filter and the way back');

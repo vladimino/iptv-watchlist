@@ -1332,4 +1332,4 @@ Keys and their checks are the registry of [`src/owner-settings.js`](../../../src
 | `film_production_country` | `film_id, country_code` | one country per row, TMDB order in `position`; index `(country_code, film_id)` |
 | `film_character` | `film_id, record_id, position` | one character of one TMDB actor record per row, `voice` mark; `character_name` is NULL only for an unnamed voice role; index `(record_id, film_id)` |
 
-All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of a character is `person_record.person_id` of `record_id`.
+All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of a character is the holder of the `tmdb_person` key of `record_id` (`holderSql`: the native actor or director record, else the only Person with trusted evidence; none when they disagree).

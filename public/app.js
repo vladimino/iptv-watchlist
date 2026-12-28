@@ -551,6 +551,7 @@ function overlayTyped(row,body,refreshing){
  const meta={};
  for(const key of ['year','runtime','poster','synopsis'])if(typed[key]!=null&&typed[key]!=='')meta[key]=typed[key];
  if(typed.genres.length)meta.genres=typed.genres;
+ if(typed.countries?.length)meta.countries=typed.countries;
  // The People block follows the detail answer. The row keeps its own `directors` and `actors`: Similar films compares them under the row's fence.
  return {...row,...meta,detailCredits:typed.detailCredits,title:typed.title||row.title,titleState:typed.titleState??null,original:typed.original||row.original,...sectionFields(body)};
 }
@@ -1656,10 +1657,12 @@ function characterLine(person){
  return [...named.map(item=>item.voice?`${item.name} · голос`:item.name),...(list.some(item=>!item.name&&item.voice)?['голос']:[])].join(' / ');
 }
 // The production countries as TMDB states them, named in Russian; a code the runtime cannot name stays a code.
+// Codes of states that no longer exist, or that the runtime names after a successor (SU as «Россия») or not at all.
+const HISTORICAL_COUNTRIES={SU:'СССР',YU:'Югославия',CS:'Чехословакия',XC:'Чехословакия',DD:'ГДР',XG:'ГДР',XI:'Северная Ирландия'};
 let regionNames;
 function countryNames(codes){
  if(regionNames===undefined){try{regionNames=new Intl.DisplayNames(['ru'],{type:'region'});}catch{regionNames=null;}}
- return (codes||[]).map(code=>{try{return regionNames?.of(code)||code;}catch{return code;}}).join(', ');
+ return (codes||[]).map(code=>{try{return HISTORICAL_COUNTRIES[code]||regionNames?.of(code)||code;}catch{return code;}}).join(', ');
 }
 function fillFilmCountries(film){
  const node=$('#film-screen-countries'),names=countryNames(film?.countries);
