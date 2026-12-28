@@ -177,6 +177,8 @@ flowchart LR
   M2 -->|shadow| R[result in the Workflow output]
 ```
 
+**Calibration of the rating call.** The owner rates only Films he chose to watch, so the ratings are biased upward. The prompt therefore starts from 3.0 and allows 4.0 and above only on a concrete resemblance to something rated 4 or higher; generic plot traits are not evidence, and Films before 1985 and children's animation need such a resemblance to exceed 3.0. These are instructions to the model, not caps in code. The examples are the ratings of other parts of the series, of Films sharing the director or one of the six lead actors, and, as weak context, of Films sharing genres taken from the high, middle and low ratings.
+
 - `shadow` writes no prediction, run, research or series; the calls it pays for are still recorded in `prediction_spend`.
 - Sources: the Wikipedia article (English, Russian or original language, found by TMDB id and Wikidata) first, then one Web Search query. Both are untrusted text; only extracted facts and source addresses are stored.
 - A TMDB `black and white` keyword adds `color: чёрно-белый` to the facts of call 2; the model decides what it means for the rating (there is no cap in code). TMDB does not mark every black-and-white film, so a missing keyword is unknown, not colour. The fact is read on every computation and is not stored, so cached research stays valid. Stored predictions are not recalculated by this.

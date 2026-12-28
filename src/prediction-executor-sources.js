@@ -97,13 +97,24 @@ const RATED_FROM="FROM personal_fact p JOIN film f ON f.id=p.film_id LEFT JOIN f
 const RATED='SELECT p.film_id,p.value AS rating,f.original_title AS title,m.year';
 const OVERLAP=',(SELECT COUNT(*) FROM json_each(m.genres_json) g WHERE g.value IN (SELECT value FROM json_each((SELECT genres_json FROM film_metadata WHERE film_id=?)))) AS overlap ';
 const example=row=>({title:row.title,year:row.year,rating:Number(row.rating)});
-// The owner's ratings of other parts of the series and of Films sharing genres. The target's own rating is excluded by the query (ADR 0318 decision 6).
-export async function readExamples(env,filmId,seriesIds,limit=8){
+// The owner's ratings that can say something about the target: other parts of the series, Films of the same director or lead actors, and,
+// as weak context only, Films sharing genres, taken from the high, middle and low ratings so that they do not all say "liked".
+// The target's own rating is excluded by every query (ADR 0318 decision 6).
+const LEAD_ACTORS=6;
+const RELATED="SELECT p.film_id,p.value AS rating,f.original_title AS title,m.year,SUM(t.role='director') AS directors,SUM(t.role='actor') AS actors FROM film_person_credit t JOIN film_person_credit c ON c.person_id=t.person_id AND c.role=t.role AND c.film_id<>t.film_id JOIN personal_fact p ON p.film_id=c.film_id JOIN film f ON f.id=p.film_id LEFT JOIN film_metadata m ON m.film_id=p.film_id WHERE t.film_id=? AND p.kind='rating' AND p.value IS NOT NULL AND (t.role='director' OR (t.ordinal<? AND c.ordinal<?)) GROUP BY p.film_id ORDER BY directors DESC,actors DESC,p.updated_at DESC LIMIT ?";
+const SIMILAR_BUCKETS=['p.value>=4','p.value=3.5','p.value<=3'];
+export async function readExamples(env,filmId,seriesIds,limit=4){
  const db=database(env);
  const series=seriesIds.length?await many(db,RATED+' '+RATED_FROM+' AND p.film_id IN (SELECT value FROM json_each(?)) ORDER BY m.year',[filmId,JSON.stringify(seriesIds)]):[];
- const similar=await many(db,RATED+OVERLAP+RATED_FROM+' ORDER BY overlap DESC,p.updated_at DESC LIMIT ?',[filmId,filmId,limit]);
  const seen=new Set(series.map(row=>row.film_id));
- return {series:series.map(example),similar:similar.filter(row=>!seen.has(row.film_id)&&Number(row.overlap)>0).map(example)};
+ const related=(await many(db,RELATED,[filmId,LEAD_ACTORS,LEAD_ACTORS,8])).filter(row=>!seen.has(row.film_id));
+ for(const row of related)seen.add(row.film_id);
+ const similar=[];
+ for(const bucket of SIMILAR_BUCKETS){
+  const rows=await many(db,RATED+OVERLAP+RATED_FROM+' AND '+bucket+' ORDER BY overlap DESC,p.updated_at DESC LIMIT ?',[filmId,filmId,limit]);
+  similar.push(...rows.filter(row=>!seen.has(row.film_id)&&Number(row.overlap)>0));
+ }
+ return {series:series.map(example),similar:similar.map(example),related:related.map(row=>({...example(row),shared:[Number(row.directors)?'режиссёр':null,Number(row.actors)?'актёры':null].filter(Boolean)}))};
 }
 
 // AIR-1231: Films with a trusted TMDB id and no stored series observation yet, one bounded page.

@@ -60,6 +60,12 @@ export async function executorCase({file,profileHash}){
    assert.deepEqual(listed.series.map(row=>row.rating),[4.5],'the target is excluded even when listed in its series');
    assert.ok(open.similar.some(row=>row.rating===4.5),'another rated Film of the genre is an example');
    for(const row of [...listed.series,...listed.similar,...open.similar])assert.notEqual(row.rating,1.5,'the target rating is never an input');
+   // Films of the same director or lead actor are named as such; minor roles and the target itself are not evidence
+   sql(copy,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:calibration','tmdb_director/999999',1,'2026-12-01T00:00:00.000Z')");
+   sql(copy,"INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:1','person:calibration','director',90),('film:2','person:calibration','director',90),('film:1','person:calibration','actor',91),('film:2','person:calibration','actor',91)");
+   const near=await readExamples(env,'film:1',[]);
+   assert.deepEqual(near.related.map(row=>[row.rating,row.shared]),[[4.5,['режиссёр']]],'a shared minor role is not evidence');
+   assert.ok(!near.similar.some(row=>near.related.some(other=>other.title===row.title&&other.year===row.year)),'a related Film is not repeated as genre-only');
    const count=table=>Number(sql(copy,'SELECT COUNT(*) n FROM '+table)[0].n),run=payload=>runPredictionExecutorWorkflow(env,payload,step);
    const versions=count('film_prediction_version'),manifests=count('prediction_run_manifest');
    assert.deepEqual(await run({}),{status:'off'},'absent variable');
