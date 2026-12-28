@@ -1322,9 +1322,9 @@ Triggers: the row is permanent; the change to `film_id` needs a fenced control r
 
 Keys and their checks are the registry of [`src/owner-settings.js`](../../../src/owner-settings.js): `epg.xml_url`, `find.rating`, `find.high_rating`, `reminder.gap_days`, `reminder.anticipated_gap_days`. A new key needs no migration; an unregistered or invalid stored value is ignored. No secret belongs in this table. No row, `NULL` or no table means the default.
 
-## Production countries and characters (migration 0116, not applied)
+## Production countries and characters (migration 0116)
 
-[`migrations/0116_film_tmdb_detail.sql`](../../../migrations/0116_film_tmdb_detail.sql) ([ADR 0244 amendment](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film)) follows a complete version 115. Before it is applied the code of [`src/film-tmdb-detail.js`](../../../src/film-tmdb-detail.js) does nothing.
+[`migrations/0116_film_tmdb_detail.sql`](../../../migrations/0116_film_tmdb_detail.sql) ([ADR 0244 amendment](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film)) follows a complete version 115. Applied 27 December 2026 ([evidence](../../evidence/d1-migration/0116-apply-2026-12-27.md)). Without the schema the code of [`src/film-tmdb-detail.js`](../../../src/film-tmdb-detail.js) does nothing.
 
 | Table | Key | Holds |
 | --- | --- | --- |
@@ -1335,3 +1335,15 @@ Keys and their checks are the registry of [`src/owner-settings.js`](../../../src
 The list cards read `film_production_country` in bulk ([countries on the list cards](../api/catalog.md#countries-on-the-list-cards)).
 
 All three reference `film(id)` with `ON DELETE CASCADE`. The canonical Person of a character is the holder of the `tmdb_person` key of `record_id` (`holderSql`: the native actor or director record, else the only Person with trusted evidence; none when they disagree).
+
+## Prediction research, spend and series (migration 0117, not applied)
+
+[`migrations/0117_prediction_research_spend_collection.sql`](../../../migrations/0117_prediction_research_spend_collection.sql) ([ADR 0318](../../adr/0318-the-worker-computes-predictions-on-workers-ai.md)) follows a complete version 116 and adds three empty STRICT tables. Without them every entry point of [`src/prediction-research-store.js`](../../../src/prediction-research-store.js) does nothing; nothing calls it yet.
+
+| Table | Key | Holds |
+| --- | --- | --- |
+| `film_prediction_research` | `film_id` | the current extracted facts (`facts_json`), their source addresses, the model and the input digest; no raw source text |
+| `prediction_spend` | `month, service` | calls and cost in millionths of a US dollar per UTC month for `search` and `model` |
+| `film_tmdb_collection` | `film_id` | the TMDB collection observed for `tmdb_id`; `collection_id` NULL means no collection, no row means not observed; partial index `(collection_id, film_id)` |
+
+The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series member counts only while its `tmdb_id` is still the trusted TMDB anchor of its Film.
