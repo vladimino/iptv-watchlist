@@ -76,6 +76,18 @@ for(const code of ['film_person_held','film_person_unavailable']){
  assert.deepEqual(refused.puts,[]);
 }
 
+// The rows the title read proved carry their production countries (ADR 0244 amendment): one bulk read keyed by the proven film.id.
+{
+ const paint=context.CanonicalCatalogReader.applySurfaceTitles,asked=[];
+ context.CanonicalCatalogReader.applySurfaceTitles=async(_env,films)=>{films[0].filmId='film:seven';};
+ context.FilmTmdbDetail={async readCountriesByFilm(_env,ids){asked.push([...ids]);return new Map([['film:seven',['FR','US']]]);}};
+ mode='d1';branch='legacy';move=null;
+ const named=await get(env);
+ assert.equal(named.status,200,JSON.stringify(named.body));
+ assert.deepEqual([named.body.films[0].countries,asked],[['FR','US'],[['film:seven']]]);
+ delete context.FilmTmdbDetail;context.CanonicalCatalogReader.applySurfaceTitles=paint;
+}
+
 mode='d1';
 for(const next of ['legacy','scoped']){
  branch=next;move=null;paints=0;closes=0;
