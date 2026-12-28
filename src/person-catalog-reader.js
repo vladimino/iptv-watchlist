@@ -12,7 +12,8 @@
 //    no subscription table the request is 503 `person_subscriptions_unavailable`.
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
 //  - HELD ORDER. Ordering the whole catalog by a count costs about a million rows on production, so a browse count order (not `subscribed`) is computed once and held in isolate memory, at most an hour; a page only
-//    reads its own cards. The key holds what the owner changes (personal facts, Watchlist, removed Films, Person merges, programme Films, authority generations), so those rebuild it at once. Nothing is written to any store.
+//    reads its own cards. A slot is one query shape; its version holds what the owner changes (personal facts, Watchlist, removed and merged Films, Person merges, programme Films, authority generations), so those
+//    rebuild it at once. Requests that need the same version share one computation. Nothing is written to any store.
 import {notRemoved} from './film-removal-sql.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
@@ -105,7 +106,10 @@ export const catalogCountersStatement=(ids,watched)=>({sql:'SELECT s.person_id,'
 
 // ---- the held count order ------------------------------------------------------------------------------------------------------------
 export const PERSON_CATALOG_ORDER_TTL_MS=3600000;
-const HELD_MAX=3;
+// The default order and one other. A slot is one query shape; a new version of it replaces its list.
+const HELD_MAX=2;
+// How long a request waits for the computation of another one before it computes the order itself (the request that started it may have been cancelled).
+export const PERSON_CATALOG_ORDER_WAIT_MS=10000;
 // One per D1 binding: the Worker wraps the binding per request to count its cost, and names the binding behind the wrapper.
 const HELD=new WeakMap();
 const bindingOf=db=>db?.[Symbol.for('iptv.d1.binding')]??db;
@@ -118,7 +122,7 @@ export function catalogOrderStatements(order,set){
 }
 // What changes the order at once. `removed` falls back to the view where its decision table does not exist.
 async function orderVersion(ctx,request){
- const parts=['(SELECT MAX(seq) FROM person_merge) AS merges'];
+ const parts=['(SELECT MAX(seq) FROM person_merge) AS merges','(SELECT MAX(rowid) FROM film_redirect) AS films'];
  if(request.order==='watched'||request.filters.watched)parts.push("(SELECT COUNT(*)||':'||TOTAL(rev)||':'||IFNULL(MAX(updated_at),'') FROM personal_fact) AS personal");
  if(request.filters.watchlist)parts.push("(SELECT COUNT(*)||':'||IFNULL(MAX(updated_at),'') FROM watchlist_film) AS watchlist");
  const read=removed=>personSearchReads(ctx,[{sql:'SELECT '+[...parts,removed].join(','),params:[]}],'probeStatements');
@@ -128,30 +132,70 @@ async function orderVersion(ctx,request){
   return JSON.stringify((await read("(SELECT COUNT(*)||':'||IFNULL(MAX(film_id),'') FROM film_removed) AS removed"))[0][0]);
  }
 }
-async function heldOrder(env,ctx,request,set,{key,now}){
- const binding=bindingOf(database(env));
- let map=HELD.get(binding);
- if(!map)HELD.set(binding,map=new Map());
- const found=map.get(key);
- if(found&&now-found.at<PERSON_CATALOG_ORDER_TTL_MS&&now>=found.at)return found.list;
+// A held order as two strings with offsets and the counts: a list of the whole catalog is a few megabytes instead of an object per Person.
+// Its own scope: the accessor must keep the packed values only, not the rows or the arrays they were packed from.
+const packed=(length,ids,idAt,keys,keyAt,n)=>({length,row:i=>({person_id:ids.slice(idAt[i],idAt[i+1]),sort_key:keys.slice(keyAt[i],keyAt[i+1]),n:n[i]})});
+const joined=(rows,field,at)=>{
+ const parts=new Array(rows.length);
+ for(let i=0;i<rows.length;i++){parts[i]=rows[i][field];at[i+1]=at[i]+parts[i].length;}
+ return parts.join('');
+};
+export function packCatalogOrder(rows){
+ const length=rows.length,n=new Int32Array(length),idAt=new Uint32Array(length+1),keyAt=new Uint32Array(length+1);
+ for(let i=0;i<length;i++)n[i]=rows[i].n;
+ return packed(length,joined(rows,'person_id',idAt),idAt,joined(rows,'sort_key',keyAt),keyAt,n);
+}
+async function computeOrder(ctx,request,set){
  const [names,counts]=await personSearchReads(ctx,catalogOrderStatements(request.order,set),'probeStatements');
  const count=new Map(counts.map(row=>[row.person_id,Number(row.n)]));
  const sign=request.direction==='desc'?-1:1,floor=request.filters.watched&&request.order==='watched'?1:0;
- const list=names.map(row=>({person_id:row.person_id,sort_key:row.sort_key,n:count.get(row.person_id)||0})).filter(row=>row.n>=floor).sort((a,b)=>sign*(a.n-b.n));
- map.delete(key);
- map.set(key,{at:now,list});
- while(map.size>HELD_MAX)map.delete(map.keys().next().value);
- return list;
+ return packCatalogOrder(names.map(row=>({person_id:row.person_id,sort_key:row.sort_key,n:count.get(row.person_id)||0})).filter(row=>row.n>=floor).sort((a,b)=>sign*(a.n-b.n)));
 }
-// The rows after a cursor [count, sort_key, person_id], as the keyset condition of `catalogPageStatement`.
+const TIMED_OUT=Symbol('timed_out');
+async function within(promise,ms){
+ let timer;
+ try{return await Promise.race([promise,new Promise(resolve=>{timer=setTimeout(resolve,ms,TIMED_OUT);})]);}
+ finally{clearTimeout(timer);}
+}
+// Single flight: requests of one isolate that need the same version share its computation. workerd resolves another request's promise in the waiter's own context; a computation that never
+// settles (its request was cancelled) is given up after the wait. A failed computation is dropped and fails those who waited for it, so nothing repeats it at once.
+async function heldOrder(env,ctx,request,set,{slot,version,now}){
+ const binding=bindingOf(database(env));
+ let map=HELD.get(binding);
+ if(!map)HELD.set(binding,map=new Map());
+ const waitMs=ctx.deps.orderWaitMs??PERSON_CATALOG_ORDER_WAIT_MS;
+ for(;;){
+  const found=map.get(slot);
+  if(found?.version!==version)break;
+  if(found.list){
+   if(now-found.at<PERSON_CATALOG_ORDER_TTL_MS&&now>=found.at)return found.list;
+   break;
+  }
+  const list=await within(found.pending,waitMs);
+  if(list!==TIMED_OUT)return list;
+  if(map.get(slot)===found)map.delete(slot);
+ }
+ const entry={version,at:now,list:null,pending:null};
+ map.delete(slot);
+ map.set(slot,entry);
+ while(map.size>HELD_MAX)map.delete(map.keys().next().value);
+ entry.pending=computeOrder(ctx,request,set);
+ try{entry.list=await entry.pending;}
+ catch(error){if(map.get(slot)===entry)map.delete(slot);throw error;}
+ entry.pending=null;
+ return entry.list;
+}
+// The rows after a cursor [count, sort_key, person_id], as the keyset condition of `catalogPageStatement`: the list is ordered, so the first later row is searched for.
 function rowsAfter(list,direction,after,limit){
  let start=0;
  if(after){
   const [n,key,id]=after,later=row=>row.n!==n?(direction==='desc'?row.n<n:row.n>n):(comparePersonSearchText(row.sort_key,key)||comparePersonSearchText(row.person_id,id))>0;
-  start=list.findIndex(later);
-  if(start<0)return [];
+  let end=list.length;
+  while(start<end){const middle=(start+end)>>1;if(later(list.row(middle)))end=middle;else start=middle+1;}
  }
- return list.slice(start,start+limit);
+ const rows=[];
+ for(let i=start;i<list.length&&rows.length<limit;i++)rows.push(list.row(i));
+ return rows;
 }
 
 // ---- cursor of the browse and count orders ---------------------------------------------------------------------------------------------
@@ -258,8 +302,9 @@ async function ordered(env,ctx,request,facts){
  let rows,total;
  if(!named&&request.mode==='browse'&&!request.nothing&&!subscribed){
   const {authorities}=await facts();
-  const key=JSON.stringify([request.order,request.direction,request.scope,generation,authorities.personal.generation??null,authorities.watchlist.generation??null,await orderVersion(ctx,request),programmeSets?personQueryDigest(request,JSON.stringify(programmeSets)):null]);
-  const list=await heldOrder(env,ctx,request,set,{key,now:(ctx.deps.now||Date.now)()});
+  const slot=JSON.stringify([request.order,request.direction,request.scope]);
+  const version=JSON.stringify([generation,authorities.personal.generation??null,authorities.watchlist.generation??null,await orderVersion(ctx,request),programmeSets?personQueryDigest(request,JSON.stringify(programmeSets)):null]);
+  const list=await heldOrder(env,ctx,request,set,{slot,version,now:(ctx.deps.now||Date.now)()});
   rows=rowsAfter(list,request.direction,cursor?.k??null,request.limit+1);
   total=list.length;
  }else{

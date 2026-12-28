@@ -482,6 +482,50 @@ const NOW = Date.parse(AT), H = 3600000;
   assert.notEqual((await all({sort: 'films'})).at(-1).personId, last);
 }
 
+// ---- 14b. one computation per version: shared, dropped on failure, given up on when it never settles ----
+{
+  const gates = [];
+  let computed = 0, plan = () => null;
+  const DB = d1Standin(file), batch = DB.batch.bind(DB);
+  DB.batch = async list => {
+    if (list.some(item => /GROUP BY c\.person_id/.test(item.text))) await plan(computed++);
+    return batch(list);
+  };
+  const env = {DB}, films = (deps = {}) => ask({sort: 'films', limit: '7'}, deps, env);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 200));
+
+  plan = () => new Promise(resolve => gates.push(resolve));
+  const both = [films(), films()];
+  await tick();
+  gates.splice(0).forEach(open => open());
+  const [one, two] = await Promise.all(both);
+  assert.deepEqual([computed, one.http, idsOf(one.body)], [1, 200, idsOf(two.body)], 'concurrent requests share one computation');
+
+  // A merged Film changes the version; the list of the shape is replaced, not kept beside it.
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999001',${q(F(1))},'${AT}');`);
+  plan = () => null;
+  await films();
+  await films();
+  assert.equal(computed, 2, 'a Film merge rebuilds once');
+
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999002',${q(F(1))},'${AT}');`);
+  plan = async () => { await tick(); throw new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.'); };
+  const failed = await Promise.all([films(), films()]);
+  assert.deepEqual([computed, failed.map(answer => answer.http)], [3, [503, 503]], 'a failed computation fails its waiters and is not repeated at once');
+  plan = () => null;
+  assert.equal((await films()).http, 200);
+  assert.equal(computed, 4, 'the next request computes again');
+
+  exec(file, `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:999003',${q(F(1))},'${AT}');`);
+  plan = at => (at === 4 ? new Promise(() => {}) : null);
+  films(); // its computation never settles, as after a cancelled request
+  await tick();
+  const waiter = await films({orderWaitMs: 50});
+  assert.deepEqual([computed, waiter.http], [6, 200], 'a waiter gives up and computes itself');
+  await films();
+  assert.equal(computed, 6);
+}
+
 // ---- 15. the refusal line names the class of the failed D1 call ----
 {
   const {default: worker} = await import(pathToFileURL(workerBundle().index).href);
