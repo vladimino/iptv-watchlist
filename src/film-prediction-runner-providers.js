@@ -66,8 +66,8 @@ export function workerFingerprintRule(){
   const freshness=await predictionFreshnessWith(NO_RECOVERY_OVERLAY,null,{excluded:true});
   return {target:freshness.target,usable:(fingerprint,genres)=>freshness.fingerprintUsable(fingerprint,genres),
    // weak = its own declared confidence is low, or the ADR 0129 derivation over its evidence is (the level the owner sees)
-   // a legacy record without evidence has no derivation: only its declared level counts
-   weak:fingerprint=>{if(fingerprint.confidence==='low')return true;const derived=assessPredictionConfidence(fingerprint);return derived.status==='evidenced'&&derived.level==='low';}};
+   // the ADR 0129 derivation is `low` for thin, unsupported and evidence-free (legacy) records alike: none of them is worth carrying over
+   weak:fingerprint=>fingerprint.confidence==='low'||assessPredictionConfidence(fingerprint).level==='low'};
  };
 }
 
