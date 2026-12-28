@@ -191,6 +191,25 @@ export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch
  return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:summary.year,people,summary};
 }
 
+// Every title TMDB states for one movie, for the owner's look at a Film card. Nothing of it is stored. A region is kept: TMDB files several titles of one language under it.
+export async function fetchTmdbTitles(env,{id,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/movie/'+id+'?append_to_response=translations,alternative_titles';
+ const sent=await send({coordinator:null,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id)||!Array.isArray(json.translations?.translations)||!Array.isArray(json.alternative_titles?.titles))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ const text=value=>typeof value==='string'?value.trim().slice(0,500):'';
+ return {status:'ok',original:{language:text(json.original_language),title:text(json.original_title)},
+  // an empty translated title means «as the original»
+  translations:json.translations.translations.map(item=>({language:text(item?.iso_639_1),region:text(item?.iso_3166_1),title:text(item?.data?.title)})).filter(item=>item.title).slice(0,200),
+  alternatives:json.alternative_titles.titles.map(item=>({region:text(item?.iso_3166_1),title:text(item?.title)})).filter(item=>item.title).slice(0,200)};
+}
+
 // ---- TMDB TV: evidence of the name link only (ADR 0283) ----
 // `aggregate_credits` holds the cast of every regular season, guest and single-episode players included (specials of season 0 are not all there); crew entries carry `jobs`, and a director of ANY episode is a director.
 // Nothing here is stored or written as a credit, so a list without a director is simply a list without one.

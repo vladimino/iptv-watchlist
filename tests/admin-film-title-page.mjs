@@ -101,7 +101,7 @@ function miniDom(tag, attrs = {}) {
           const child = miniDom(name, Object.fromEntries([...rest.matchAll(/([a-z0-9-]+)(?:="([^"]*)")?/g)].map(match => [match[1], match[2] || ''])));
           child.parent = open;
           open.children.push(child);
-          if (name !== 'img' && name !== 'input') open = child;
+          if (name !== 'img' && name !== 'input' && !rest.endsWith('/')) open = child;
         }
       }
     },
@@ -125,7 +125,6 @@ let ids = 0, posts = [], respond = null, cards = {}, queue = null, renders = [],
 const context = vm.createContext({
   document, URL, URLSearchParams, Promise, Date, Intl, JSON, Object, Array, String, Number, Boolean, Map, Set, Error, RegExp, Math,
   crypto: {randomUUID: () => 'req-' + (++ids)}, setTimeout, clearTimeout,
-  adminFilmMetadataSection: () => '<details data-film-metadata></details>', adminBindFilmMetadata: () => {},
   fetch: async (address, init) => {
     if (init?.method === 'POST') {
       posts.push({url: address, body: JSON.parse(init.body)});
@@ -163,7 +162,7 @@ const saved = () => reply(200, {ok: true, changed: true});
 const tick = async () => {for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 0));};
 const form = () => $('#admin-detail [data-title-review]');
 const title = () => $('#admin-detail [data-title-manual]');
-const current = () => $('#admin-detail [data-title-current]').textContent;
+const current = () => $('#admin-detail #admin-detail-title').textContent;
 const rows = () => $('#admin-detail [data-title-variants]').innerHTML;
 const pick = value => {context.adminTouch(); form().fire('click', {target: {closest: selector => selector === '[data-title-variant]' ? {getAttribute: () => value} : null}});};
 const result = () => $('#admin-detail [data-title-result]').textContent;
@@ -214,10 +213,11 @@ async function reset(open = 'film:a') {
 {
   await reset();
   const html = $('#admin-detail').innerHTML;
-  assert.match(html, /Название по-русски<\/label>.*data-title-current="">нет<\/p>.*Добавить<\/button>.*Режиссёр/);
+  assert.match(html, /<span class="fc-home"><\/span><h2 [^>]*>Original film:a<\/h2>.*data-title-field="">.*Добавить<\/button>.*Режиссёр/, 'without a Russian title nothing is marked main and the field is open');
   assert.doesNotMatch(html, /Сохранить|Другой вариант названия/);
   assert.equal(title().value, '');
-  assert.equal(root.querySelectorAll('#admin-detail button').length, 1);
+  assert.equal(root.querySelectorAll('#admin-detail [data-title-add]').length, 1);
+  assert.equal($('#admin-detail [data-title-open]').hidden, true);
   assert.match(html, /themoviedb\.org\/movie\/949/);
   assert.doesNotMatch(html, /Показ|оценк|прогноз/i);
   press();
@@ -334,8 +334,8 @@ for (const [answer, words] of [[saved(), /^Сохранено: Первый$/], 
   await tick();
   assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['add_alias', 'Вариант']);
   assert.deepEqual([url.id, current(), title().value, result(), form().dataset.version], ['film:a', 'Главное', '', 'Вариант добавлен.', 'v2']);
-  assert.match(rows(), /<span>Вариант<\/span><small>добавлен тобой<\/small><button [^>]*data-title-variant="Вариант"[^>]*>Сделать главным/);
-  assert.match(rows(), /<span>Привезённое<\/span><small>TMDB<\/small>/, 'a title a source brought later is offered');
+  assert.match(rows(), /<button [^>]*data-title-variant="Вариант"[^>]*title="Сделать главным">.*<span class="fc-name">Вариант <small>добавлен тобой<\/small><\/span>/);
+  assert.match(rows(), /Привезённое <small>TMDB<\/small>/, 'a title a source brought later is offered');
   assert.deepEqual(listed(), ['film:a', 'film:b', 'film:c']);
   // A title the Film already has but the list leaves out is listed after the press.
   respond = () => reply(200, {ok: true, changed: false, reason: 'duplicate_alias'});
@@ -399,7 +399,7 @@ for (const landed of [true, false]) {
   press();
   await tick();
   assert.equal(title().value, landed ? '' : 'Первый');
-  assert.equal(current(), landed ? 'Первый' : 'нет');
+  assert.equal(current(), landed ? 'Первый' : 'Original film:a');
   assert.match(result(), landed ? /^Название сохранено\.$/ : /Неизвестно, записалось ли название/);
   assert.equal(run('adminTitlePending') === null, landed);
 }
@@ -463,7 +463,7 @@ for (const answer of [() => reply(409, {reason: 'version_conflict'}), saved]) {
   await reset();
   cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, effect: 'preferred_changed'}]});
   draw('film:a');
-  assert.match(rows(), /<span>Мошенница<\/span><small>было раньше<\/small>/);
+  assert.match(rows(), /Мошенница <small>было раньше<\/small>/);
   assert.doesNotMatch(rows(), /data-title-variant="Аферистка"/);
   type(title(), 'Черновик');
   respond = () => { cards['film:a'] = card('film:a', {title: 'Мошенница', version: 'v2', reviews: [{from: {value: 'Аферистка'}, to: {value: 'Мошенница'}, effect: 'preferred_changed'}]}); return saved(); };
@@ -529,16 +529,47 @@ for (const answer of [() => reply(409, {reason: 'version_conflict'}), saved]) {
   assert.match(closed('snapshot_unavailable'), /повторите позже/);
 }
 
-// The journal is one closed block and shows Madrid time.
+// The journal is plain log rows, the newest first: the Madrid date and what changed.
 {
   await reset();
-  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, at: '2026-11-01T11:00:00.000Z', basis: 'прокат'}, {effect: 'alias_added', to: {value: 'Кино'}, at: 'не дата'}]});
+  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, at: '2026-11-01T23:30:00.000Z'}, {effect: 'alias_added', to: {value: 'Кино'}, at: 'не дата'}]});
   draw('film:a');
   const html = $('#admin-detail').innerHTML;
-  assert.match(html, /<summary>Журнал \(2\)<\/summary>/);
-  assert.match(html, /Мошенница → Аферистка · 01\.11\.2026, 12:00 \(Мадрид\) · прокат/);
-  assert.match(html, /добавлен вариант «Кино»/);
-  assert.doesNotMatch(html, /Invalid Date/);
+  assert.match(html, /<h3>Журнал<\/h3><ol><li><time><\/time><span>Добавлено название «Кино»<\/span><\/li><li><time>02\.11\.2026<\/time><span>Название: Мошенница → Аферистка<\/span>/);
+  assert.doesNotMatch(html, /Invalid Date|<details/);
+}
+
+// «+ Добавить название»: a titled Film shows the field only after a press.
+{
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Главное'});
+  draw('film:a');
+  const field = $('#admin-detail [data-title-field]'), link = $('#admin-detail [data-title-open]');
+  assert.deepEqual([field.hidden, link.hidden], [true, false]);
+  form().fire('click', {target: {closest: selector => selector === '[data-title-open]' ? link : null}});
+  assert.deepEqual([field.hidden, link.hidden, document.activeElement === title()], [false, true, true]);
+}
+
+// «Названия на других языках» is read from TMDB on a press; a failed read is asked again, an answer is kept while the card stands.
+{
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Главное'});
+  draw('film:a');
+  const asked = [], answers = [{state: 'unavailable'}, {state: 'ready', original: {language: 'en', title: 'Original'}, translations: [], alternatives: []}];
+  const plain = context.fetch;
+  context.fetch = async (address, init) => address.endsWith('/titles') ? (asked.push(address), reply(200, answers.shift())) : plain(address, init);
+  const toggle = $('#admin-detail [data-film-titles-toggle]'), slot = $('#admin-detail [data-film-titles]');
+  const hit = async () => {toggle.fire('click'); await tick();};
+  assert.equal(asked.length, 0);
+  await hit();
+  assert.match(slot.innerHTML, /TMDB сейчас не отвечает/);
+  await hit();
+  assert.equal(slot.hidden, true);
+  await hit();
+  assert.match(slot.innerHTML, /<dt>Английский<\/dt><dd>Original<\/dd>/);
+  await hit(); await hit();
+  assert.deepEqual(asked, Array(2).fill('/api/admin/films/film%3Aa/titles'));
+  context.fetch = plain;
 }
 
 console.log('admin film title page: the list, the card and its save keep drafts, caret and unknown commands');

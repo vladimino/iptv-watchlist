@@ -42,7 +42,8 @@ function adminFilmCheckMarkup(view,busy){
  else if(view.result==='restored')answer='<p class="pc-ok" role="status">Вернули как было.</p>';
  else if(view.result==='error')answer=`<p class="pc-error" role="alert">${view.reason==='changed_meanwhile'?'Пока проверяли, данные фильма изменились. Нажми ещё раз.':'Не получилось проверить. Попробуй позже.'}</p>`;
  else if(view.result==='unavailable')answer=`<p class="pc-error" role="alert">${adminEscape(ADMIN_FILM_CHECK_UNCHANGED[view.reason]||'Не удалось открыть Letterboxd. Попробуй позже.')}</p>`;
- return `<div class="pc-check-actions">${button('check','Это не тот фильм',true)}<span class="pc-check-note">Если отметки из Letterboxd попали не на тот фильм.</span></div>${answer}`;
+ const loupe=typeof adminIcon==='function'?adminIcon('<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>'):'';
+ return `<div class="pc-check-actions"><button type="button" class="fc-act is-wrong" data-film-check-action="check"${busy?' disabled':''}>${loupe}${busy==='check'?'Проверяю на Letterboxd…':'Это не тот фильм'}</button></div>${answer}`;
 }
 function adminBindFilmCheck(host){
  const slot=host.querySelector&&host.querySelector('[data-film-check]');
