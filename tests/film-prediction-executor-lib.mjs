@@ -86,7 +86,12 @@ export async function executorCase({file,profileHash}){
    for(const other of [[],[{name:'black market'},{name:'color'}]])assert.doesNotMatch(await predictInput(other),/"color"/);
 
    env.PREDICTION_EXECUTOR='on';
-   const real=await run({size:3,key:'instance-1'});
+   const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
+   env.AI.run=async(...args)=>{most=Math.max(most,++inFlight);await new Promise(resolve=>setTimeout(resolve,50));try{return await model0(...args);}finally{inFlight--;}};
+   const real=await runPredictionExecutorWorkflow(env,{size:3,key:'instance-1'},recording);
+   env.AI.run=model0;
+   assert.ok(most>1,'Films are computed at once');
+   assert.deepEqual(names.filter(name=>/^(film|submit)/.test(name)),['film-0','film-1','film-2','submit-0-0'],'one submit for the group, after every computed item is stored');
    assert.equal(real.status,'done',JSON.stringify(real));
    assert.equal(count('film_prediction_version'),versions+3,JSON.stringify(real));
    assert.deepEqual([count('film_prediction_research'),count('film_tmdb_collection')],[3,3]);
@@ -204,6 +209,20 @@ export async function executorCase({file,profileHash}){
    assert.equal(patient.status,'done',JSON.stringify(patient));
    assert.deepEqual(waits,[2000,10000]);
    assert.equal(prompts.length-paid,2,'facts and prediction once each');
+   // statuses are matched by filmId, and a failed Film step does not lose its neighbours' paid items
+   addFilms(35,36,37);
+   const sent=[],fake={post:async(path,body)=>{
+    if(path.endsWith('/batch/start'))return {status:'running',runId:'run-group',lease:{epoch:1},profile:{body:{}},films:[35,36,37].map(n=>({filmId:'film--'+n,modelMetadata:{title:'Film '+n}}))};
+    if(path.endsWith('/heartbeat'))return {status:'running'};
+    if(path.endsWith('/complete'))return {status:'partial',counts:{created:1}};
+    sent.push(body.items.map(item=>item.filmId));
+    return {results:body.items.map(item=>({filmId:item.filmId,status:'status-of-'+item.filmId})).reverse()};
+   }};
+   const oneDies={do:async(name,config,work)=>{if(name==='film-1')throw new Error('step failed');return work();}};
+   const partial=await runPredictionExecutor(env,{size:3,key:'instance-group'},oneDies,fake);
+   assert.deepEqual(sent,[['film--35','film--37']],'the neighbours of the failed step are submitted');
+   assert.deepEqual([partial.status,partial.reason],['stopped','runner_aborted'],JSON.stringify(partial));
+   assert.deepEqual(partial.results.map(row=>row.status),['status-of-film--35','status-of-film--37']);
    // two instances that really die: the second start closes the first run, and the wait escalates
    env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
    addFilms(41,42);

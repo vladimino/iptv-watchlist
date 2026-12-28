@@ -159,6 +159,8 @@ With the marker at `d1`: every auxiliary write is one D1 batch that asserts the 
 
 ## Worker executor (ADR 0318, disabled)
 
+**Groups of three.** A portion is computed three Films at a time (`CONCURRENCY`). Each Film's search and model calls are one Workflow step whose stored result is the submit item; heartbeats and the executor's own D1 writes go one at a time. When the group is finished, its items go to `batch_submit` as one request (split only to stay under the body limit). The submit still commits Film by Film, each in its own guarded batch; what the group shares is the lease gate and the run record writes. The submit is a separate step, so repeating it pays for nothing again and a replay answers `already_current`. When one Film stops the portion, the items already paid for in its group are still submitted (also when another Film step itself failed), except after a lost lease. Statuses are matched by Film id.
+
 `PredictionExecutorWorkflow` (binding `PREDICTION_EXECUTOR_WORKFLOW`, [`src/prediction-executor.js`](../../src/prediction-executor.js)) computes predictions on Workers AI ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)). It is delivered disabled: the variable `PREDICTION_EXECUTOR` is absent, and only `on` lets the two-minute recovery tick create an instance ([continuous work](scheduling-and-orchestration.md#worker-prediction-executor-continuous-work-adr-0318-disabled)). No route creates one. It is a client of the batch contract above and adds no write path or queue.
 
 ```mermaid
