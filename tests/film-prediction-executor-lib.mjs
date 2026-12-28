@@ -39,9 +39,12 @@ export async function executorCase({file,profileHash}){
    return realFetch(input,init);
   };
   try{
-   // the owner's own rating of the target is never an example
-   const rated=sql(copy,"SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL LIMIT 1")[0]?.film_id;
-   if(rated){const examples=await readExamples(env,rated,[rated]);assert.deepEqual(examples.series,[],'the target is excluded even when listed in its series');}
+   // the owner's own rating of the target is never an example: the target (1.5) and another Film (4.5) are both rated
+   for(const [filmId,value] of [['film:1',1.5],['film:2',4.5]])sql(copy,`INSERT OR REPLACE INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('${filmId}','rating',${value},'2026-12-01T00:00:00.000Z','owner','seed','${'b'.repeat(64)}',1,'2026-12-01T00:00:00.000Z')`);
+   const listed=await readExamples(env,'film:1',['film:1','film:2']),open=await readExamples(env,'film:1',[],50);
+   assert.deepEqual(listed.series.map(row=>row.rating),[4.5],'the target is excluded even when listed in its series');
+   assert.ok(open.similar.some(row=>row.rating===4.5),'another rated Film of the genre is an example');
+   for(const row of [...listed.series,...listed.similar,...open.similar])assert.notEqual(row.rating,1.5,'the target rating is never an input');
    const count=table=>Number(sql(copy,'SELECT COUNT(*) n FROM '+table)[0].n),run=payload=>runPredictionExecutorWorkflow(env,payload,step);
    const versions=count('film_prediction_version'),manifests=count('prediction_run_manifest');
    assert.deepEqual(await run({}),{status:'off'},'absent variable');
