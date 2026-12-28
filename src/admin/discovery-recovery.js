@@ -510,7 +510,7 @@ function diPlan(record,command){
  const decision=record?.decision||{};
  const before={status:decision.status??null,tmdbId:decision.tmdbId??null,rejectedTmdbIds:decision.rejectedTmdbIds||[]};
  const after=command.effect==='assign'
-  ?{status:'verified',tmdbId:command.tmdbId,filmId:'tmdb_'+command.tmdbId,rejectedTmdbIds:(decision.rejectedTmdbIds||[]).filter(id=>id!==command.tmdbId)}
+  ?{status:'verified',tmdbId:command.tmdbId,filmId:'tmdb_'+command.tmdbId,rejectedTmdbIds:[...new Set([...(decision.rejectedTmdbIds||[]).filter(id=>id!==command.tmdbId),DiscoveryIdentity.replacedMovieId(decision,command.tmdbId)].filter(Boolean))]}
   :{status:decision.status==='verified'?'needs_verification':decision.status??'needs_verification',tmdbId:decision.tmdbId===command.tmdbId?null:decision.tmdbId??null,rejectedTmdbIds:[...new Set([...(decision.rejectedTmdbIds||[]),command.tmdbId])]};
  return {before,after};
 }

@@ -109,11 +109,18 @@ async function adminLimbCandidates(env,url){
  const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
  try{results=linked?[]:await limbSearch(env,q||observation.title||'');}
- catch{return json({programme,decisionHash,hold,query:q||observation.title||'',candidates:[],searchFailed:true});}
+ catch{
+  const id=decision.status==='verified'?DiscoveryIdentity.identityMovieId(decision.tmdbId):null;
+  return json({programme,decisionHash,hold,query:q||observation.title||'',candidates:[],searchFailed:true,...(id?{current:limbCandidate(id,null,null)}:{})});
+ }
  const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
  // With no typed query, the observation's own confirmed id and the scorer's held id come first.
  const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
- const ids=[...new Set([...own,...hits.keys()])].slice(0,LIMB_CANDIDATES_MAX);
+ // What the record is attached to now, for «Не тот фильм»: shown beside the choices, never among them.
+ const currentId=decision.status==='verified'?DiscoveryIdentity.identityMovieId(decision.tmdbId):null;
+ const ids=[...new Set([...own,...hits.keys()])].filter(id=>id!==currentId||linked).slice(0,LIMB_CANDIDATES_MAX);
+ const currentMovie=currentId?await tmdbRequest(env,'movie/'+currentId+'?language=ru-RU&append_to_response=credits').catch(()=>null):null;
+ const current=currentId?limbCandidate(currentId,currentMovie,null):null;
  const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
  const admitted=ids.length?await DiscoveryAuthority.readAdmissionsById(env,ids.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id])):{films:new Map()};
  const record={year:observation.year??null,confirmedTmdbId:observation.confirmedTmdbId??null,decision};
@@ -123,7 +130,7 @@ async function adminLimbCandidates(env,url){
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
- return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false});
+ return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false,...(current?{current}:{})});
 }
 async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);

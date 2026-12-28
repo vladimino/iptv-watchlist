@@ -207,6 +207,13 @@ export function identityIssue(key, offer, command) {
 // The next decision object. Assign verifies this id and clears the terminal fence. Reject blocks that one id, clears
 // the terminal fence and the retry time so the next ordinary chunk may evaluate a different id, and does not touch
 // any other observation. The rejected id itself is not fetched as movie detail.
+// The movie an assign of another one replaces on a verified decision, or null. The owner called it wrong, so the decision keeps it rejected: a revoke of
+// the new answer never lets the machine attach the replaced movie again (ADR 0306 amendment). An owner assign of that id still lifts the rejection.
+export function replacedMovieId(prior, tmdbId) {
+  const id = identityMovieId(prior?.tmdbId);
+  return prior?.status === 'verified' && id && id !== tmdbId && prior.filmId === 'tmdb_' + id ? id : null;
+}
+
 export function appliedIdentityDecision(previous, command, {at, requestId, programmeRunId, identityBasis}) {
   const prior = identityObject(previous) ? previous : {};
   const rejected = rejectedIds(prior).filter(id => id !== command.tmdbId);
@@ -220,11 +227,12 @@ export function appliedIdentityDecision(previous, command, {at, requestId, progr
   if (command.effect === 'assign') {
     // ADR 0312: naming the film lifts the owner's «Не фильм».
     const {ownerNotFilm, ...unmarked} = clearRevokedFence(prior, command.tmdbId);
+    const replaced = replacedMovieId(prior, command.tmdbId);
     return {
       ...unmarked,
       status: 'verified', tmdbId: command.tmdbId, filmId: 'tmdb_' + command.tmdbId, canonicalIdentity: 'tmdb:' + command.tmdbId,
       identitySource: 'owner', terminalReason: null, retryAt: null, checkedAt: at, ownerIdentity,
-      rejectedTmdbIds: rejected,
+      rejectedTmdbIds: replaced ? rejectedIds({rejectedTmdbIds: [...rejected, replaced]}) : rejected,
     };
   }
   const clears = identityMovieId(prior.tmdbId) === command.tmdbId;

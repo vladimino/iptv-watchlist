@@ -55,7 +55,9 @@ function availabilitySection(row,statement,resolution,set,{runtime,now,present})
  const {film,marker}=answer;
  const list=present.shows(film.shows.map(show=>({channelId:show.channelId,channel:show.channel,start:show.startMs,end:show.endMs}))),{shows,...lifecycle}=present.lifecycle(list,runtime,now),next=shows.find(show=>show.start>now);
  const carried=film.shows.find(show=>show.programmeRunId!==marker.programmeRunId);
- const base={coverage:film.coverage,...(film.partial?{coverageReasons:film.reasons}:{}),programmeRunId:marker.programmeRunId,generation:marker.generation,...(carried?{carryRunId:carried.programmeRunId}:{}),shows,lifecycle:{...lifecycle,nextStart:next?next.start:null}};
+ // The records behind the showings served, for the owner's «Не тот фильм»: from the rows already read.
+ const served=new Set(shows.map(show=>show.channelId+':'+show.start)),records=[...new Set(film.shows.filter(show=>show.record&&served.has(show.channelId+':'+show.startMs)).map(show=>show.record))];
+ const base={...(records.length?{records}:{}),coverage:film.coverage,...(film.partial?{coverageReasons:film.reasons}:{}),programmeRunId:marker.programmeRunId,generation:marker.generation,...(carried?{carryRunId:carried.programmeRunId}:{}),shows,lifecycle:{...lifecycle,nextStart:next?next.start:null}};
  // A Film without a movie id or Letterboxd id cannot own a referenced row: nothing is known, which is not "no showings".
  if(!resolution.authorized.letterboxd_lid.length&&!resolution.authorized.tmdb_movie.length)return {state:'unknown',...base,lifecycle:null,reason:'no_verified_alias'};
  if(film.reasons.includes('cap_exhausted'))return {state:'partial',...base,reason:'shows_limit'};

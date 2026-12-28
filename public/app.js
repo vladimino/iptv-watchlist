@@ -460,7 +460,7 @@ function sectionFields(body){
   prediction,predictionUnknown:!prediction&&predictions.state!=='present'&&predictions.state!=='absent',
   fingerprint:predictions.fingerprint||null,
   otherTitles:body?.sections?.metadata?.otherTitles||[],
-  read:{watchlist:{state:watchlist.state,member:watchlist.member},availability:{state:availability.state,reason:availability.reason||null},personal:{state:personal.state,complete:personal.coverage?.state==='complete'&&(personal.state==='present'||personal.state==='unknown')},predictions:{state:predictions.state,reason:predictions.reason||null,candidates:Array.isArray(predictions.candidates)}}
+  read:{watchlist:{state:watchlist.state,member:watchlist.member},availability:{state:availability.state,reason:availability.reason||null,records:availability.records||[]},personal:{state:personal.state,complete:personal.coverage?.state==='complete'&&(personal.state==='present'||personal.state==='unknown')},predictions:{state:predictions.state,reason:predictions.reason||null,candidates:Array.isArray(predictions.candidates)}}
  };
 }
 function acceptsTypedDetail(id){
@@ -1803,8 +1803,15 @@ function filmShowRow(show,info,now,avail){
  else if(phase==='archive'){const until=show.start+72*3600000,day=filmShowDay(until,now);note=day==='сегодня'?`архив, сегодня до ${madridStamp(until,hm)}`:`архив до ${madridStamp(until)}`;if(until===avail?.archiveUntil&&until>now&&until-now<8*3600000)note+=' '+lastChanceMark(until);}
  return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}><span class="show-day">${phase==='on_air'?'сейчас':filmShowDay(show.start,now)}</span><time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,hm)}</time>${filmChannelLink(show)}<span class="show-phase">${note}</span></div>`;
 }
+// «Не тот фильм» opens the Лимб with the records that put these showings here; a showing matched by its title alone has none, and then there is no button.
+function filmWrongMatch(film){
+ const records=film?.read?.availability?.records||[];
+ if(!records.length)return '';
+ const query=new URLSearchParams([['film',String(film.filmId||film.id)],['from',location.pathname],...records.map(key=>['record',key])]);
+ return `<a class="film-wrong" href="/admin/limb?${escapeHTML(query.toString())}">Не тот фильм</a>`;
+}
 function filmAvailability(film){
- const read=film?.read?.availability,section=body=>`<section class="film-section film-availability" aria-label="Показы"><h2>Показы</h2>${body}</section>`;
+ const read=film?.read?.availability,section=body=>`<section class="film-section film-availability" aria-label="Показы"><div class="film-shows-head"><h2>Показы</h2>${filmWrongMatch(film)}</div>${body}</section>`;
  if(film?.showsUnknown)return section(`<p class="film-missing">${read?.state==='unavailable'?'Показы сейчас прочитать не удалось':'Показы неизвестны: неполное расписание не значит, что показов нет'}</p>`);
  const cut=read?.state==='partial'?`<p class="film-hint">${read.reason==='shows_limit'?'Показана только часть показов':'Список показов может быть неполным'}</p>`:'';
  const now=viewingClock(),shows=availableShows(film,now),avail=filmAvail(film,now,shows);
