@@ -64,4 +64,24 @@ d1Standin(scenario.dbFile).sql("UPDATE started_authority SET mode='d1',generatio
 const begun=await call('/api/catalog/available?started=1');
 assert.equal(begun.status,200,JSON.stringify(begun.body));
 assert.ok(bound(begun.pages,'["tmdb_603"]'),'the marked show is cut before the LIMIT');
+// AIR-1254: the owner's «Находки» values reach the page statement and the answer; unchanged values add no field, and a failed read is refused.
+const limit=pages=>[...new Set(pages.map(page=>page.values.at(-1)))];
+const before=await call('/api/catalog/available');
+assert.equal('finds' in before.body,false);
+assert.deepEqual(limit(before.pages),[16]);
+const settings=d1Standin(scenario.dbFile);
+if(!settings.sql("SELECT name FROM sqlite_master WHERE name='owner_setting'").length)settings.sql('CREATE TABLE owner_setting (key TEXT PRIMARY KEY, value TEXT, revision INTEGER, changed_at TEXT, changed_by TEXT)');
+for(const [key,value] of [['home_finds.rating',3.5],['home_finds.chance',50],['home_finds.cards',12]])settings.sql(`INSERT INTO owner_setting VALUES ('${key}','${value}',1,'${at}','owner')`);
+const chosen=await call('/api/catalog/available');
+assert.equal(chosen.status,200,JSON.stringify(chosen.body));
+assert.deepEqual(chosen.body.finds,{minRating:3.5,minProbability:0.5,cards:12});
+assert.deepEqual(limit(chosen.pages),[23]);
+assert.ok(chosen.pages.every(page=>page.values.includes(3.5)&&page.values.includes(0.5)),'the owner floor is in the page statement');
+const failed=await (async()=>{
+ const db=d1Standin(scenario.dbFile),prepare=db.prepare.bind(db);
+ db.prepare=text=>{if(/FROM owner_setting/.test(text))throw new Error('D1_ERROR: overloaded');return prepare(text);};
+ const response=await bundle.worker.fetch(new Request(SITE+'/api/catalog/available'),{DB:db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+ return {status:response.status,body:await response.json()};
+})();
+assert.deepEqual([failed.status,failed.body.reason],[503,'owner_settings_unavailable']);
 console.log('anticipated-finds-route: ok');

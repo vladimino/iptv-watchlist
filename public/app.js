@@ -2322,6 +2322,8 @@ function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node
 // With a channel filter the section becomes channel-scoped: only shows on a selected channel (OR across channels) inside the selected period of the
 // effective viewing window count, so a film airing only on another channel, outside the period or in the black zone is not a find.
 const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CACHE=8,SIMILAR_LIMIT=8,SIMILAR_WATCHLIST_CAP=4;
+// The owner's floor and card count of this block (set on «Настройки»), named by the catalog answer when changed. «Похожие» keeps the built-in floor.
+function findsRules(){return findsSource.finds||{minRating:FINDS_MIN_RATING,minProbability:FINDS_MIN_PROBABILITY,cards:FINDS_LIMIT};}
 let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false;
 // One identity GET per selected actor or director. The cache keeps a few answers for this programme generation.
 // A generation change drops them. An in-flight answer for another generation or another selection is not shown.
@@ -2562,7 +2564,8 @@ function effectiveConfidence(prediction){
 function findsStrong(prediction){const confidence=effectiveConfidence(prediction);return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=FINDS_MIN_RATING&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=FINDS_MIN_PROBABILITY&&confidence!==''&&confidence!=='low';}
 // The GET already applied `availableStrong` on the model's `confidence` (SQL `prediction_pointer.display_json.confidence`, then the in-process page). A D1 overlay copies `confidenceAssessment` even when it is null or `legacy`/`low`. `findsStrong` then treats that key as the Finds level and would hide every admitted film. «Находки» therefore uses the same model-confidence floor as the route. Similar films still call `findsStrong`.
 function catalogPageStrong(prediction){
- return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=FINDS_MIN_RATING&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=FINDS_MIN_PROBABILITY&&typeof prediction.confidence==='string'&&prediction.confidence!==''&&prediction.confidence!=='low';
+ const rules=findsRules();
+ return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=rules.minRating&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=rules.minProbability&&typeof prediction.confidence==='string'&&prediction.confidence!==''&&prediction.confidence!=='low';
 }
 // Contextual finds: every filter a catalog record can answer from its own fields (title search, genres, years, runtime, mechanics,
 // moods, execution, prediction thresholds, last chance, channel and period) is a hard constraint, with the same AND/OR rules as the
@@ -2653,7 +2656,7 @@ function buildFinds(input=findsSource.films,now=nowMs(),scope=findsScope(),conte
  const candidates=(input||[]).filter(film=>findsEligible(film,now,known,scope)&&findsMatchesContext(film,context,now,scope)).sort((a,b)=>findsCompare(a,b,now,scope,context));
  const picked=[],identities=new Set(),franchises=new Map();
  for(const film of candidates){
-  if(picked.length>=FINDS_LIMIT)break;
+  if(picked.length>=findsRules().cards)break;
   const identity=findsIdentity(film);if(identities.has(identity))continue;
   const key=franchiseKey(film),signal=findsSignal(film);
   if(key&&franchises.get(key)===signal)continue;
@@ -3039,7 +3042,7 @@ async function loadCatalogNow(signal){
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
   const personFence=data.personReader;
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
+  findsSource={films:data.films,finds:data.finds||null,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
   catalogFilterKey=wanted;
   renderFinds();
   return true;
