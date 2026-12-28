@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-28  
 **Recorded at:** 2026-12-28  
-**Approval source:** APPROVAL_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2501#issuecomment-8162021049  
 **Related work:** [AIR-1249](https://trello.com/c/50N8IaLy), [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)  
 **Supersedes:** in part, decision 6 of ADR 0245 (the order inside Hot)  
 **Superseded by:** None
@@ -35,7 +35,7 @@ Code only; reverting it restores the earlier order. No data write, flag or cutov
 
 ## Evidence
 
-- **Original decision:** APPROVAL_URL
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2501#issuecomment-8162021049
 - **Implementation:** the pull request carrying this record
 - **Dated verification:** `not recorded`
 - **Uncertainty:** none recorded
