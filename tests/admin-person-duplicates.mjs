@@ -285,6 +285,14 @@ api.adminDuplicates.deps.fetch = fetch;
   assert.match(listHost.innerHTML, /data-duplicate="person:director\/Joe Russo"/);
   assert.doesNotMatch(listHost.innerHTML, /Имена не прочитаны/);
   api.adminDuplicates.deps.fetch = fetch;
+  // «Это разные люди», «Вернуть» and the merge ledger of the card accept the same ids.
+  assert.equal((await post({action: 'dismiss', personIds: [SPACED, KEYED]})).status, 200);
+  assert.deepEqual(stored(), [[SPACED, KEYED].sort()]);
+  assert.equal((await post({action: 'restore', personIds: [KEYED, SPACED]})).status, 200);
+  assert.deepEqual(stored(), []);
+  const ledger = await fetch('/api/admin/people/' + encodeURIComponent(SPACED) + '/name-review', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-IPTV-Admin-Action': 'person_name_review'}, body: JSON.stringify({personId: SPACED, ownerLedger: true})});
+  assert.equal(ledger.status, 200, 'the merge ledger of a Person with a space in its id');
+  assert.equal((await ledger.json()).ok, true);
 }
 
 console.log('admin person duplicates OK');

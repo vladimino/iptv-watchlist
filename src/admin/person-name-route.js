@@ -53,7 +53,7 @@ async function adminPersonDuplicateRoute(request,env,url){
  try{command=JSON.parse(text);}catch{return adminError('invalid_json',400);}
  const ids=command?.personIds;
  if(!command||typeof command!=='object'||Object.keys(command).sort().join(',')!=='action,personIds'||!ADMIN_PERSON_PAIR_ACTIONS.includes(command.action)
-  ||!Array.isArray(ids)||ids.length!==2||ids[0]===ids[1]||ids.some(id=>typeof id!=='string'||!/^person:\S{1,300}$/.test(id)))return json({error:'person_pair_invalid'},400);
+  ||!Array.isArray(ids)||ids.length!==2||ids[0]===ids[1]||!ids.every(PersonIdRule.isPersonId))return json({error:'person_pair_invalid'},400);
  try{
   if(command.action==='restore'){
    // One statement for each way round: which id is the lower one is a fact of the stored row.
@@ -100,7 +100,7 @@ async function adminOwnerEditor(env,personId,command){
  const keys=Object.keys(command).sort().join(',');
  if(keys!==(ledger?'ownerLedger,personId':confirming?'ownerConfirm,personId':'ownerPreview,personId'))return json({error:'person_owner_input_invalid'},400);
  if(ledger){
-  if(command.ownerLedger!==true||!/^person:\S{1,300}$/.test(personId))return json({error:'person_owner_input_invalid'},400);
+  if(command.ownerLedger!==true||!PersonIdRule.isPersonId(personId))return json({error:'person_owner_input_invalid'},400);
   try{return json({ok:true,ledger:await CanonicalPersonOwnerPreview.readOwnerMergeLedger(env,personId)});}
   catch(error){const code=String(error?.code||'owner_command_failed');return json({error:code},ADMIN_OWNER_EDITOR_STATUS[code]||503);}
  }

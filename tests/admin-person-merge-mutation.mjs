@@ -40,7 +40,7 @@ const MUTANTS = [
   [X, 'a stored undo decision is a replay even when not applied', "if (stored && (await planOwnerCommand(env, id)).noop) {\n    if (stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');\n    return result({state: 'replayed', already: true});\n  }\n  const preview = await previewUndoCommand(", "if (stored) {\n    if (stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');\n    return result({state: 'replayed', already: true});\n  }\n  const preview = await previewUndoCommand(", ROUTE, 'module', '6'],
   [X, 'the registered merge digest is not compared after the fresh preview', "if (stored && stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');\n  const at = now();\n  const reason", "const at = now();\n  const reason", ROUTE, 'module', '6'],
   [X, 'the ledger is read without the gate', "export async function readMergeLedger(env, personId) {\n  await gate(env);", "export async function readMergeLedger(env, personId) {", ROUTE, 'module', '6'],
-  [RT, 'the ledger path Person is not validated', "||!/^person:\\S{1,300}$/.test(personId)", "", ROUTE, 'route', '6'],
+  [RT, 'the ledger path Person is not validated', "||!PersonIdRule.isPersonId(personId)", "", ROUTE, 'route', '6'],
   // the route
   [RT, 'the route does not check the path Person against a merge', "const about=input.action==='merge'?(Array.isArray(input.personIds)&&input.personIds.includes(personId)):input.personId===personId;", "const about=true;", ROUTE, 'route', '2'],
   [RT, 'the route drops the undo blockers', "if(code==='undo_not_exact'&&Array.isArray(error?.details?.blockers))answer.blockers=error.details.blockers;", "", ROUTE, 'route', '3'],

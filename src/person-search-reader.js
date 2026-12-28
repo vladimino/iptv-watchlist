@@ -28,6 +28,7 @@
 //    reason; an unbuilt term index answers 503 `{state:'unavailable', reason:'person_search_index_unbuilt'}` for a name or browse query and still answers id/key/roleId queries. There is NO programme fallback.
 //  - CONSUMERS. The user catalog (src/person-catalog-reader.js, ADR 0271) uses this same search with a few in-code options of `deps` (never request input): `accept(ctx, ids)` keeps only the candidates that pass its
 //    filters, INSIDE the traversal and the work bound; `namedOnly` stops the alphabetical walk before the unnamed Persons; `scope` joins the query digest, so a cursor belongs to one filter set. Admin passes none.
+import {isPersonId} from './domain/person-id-rule.js';
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
 import {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName} from './domain/person-search-names.js';
 import {database,many} from './film-person-authority.js';
@@ -72,8 +73,6 @@ const charCount=text=>{let n=0;for(const _ of text)n++;return n;};
 const clamp=(value,low)=>Math.max(low,value);
 
 // ---- typed input (pure) ------------------------------------------------------------------------------------------------------------
-// A legacy record id is built from the person's name (`person:director/Joe Russo`): after its role prefix it may hold spaces. Any other `person:` text with a space is a name query.
-const PERSON_ID=/^person:(?:[^\s\u0000-\u001f\u007f]{1,290}|(?=[^]{1,290}$)(?:actor|director|tmdb_actor|tmdb_director|role)\/[^\u0000-\u001f\u007f]+)$/u;
 const TMDB_PERSON=/^tmdb_person[_:]([1-9]\d{0,11})$/i;
 const LB_PERSON=/^letterboxd_person[_:]([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/i;
 const WIKIDATA=/^wikidata[_:](Q[1-9]\d{0,11})$/i;
@@ -88,7 +87,7 @@ export function translatePersonSearchInput(raw){
  if(m&&validKey('letterboxd_person',m[1]))return {ids:[{form:'letterboxd_person',input:'letterboxd_person:'+m[1],scheme:'letterboxd_person',value:m[1]}],title:false};
  m=WIKIDATA.exec(text);
  if(m)return {ids:[{form:'wikidata',input:'wikidata:'+m[1].toUpperCase(),scheme:'wikidata',value:m[1].toUpperCase()}],title:false};
- if(PERSON_ID.test(text))return {ids:[{form:'person_id',input:text}],title:false};
+ if(isPersonId(text))return {ids:[{form:'person_id',input:text}],title:false};
  return none;
 }
 

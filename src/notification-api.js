@@ -10,6 +10,7 @@
 //
 // AIR-1150 (ADR 0291 amendment 2): a notification is shown and counted for 14 days after it was created, read or not; an UNREAD one with an «Особо жду» reason stays until
 // it is read. The rule is derived at read time from `created_at`, `read_at` and the reasons. Rows are never deleted: the reconciling step needs them to not notify again.
+import {isPersonId} from './domain/person-id-rule.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
@@ -109,9 +110,7 @@ export function parseNotificationCursor(value){
  const found=CURSOR.exec(value);
  return found&&Number.isSafeInteger(Number(found[2]))?[found[1],Number(found[2])]:null;
 }
-// A Person id may hold spaces and non-ASCII letters after its role prefix (`person:director/Joe Russo`).
-const GROUP_KEY=/^(anticipated|find|person:(?:[\x21-\x7e]{1,300}|(?:actor|director|tmdb_actor|tmdb_director|role)\/[^\u0000-\u001f\u007f]{1,290}))$/u;
-export const isNotificationGroup=value=>typeof value==='string'&&GROUP_KEY.test(value);
+export const isNotificationGroup=value=>value==='anticipated'||value==='find'||isPersonId(value);
 const kindOf=key=>key==='anticipated'||key==='find'?key:'person';
 
 // The same title states as the other Film lists: the current canonical display title, the original title only as a labelled fallback.

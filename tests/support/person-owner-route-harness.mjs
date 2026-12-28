@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as Preview from '../../src/canonical-person-owner-preview.js';
 import * as Editor from '../../src/canonical-person-owner-editor.js';
+import * as PersonIdRule from '../../src/domain/person-id-rule.js';
 import {d1Standin} from '../d1-standin.mjs';
 
 export function ownerRouteHarness(file, {rowStats = null} = {}) {
@@ -15,7 +16,7 @@ export function ownerRouteHarness(file, {rowStats = null} = {}) {
     json: (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}),
     fetch: () => { log.network += 1; throw new Error('network must not be touched'); },
     PersonEnrichmentLane: {scopeOn: async () => control.scope},
-    CanonicalPersonOwnerPreview: Preview, CanonicalPersonOwnerEditor: Editor});
+    CanonicalPersonOwnerPreview: Preview, CanonicalPersonOwnerEditor: Editor, PersonIdRule});
   for (const f of ['src/admin/read.js', 'src/admin/owner-reviews.js', process.env.MERGE_SOURCE_ROUTE ?? 'src/admin/person-name-route.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
   const route = vm.runInContext('adminPersonNameRoute', context);
   const pairs = vm.runInContext('typeof adminPersonDuplicateRoute === "function" ? adminPersonDuplicateRoute : null', context); // AIR-1119
