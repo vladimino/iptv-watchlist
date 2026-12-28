@@ -40,9 +40,10 @@ function importRender({offline = false} = {}) {
     box.innerHTML = importProgressHtml(job, {enabled: read.enabled, offline});
     return;
   }
-  if (job?.state === 'completed' && importLive.dismissed !== job.id) {
+  const partial = job?.state === 'failed' && job.marksRemoved?.length > 0;
+  if ((job?.state === 'completed' || partial) && importLive.dismissed !== job.id) {
     // The result is written once: an open list stays open.
-    if (importShow('done')) {box.innerHTML = importDoneHtml(job); box.focus();}
+    if (importShow('done')) {box.innerHTML = partial ? importFailedHtml(job) : importDoneHtml(job); box.focus();}
     importError('');
     return;
   }
