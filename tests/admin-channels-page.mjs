@@ -270,6 +270,36 @@ for (const scenario of ['pruned', 'failed', 'overtaken', 'same']) {
  assert.equal(node('#channels-items').className, 'pl-list ch-list sort-category');
 }
 
+// A second page of another revision restarts the list; the open channel is loaded wherever it sorts; twin short labels stay full.
+{
+ const nodes = new Map(), asked = [];
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute() {}, focus() {}, querySelectorAll: () => []});
+  return nodes.get(selector);
+ };
+ let revision = 1, all = Array.from({length: 250}, (_, n) => 'c' + n);
+ const categories = [{key: 'a/кино', name: 'A/Кино'}, {key: 'b/кино', name: 'B/Кино'}];
+ const fetch = async url => {
+  const q = new URLSearchParams(url.split('?')[1]), offset = Number(q.get('offset')), limit = Number(q.get('limit'));
+  asked.push([offset, limit]);
+  const channels = all.slice(offset, offset + limit).map(id => ({channelId: id, name: id, listed: true, category: categories[0], ownerCategory: null, overridePolicy: null, effective: {policy: 'known_only'}}));
+  return new Response(JSON.stringify({available: true, revision, sort: q.get('sort'), groups: [], channels, ids: all, categories, totals: {channels: 250, unclassified: 0, unlisted: 0, byPolicy: {}}, page: {next: offset + limit < all.length ? offset + limit : null}}));
+ };
+ const context = vm.createContext({document: {querySelector: node}, fetch, crypto, TextEncoder, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ await new Promise(resolve => setTimeout(resolve, 10));
+ assert.match(node('#channels-items').innerHTML, /<span class="ch-cat">A\/Кино<\/span>/);
+ revision = 2; all = [...all].reverse(); asked.length = 0;
+ await run('channelsLoad({append: true})');
+ assert.deepEqual(asked, [[100, 100], [0, 200]]);
+ assert.equal(run('new Set(channelsState.items.map(i => i.channelId)).size'), 200);
+ assert.equal(run('channelsState.items[0].channelId'), 'c249');
+ run("channelsState.open = 'c3'"); asked.length = 0;
+ await run('channelsLoad({keep: 100})');
+ assert.ok(run("channelsState.items.some(i => i.channelId === 'c3')"), 'the open channel is loaded');
+}
+
 // The served page is the one built from these files.
 const WB=workerBundle();
 const served = fs.readFileSync(WB.index, 'utf8');

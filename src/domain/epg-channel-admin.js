@@ -156,9 +156,11 @@ export function groupKeyOf(row,sort){return sort==='policy'?row.effective.policy
 export function sortChannels(rows,sort,categories){
  if(!CHANNEL_SORTS.includes(sort))return {rows,groups:[]};
  const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
- const rank=key=>sort==='policy'?SORT_POLICIES.indexOf(key):key===''?Number.MAX_SAFE_INTEGER:categories.get(key)?.position??Number.MAX_SAFE_INTEGER-1;
- const group=sort==='name'?()=>0:row=>rank(groupKeyOf(row,sort));
- const sorted=[...rows].sort((a,b)=>group(a)-group(b)||collator.compare(a.name||a.channelId,b.name||b.channelId)||(a.channelId<b.channelId?-1:a.channelId>b.channelId?1:0));
+ const rank=key=>sort==='name'?0:sort==='policy'?SORT_POLICIES.indexOf(key):key===''?Number.MAX_SAFE_INTEGER:categories.get(key)?.position??Number.MAX_SAFE_INTEGER-1;
+ // Two categories can hold one position (a category the playlist dropped keeps its old one while the owner uses it): the key keeps each group together.
+ const group=sort==='name'?()=>'':row=>groupKeyOf(row,sort);
+ const byKey=(a,b)=>a===b?0:rank(a)-rank(b)||(a<b?-1:1);
+ const sorted=[...rows].sort((a,b)=>byKey(group(a),group(b))||collator.compare(a.name||a.channelId,b.name||b.channelId)||(a.channelId<b.channelId?-1:a.channelId>b.channelId?1:0));
  const totals=new Map();
  if(sort!=='name')for(const row of sorted){const key=groupKeyOf(row,sort);totals.set(key,(totals.get(key)||0)+1);}
  return {rows:sorted,groups:[...totals].map(([key,total])=>({key,total}))};

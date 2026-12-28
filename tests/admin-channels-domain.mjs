@@ -72,6 +72,10 @@ console.log('Channel admin domain: M3U parse keeps no stream URL, validator, fil
  assert.equal(ids(byPolicy), 'ch004,ch002,ch003,ch001');
  assert.deepEqual(byPolicy.groups, [{key: 'discover', total: 2}, {key: 'known_only', total: 1}, {key: 'deny_all', total: 1}]);
  assert.equal(A.sortChannels(rows, '', categories).rows, rows, 'no sort asked: the stored order');
+ const tied = new Map([['3. new', {position: 1}], ['2. old', {position: 1}]]);
+ const twice = A.sortChannels([['a', '3. new'], ['b', '2. old'], ['c', '3. new'], ['d', '2. old']].map(([id, key]) => row(id, id, key, 'discover')), 'category', tied);
+ assert.equal(ids(twice), 'b,d,a,c', 'equal positions never interleave two categories');
+ assert.deepEqual(twice.groups, [{key: '2. old', total: 2}, {key: '3. new', total: 2}]);
  assert.equal(A.categoryLabel('1. Federal/Федеральные'), 'Федеральные');
  assert.equal(A.categoryLabel('14. Deutschland'), 'Deutschland');
  assert.equal(A.categoryLabel('Кино'), 'Кино');
