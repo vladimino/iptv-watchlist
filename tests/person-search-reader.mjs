@@ -27,6 +27,8 @@ const norm = normalizeFilmSearchText;
   assert.equal(t('wikidata:q42').ids[0].input, 'wikidata:Q42');
   assert.equal(t('person:actor/hong-gil-dong').ids[0].form, 'person_id', 'a roleId is an id candidate (a record id)');
   assert.equal(t('person:tmdb_actor/190').title, false);
+  assert.equal(t('person:director/Joe Russo').ids[0].input, 'person:director/Joe Russo', 'a legacy record id holds the spaces of the name');
+  assert.deepEqual(plain(t('person:director/a\nb').ids), [], 'no control characters');
   for (const text of ['tmdb_person:0', 'tmdb_person:abc', 'wikidata:42', 'person:', 'person:a b', 'Clint', '190', 'tmdb:190', '']) assert.deepEqual(plain(t(text).ids), [], text + ' is a name query only');
   assert.equal(t('Clint').title, true);
   const parse = Search.parsePersonSearchRequest;
