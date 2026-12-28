@@ -85,10 +85,23 @@ export async function executorCase({file,profileHash}){
    assert.match(await predictInput([{name:'black and white'}]),/"color":"чёрно-белый"/);
    for(const other of [[],[{name:'black market'},{name:'color'}]])assert.doesNotMatch(await predictInput(other),/"color"/);
 
+   // named Films: exactly those, also with a current prediction; unknown ones are reported, nothing is written
+   const before=['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count);
+   const predicted=sql(copy,'SELECT film_id FROM film_prediction_pointer WHERE state=\'present\' AND film_id<>? LIMIT 1'.replace('?','\''+shadow.results[1].filmId.replace('--',':')+'\''))[0].film_id.replace(':','--');
+   keywords=[{name:'black and white'}];
+   const named=await run({filmIds:[shadow.results[1].filmId,predicted,'film:999999']});
+   assert.equal(named.status,'done',JSON.stringify(named));
+   assert.deepEqual(named.results.map(result=>result.filmId),['film--999999',shadow.results[1].filmId,predicted],JSON.stringify(named));
+   assert.equal(named.results[0].failed,'input_unavailable');
+   for(const result of named.results.slice(1)){assert.deepEqual(Object.keys(result),['filmId','title','failed','rating','p4','basis','webChars','color']);assert.deepEqual([result.failed,result.rating,result.p4,result.color],[null,4,1,'чёрно-белый'],JSON.stringify(result));assert.ok(result.webChars>0&&result.title);}
+   assert.deepEqual(['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count),before);
+   assert.equal((await run({filmIds:Array(21).fill('film:1')})).reason,'invalid_film_ids');
+   keywords=[];
+
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
    env.AI.run=async(...args)=>{most=Math.max(most,++inFlight);await new Promise(resolve=>setTimeout(resolve,50));try{return await model0(...args);}finally{inFlight--;}};
-   const real=await runPredictionExecutorWorkflow(env,{size:3,key:'instance-1'},recording);
+   const real=await runPredictionExecutorWorkflow(env,{size:3,key:'instance-1',filmIds:['film:999999']},recording);
    env.AI.run=model0;
    assert.ok(most>1,'Films are computed at once');
    assert.deepEqual(names.filter(name=>/^(film|submit)/.test(name)),['film-0','film-1','film-2','submit-0-0'],'one submit for the group, after every computed item is stored');

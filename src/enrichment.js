@@ -4831,6 +4831,19 @@ function predictionExecutorPorts(env){
   const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.slice(offset,offset+size).map(entry=>part(out.manifest,'film',entry.filmId)));
   return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};
  };
+ // AIR-1233: the named Films for a manual shadow run, whether or not they already have a prediction; read only, in the given order.
+ const shadowFilms=async ids=>{
+  const serving=await filmServing(env);
+  if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
+  const {profile}=await filmRuntime(env),canonical=ids.map(filmCanonicalId),records=await FilmPredictionRunnerProviders.createInputReader(auxDb(env))(canonical),films=[],skipped=[];
+  for(const id of canonical){
+   const record=records.get(id),filmId=filmWireId(id);
+   if(record?.state!=='ready'){skipped.push({filmId,failed:'input_unavailable'});continue;}
+   const metadata=Object.fromEntries(Object.entries(record.modelMetadata).filter(([,value])=>value!==null&&value!==undefined));
+   films.push({filmId,plan:'fingerprint_and_prediction',modelMetadata:{...metadata,id:filmId}});
+  }
+  return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films,skipped};
+ };
  const validate=(item,film)=>[
   ...(item.fingerprint?fingerprintIssues(deriveFingerprintSource(item.fingerprint,film.modelMetadata),film.modelMetadata):[]),
   ...predictionIssues(item.prediction),...assessmentIssues(item.assessment,film.modelMetadata)];
@@ -4858,7 +4871,7 @@ function predictionExecutorPorts(env){
   }
   return {busy,runId:latest.runId,streak,stop:latest.stopReason??latest.reason??null,endedAt:latest.completedAt??latest.endedAt??null};
  };
- return {post,shadowPlan,validate,activity};
+ return {post,shadowPlan,shadowFilms,validate,activity};
 }
 async function filmHeartbeat(env,body){
  const found=await filmManifest(env,body?.runId,body?.taskId);if(found.refused)return found.refused;
