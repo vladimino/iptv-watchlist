@@ -3740,7 +3740,9 @@ function footerRemainder(key,facts,sources,level,now,last){
  const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra,note:''});
  const waiting=value=>value===null?'':value?n(value):empty;
  if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return left(total===null||current===null||current>total?'':waiting(total-current));}
- if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready);return left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):empty);}
+ // A kept Finds count is dated like a kept people count, and a kept zero does not call the queue empty.
+ if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready),kept=facts.recognition?.keptAt?.finds;
+  return {...left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):kept?'':empty),note:ready&&kept?`замер ${footerWhen(new Date(kept).toISOString(),now)}`:''};}
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
   if(open>0)return left('',`не закрыто: ${n(open)}`);
   return left(total===null||done===null||done>total?'':waiting(total-done));}
@@ -3786,7 +3788,7 @@ function footerView(facts,now=Date.now()){
  const finds=facts.recognition?.epgTmdb?.finds||{};
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'muted');add(view.finds,'не найдены после 5 попыток',finds.notFound,'muted');
- const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
+ const read=footerWhen(facts.recognition?.keptAt?.finds?new Date(facts.recognition.keptAt.finds).toISOString():facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
  // ADR 0315: stored counts carry their time; without `summary` the numbers were computed on read and nothing is said.
  const summary=index?.summary,summed=footerWhen(summary?.computedAt,now);view.asOfStale=!!summed&&summary.stale===true;
  view.asOf=summed?[footerNowrap(`Цифры на ${summed}`),view.asOfStale?'устарели':'',summary.previousProfile===true?'прогнозы по прошлой версии модели вкуса':''].filter(Boolean).join(' · '):'';
@@ -3819,7 +3821,7 @@ const FOOTER_STORE='iptv.footer.2',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
 function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?{...kept,data:dropExpiredFooter(kept.data)}:null;}
 // A block kept from an earlier read ages from that read, not from the copy that carries it.
-function dropExpiredFooter(data,now=Date.now()){const expired=Object.entries(data.keptAt||{}).filter(([,at])=>!(now-at<FOOTER_KEEP_MS));if(!expired.length)return data;const fresh={...data,keptAt:{...data.keptAt}};for(const [key] of expired){fresh[key]=null;delete fresh.keptAt[key];}return fresh;}
+function dropExpiredFooter(data,now=Date.now()){const expired=Object.entries(data.keptAt||{}).filter(([,at])=>!(now-at<FOOTER_KEEP_MS));if(!expired.length)return data;const fresh={...data,keptAt:{...data.keptAt}};for(const [key] of expired){if(key==='finds')fresh.epgTmdb={...fresh.epgTmdb,finds:null};else fresh[key]=null;delete fresh.keptAt[key];}return fresh;}
 function footerDataAt(data,at){return Math.min(at,...Object.values(data?.keptAt||{}));}
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
 // AIR-993: a block the server could not read this time keeps the last read one (under a day old) with the time it was read; it never overwrites a number with «нет данных».
@@ -3831,6 +3833,11 @@ function footerKeepKnown(data,now=Date.now()){
   const at=previous?.keptAt?.[key]??kept?.at;
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
   merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
+ }
+ // The «Находки» counts sit one level down (`epgTmdb.finds`) and are kept the same way.
+ if(data.part==='recognition'&&footerInt(data.epgTmdb?.finds?.active)===null){
+  const last=previous?.epgTmdb?.finds,at=previous?.keptAt?.finds??kept?.at;
+  if(footerInt(last?.active)!==null&&now-at<FOOTER_KEEP_MS){merged.epgTmdb={...merged.epgTmdb,finds:last};merged.keptAt={...merged.keptAt,finds:at};times.push(at);}
  }
  // An unread stored row has no time of its own: kept numbers keep theirs.
  if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;
