@@ -252,6 +252,12 @@ There is one protocol and no feature flag; clients that omit `manifestSize` get 
 
 `POST /api/enrichment/predictions/materialize` is retired ([ADR 0050](../../adr/0050-retire-prediction-materialization-route.md)). Any method and body answers `410 Gone` with `{error: "gone", detail}` before the body is read; nothing is read, written or locked, and no value of the former `PREDICTION_MATERIALIZATION` binding reopens it. The historical run it served is complete and reconciled ([runbook](../../runbooks/prediction-versions.md#2-historical-materialization-completed-the-route-is-retired)); its receipts under `enrichment/predictions-materialization/` stay in R2.
 
+## Worker executor (ADR 0318, disabled)
+
+`PredictionExecutorWorkflow` takes `{size?, key?}`: `size` 1-10 Films (default 5), `key` the invocation key of the batch start. It answers `{status: off | paused | idle | done | stopped, reason?, mode, runId?, results}`. It calls `batch/start` (`scope: watchlist_all`, `mode: queued`), `heartbeat`, `batch/submit` per Film and `complete`, in-process. A profile may carry `predictionInstruction` (at most 4000 characters) for the prediction call.
+
+`{task: 'collections', limit?, after?}` fills `film_tmdb_collection` for Films that have none (at most 200 per instance, one TMDB request each). It runs only while `PREDICTION_COLLECTION_BACKFILL` is `on`, answers `{status: more | complete | rate_limited, written, unknown, after}`, and is continued by passing `after` back.
+
 ## Operator procedure
 
 External ChatGPT Tasks, schedule timing and troubleshooting are documented in [prediction operations](../../runbooks/prediction-operations.md); this page defines the runner protocol, idempotency and queue semantics. A caller must not infer task execution from code deployment.

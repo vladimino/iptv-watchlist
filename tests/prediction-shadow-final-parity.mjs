@@ -320,6 +320,8 @@ const {formatStorm}=await import('./film-prediction-storm-lib.mjs');
 await formatStorm({file:world.file,profileHash:PROFILE});
 const {pendingDelivery}=await import('./film-prediction-delivery-lib.mjs');
 await pendingDelivery({file:world.file,profileHash:PROFILE});
+const {executorCase}=await import('./film-prediction-executor-lib.mjs');
+await executorCase({file:world.file,profileHash:PROFILE});
 // AIR-748 residual: interruption, replay and the mixed held stage on the wired runner (copies of the same world).
 const {heldRecovery}=await import('./film-prediction-held-recovery-lib.mjs');
 await heldRecovery({file:world.file,profileHash:PROFILE});

@@ -55,6 +55,8 @@ function validateProfile(p){
  for(const key of ['positiveSignals','negativeSignals','hardSkips'])if(!isTextList(p[key],50))return 'Invalid '+key;
  for(const key of ['genrePreferences','comedyPreferences','horrorPreferences','scifiAdventurePreferences','actionPreferences'])if(!isText(p[key],3000))return 'Invalid '+key;
  if(!Array.isArray(p.anchorFilms)||p.anchorFilms.length>100||p.anchorFilms.some(a=>!isObject(a)||!isText(a.title,200)||!Number.isFinite(a.rating)||a.rating<.5||a.rating>5||a.rating*2%1!==0||!isText(a.reason,1000)))return 'Invalid anchorFilms';
+ // ADR 0318: the owner's extra instruction for the prediction call (franchise and reading rules); optional.
+ if('predictionInstruction' in p&&!isText(p.predictionInstruction,4000))return 'Invalid predictionInstruction';
  if(JSON.stringify(p).length>60000)return 'Profile too large';return null;
 }
 // Taste-profile publication (ADR-0013, ADR-0031). Everything is validated before the first write; a rejection changes nothing.
@@ -4803,6 +4805,26 @@ async function filmBatchWrite(env,body,requestId,kind){
   if(kind==='hold'&&out.ok){const filmIds=out.results.filter(r=>r.status==='held').map(r=>filmWireId(r.filmId));return json({status:'held',runId:body.runId,epoch:body.epoch,manifestHash:manifest.manifestHash,filmIds,counts:{held:filmIds.length},results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:!!stopped,...(stopped?{stopReason:stopped}:{})});}
   return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:!!stopped,...(stopped?{stopReason:stopped}:{})},out.ok?200:409);
  });
+}
+// AIR-1232 (ADR 0318): what the Worker executor uses of this module: the batch API itself, and for the shadow run the read-only selection with its model view and the submit's pure validators.
+function predictionExecutorPorts(env){
+ const post=async(path,body)=>{
+  const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
+  return response.json();
+ };
+ const shadowPlan=async size=>{
+  const serving=await filmServing(env);
+  if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
+  const runtime=await filmRuntime(env),{runner,context,profile}=runtime;
+  const out=await runner.start({runId:crypto.randomUUID(),size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
+  if(!out.ok)return {status:'blocked',reason:out.refusal};
+  const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.map(entry=>part(out.manifest,'film',entry.filmId)));
+  return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};
+ };
+ const validate=(item,film)=>[
+  ...(item.fingerprint?fingerprintIssues(deriveFingerprintSource(item.fingerprint,film.modelMetadata),film.modelMetadata):[]),
+  ...predictionIssues(item.prediction),...assessmentIssues(item.assessment,film.modelMetadata)];
+ return {post,shadowPlan,validate};
 }
 async function filmHeartbeat(env,body){
  const found=await filmManifest(env,body?.runId,body?.taskId);if(found.refused)return found.refused;

@@ -1,5 +1,5 @@
 // ADR 0318: what the Worker prediction executor keeps: the facts extracted for a Film, its spend, and the TMDB collection of a Film (migration 0117).
-// Nothing calls these yet. Before the schema exists every entry point does nothing.
+// The caller is src/prediction-executor.js, disabled by default. Before the schema exists every entry point does nothing.
 import {database,many,one} from './film-person-authority.js';
 
 const NO_SCHEMA=/no such table: (main\.)?(film_prediction_research|prediction_spend|film_tmdb_collection)\b/;

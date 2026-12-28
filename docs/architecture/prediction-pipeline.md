@@ -157,6 +157,28 @@ The marker modes `r2`, `closed` and `d1` and the chain between them ([ADR 0196](
 
 With the marker at `d1`: every auxiliary write is one D1 batch that asserts the marker generation (and, for run-owned writes, the runner lease with its gate token where one exists); the readiness edit of a deferred run and its manifest rows are one batch; a drain settles a staged row in the same batch as the film's prediction; a part of the manifest is read from the pieces that cover it and verified against per-piece digests; a skipped request without the lease is admitted by one insert on its identity, capped at 256 active pending records. The Events journal and the deferred-start receipts stay R2 objects.
 
+## Worker executor (ADR 0318, disabled)
+
+`PredictionExecutorWorkflow` (binding `PREDICTION_EXECUTOR_WORKFLOW`, [`src/prediction-executor.js`](../../src/prediction-executor.js)) computes predictions on Workers AI ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)). It is delivered disabled: the variable `PREDICTION_EXECUTOR` is absent, and no cron or route creates an instance. It is a client of the batch contract above and adds no write path or queue.
+
+```mermaid
+flowchart LR
+  I[Workflow instance] --> G{PREDICTION_EXECUTOR, pause, spend limit}
+  G -->|closed| X[nothing]
+  G -->|open| S[batch start, or dry-run selection in shadow]
+  S --> F[per Film: TMDB, Wikipedia, Web Search]
+  F --> M1[model call 1: facts]
+  M1 --> M2[model call 2: prediction from facts, profile, ratings of the series and similar Films]
+  M2 -->|on| C[batch submit and complete]
+  M2 -->|shadow| R[result in the Workflow output]
+```
+
+- `shadow` writes no prediction, run, research or series; the calls it pays for are still recorded in `prediction_spend`.
+- Sources: the Wikipedia article (English, Russian or original language, found by TMDB id and Wikidata) first, then one Web Search query. Both are untrusted text; only extracted facts and source addresses are stored.
+- The code, not the model, derives confidence, evidence and provenance. The target Film's own rating is never an input.
+- Stored facts are reused while the metadata digest and model are unchanged, so a profile change repeats only call 2.
+- A source or model that cannot answer (empty balance, limit, outage) stops the run and leaves the Film unsubmitted. An unreadable answer is submitted as a validation failure and takes the usual retry backoff.
+
 ## Queue writes
 
 On the legacy route (not while `film_id` serves) the prediction runner and the owner reconcile are the writers of the queue object `enrichment/prediction-queue.json`. Every writer, with or without a lease, goes through the same conditional write ([ADR 0064](../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31).
