@@ -1153,7 +1153,10 @@ async function rearmDueDiscovery(env,programmeRunId,now){
   // The useful-work clock of the drained series is hours old by design; the Monitor must not judge the new series by it.
   const {lastUsefulProgressAt,usefulProgressTrackedSince,...previous}=record;
   return await createWorkflowInstance(env,programmeRunId,series,discoveryInstanceId(programmeRunId,series),state.etag,null,previous);
- }catch{return null;}
+ }catch(error){
+  try{console.log(JSON.stringify({event:'discovery_due_check_failed',code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error)}));}catch{}
+  return null;
+ }
 }
 async function reconcileDiscoveryWorkflow(env,options={}){
  const scheduled=options?.scheduled===true;

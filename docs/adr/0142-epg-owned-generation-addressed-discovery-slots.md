@@ -397,6 +397,6 @@ This record changes no code and no data. The implementation needs no migration a
 
 - The existing hourly Discovery reconcile ([ADR 0093](0093-discovery-workflow-cron-reconcile.md)) opens a drained `complete` or `backlog_empty` series again for the same published generation when a pass would take at least one row now. It judges the pass's own selection with the pass's own rule, so a row the pass leaves alone never starts one. The two-minute tick of [ADR 0174](0174-discovery-only-fast-recovery-cron.md) does not ask.
 - The new series is an ordinary successor: the same admission, EPG-priority pause, background pause, lease, backoff and recovery rules. It adds no quota or frequency limit.
-- A daytime series does not start another lap of the replay, the availability binder or the legacy alias sweep that this run has already finished. A lap that is unfinished or never ran goes on as before.
+- A daytime series does not start another lap of the replay, the availability binder or the legacy alias sweep that this run has already finished. A lap that is unfinished or never ran goes on as before, and a verification whose showings the chunk could not write starts the replay again in the same series, so decision 5 stays the repair. The restriction belongs to that series only; any other series of the run laps as before.
 
 **Alternatives not chosen.** A button, a second scheduled pass, or waiting for the next programme.

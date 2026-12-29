@@ -156,8 +156,13 @@ function discoveryPassTakes(candidate,decision,now=Date.now()){
  return screenedNonfilmReason(candidate,decision)?decision?.status!=='excluded_nonfilm':resolutionActionability(candidate,decision,now);
 }
 async function discoveryDueWork(env,now=Date.now()){
- const rows=await DiscoveryAuthority.selectDueObservations(env,{now});
- return rows.some(({candidate,decision})=>discoveryPassTakes(candidate,decision,now));
+ // Page by page until a row the pass takes, or the end: rows it leaves alone must not hide a due one behind them.
+ for(let after='';after!==null;){
+  const page=await DiscoveryAuthority.selectDueObservations(env,{now,after});
+  if(page.items.some(({candidate,decision})=>discoveryPassTakes(candidate,decision,now)))return true;
+  after=page.after;
+ }
+ return false;
 }
 // An owner rejection or assignment stays on the decision when a later chunk rewrites the uncertain fields. Scoring is
 // not carried: the next attempt scores again. A rejected accepted id is searched again so a different id can be
@@ -811,9 +816,10 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const sameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
  const replayAfter=sameRun&&typeof last?.replayAfter==='string'?last.replayAfter:'';
  const replayLapAt=sameRun&&typeof last?.replayLapAt==='string'&&Number.isFinite(Date.parse(last.replayLapAt))?last.replayLapAt:null;
- // AIR-1187: a daytime series (`due_work`, carried by the status to its later chunks) exists to check what came due. It does not start another lap of
- // work this run has already finished once (replay, binder, legacy sweep); a lap that is unfinished or never ran goes on as usual.
- const daytime=dayPass||sameRun&&last?.dayPass===true;
+ // AIR-1187: a daytime series (`due_work`, carried by its continuation checkpoints and by no other series) exists to check what came due. It does not
+ // start another lap of work this run has already finished once (replay, binder, legacy sweep); a lap that is unfinished or never ran goes on as usual,
+ // and a verification whose showings were not written asks for the replay again (`slotsMissed` below).
+ const daytime=dayPass;
  const replayResting=!replayAfter&&!!replayLapAt&&(daytime||Date.now()-Date.parse(replayLapAt)<PAGED_REPLAY_RELAP_MS);
  // AIR-503: the legacy alias cohort has its own cursor and lap clock, independent of the touch and replay pages.
  const legacyAfter=sameRun&&typeof last?.legacyAfter==='string'?last.legacyAfter:'';
@@ -958,13 +964,16 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // ADR 0142 decisions 4 and 5. Every assignment is a guarded insert behind the stored decision; the totals reach the chunk summary and the Discovery status.
  const assignment={assigned:replayRun.outcomes.assigned,present:0,evidence_drift:replayRun.outcomes.evidence_drift,slot_taken:0,film_absent:replayRun.outcomes.film_absent,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0,refused:replayRun.refused?1:0,replayed:0,replayRemaining:0,bulkObservations:replayRun.observations,bulkPages:replayRun.pages,bulkGuardSkipped:replayRun.outcomes.guard_skipped,bulkComplete:replayRun.complete,bulkResting:!!replayRun.skipped};
  const candidateByKey=new Map(),driftSeen=new Map();
+ // A verified decision of this chunk whose slot write did not run to its end; only the replay of decision 5 (ADR 0142) restores it.
+ let slotsMissed=false;
  // The drifted durations the batched replay met feed the revalidation exactly as the per-observation path did; only keys of this chunk's page are revalidated.
  for(const item of replayRun.drifts||[]){const entry=driftSeen.get(item.key)||{minutes:new Set()};entry.minutes.add(item.minutes);driftSeen.set(item.key,entry);}
  for(const row of [...selected.items,...selected.touches])candidateByKey.set(row.candidate.key,row.candidate);
  const assignSlots=async (key,phase)=>{
   await heartbeat();
   const result=await inPhase(phase,()=>guarded(()=>timedWrite(()=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId},{lease}))));
-  if(!result){assignment.refused++;return null;}
+  if(!result){assignment.refused++;slotsMissed=true;return null;}
+  if(result.reason==='stopped'||result.outcomes.statement_deferred>0)slotsMissed=true;
   for(const item of result.skipped)if(item.reason==='evidence_drift'&&Number.isFinite(item.minutes)){
    const entry=driftSeen.get(key)||{minutes:new Set()};entry.minutes.add(item.minutes);driftSeen.set(key,entry);
   }
@@ -1019,7 +1028,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   for(const row of [...selected.items,...selected.touches]){const key=row.candidate.key;if(seen.has(key))continue;seen.add(key);if(freshlyVerified.has(key)&&decisions[key]?.status==='verified'&&row.candidate.shows?.length)replay.push(row.candidate);}
   replay.sort((a,b)=>(candidateIsHot(b,nowSelect)?1:0)-(candidateIsHot(a,nowSelect)?1:0)||String(a.key).localeCompare(String(b.key)));
   for(const candidate of replay){
-   if(!cheapWorkFits(1)){assignment.replayRemaining++;continue;}
+   if(!cheapWorkFits(1)){assignment.replayRemaining++;slotsMissed=true;continue;}
    if(await assignSlots(candidate.key,'replay_assignment'))assignment.replayed++;
    if(generationCollision)return programmeChanged();
   }
@@ -1125,7 +1134,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     decisions[key]=next;
     revalidation.revalidated+=reconfirmed.length;revalidation.revalidation_failed+=failed.length;
     if(plan.failed.length+failed.length>=DiscoveryAuthority.REVALIDATION_LIMIT)revalidation.revalidation_exhausted++;
-    if(reconfirmed.length&&Date.now()+writeEstimate(1)<=persistLimit())await assignSlots(key,'revalidation_assignment');
+    if(reconfirmed.length){if(Date.now()+writeEstimate(1)<=persistLimit())await assignSlots(key,'revalidation_assignment');else slotsMissed=true;}
     if(generationCollision)return 'changed';
     return 'done';
    }catch(e){
@@ -1252,7 +1261,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    }
    deferredKeys.delete(candidate.key);
    checked++;
-   if(decisions[candidate.key]?.status==='verified'&&Date.now()<persistLimit())await assignSlots(candidate.key,'candidate_assignment');
+   if(decisions[candidate.key]?.status==='verified'){if(Date.now()<persistLimit())await assignSlots(candidate.key,'candidate_assignment');else slotsMissed=true;}
    if(generationCollision)return programmeChanged();
   }catch(e){
    if(e?.name==='BudgetExhaustedError'){if(tmdbCalls>callsAtStart&&!deferredKeys.has(candidate.key)){decisions[candidate.key]=previous;starved.push({candidate,previous});}break;}
@@ -1346,7 +1355,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,...(daytime?{dayPass:true}:{}),maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||slotsMissed||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,...(daytime?{dayPass:true}:{}),maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:slotsMissed?null:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending:lapPending||slotsMissed}:{}),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1820,6 +1829,11 @@ function runningOverride(health){
 }
 // The checkpoint a hop writes after its chunk, from the chunk result and the budget the hop had.
 function continuationAfterChunk(result,budget,hopId,at,programmeRunId){
+ const next=continuationRecordAfterChunk(result,budget,hopId,at,programmeRunId);
+ // AIR-1187: the daytime mark belongs to the series, so it travels in its checkpoints and ends with it.
+ return result.dayPass===true&&next.stage!=='complete'?{...next,dayPass:true}:next;
+}
+function continuationRecordAfterChunk(result,budget,hopId,at,programmeRunId){
  if(result.stage==='programme_changed')return {stage:'paused',reason:'programme_changed',at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId||null};
  if(result.stage==='awaiting_epg_discovery')return {stage:'paused',reason:'idle',at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:programmeRunId??null};
  if(result.stage==='error'){
@@ -2320,7 +2334,7 @@ async function advanceDiscovery(env,body={}){
  const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
-  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS,current?.reason==='due_work'):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
+  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS,current?.reason==='due_work'||current?.dayPass===true):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{

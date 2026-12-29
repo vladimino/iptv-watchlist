@@ -28,9 +28,10 @@ db.sql("UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, over
 
 const bundle=await loadBundle();
 const created=[],searched=[];
+let tmdb=()=>({total_pages:1,results:[]});
 const binding={async create(request){if(created.some(item=>item.id===request.id))throw new Error('already exists');created.push(request);return {id:request.id};},async get(){return {status:'running'};}};
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(){},error(){},warn(){}},ASSETS:{},
- fetch:async url=>{searched.push(String(url));return new Response(JSON.stringify({total_pages:1,results:[]}),{headers:{'Content-Type':'application/json'}});}});
+ fetch:async url=>{searched.push(String(url));return new Response(JSON.stringify(tmdb(String(url))),{headers:{'Content-Type':'application/json'}});}});
 vm.runInContext(bundle.source.replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace(/^export /gm,''),context);
 context.__env={DB:db,BUCKET:bucket,DISCOVERY_WORKFLOW:binding,TMDB_API_READ_ACCESS_TOKEN:'t',TMDB_REQUEST_INTERVAL_MS:0,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
 const run=code=>vm.runInContext(code,context);
@@ -109,6 +110,16 @@ for(const reason of ['complete','backlog_empty']){
  assert.equal(created.length,1,'a live successor is not doubled');
 }
 
+// 4a. A due row behind more than a page of rows the pass leaves alone is still found.
+await observe('zz-due',{decision:waiting(PAST)});
+const skippedEvidence=JSON.stringify({status:'excluded_nonfilm',reason:'series_part',evidenceKey:'other',checkedAt:PAST});
+for(let i=0;i<85;i++){
+ const key='a'+String(i).padStart(3,'0'),title='Film '+i+' серия',item={key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[100],seenInLatestSnapshot:true,lastAiring:NOW+HOUR};
+ db.sql("INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id, payload_json) VALUES ('active',"+text(key)+",'active',"+text(RUN)+","+text(item.normalizedTitle)+","+text(title)+",2001,'now',1,"+NOW+","+(NOW+HOUR)+",NULL,"+text(JSON.stringify(item))+");INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES ('active',"+text(key)+",0,'c','C',"+(NOW+HOUR)+","+(NOW+2*HOUR)+");INSERT INTO discovery_decision (observation_key, generation, status, evidence_key, decision_hash, payload_json) VALUES ("+text(key)+",1,'excluded_nonfilm','other','h',"+text(skippedEvidence)+")");
+}
+assert.equal((await call('DiscoveryAuthority.selectDueObservations(__env,{})')).items.some(row=>row.candidate.key==='zz-due'),false);
+assert.equal(await call('discoveryDueWork(__env,Date.now())'),true);
+
 // 5. An owner «проверить заново», a showing that slid into the window and a row never looked at are all due.
 for(const [key,options] of [['recheck',{decision:{status:'needs_verification',attempts:1,retryAt:null}}],['slid',{start:NOW+23*HOUR}]]){
  await observe(key,options);await drained();
@@ -133,7 +144,7 @@ const chunk=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:
 const status=json(await run("loadJSON(__env,'epg/discovery-status.json')"));
 assert.equal(chunk.checked,1,JSON.stringify(chunk));
 assert.ok(searched.length>0);
-assert.equal(status.dayPass,true,'later chunks of the series keep it');
+assert.equal(status.dayPass,true);
 assert.equal(status.replayLapAt,finishedLap,'no second replay lap');
 assert.equal(status.assignment.bulkResting,true);
 assert.equal(status.legacyLapAt,finishedLap);
@@ -160,4 +171,26 @@ await persist('Continuation',{stage:'paused',reason:'due_work',at:PAST,hopId:nul
 const skipped=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
 assert.deepEqual([skipped.checked,skipped.remaining],[0,0],JSON.stringify(skipped));
 assert.equal((await read('Continuation')).record.stage,'complete');
+// 9. The mark is the series', not the run's: its own checkpoints carry it, an ordinary series of the same run laps again.
+assert.equal((await call("continuationAfterChunk({stage:'partial',dayPass:true,remaining:1},5,'hop',new Date().toISOString(),'"+RUN+"')")).dayPass,true);
+assert.equal((await call("continuationAfterChunk({stage:'partial',remaining:1},5,'hop',new Date().toISOString(),'"+RUN+"')")).dayPass,undefined);
+db.sql("UPDATE discovery_status SET payload_json="+text(JSON.stringify({programmeRunId:RUN,hopId:'hop-day',dayPass:true,replayAfter:'',replayLapAt:finishedLap,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0}))+" WHERE id=1");
+await persist('Continuation',{stage:'paused',reason:'epg_committed',at:PAST,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
+const ordinary=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+assert.equal(ordinary.dayPass,undefined);
+assert.notEqual(ordinary.replayLapAt,finishedLap,'an ordinary series laps the replay again');
+
+// 10. A daytime chunk that verified a name but could not write its showings asks for the replay again and does not complete.
+const found={id:901,title:'Film missed',original_title:'Film missed',release_date:'2001-06-01',runtime:100,overview:'x',genres:[{id:18,name:'Drama'}],credits:{cast:[],crew:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
+tmdb=url=>url.includes('/search/')?{total_pages:1,results:[found]}:found;
+await observe('missed',{decision:waiting(PAST)});
+db.sql("UPDATE discovery_status SET payload_json="+text(JSON.stringify({programmeRunId:RUN,hopId:'hop-day',replayAfter:'',replayLapAt:finishedLap,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0}))+" WHERE id=1");
+await persist('Continuation',{stage:'paused',reason:'due_work',at:PAST,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
+run("DiscoveryAuthority.assignObservationSlots=async()=>({assigned:[],skipped:[],outcomes:{statement_deferred:1},reason:null})");
+const missed=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+assert.equal(missed.stage,'partial',JSON.stringify(missed));
+assert.equal(missed.replayLapAt,null);
+assert.equal((await read('Continuation')).record.dayPass,true);
+const repair=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+assert.equal(repair.assignment.bulkResting,false,'the daytime series laps once more: '+JSON.stringify(repair));
 console.log('discovery daytime runs: ok');
