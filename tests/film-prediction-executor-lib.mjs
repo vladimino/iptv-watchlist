@@ -105,9 +105,9 @@ export async function executorCase({file,profileHash}){
    // a comparison that fails is named and keeps the executor result
    const model1=env.AI.run;
    env.AI.run=async(model,input)=>{if(model==='@cf/zai-org/glm-5.3'){assert.deepEqual([input.reasoning_effort,input.max_completion_tokens],['low',8000]);throw new Error('down');}return model1(model,input);};
-   const lost=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3']})).results[0];
+   const down=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3']})).results[0];
    env.AI.run=model1;
-   assert.deepEqual([lost.failed,lost.rating,lost.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
+   assert.deepEqual([down.failed,down.rating,down.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
    keywords=[];
 
    env.PREDICTION_EXECUTOR='on';
