@@ -100,7 +100,7 @@ One level-triggered step on the existing hourly invocation, after the notificati
 
 The scan grows with the time since the last successful pass. If that exceeds the 60-day window, the projection is not reliable until it is filled again.
 
-A recompute reads the Film's family by `(canonical_film_id, start_ms)` over the window, the pinned started rows, and the latest earlier day. Changed rows are written by compare-and-set on `revision`, in bounded batches. `maintained_published_at` and `last_success_at` advance only after all affected Films are done, so a failed or partial pass is repeated in full by the next one.
+A recompute reads the Film's family by `(canonical_film_id, start_ms)` over the window, the pinned started rows, the latest earlier day and, for a snapshot, the 60 days before `held_from_day`. Changed rows are written by compare-and-set on `revision`, in bounded batches. `maintained_published_at` and `last_success_at` advance only after all affected Films are done, so a failed or partial pass is repeated in full by the next one.
 
 **Missed capture.** A publication that omitted the history statement loses nothing while the slots are in a later run's 72-hour archive, as ADR 0298 states; beyond that the days are lost, which errs towards rare. **EPG is never blocked:** the step is outside publication and Discovery, and its failure only makes the answer `unknown` after 48 hours. Between a change and the next pass the previous value can be served; this lag of about an hour is accepted.
 
