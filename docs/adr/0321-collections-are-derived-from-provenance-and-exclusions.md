@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-29  
 **Approval source:** not documented  
 **Related work:** [AIR-1257](https://trello.com/c/BxeNfmpc)  
-**Supersedes:** None. Amends in part ADR 0214, 0241, 0244 and 0256, as listed in [Amendments](#amendments-to-earlier-records)  
+**Supersedes:** None. Amends in part ADR 0214, 0219, 0241, 0244 and 0256, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 ## Context
@@ -24,7 +24,7 @@ Baseline read on `origin/main` `8189b4a9` (code read, not run):
 
 ### 1. Ownership
 
-Collections is its own D1 domain ([ADR 0237](0237-d1-native-target-architecture.md)). It owns the collections, the logical sources, the provenance of additions, the exclusions, the import results and a small milestone state per collection. It owns no Film, metadata, watched, availability, Watchlist or prediction data and copies none. There is no separate «List» entity. The `film_tmdb_collection` table (a TMDB franchise) is unrelated.
+Collections is its own D1 domain ([ADR 0237](0237-d1-native-target-architecture.md)). It owns the collections, the logical sources, the provenance of additions, the exclusions, the import results and a milestone baseline per collection. It owns no Film, metadata, watched, availability, Watchlist or prediction data and copies none. There is no separate «List» entity. The `film_tmdb_collection` table (a TMDB franchise) is unrelated.
 
 ### 2. Composition is derived, not stored
 
@@ -35,11 +35,11 @@ Collections is its own D1 domain ([ADR 0237](0237-d1-native-target-architecture.
 
 The active members of a collection are the Films with a recommendation or manual addition there, minus local exclusions, minus global exclusions, minus removed Films (owner, 2026-12-29: removing a Film from the catalogue stays allowed, the Film is hidden in collections and returns on restore). Removal by the owner is an exclusion; provenance is kept. Lifting a global exclusion therefore restores every earlier membership except where a local exclusion exists. Only an explicit owner action lifts an exclusion; an import never does, but it still records the recommendation.
 
-Deleting a collection deletes its provenance, local exclusions, import results and milestone state. It touches no Film, Personal fact, Watchlist, source, global exclusion or other collection.
+Deleting a collection deletes its provenance, local exclusions, import results and milestone baseline. It touches no Film, Personal fact, Watchlist, source, global exclusion or other collection.
 
 ### 3. Film merges
 
-`mergeFilms` moves recommendations, manual additions, exclusions and import references to the survivor in its batch. Duplicates unite; an exclusion on either side applies to the survivor. Collections rows reference `film` without cascade, so a merge path that forgets them fails instead of losing them.
+`mergeFilms` moves recommendations, manual additions, exclusions, import and baseline references to the survivor in its batch. Duplicates unite; an exclusion on either side applies to the survivor. Collections rows reference `film` without cascade, so a merge path that forgets them fails instead of losing them.
 
 ### 4. Progress and filters are read-time computations
 
@@ -79,17 +79,20 @@ The browser API and MCP share one domain writer. Reads are read tools on `/mcp/s
 
 ### 8. Events and milestones
 
-Events owns the history. Collections stores per collection only what a once-only or every-time rule needs: the last evaluated counts and composition digest, whether the 50% and 75% Events were ever emitted, and whether the collection is complete. The completion date is read from Events and shown only while complete.
+Events owns the history. For once-only and every-transition rules Collections keeps a **baseline** per collection: the members of the last successful evaluation with their watched marks, a revision, whether the 50% and 75% Events were ever emitted, and whether the initial fill is still pending. It serves only transition detection; progress shown to anyone is always computed live. The completion date is read from Events and shown only while complete.
 
-One idempotent evaluator compares the computed state with the stored state and commits the state change together with its Events, or neither.
+One idempotent evaluator splits the change since the baseline into two ordered steps, so the cause does not depend on when or by whom it was called:
 
-- Every composition writer (Collections writes, each step of an import, Film removal and restore, Film merge) runs it before and after its change. Writers of Personal facts run it best-effort after their commit. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, under the owner pause of [ADR 0303](0303-owner-pause-of-background-work.md), so a missed call is repaired. No new cron or queue, and never from a read.
-- If the facts cannot be read, or a Letterboxd archive import is still running, it changes nothing.
-- The cause is composition when the digest changed, otherwise viewing.
-- 50% and 75% produce an Event when viewing takes progress from below the mark to it or above, once per collection ever. A composition change produces none and does not use up the one Event.
-- Completion and reopening produce an Event on every transition, naming the cause.
-- The initial fill is the first import into a new, empty collection. Its composition changes are silent and only set the state, so a collection filled as complete has no completion date. Viewing during the fill is evaluated as usual.
-- A change that reverts before it is evaluated produces no Event.
+1. **viewing:** the baseline members with the current watched marks;
+2. **composition:** from there to the current members.
+
+- 50% and 75% produce an Event when the viewing step takes progress from below the mark to it or above, once per collection ever. The composition step produces none and does not use up the one Event.
+- Completion and reopening produce an Event on every transition, in either step, naming that step as the cause.
+- The initial fill is silent: a new collection starts with it pending, and it ends only at the first successful evaluation after an import was fully processed. An interrupted, closed or repeated import does not end it. While pending, composition steps emit nothing, so a collection filled as complete has no completion date. Viewing steps are unaffected. A collection built only by manual additions has no import, so for it the fill ends with its first manual addition.
+- The evaluator commits the new baseline and its Events together by compare-and-swap on the revision; Event identity derives from the collection, revision and transition, so concurrent callers cannot emit twice.
+- If the facts cannot be read, or a Letterboxd archive import is still running, it changes nothing. The baseline keeps both causes separable until the next evaluation.
+- It is called best-effort after Collections writes, import steps, writes of Personal facts, Film removal or restore and Film merges. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, so a missed call is repaired; the owner's «stop all» of [ADR 0303](0303-owner-pause-of-background-work.md) holds it. No new cron or queue, and never from a read.
+- Several changes between two evaluations are seen as their net result; one that reverts in between produces no Event.
 
 Owner actions on a collection produce their own Events through their writer: creation, change and deletion, manual addition, exclusion and restore, and one Event per import.
 
@@ -101,6 +104,7 @@ On acceptance, and in effect only with the delivery that implements each:
 | --- | --- |
 | [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) | A Collections import item with a verified, eligible TMDB movie is an admission source |
 | [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) | A release-facts part that is rechecked until the work is confirmed released |
+| [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) | Its rule of no time-based upstream refresh does not apply to release facts |
 | [ADR 0214](0214-film-metadata-per-field-provenance.md) | Its no-refresh behaviour does not apply to release facts, which are stored outside its field list |
 
 ### Phases
@@ -116,15 +120,18 @@ Not decided here: presentation, automatic collection or refresh of sources, rank
 
 - **A stored membership row with exclusion flags.** It duplicates what provenance and exclusions already state and makes global restore a rewrite of earlier memberships.
 - **Stored progress counters.** Every writer of watched facts, availability and release data would have to maintain them.
-- **Milestone detection inside every writer's batch.** Several large fenced batches would gain Collections logic and each new writer could forget it. The evaluator gives the same result with a delay of at most one hourly tick.
+- **Milestone detection inside every writer's batch.** Several large fenced batches would gain Collections logic and each new writer could forget it. One evaluator keeps the rules in one place; its Events can be delayed, normally by no more than one hourly tick.
+- **Attributing the cause from a composition digest.** A skipped evaluation would merge a viewing and a composition change and lose the viewing milestone.
 - **Admission by title and year.** Rejected: not identity.
 - **Blocking Film removal while a Film is in a collection.** Rejected by the owner.
 
 ## Consequences
 
 - Reading a collection costs set reads over its members across several domains; production D1 cost is not measured.
+- The baseline grows with membership and is rewritten when a collection changes.
+- The release part widens the closed part list of the enrichment state, so schema delivery rebuilds that table.
 - Unreleased and unknown Films cost recurring TMDB reads; the volume is not measured.
-- An Event for viewing can appear up to an hour after the fact if the best-effort call does not run.
+- An Event for viewing can appear about an hour or more after the fact if the best-effort call does not run.
 - A wrong TMDB id with a matching or missing year can admit and add the wrong Film. The owner removes it by exclusion, and Film removal stays available.
 - Hiding or restoring a removed Film changes percentages and can complete or reopen a collection, with the composition cause.
 - `mergeFilms` and every new reader of collection members must cover removed and excluded Films, proven by tests.
