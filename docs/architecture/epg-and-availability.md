@@ -335,6 +335,8 @@ flowchart LR
     ep["film_show_episode"] --> step
     head["Generation headers: covered days"] --> read["Finds and Watchlist reads"]
     head --> step
+    win["Published current and future shows"] --> step
+    win --> read
     ep --> read
     redir --> read
     step --> proj[("film_airing_rarity (proposed)")]
