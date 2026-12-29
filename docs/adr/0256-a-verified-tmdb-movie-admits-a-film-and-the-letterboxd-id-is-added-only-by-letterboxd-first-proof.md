@@ -3,6 +3,7 @@
 > Amended 2026-12-25 by [ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md) for a dead TMDB movie id only; that exception was withdrawn on 2026-12-26.
 
 **Status:** Accepted  
+**Amended by ADR 0321:** Amended in part by [ADR 0321](0321-collections-are-derived-from-provenance-and-exclusions.md) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2516#issuecomment-8203476980)): a Collections import item with a verified, eligible TMDB movie is an admission source. It takes effect with the delivery that implements it.  
 **Amended by ADR 0262:** [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md) (Accepted 2026-12-19, as written; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1713#issuecomment-7874435058)) amends decision 2 only: a Letterboxd-first proof may be one verified TMDB TV id as well as one movie id. Decision 1 Discovery movie-only stays. The original decision remains historical and binding except for that clause; the amendment takes effect through its later implementation delivery.  
 **Original decision date:** 2026-12-13 (Product Owner, option B: Accepted with two wording corrections; architectural alternative 3)  
 **Recorded at:** 2026-12-13, from `main` `1f2d6d30` plus the merged [#1495](https://github.com/vladimino/iptv-watchlist/pull/1495) (code and documents read at that head; no production readback, no upstream call)  
