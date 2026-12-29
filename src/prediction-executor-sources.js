@@ -49,7 +49,7 @@ export async function readTmdbMovie(env,tmdbId,fetchImpl=fetch){
 
 // en, ru and the original language; the longest article wins. A refusal by Wikimedia skips Wikipedia for this Film (no retry loop).
 export async function readWikipedia({wikidataId,language},fetchImpl=fetch){
- const none={ref:null,text:''};
+ const none={ref:null,text:'',partial:false};
  if(!/^Q\d+$/.test(wikidataId||''))return none;
  const headers={'User-Agent':USER_AGENT,Accept:'application/json'};
  const entity=await getJson(fetchImpl,'https://www.wikidata.org/w/api.php?action=wbgetentities&props=sitelinks&format=json&ids='+wikidataId,headers);
@@ -60,9 +60,9 @@ export async function readWikipedia({wikidataId,language},fetchImpl=fetch){
   if(!title)continue;
   const page=await getJson(fetchImpl,'https://'+lang+'.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&formatversion=2&titles='+encodeURIComponent(title),headers);
   if(page.status===429||page.status===503)break;
-  const text=String(page.body?.query?.pages?.[0]?.extract||'').slice(0,WIKI_MAX_CHARS);
+  const whole=String(page.body?.query?.pages?.[0]?.extract||''),text=whole.slice(0,WIKI_MAX_CHARS);
   const ref='https://'+lang+'.wikipedia.org/wiki/'+encodeURIComponent(title.replaceAll(' ','_'));
-  if(ref.length<=500&&text.length>best.text.length)best={ref,text};
+  if(ref.length<=500&&text.length>best.text.length)best={ref,text,partial:whole.length>text.length};
  }
  return best;
 }

@@ -10,7 +10,7 @@ import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFi
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
 
-export const EXECUTOR_PROMPT_VERSION='px-1';
+export const EXECUTOR_PROMPT_VERSION='px-2';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
 export const COMPARE_MODELS={
  '@cf/deepseek-ai/deepseek-v4.1-flash-1214':{input:0.3,output:1.2,effort:'none',maxTokens:1800},
@@ -132,14 +132,16 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
   await reserve(env,now,'search',SEARCH_USD,patient,serial);
   const web=await searchWeb(env.AI,metadata);
   const excerpts=web.map((row,index)=>'['+(index+1)+'] '+row.title+': '+row.text).join('\n');
-  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},{role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')}],usableFacts,1600,patient,serial);
+  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},{role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')}],usableFacts,2000,patient,serial);
   if(!facts)return {item:failure,failed:'facts_unreadable'};
-  const sources={wiki:wiki.ref,wikiChars:wiki.text.length,web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
-  // the stored row holds the URL list; which of them is the article, and how much text was read, travel with the facts
-  research={facts:{...cleanFacts(facts),read:{wiki:sources.wiki,wikiChars:sources.wikiChars,webChars:sources.webChars}},sources:[wiki.ref,...sources.web].filter(Boolean)};
+  const read={wiki:wiki.ref,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
+  // the stored row holds the URL list; which of them is the article, the excerpts in their numbered order, and how much text was read travel with the facts
+  research={facts:{...cleanFacts(facts),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
   if(write)await serial(()=>patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()})));
  }
- const {read,...facts}=research.facts,sources={...read,web:research.sources.filter(url=>url!==read?.wiki)},built=buildFingerprint(facts,sources),reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:built;
+ const {read,...facts}=research.facts,sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
+ // a reused fingerprint keeps its own confidence: this run's research did not produce it
+ const confidence=['low','medium','high'].includes(fingerprint?.confidence)?fingerprint.confidence:'low';
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const body=scrubTarget({...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,metadata,filmId)},[metadata.title,metadata.original,...(tmdb.titles??[])]);
  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
@@ -149,14 +151,14 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  for(const model of compare){
   try{
    const other=await ask(env,now,alive,messages,usable,COMPARE_MODELS[model].maxTokens,patient,serial,model);
-   const shaped=other&&buildPrediction(other,{facts,sources,confidence:built.confidence,model});
+   const shaped=other&&buildPrediction(other,{facts,sources,confidence,model,metadata});
    compared[model]=shaped?{rating:shaped.prediction.predictedRating,p4:shaped.prediction.probability4Plus}:{failed:'prediction_unreadable'};
   }catch(error){
    if(error?.reason!=='model_unavailable'&&error?.reason!=='quota')throw error;
    compared[model]={failed:error.reason};
   }
  }
- const predicted=buildPrediction(answer,{facts,sources,confidence:built.confidence,model:EXECUTOR_MODEL});
+ const predicted=buildPrediction(answer,{facts,sources,confidence,model:EXECUTOR_MODEL,metadata});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};
  return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted},webChars:read?.webChars??null,...(compare.length?{compared}:{}),color:tmdb.blackAndWhite?'чёрно-белый':null};
 }
