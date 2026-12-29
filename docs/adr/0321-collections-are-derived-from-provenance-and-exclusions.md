@@ -5,12 +5,12 @@
 **Recorded at:** 2026-12-29  
 **Approval source:** not documented  
 **Related work:** [AIR-1257](https://trello.com/c/BxeNfmpc)  
-**Supersedes:** None  
+**Supersedes:** None. Amends in part ADR 0214, 0241, 0244 and 0256, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 ## Context
 
-The owner approved a new domain: curated thematic film collections («Списки» in the interface) used to choose what to watch. A collection is not the Watchlist. Its composition unites recommendations of external sources with the owner's own additions, has no ranks, and is edited by the owner. Sources are collected by the owner's assistant and imported in bulk; films the catalogue does not hold are admitted. Progress, achievements and filters rely on facts other domains already own.
+The owner approved a new domain: curated thematic film collections used to choose what to watch. A collection is not the Watchlist. Its composition unites recommendations of external sources with the owner's own additions, has no ranks, and is edited by the owner. Sources are collected by the owner's assistant and imported in bulk; films the catalogue does not hold are admitted. Progress, achievements and filters rely on facts other domains already own.
 
 Baseline read on `origin/main` `8189b4a9` (code read, not run):
 
@@ -50,18 +50,27 @@ Deleting a collection deletes its provenance, local exclusions, import results a
 
 ### 5. Release facts belong to Film metadata
 
-Film metadata additionally holds the TMDB release date and release status with provenance, written only by Catalog Enrichment ([ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), [ADR 0214](0214-film-metadata-per-field-provenance.md)). A TV-backed Film uses its first air date and series status. Missing values stay missing; no date is built from the year, and the year stays independent. The state is computed at read time:
+The Film metadata domain additionally holds the TMDB release date and release status with their source and observation time, written only by Catalog Enrichment ([ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md)). They live in their own table keyed by `film.id`; the closed per-field provenance list of [ADR 0214](0214-film-metadata-per-field-provenance.md) does not change. A TV-backed Film uses its first air date and series status. Missing values stay missing; no date is built from the year, and the year stays independent. The state is computed at read time:
 
 - a date decides when present: today or earlier (Europe/Madrid) is released, later is unreleased;
 - without a date, a released status is released, a pre-release status is unreleased, anything else is unknown.
 
-Unknown is neither released nor unreleased. Existing Films are filled by the existing enrichment lifecycle; no queue, schedule or separate authority is added. The physical form is chosen at schema delivery.
+Unknown is neither released nor unreleased.
+
+These facts can change, so they are a Catalog Enrichment part with its own due time, not a value filled once:
+
+- every existing and new Film with a TMDB identity gets the part, through the existing keyset catch-up and Film-insert signal;
+- the part is due again until TMDB reports the work released with a date that has passed, so premieres and postponements are picked up; absence of a date is rechecked too;
+- a work that stays unreleased or unknown long after its date or year is rechecked rarely, so stale provider records do not cost a call forever.
+
+Intervals are engineering settings. This uses the existing enrichment state, run lease, pause and worker; it adds no queue, schedule or second authority. Between rechecks a stored date may be out of date.
 
 ### 6. Import and admission
 
 - An import is owner-authorized, idempotent by its key and tied to one collection and one source. The server parses no web page.
-- An item resolves by `film.id` or a trusted external identity the catalogue already holds. Otherwise a TMDB movie id supplied by the client may admit a new Film: the server verifies the movie document and the existing eligibility refusals, and the single admission coordinator commits, with Collections as a new source reference. A title and year are never identity. A supplied year that differs from the resolved Film's year by more than one leaves the item unresolved.
-- Each item ends in exactly one outcome: added, already a member (saying whether the source is new), excluded locally, excluded globally, unresolved or refused with a reason, or not yet processed. Unresolved and unprocessed items are durable. A large import runs in bounded steps of repeated owner calls; there is no queue or scheduler. Retrying never admits a second Film or repeats a recommendation.
+- An item resolves by `film.id` or a trusted external identity the catalogue already holds. Otherwise a TMDB movie id supplied by the client may admit a new Film through the single admission coordinator, with a new proof kind for Collections imports. The import item (import key, item key, TMDB id) is committed first; the server then verifies the movie document and applies the refusals of [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) (movie only, policy exclusion, retired id, identity collision). The proof digest binds the source, the TMDB id, the import and the item key. No Discovery admission row is created. A title and year are never identity. A supplied year that differs from the resolved Film's year by more than one leaves the item unresolved.
+- Each item ends in exactly one outcome: added, already a member (saying whether the source is new), excluded locally, excluded globally, hidden because the Film is removed, unresolved or refused with a reason, or not yet processed. Excluded and removed Films still record the recommendation.
+- Reusing an idempotency key with a different content is refused. An import closed before completion is not resumed; importing the same content again is safe. Unresolved and unprocessed items are durable. A large import runs in bounded steps of repeated owner calls; there is no queue or scheduler. Retrying never admits a second Film or repeats a recommendation.
 - Admitted Films follow the ordinary enrichment and prediction lifecycles.
 
 ### 7. Access and writes
@@ -70,18 +79,29 @@ The browser API and MCP share one domain writer. Reads are read tools on `/mcp/s
 
 ### 8. Events and milestones
 
-Events owns the history. Collections stores per collection only what a once-only or every-time rule needs: whether 50% and 75% were ever reached, whether the collection is complete, and a digest of the composition last evaluated. The completion date is read from Events and shown only while complete.
+Events owns the history. Collections stores per collection only what a once-only or every-time rule needs: the last evaluated counts and composition digest, whether the 50% and 75% Events were ever emitted, and whether the collection is complete. The completion date is read from Events and shown only while complete.
 
-One idempotent evaluator compares the computed state with the stored state and commits the state change together with its Event, or neither.
+One idempotent evaluator compares the computed state with the stored state and commits the state change together with its Events, or neither.
 
-- It runs after each Collections write, before and after a composition change, and best-effort after writes of Personal facts and Film removal or restore. The existing hourly Worker tick runs it for all collections, so a missed call is repaired. No new cron or queue, and never from a read.
+- Every composition writer (Collections writes, each step of an import, Film removal and restore, Film merge) runs it before and after its change. Writers of Personal facts run it best-effort after their commit. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, under the owner pause of [ADR 0303](0303-owner-pause-of-background-processes.md), so a missed call is repaired. No new cron or queue, and never from a read.
+- If the facts cannot be read, or a Letterboxd archive import is still running, it changes nothing.
 - The cause is composition when the digest changed, otherwise viewing.
-- 50% and 75% produce an Event once per collection and only for viewing; reaching them by a composition change marks them silently.
+- 50% and 75% produce an Event when viewing takes progress from below the mark to it or above, once per collection ever. A composition change produces none and does not use up the one Event.
 - Completion and reopening produce an Event on every transition, naming the cause.
-- The initial fill of an empty collection is silent and only sets the state. A collection with an unfinished import is not evaluated until the import is closed by completion, by the owner or by age.
+- The initial fill is the first import into a new, empty collection. Its composition changes are silent and only set the state, so a collection filled as complete has no completion date. Viewing during the fill is evaluated as usual.
 - A change that reverts before it is evaluated produces no Event.
 
 Owner actions on a collection produce their own Events through their writer: creation, change and deletion, manual addition, exclusion and restore, and one Event per import.
+
+### Amendments to earlier records
+
+On acceptance, and in effect only with the delivery that implements each:
+
+| Record | Amendment |
+| --- | --- |
+| [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md) | A Collections import item with a verified, eligible TMDB movie is an admission source |
+| [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) | A release-facts part that is rechecked until the work is confirmed released |
+| [ADR 0214](0214-film-metadata-per-field-provenance.md) | Its no-refresh behaviour does not apply to release facts, which are stored outside its field list |
 
 ### Phases
 
@@ -103,8 +123,9 @@ Not decided here: presentation, automatic collection or refresh of sources, rank
 ## Consequences
 
 - Reading a collection costs set reads over its members across several domains; production D1 cost is not measured.
+- Unreleased and unknown Films cost recurring TMDB reads; the volume is not measured.
 - An Event for viewing can appear up to an hour after the fact if the best-effort call does not run.
-- A wrong TMDB id with a matching year can admit and add the wrong Film. The owner removes it by exclusion, and Film removal stays available.
+- A wrong TMDB id with a matching or missing year can admit and add the wrong Film. The owner removes it by exclusion, and Film removal stays available.
 - Hiding or restoring a removed Film changes percentages and can complete or reopen a collection, with the composition cause.
 - `mergeFilms` and every new reader of collection members must cover removed and excluded Films, proven by tests.
 
