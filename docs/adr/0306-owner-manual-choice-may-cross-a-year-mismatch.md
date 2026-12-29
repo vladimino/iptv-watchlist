@@ -16,6 +16,8 @@
 
 **Amendment 2026-12-28, one answer for every record of the page (Accepted 2026-12-28):** when the Film page names several records, the owner is not asked which title: the page opens at once on the first and names all of them above the choice, and replace, «Только отвязать», «Не фильм» and «Отвязать» apply to each. This supersedes «for one record» in the amendment above. They are the same single-record routes, one record after another, not the group assign of [ADR 0181](0181-owner-confirmed-group-assign-of-selected-observations.md), whose refusals would reject a correction. A record that fails is named as not corrected; an unknown outcome or a programme hold stops the run. Detach refuses only the Film the page shows. Approval source: https://github.com/vladimino/iptv-watchlist/pull/2482#issuecomment-8155069282.
 
+**Amended by ADR 0320:** [ADR 0320](0320-owner-assistant-may-choose-manually-and-add-a-film.md) lets `/mcp/site` make this choice and add a film when the call asks for it; the statements below that the MCP action keeps its rules or adds nothing are historical.
+
 ## Context
 
 An owner assign refused a Film when the release year differed by more than one (`year_conflict`), when the observation or the Film had no year (`year_unknown`, `film_year_unknown`) and when the decision was ambiguous between several candidates (`ambiguous_needs_stronger`, `identity_ambiguous`). The programme feed often states no year or a wrong one, and several same-title works are exactly what a person can tell apart, so those observations could not be resolved by anyone.

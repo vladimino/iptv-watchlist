@@ -1,6 +1,7 @@
 # ADR 0219: Films are enriched by one event-driven, priority-ordered Catalog Enrichment Producer; Discovery-only Films join it through a scope that starts at activation
 
 **Status:** Accepted  
+**Amended by ADR 0321:** Amended in part by [ADR 0321](0321-collections-are-derived-from-provenance-and-exclusions.md) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2516#issuecomment-8203476980)): its rule of no time-based upstream refresh does not apply to release facts. It takes effect with the delivery that implements it.  
 **Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017))  
 **Amended 2026-12-26:** Decision 8 for a TMDB crew without a director only: the cast is written and the director is a gap ([amendment](#amendment-of-2026-12-26-a-tmdb-crew-without-a-director); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2391#issuecomment-8102637202))  
 **Amended 2026-12-27:** Decision 6, temporarily: the drains also hold in UTC minutes 08:00–11:59 of every hour, for the hourly queue census ([amendment](#amendment-of-2026-12-27-a-temporary-census-window); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2438#issuecomment-8123060837))  

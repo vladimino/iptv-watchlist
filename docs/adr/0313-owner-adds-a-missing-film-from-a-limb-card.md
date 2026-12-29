@@ -8,6 +8,8 @@
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md): the `film_absent` refusal, for one owner action)  
 **Superseded by:** None
 
+**Amended by ADR 0320:** [ADR 0320](0320-owner-assistant-may-choose-manually-and-add-a-film.md) lets `/mcp/site` make this choice and add a film when the call asks for it; the statements below that the MCP action keeps its rules or adds nothing are historical.
+
 ## Context
 
 The owner answers a «Лимб» card with «Это он» for a TMDB movie. The identity confirmation refuses `film_absent` when that movie has no current `discovery_admission` row, unless the movie is the observation's own `confirmedTmdbId`: that answer is accepted today without a catalogue object, and the application waits as `awaiting_catalog_film`. In a production sample reported to this design, 5 of 38 confident matches were in the catalogue, so without adding most of these cards cannot be answered. The sample was not re-measured here.

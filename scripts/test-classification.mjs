@@ -1094,6 +1094,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1202 / ADR 0314. Bounded deletion of old published generations: off by default, kept set, history proof, partial steps, re-check inside the batch, never throws."
  },
+ "airing-history-attach-from-key.mjs": {
+   "suite": "core",
+   "note": "AIR-1278. The --from-key attach of rows whose key has no attached row: typed key identity through the shared resolver, conflicting, ambiguous, refuted and cyclic claims stay NULL, removed Films keep history, capture and identity races write nothing, resume and revert."
+  },
  "airing-history-attach.mjs": {
    "suite": "core",
    "note": "AIR-1132. The gated one-off attach of unattached airing_history rows on the real migration chain: only unambiguous keys, dry run writes nothing, bounded statements seeking the primary key, resumable, verified, revertible from its manifest."
@@ -2196,6 +2200,10 @@ export const FILES={
  "discovery-airtime-retries.mjs": {
   "suite": "core",
   "note": "AIR-1219. Airing shifts do not reopen retry or terminal holds; a given-up observation is looked at again after 30 days; SQL and resolver agree."
+ },
+ "discovery-daytime-runs.mjs": {
+  "suite": "core",
+  "note": "AIR-1187. A drained series is opened again for the same programme only when a pass would take a row now; a daytime series starts no second lap."
  },
  "discovery-recovery.mjs": {
   "suite": "core"
