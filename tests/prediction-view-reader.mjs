@@ -209,13 +209,20 @@ route.route='film_id';
  film('film:wide',Array.from({length:12},(_,i)=>['tmdb',String(700+i)]));
  film('film:shared',[['letterboxd','lidShared'],['tmdb','606']]);film('film:rival',[['tmdb','606',0,0]]);
  film('film:noscope',[['letterboxd','lidPlain']]);
- const keys=[...all.map(c=>c.key),'tmdb_555','lidOld','lidRetired','tmdb_603','lidRefuted','tmdb_604','lidPair','tmdb_605','tmdb_700','tmdb_711','lidShared','tmdb_606','lidPlain','lidMissing','tmdb_999999','tmdb_999','tmdb_tv:5','film:a','bad key'];
+ // A letterboxd_slug claim is never trusted by construction; it is reported, not refused, so it does not send a Film to the per-key resolver (28 December 2026: it did for every Film with a slug).
+ film('film:slugged',[['letterboxd','lidSlug'],['tmdb','607'],['letterboxd_slug','a-slug',0,0]]);
+ film('film:slug_twin',[['letterboxd','lidSlugTwin'],['letterboxd_slug','twin',0,1]]);film('film:slug_twin2',[['letterboxd_slug','twin',0,1]]);
+ film('film:slug_crowd',[['letterboxd','lidCrowd'],['letterboxd_slug','crowd',0,1]]);for(let i=0;i<20;i++)film('film:crowd'+i,[['letterboxd_slug','crowd',0,1]]);
+ const keys=['lidSlug','tmdb_607','lidSlugTwin','lidCrowd',...all.map(c=>c.key),'tmdb_555','lidOld','lidRetired','tmdb_603','lidRefuted','tmdb_604','lidPair','tmdb_605','tmdb_700','tmdb_711','lidShared','tmdb_606','lidPlain','lidMissing','tmdb_999999','tmdb_999','tmdb_tv:5','film:a','bad key'];
  const perKey=await resolveStorageKeys(env,keys),setWise=await resolveStorageKeysSetWise(env,keys);
  assert.deepEqual({...setWise.byKey},{...perKey.byKey},'the same typed answer for every key');
  for(const state of ['resolved','unresolved','identity_conflict','unknown'])assert.ok(Object.values(perKey.byKey).some(row=>row.state===state),'the parity set covers '+state);
  const plainEntries=await readViewEntries({env,facade,keys,moodFacet:mood}),setEntries=await readViewEntries({env,facade,keys,moodFacet:mood,setWise:true});
  assert.deepEqual({...setEntries.byKey},{...plainEntries.byKey},'the same view entries for every key');
  assert.equal(await closeIdentity(env,setEntries.captures),true);
+ const decided=new Set(setWise.captures.filter(c=>c.setWise).flatMap(c=>c.keys));
+ for(const key of ['lidSlug','tmdb_607','lidSlugTwin'])assert.ok(decided.has(key),key+' is decided set-wise despite its slug claim');
+ assert.ok(!decided.has('lidCrowd'),'a slug value claimed by many Films stays with the resolver, which bounds its read-set');
  assert.ok(setWise.factless.has('film:noscope')&&!setWise.factless.has('film:b'),'only a Film without prediction rows is read as absent without a facts read');
  // pair ledgers: asserting and lifted rows are no refusal and are decided set-wise; every refusing shape stays with the resolver, with the same answer
  {

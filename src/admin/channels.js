@@ -58,7 +58,8 @@ async function channelList(request,env,url){
   const key=row.ownerCategory?.key??row.category?.key??null;
   if(key!==null)counts.set(key,(counts.get(key)||0)+1);
  }
- const matched=EpgChannelAdmin.filterChannels(rows,filters);
+ const sort=EpgChannelAdmin.CHANNEL_SORTS.includes(params.get('sort'))?params.get('sort'):'';
+ const {rows:matched,groups}=EpgChannelAdmin.sortChannels(EpgChannelAdmin.filterChannels(rows,filters),sort,snapshot.categories);
  const offset=channelOffset(params.get('offset')),limit=channelLimit(params.get('limit'),whole?EpgChannelD1.MAX_CHANNELS:CHANNEL_PAGE_MAX);
  const page=matched.slice(offset,offset+limit);
  return json({
@@ -66,7 +67,7 @@ async function channelList(request,env,url){
   activation:channelActivation(env),presence:{available:presence!==null},
   totals:{channels:rows.length,unclassified,unlisted,overrides,byPolicy},
   categories:[...snapshot.categories.values()].sort((a,b)=>a.position-b.position).map(category=>({key:category.categoryKey,name:category.name,policy:category.policy,position:category.position,channels:counts.get(category.categoryKey)||0})),
-  channels:page,page:{offset,limit,total:matched.length,next:offset+limit<matched.length?offset+limit:null},filters,
+  channels:page,page:{offset,limit,total:matched.length,next:offset+limit<matched.length?offset+limit:null},filters,sort,groups,
   // `ids=1`: every matched id, so «select all filtered» names exactly the channels of this revision (bounded by MAX_CHANNELS).
   ...(whole?{ids:matched.map(row=>row.channelId)}:{}),
  });

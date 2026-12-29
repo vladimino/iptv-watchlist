@@ -1,5 +1,5 @@
 // The Finds page seeks the shows of a kept candidate set (the Films of the window that have a prediction over the floor) instead of joining every show of the window. The set is read once per run,
-// generation, carry, prediction route, floor, profile version and Discovery generation and kept for an hour in the isolate. The page must answer as before, a user's own facts must apply at once, and the by-film read of
+// generation, carry, prediction route, floor and profile version and kept for an hour in the isolate. The page must answer as before, a user's own facts must apply at once, and the by-film read of
 // the page's Films must list the same showings as the whole-window read. Offline sqlite stand-in over the real migration chain.
 import assert from 'node:assert/strict';
 import * as PublishedEpg from '../src/published-epg.js';
@@ -77,12 +77,22 @@ assert.ok(!(await byStore()).split(',').includes('9'));
 sql(file,"INSERT INTO prediction_profile_record (version,profile_hash,active,origin,content_sha256,total_bytes,chunk_count,created_at) VALUES (8,'"+'a'.repeat(64)+"',1,'d1','"+'b'.repeat(64)+"',2,1,'2026-12-21T00:00:00.000Z')");
 assert.ok((await byStore()).split(',').includes('9'),'a publication on the switched store reads the set again');
 
-// 8. Showings attached at once (AIR-1187) move the Discovery generation and nothing else of the key: the next request lists the Film.
-const assigned={...base,BUCKET:{}},byAssign=()=>page(assigned,input({cachedCandidates:true,generation:2}));
+// 8. An ordinary Discovery write does not read the set again within the hour; an owner assign (AIR-1187) is listed by the next request from its `discovery_intent` row.
+const assigned={...base,BUCKET:{}},byAssign=(at=now)=>page(assigned,input({cachedCandidates:true,generation:2},at));
 pointer(14,4.99);
-assert.ok(!(await byAssign()).split(',').includes('14'),'no showing yet');
+await byAssign();
 shows([show(14,1)]);
-assert.ok(!(await byAssign()).split(',').includes('14'));
 sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');
-assert.equal((await byAssign()).split(',')[0],'14','the Discovery generation is part of the key');
+assert.ok(!(await byAssign()).split(',').includes('14'),'an ordinary Discovery write waits for the hour');
+sql(file,"INSERT INTO discovery_intent (idempotency_key,kind,state,observation_key,command_json) VALUES ('assign-14','identity_assign','receipt','o14','{\"effect\":\"assign\",\"tmdbId\":\"14\"}')");
+assert.equal((await byAssign()).split(',')[0],'14','an owner assign is listed at once');
+// 9. A kept Film that the owner redirects stays listed through its survivor, without waiting for the hour.
+const redirected={...base,BUCKET:{}},byRedirect=()=>page(redirected,input({cachedCandidates:true,generation:2}));
+await byRedirect();
+const [{id:from}]=rawSql(file,"SELECT canonical_film_id AS id FROM published_epg_show WHERE film_id='tmdb_2' LIMIT 1");
+sql(file,"INSERT INTO film (id,contract_version,canonical_identity,updated_at) SELECT 'film:survivor',contract_version,NULL,updated_at FROM film WHERE id='"+from+"'");
+sql(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+from+"','film:survivor','2026-12-20T00:00:00Z')");
+sql(file,"UPDATE film_external_id SET film_id='film:survivor' WHERE film_id='"+from+"'");
+sql(file,"UPDATE published_epg_show SET canonical_film_id='film:survivor' WHERE canonical_film_id='"+from+"'");
+assert.ok((await byRedirect()).split(',').includes('2'),'the survivor is read with the kept set');
 console.log('finds candidates: ok');

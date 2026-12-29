@@ -22,6 +22,8 @@ For new numbered D1 migrations from 0068, apply the [global schema delivery gate
 **Other functional areas:**
 - **Фильтры** — search, filtering, presets and filter-state.
 - **Страница фильма** — film details experience.
+- **Списки** — personal film Collections: collection membership, sources/imports, exclusions, progress, and collection-specific UI or integration.
+- **Люди** — actors, directors and other credited people: Canonical Person, names, portraits, credits, filmography and person-specific UI or administration.
 - **События** — Events Log and its presentation/content.
 - **Платформа** — deployment, runtime, data-source/storage infrastructure, CI/CD.
 - **Админка** — owner-facing administration/review workflow.
