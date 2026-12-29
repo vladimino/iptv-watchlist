@@ -1,9 +1,9 @@
 # ADR 0320: The owner's assistant may make a manual choice and add a missing film from `/mcp/site`
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** pending  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2514#issuecomment-8203041433  
 **Related work:** [AIR-1276](https://trello.com/c/dYDnb44s)  
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md) and [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md): their rule that the MCP action keeps its refusals and adds nothing)  
 **Superseded by:** None
@@ -34,7 +34,7 @@ No migration and no data change on deploy. Reverting the code keeps stored answe
 
 ## Evidence
 
-- **Original decision:** pending
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2514#issuecomment-8203041433
 - **Implementation:** the pull request that adds this file; `tests/limb-add-film.mjs`
 - **Dated verification:** not recorded
 - **Uncertainty:** how a connected client presents tool approval for a list of answers
