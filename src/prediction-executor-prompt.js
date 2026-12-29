@@ -59,23 +59,23 @@ export function withoutTarget(anchors,metadata,filmId){
 const wordsOf=text=>[...String(text??'').matchAll(/[\p{L}\p{N}]+/gu)].map(match=>({word:match[0].toLowerCase().replaceAll('ё','е'),first:match[0][0],at:match.index,end:match.index+match[0].length}));
 // A Russian word is compared by its consonants after the ending, so declensions and fleeting vowels match («пёс»/«пса», «день»/«дня»).
 const ENDING=/(?:ыми|ими|ами|ями|ого|его|ому|ему|ой|ей|ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ых|их|ым|им|ом|ем|ам|ям|ах|ях|ов|ев|[аеиоуыэюяйь]+)$/;
-const skeleton=word=>{
- if(!/^[а-я]{3,}$/.test(word))return word;
- const cut=word.replace(ENDING,''),stem=cut.length<2?word:cut;
+// Two readings, since a noun may itself end like a case ending («гнев», «остров»).
+const skeletons=word=>/^[а-я]{3,}$/.test(word)?[ENDING,/[аеиоуыэюяйь]+$/].map(ending=>{
+ const cut=word.replace(ending,''),stem=cut.length<2?word:cut;
  return stem[0]+stem.slice(1).replace(/[аеиоуыэюяйь]/g,'');
-};
+}):[word];
 const namePattern=name=>{
- const words=wordsOf(String(name??'').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/i,'')).map(item=>skeleton(item.word));
+ const words=wordsOf(String(name??'').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/i,'')).map(item=>skeletons(item.word));
  return words.length?words:null;
 };
 function mentions(text,patterns){
  const words=wordsOf(text),found=[];
  for(const pattern of patterns)for(let i=0;i+pattern.length<=words.length;i++){
-  if(!pattern.every((want,k)=>want===skeleton(words[i+k].word)))continue;
+  if(!pattern.every((want,k)=>skeletons(words[i+k].word).some(got=>want.includes(got))))continue;
   const at=words[i].at,end=words[i+pattern.length-1].end,after=text.slice(end);
   if(pattern.length===1&&words[i].first!==words[i].first.toUpperCase())continue;
-  // Another Film of the series: «Alien 3» (but «Alien 4.0» is a rating).
-  if(/^ (\d{1,2}|[IVX]{2,4})(?![.,]?\d)(?!\p{L})/u.test(after))continue;
+  // Another Film of the series: «Alien 3» (but «Alien 4.0», «Alien 4/5» and «Alien 5 из 5» are ratings).
+  if(/^ (\d{1,2}|[IVX]{2,4})(?![.,]?\d)(?!\p{L})(?!\s*(?:\/|из\s))/u.test(after))continue;
   // A one-character title («M», «9») counts only when quoted or followed by a rating.
   if(pattern.length===1&&words[i].word.length<2&&!(/[«"“]$/.test(text.slice(0,at))||/^\s*[»"”]|^\s*[=:–—-]?\s*\d[.,]\d/.test(after)))continue;
   found.push([at,end]);
