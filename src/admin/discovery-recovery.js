@@ -605,8 +605,9 @@ async function diConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
  return diConfirmApply(env,await drBody(request),{manual:true});
 }
-// `manual` is set only by the owner's browser route above: the manual choice of ADR 0306 is dropped for every other caller (MCP).
-async function diConfirmApply(env,body,{manual=false}={}){
+// `manual` honours the manual choice of ADR 0306 and `add` the film adding of ADR 0313. The browser route above sets both; MCP sets each one only when the
+// call asks for it (ADR 0320); every other caller gets neither.
+async function diConfirmApply(env,body,{manual=false,add=manual}={}){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
@@ -637,8 +638,8 @@ async function diConfirmApply(env,body,{manual=false}={}){
  if(assignId&&typeof addFilmRemovedId==='function'){
   const removed=await addFilmRemovedId(env,assignId);
   if(removed)return drRefused('not_eligible',409,{pin:observed.pin,reason:'film_removed',filmId:removed});
-  // Only the owner's browser route adds; the other callers keep their answers.
-  if(manual&&typeof DiscoveryAuthority!=='undefined'&&typeof FilmAdmissionUnified!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready){
+  // Only an owner answer that may add does; the other callers keep their answers.
+  if(add&&typeof DiscoveryAuthority!=='undefined'&&typeof FilmAdmissionUnified!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready){
    if(!film.film){
     const stored=await DiscoveryAuthority.readActiveDecision(env,key);
     const built=await addFilmEntry(env,{tmdbId:assignId,key,observation:stored?.observation??observed.record});
@@ -1173,7 +1174,11 @@ async function adminNotFilmRoute(request,env,url){
  if(request.method!=='POST')return adminError('method_not_allowed',405);
  const assertion=request.headers.get('Cf-Access-Jwt-Assertion'),type=(request.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
  if(!(typeof assertion==='string'&&assertion.length>0&&assertion.length<=8192&&request.headers.get('Origin')===url.origin&&request.headers.get('X-IPTV-Admin-Action')==='discovery_not_film'&&type==='application/json'))return drRefused('access_denied',403);
- const body=await drBody(request),key=drKey(body?.key);
+ return await notFilmApply(env,await drBody(request));
+}
+// The write behind the route above and behind the MCP action `discovery_not_film`.
+async function notFilmApply(env,body){
+ const key=drKey(body?.key);
  if(!key||typeof body.notFilm!=='boolean'||typeof body.expectedDecisionHash!=='string')return drRefused('invalid_request',400);
  if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
  const lease=await acquireOwnerDiscoveryLease(env);

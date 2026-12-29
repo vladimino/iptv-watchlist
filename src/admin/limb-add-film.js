@@ -92,7 +92,11 @@ async function addFilmRemoveRoute(request,env,url){
  if(request.headers.get('X-IPTV-Admin-Action')!=='discovery_identity_correct')return adminError('action_not_allowed',403);
  const access=await identityOwnerAccess(request,env);
  if(!access.ok)return adminError(access.code,access.status);
- const body=await drBody(request),key=drKey(body?.key);
+ return await addFilmRemoveApply(env,await drBody(request));
+}
+// The write behind the route above and behind the MCP action `discovery_added_film_remove`.
+async function addFilmRemoveApply(env,body){
+ const key=drKey(body?.key);
  if(!key||typeof body.requestId!=='string'||!DR_IDEMPOTENCY.test(body.requestId))return drRefused('invalid_request',400);
  try{
   const read=await DiscoveryAuthority.readIntent(env,body.requestId);
@@ -112,6 +116,7 @@ async function addFilmRemoveRoute(request,env,url){
   }finally{await releaseDiscoveryLease(env,lease);}
  }catch(error){
   console.error(JSON.stringify({event:'added_film_remove_failed',code:error?.code??null}));
-  return drRefused('storage_unavailable',503);
+  // The removal may already have happened (a failed lease release, for one).
+  return drRefused('storage_unavailable',503,{state:'unknown'});
  }
 }
