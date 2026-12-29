@@ -53,22 +53,56 @@ export function withoutTarget(anchors,metadata,filmId){
  return (Array.isArray(anchors)?anchors:[]).filter(anchor=>!(anchor.filmId&&anchor.filmId===filmId)&&!(anchor.tmdbId&&String(anchor.tmdbId)===tmdb)&&![anchor.title,...String(anchor.title??'').split('/')].some(title=>own.has(titleKey(title))));
 }
 
-// The owner's opinion of the target also sits in the free text of the profile (instruction, rules, other anchors' reasons): every sentence or
-// list item that names the target is dropped. A title is matched as written (case kept, so a rule word such as «heist» survives a Film «Heist»),
-// without a leading article or a sequel number; losing a neighbouring sentence is the safe side.
+// The owner's opinion of the target also sits in the free text of the profile (instruction, rules, other anchors' reasons): every sentence that
+// names the target is dropped. Titles are compared word by word, ignoring case, punctuation and ё, and matched across sentence breaks
+// («Mr. Nobody»); a longer Russian word is allowed another ending. A one-word title must be capitalised, so a rule word survives.
+const wordsOf=text=>[...String(text??'').matchAll(/[\p{L}\p{N}]+/gu)].map(match=>({word:match[0].toLowerCase().replaceAll('ё','е'),first:match[0][0],at:match.index,end:match.index+match[0].length}));
 const namePattern=name=>{
- const bare=String(name??'').replaceAll('ё','е').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/,'').replace(/\s+(\d{1,2}|[IVX]{1,4})$/,'').trim();
- return bare.length<2?null:new RegExp('(?<![\\p{L}\\p{N}])'+bare.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\p{L}\\p{N}])','u');
+ const words=wordsOf(String(name??'').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/i,'')).map(item=>item.word);
+ return words.length?words.map(word=>/^[а-я]{4,}$/.test(word)?{stem:word.replace(/[аеиоуыэюяйь]+$/,'')}:{word}):null;
 };
+const sameWord=(want,got)=>want.word!==undefined?want.word===got:got.startsWith(want.stem)&&got.length-want.stem.length<=3;
+function mentions(text,patterns){
+ const words=wordsOf(text),found=[];
+ for(const pattern of patterns)for(let i=0;i+pattern.length<=words.length;i++){
+  if(!pattern.every((want,k)=>sameWord(want,words[i+k].word)))continue;
+  const at=words[i].at,end=words[i+pattern.length-1].end,after=text.slice(end);
+  if(pattern.length===1&&words[i].first!==words[i].first.toUpperCase())continue;
+  // Another Film of the series: «Alien: Covenant», «Alien 3» (but «Alien 4.0» is a rating).
+  if(/^:\s*\p{Lu}/u.test(after)||/^ (\d{1,2}|[IVX]{2,4})(?![.,]?\d)(?!\p{L})/u.test(after))continue;
+  // A one-character title («M», «9») counts only when quoted or followed by a rating.
+  if(pattern.length===1&&words[i].word.length<2&&!(/[«"“]$/.test(text.slice(0,at))||/^\s*[»"”]|^\s*[=:–—-]?\s*\d[.,]\d/.test(after)))continue;
+  found.push([at,end]);
+ }
+ return found;
+}
+// A sentence that carries several ratings is cut at its list separators too, so the other Films keep theirs.
+function dropMentions(text,patterns){
+ const found=mentions(text,patterns);
+ if(!found.length)return text;
+ const cuts=source=>{const points=[0];for(const match of text.matchAll(source))points.push(match.index+match[0].length);return points;};
+ const sentences=cuts(/[.;!?](?=\s)|\n/g),parts=[];
+ sentences.forEach((start,index)=>{
+  const end=sentences[index+1]??text.length,sentence=text.slice(start,end);
+  if((sentence.match(/\d[.,]\d/g)?.length??0)<2){parts.push([start,end]);return;}
+  let from=start;
+  for(const match of sentence.matchAll(/,(?!\d)|;| и | and /g)){const to=start+match.index+match[0].length;parts.push([from,to]);from=to;}
+  parts.push([from,end]);
+ });
+ return parts.filter(([start,end])=>!found.some(([at,to])=>at<end&&to>start)).map(([start,end])=>text.slice(start,end)).join('').trim();
+}
 export function scrubTarget(profile,names){
- const patterns=names.map(namePattern).filter(Boolean),named=text=>patterns.some(pattern=>pattern.test(text.replaceAll('ё','е')));
- const scrub=value=>{
-  if(typeof value==='string')return named(value)?value.split(/(?<=[.;!?])(?=\s)|(?<=\n)/).filter(part=>!named(part)).join('').trim():value;
-  if(Array.isArray(value))return value.filter(item=>!(typeof item==='string'&&named(item))&&!(item&&typeof item.title==='string'&&named(item.title))).map(scrub);
-  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,scrub(item)]));
-  return value;
+ const patterns=names.map(namePattern).filter(Boolean),own=new Set(names.map(titleKey).filter(Boolean));
+ const walk=value=>{
+  if(typeof value==='string')return dropMentions(value,patterns);
+  if(Array.isArray(value))return value.map(walk).filter(item=>item!=='');
+  if(!value||typeof value!=='object')return value;
+  return Object.fromEntries(Object.entries(value).filter(([key])=>!own.has(titleKey(key))).map(([key,item])=>[key,walk(item)]));
  };
- return patterns.length?scrub(profile):profile;
+ // An entry about the target itself goes whole.
+ const about=item=>item&&typeof item==='object'&&[item.title,...String(item.title??'').split('/')].some(title=>own.has(titleKey(title)));
+ const prune=value=>Array.isArray(value)?value.filter(item=>!about(item)).map(prune):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,prune(item)])):value;
+ return walk(prune(profile));
 }
 
 // Two to four distinct mood labels are required by both contracts; the second source and then placeholders fill a short list.

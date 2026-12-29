@@ -159,7 +159,7 @@ With the marker at `d1`: every auxiliary write is one D1 batch that asserts the 
 
 ## Worker executor (ADR 0318, disabled)
 
-**Target rating kept out.** Besides the anchor films and rating examples, every sentence or list item of the profile body that names the target (its titles, with the TMDB ones) is removed from the prediction input, including the owner's instruction.
+**Target rating kept out.** Besides the anchor films and rating examples, the profile body (including the owner's instruction) loses every entry about the target and every sentence that names it, by its own and the TMDB titles, ignoring case, punctuation, ё and Russian endings; in a sentence with several ratings only the target's part is cut. Limits: a one-word title must be capitalised; spellings that are none of these titles (other alternative titles, or the TMDB ones when that read fails) are not matched.
 
 **Named Films in shadow.** A manual `shadow` instance may carry `filmIds` (1–20 canonical ids, `film:<n>` or `film--<n>`): exactly those Films are computed, also when they already have a prediction, and no prediction, run or research row is written (the spend is recorded). Each result carries the Film id, title, rating, `p4`, rating basis, `webChars` and colour; stored research is used only while its input digest matches, and a Film without a readable input is reported as `input_unavailable`. `on` never reads `filmIds`. Such a run may also carry `compareModels` (from the fixed list `COMPARE_MODELS`): each named model gets the same prediction prompt and facts as the executor model, and each result lists its rating and `p4` under `compared`; nothing from them is stored beyond the spend.
 

@@ -112,9 +112,13 @@ export async function executorCase({file,profileHash}){
 
    // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay
    const profile={predictionInstruction:'Контрасты: Black Dog 4.0 и Money Train 3.5. Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['Black Dog','сильный heist'],anchorFilms:[{title:'Other',reason:'лучше, чем Black Dog. Хорош темп.'}]};
-   assert.deepEqual(scrubTarget(profile,['Black Dog','Чёрный пёс','Heist']),{predictionInstruction:'Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['сильный heist'],anchorFilms:[{title:'Other',reason:'Хорош темп.'}]});
-   assert.equal(scrubTarget(profile,['Toy Story 3']).predictionInstruction.includes('Toy Story'),false);
+   assert.deepEqual(scrubTarget(profile,['Black Dog','Чёрный пёс','Heist']),{predictionInstruction:'Money Train 3.5. Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['сильный heist'],anchorFilms:[{title:'Other',reason:'Хорош темп.'}]});
    assert.deepEqual(scrubTarget(profile,['Unrelated']),profile);
+   const left=(text,name)=>scrubTarget({text},[name]).text;
+   for(const [text,name] of [['Mr. Nobody 4.0','Mr. Nobody'],['Dr. Strangelove: 4.5','Dr. Strangelove'],['Как в «Схватке»: 4.5','Схватка'],['BLACK DOG 4.0','Black Dog'],['Ocean’s Eleven 4.5','Ocean\'s Eleven'],['Mission: Impossible - Fallout 4.0','Mission: Impossible – Fallout'],['M 5.0','M'],['Alien: 4.0','Alien']])assert.equal(left(text,name),'',text);
+   for(const [text,name] of [['Alien: Covenant 3.0.','Alien'],['Toy Story 2=4.0.','Toy Story'],['Уровень M важен.','M'],['Здесь игра актёров важна.','Игра']])assert.equal(left(text,name),text,text);
+   assert.equal(left('Money Train 3.5 и Black Dog 4.0.','Black Dog'),'Money Train 3.5 и');
+   assert.deepEqual(scrubTarget({ratings:{'Black Dog':4,Other:3},anchorFilms:[{title:'Black Dog',rating:4},{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения. Как в Black Dog.']},['Black Dog']),{ratings:{Other:3},anchorFilms:[{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения.']});
 
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
