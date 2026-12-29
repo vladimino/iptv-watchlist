@@ -80,7 +80,8 @@ assert.equal(vm.runInContext("resolutionActionability(episode,null)",live),false
 assert.equal(vm.runInContext("screenedNonfilmReason(episode,{status:'verified',tmdbId:'1'})",live),null);
 assert.equal(vm.runInContext("screenedNonfilmReason({...episode,confirmedTmdbId:'1'},null)",live),null);
 const counts=vm.runInContext("discoveryCounts([film,episode],{[film.key]:{status:'excluded_nonfilm',reason:'episode_label'},[episode.key]:{status:'excluded_nonfilm',reason:'episode_label'}})",live);
-assert.equal(counts.rejectedNonfilm,1);assert.equal(counts.readyNow,1);
+// AIR-1187: the queue count is what a paged pass takes. Its SQL selects a stored exclusion only when the evidence changed, so this one is not queued.
+assert.equal(counts.rejectedNonfilm,1);assert.equal(counts.readyNow,0);
 
 // Discovery chunk: the wrongly excluded film is recovered by the normal cycle, the true episode never reaches TMDB,
 // and a verified identity is not overwritten by screening.
