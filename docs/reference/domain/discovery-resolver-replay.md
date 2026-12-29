@@ -1,6 +1,6 @@
 # Discovery resolver offline replay
 
-`scripts/discovery-resolver-replay.mjs` ([AIR-1277](https://trello.com/c/hBqaQglu)) measures what a change of the [scored resolution](scored-resolution.md) rules would decide before the change is applied. It runs the scorer, the gate and the resolver helpers of one code version over a pinned JSON dataset. It has no network, D1 or TMDB access and writes only its output file. No runtime code imports it.
+`scripts/discovery-resolver-replay.mjs` measures what a change of the [scored resolution](scored-resolution.md) rules would decide before the change is applied. It runs the scorer, the gate and the resolver helpers of one code version over a pinned JSON dataset. It has no network, D1 or TMDB access and writes only its output file. No runtime code imports it.
 
 ## Commands
 
@@ -105,7 +105,7 @@ The verdict is `HOLD` on any new false positive, any regression of a correct res
 
 The tool does not measure CPU time or D1 rows. Estimate write impact from the change in verified observations and attached slots (one decision and its history, one admission for a new or changed Film, one row per slot), and TMDB impact from `tmdbRequests`.
 
-## Rules that AIR-1277 would touch
+## Rules a change would touch
 
 Line numbers are those of commit `8189b4ac5`, the E0 baseline.
 
@@ -134,9 +134,9 @@ Line numbers are those of commit `8189b4ac5`, the E0 baseline.
 
 | Change | Rule touched | Evidence the resolver has at decision time | Evidence it lacks |
 | --- | --- | --- | --- |
-| R1 short title without year | `yearEvidence` and the `ambiguous` branch (`scored-resolution.js:99,144`). The score with `year_required` and a near runtime is already 0.83, so the status condition, not the threshold, is what holds. | Title, durations, exact-title catalogue candidates with year and runtime. TMDB hits only when the catalogue did not answer: first page, title or original title, no runtime. | A complete namesake set (a namesake search like `descriptionNamesakes`, which proves nothing past one page), namesake runtimes (one detail read each), namesakes known only by a translation or alternative title. |
-| R2 description without year | The entry condition `yearGap===1` (`resolution-acceptance.js:276`), `newFilmHold` inside the proof (`:231`), the scorer branch that stops a short yearless title before any detail read, and `descriptionRecheck`, which needs a year (`discovery.js:106`). | One EPG description, the overview after a detail read, the namesake search. | Descriptions per broadcast, detection of a template description shared by films, a detail read for observations now held by the score. |
-| R3 earlier confirmed observations | `trustedConfirmation` and `verifiedConfirmation`, which are same-observation only. | The observation, the catalogue Film, its own stored decision. | Other observations' decisions (no index by TMDB id), their year, duration and identity source, their owner rejections; a provenance mark that stops a decision made by this rule from confirming another. `airing_history` is indexed by Film but holds no year or identity source. |
-| R4 competing versions by runtime | Competitor selection (`scored-resolution.js:127-144`), the rival check (`resolution-acceptance.js:189`), `detailCompetitors`, which drops runtime. | Durations of all broadcasts, catalogue rival runtimes. | Runtimes of TMDB search rivals. An unknown rival runtime cannot exclude it. One duration within tolerance verifies (`:188`), so attachment safety rests on the anchor and slot rules. |
+| Short title without year (R1) | `yearEvidence` and the `ambiguous` branch (`scored-resolution.js:99,144`). The score with `year_required` and a near runtime is already 0.83, so the status condition, not the threshold, is what holds. | Title, durations, exact-title catalogue candidates with year and runtime. TMDB hits only when the catalogue did not answer: first page, title or original title, no runtime. | A complete namesake set (a namesake search like `descriptionNamesakes`, which proves nothing past one page), namesake runtimes (one detail read each), namesakes known only by a translation or alternative title. |
+| Description without year (R2) | The entry condition `yearGap===1` (`resolution-acceptance.js:276`), `newFilmHold` inside the proof (`:231`), the scorer branch that stops a short yearless title before any detail read, and `descriptionRecheck`, which needs a year (`discovery.js:106`). | One EPG description, the overview after a detail read, the namesake search. | Descriptions per broadcast, detection of a template description shared by films, a detail read for observations now held by the score. |
+| Earlier confirmed observations (R3) | `trustedConfirmation` and `verifiedConfirmation`, which are same-observation only. | The observation, the catalogue Film, its own stored decision. | Other observations' decisions (no index by TMDB id), their year, duration and identity source, their owner rejections; a provenance mark that stops a decision made by this rule from confirming another. `airing_history` is indexed by Film but holds no year or identity source. |
+| Competing versions by runtime (R4) | Competitor selection (`scored-resolution.js:127-144`), the rival check (`resolution-acceptance.js:189`), `detailCompetitors`, which drops runtime. | Durations of all broadcasts, catalogue rival runtimes. | Runtimes of TMDB search rivals. An unknown rival runtime cannot exclude it. One duration within tolerance verifies (`:188`), so attachment safety rests on the anchor and slot rules. |
 
 A held row reaches a changed rule at its next retry, or for a give-up at its 30-day re-check; `reachableNow` in the report separates these from rows the resolver would take now.
