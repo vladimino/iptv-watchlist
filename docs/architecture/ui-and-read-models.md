@@ -385,3 +385,6 @@ The feed is separate from Events.
 - **Feed and settings.** A `person` reason reads «Режиссёр: Имя · первый показ 27 декабря, 21:00, Канал» (the fact recorded when it was added). The setting «Любимые персоны» is drawn when the server lists the `person` type.
 - **Events.** A Person bell publishes no Event (ADR 0291 section 9).
 
+## Proposed read model (not implemented): rarity filter ([ADR 0321](../adr/0321-airing-rarity-is-a-derived-per-film-projection.md#4-read-contract), Proposed)
+
+The Watchlist and Finds reads would take `rare`, `not_rare` or `unknown` from the projection. In a paged read the rarity filter is part of the statement that selects the page, before its limit. While the projection is not reliable the filter is unavailable, not empty.
