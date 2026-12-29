@@ -53,6 +53,62 @@ export function withoutTarget(anchors,metadata,filmId){
  return (Array.isArray(anchors)?anchors:[]).filter(anchor=>!(anchor.filmId&&anchor.filmId===filmId)&&!(anchor.tmdbId&&String(anchor.tmdbId)===tmdb)&&![anchor.title,...String(anchor.title??'').split('/')].some(title=>own.has(titleKey(title))));
 }
 
+// The owner's opinion of the target also sits in the free text of the profile (instruction, rules, other anchors' reasons): every sentence that
+// names the target is dropped. Titles are compared word by word, ignoring case, punctuation and ё, and matched across sentence breaks
+// («Mr. Nobody»); a longer Russian word is allowed another ending. A one-word title must be capitalised, so a rule word survives.
+const wordsOf=text=>[...String(text??'').matchAll(/[\p{L}\p{N}]+/gu)].map(match=>({word:match[0].toLowerCase().replaceAll('ё','е'),first:match[0][0],at:match.index,end:match.index+match[0].length}));
+// A Russian word is compared by its consonants after the ending, so declensions and fleeting vowels match («пёс»/«пса», «день»/«дня»).
+const ENDING=/(?:ыми|ими|ами|ями|ого|его|ому|ему|ой|ей|ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ых|их|ым|им|ом|ем|ам|ям|ах|ях|ов|ев|[аеиоуыэюяйь]+)$/;
+// Two readings, since a noun may itself end like a case ending («гнев», «остров»).
+const skeletons=word=>/^[а-я]{3,}$/.test(word)?[ENDING,/[аеиоуыэюяйь]+$/].map(ending=>{
+ const cut=word.replace(ending,''),stem=cut.length<2?word:cut;
+ return stem[0]+stem.slice(1).replace(/[аеиоуыэюяйь]/g,'');
+}):[word];
+const namePattern=name=>{
+ const words=wordsOf(String(name??'').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/i,'')).map(item=>skeletons(item.word));
+ return words.length?words:null;
+};
+function mentions(text,patterns){
+ const words=wordsOf(text),found=[];
+ for(const pattern of patterns)for(let i=0;i+pattern.length<=words.length;i++){
+  if(!pattern.every((want,k)=>skeletons(words[i+k].word).some(got=>want.includes(got))))continue;
+  const at=words[i].at,end=words[i+pattern.length-1].end,after=text.slice(end);
+  if(pattern.length===1&&words[i].first!==words[i].first.toUpperCase())continue;
+  // Another Film of the series: «Alien 3» (but «Alien 4.0», «Alien 4/5» and «Alien 5 из 5» are ratings).
+  if(/^ (\d{1,2}|[IVX]{2,4})(?![.,]?\d)(?!\p{L})(?!\s*(?:\/|из\s))/u.test(after))continue;
+  // A one-character title («M», «9») counts only when quoted or followed by a rating.
+  if(pattern.length===1&&words[i].word.length<2&&!(/[«"“]$/.test(text.slice(0,at))||/^\s*[»"”]|^\s*[=:–—-]?\s*\d[.,]\d/.test(after)))continue;
+  found.push([at,end]);
+ }
+ return found;
+}
+// A sentence that names the target goes whole, except a clean list where every part ends in its own rating: then only the target's part goes.
+function dropMentions(text,patterns){
+ const found=mentions(text,patterns);
+ if(!found.length)return text;
+ const cuts=(source,pattern)=>[0,...[...source.matchAll(pattern)].map(match=>match.index+match[0].length),source.length];
+ const spans=(points,base)=>points.slice(1).map((end,index)=>[base+points[index],base+end]);
+ const parts=spans(cuts(text,/[.;!?](?=\s)|\n/g),0).flatMap(([start,end])=>{
+  const items=spans(cuts(text.slice(start,end),/,(?!\d)|;| и | and /g),start);
+  const clean=items.length>1&&items.every(([from,to])=>/\d[.,]\d\s*(?:,|;|и|and|[.!?])?\s*$/.test(text.slice(from,to)));
+  return clean?items:[[start,end]];
+ });
+ return parts.filter(([start,end])=>!found.some(([at,to])=>at<end&&to>start)).map(([start,end])=>text.slice(start,end)).join('').trim();
+}
+export function scrubTarget(profile,names){
+ const patterns=names.map(namePattern).filter(Boolean),own=new Set(names.map(titleKey).filter(Boolean));
+ const walk=value=>{
+  if(typeof value==='string')return dropMentions(value,patterns);
+  if(Array.isArray(value))return value.map(walk).filter(item=>item!=='');
+  if(!value||typeof value!=='object')return value;
+  return Object.fromEntries(Object.entries(value).filter(([key])=>!own.has(titleKey(key))).map(([key,item])=>[key,key==='title'?item:walk(item)]));
+ };
+ // An entry about the target itself goes whole.
+ const about=item=>item&&typeof item==='object'&&[item.title,...String(item.title??'').split('/')].some(title=>own.has(titleKey(title)));
+ const prune=value=>Array.isArray(value)?value.filter(item=>!about(item)).map(prune):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,prune(item)])):value;
+ return walk(prune(profile));
+}
+
 // Two to four distinct mood labels are required by both contracts; the second source and then placeholders fill a short list.
 function moods(first,second){
  const out=[...new Set([...list(first,4,45),...list(second,4,45)])].slice(0,4);
