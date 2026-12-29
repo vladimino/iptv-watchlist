@@ -79,7 +79,7 @@ The browser API and MCP share one domain writer. Reads are read tools on `/mcp/s
 
 ### 8. Events and milestones
 
-Events owns the history. For once-only and every-transition rules Collections keeps a **baseline** per collection: the members of the last successful evaluation with their watched marks, a revision, whether the 50% and 75% Events were ever emitted, and whether the initial fill is still pending. It serves only transition detection; progress shown to anyone is always computed live. The completion date is read from Events and shown only while complete.
+Events owns the history. For once-only and every-transition rules Collections keeps a **baseline** per collection: the members of the last successful evaluation with their watched marks, a revision, whether the 50% and 75% Events were ever emitted, whether a completion Event is outstanding (emitted and not yet followed by a reopening), and whether any import was ever fully processed. It serves only transition detection; progress shown to anyone is always computed live. The completion date is read from Events and shown only while complete.
 
 One idempotent evaluator splits the change since the baseline into two ordered steps, so the cause does not depend on when or by whom it was called:
 
@@ -87,14 +87,15 @@ One idempotent evaluator splits the change since the baseline into two ordered s
 2. **composition:** from there to the current members.
 
 - 50% and 75% produce an Event when the viewing step takes progress from below the mark to it or above, once per collection ever. The composition step produces none and does not use up the one Event.
-- Completion and reopening produce an Event on every transition, in either step, naming that step as the cause.
-- The initial fill is silent: a new collection starts with it pending, and it ends only at the first successful evaluation after an import was fully processed. An interrupted, closed or repeated import does not end it. While pending, composition steps emit nothing, so a collection filled as complete has no completion date. Viewing steps are unaffected. A collection built only by manual additions has no import, so for it the fill ends with its first manual addition.
+- Every transition into complete produces a completion Event naming the step as the cause, except a silent fill. A composition step is a **silent fill** when the baseline has no members, or when it contains imported additions and no import of the collection was ever fully processed before it. Viewing steps are never silent.
+- Every transition out of complete produces a reopening Event when a completion Event is outstanding. A collection that became complete silently has no completion date and nothing to reopen.
+- While an import of the collection is open, only the viewing step runs; the composition step follows when the import is processed or closed, so one import is one composition change. An import left unfinished is closed by the owner or by age.
 - The evaluator commits the new baseline and its Events together by compare-and-swap on the revision; Event identity derives from the collection, revision and transition, so concurrent callers cannot emit twice.
-- If the facts cannot be read, or a Letterboxd archive import is still running, it changes nothing. The baseline keeps both causes separable until the next evaluation.
+- If the facts cannot be read, or a Letterboxd archive import job is actively running under its own lease, it changes nothing; an abandoned job does not hold it. For baseline members the causes stay separable until the next evaluation.
 - It is called best-effort after Collections writes, import steps, writes of Personal facts, Film removal or restore and Film merges. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, so a missed call is repaired; the owner's «stop all» of [ADR 0303](0303-owner-pause-of-background-work.md) holds it. No new cron or queue, and never from a read.
 - Several changes between two evaluations are seen as their net result; one that reverts in between produces no Event.
 
-Owner actions on a collection produce their own Events through their writer: creation, change and deletion, manual addition, exclusion and restore, and one Event per import.
+Owner actions on a collection produce their own Events through their writer: creation, change and deletion, manual addition, exclusion and restore, and one Event per import that changed something ([ADR 0297](0297-an-event-is-news.md)).
 
 ### Amendments to earlier records
 
@@ -128,6 +129,7 @@ Not decided here: presentation, automatic collection or refresh of sources, rank
 ## Consequences
 
 - Reading a collection costs set reads over its members across several domains; production D1 cost is not measured.
+- A Film added and watched between two evaluations counts as composition, so a 50% or 75% mark crossed that way emits nothing.
 - The baseline grows with membership and is rewritten when a collection changes.
 - The release part widens the closed part list of the enrichment state, so schema delivery rebuilds that table.
 - Unreleased and unknown Films cost recurring TMDB reads; the volume is not measured.
