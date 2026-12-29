@@ -12,7 +12,7 @@
 
 The owner approved a new domain: curated thematic film collections used to choose what to watch. A collection is not the Watchlist. Its composition unites recommendations of external sources with the owner's own additions, has no ranks, and is edited by the owner. Sources are collected by the owner's assistant and imported in bulk; films the catalogue does not hold are admitted. Progress, achievements and filters rely on facts other domains already own.
 
-Baseline read on `origin/main` `8189b4a9` (code read, not run):
+Baseline read on `origin/main` `8189b4ac` (code read, not run):
 
 - Film identity is `film.id`; admission has one owner ([ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), [ADR 0256](0256-a-verified-tmdb-movie-admits-a-film-and-the-letterboxd-id-is-added-only-by-letterboxd-first-proof.md), [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md)). No store holds unresolved items of an arbitrary import.
 - `mergeFilms` moves each domain's rows by explicit statements; there is no generic hook.
@@ -91,7 +91,7 @@ One idempotent evaluator splits the change since the baseline into two ordered s
 - Every transition out of complete produces a reopening Event when a completion Event is outstanding. A collection that became complete silently has no completion date and nothing to reopen.
 - While an import of the collection is open, only the viewing step runs; the composition step follows when the import is processed or closed, so one import is one composition change. An import left unfinished is closed by the owner or by age.
 - The evaluator commits the new baseline and its Events together by compare-and-swap on the revision; Event identity derives from the collection, revision and transition, so concurrent callers cannot emit twice.
-- If the facts cannot be read, or a Letterboxd archive import job is actively running under its own lease, it changes nothing; an abandoned job does not hold it. For baseline members the causes stay separable until the next evaluation.
+- If the facts cannot be read, or a Letterboxd archive import job is `running` and not stale under its own staleness rule, it changes nothing; a paused, stale or finished job does not hold it. For baseline members the causes stay separable until the next evaluation.
 - It is called best-effort after Collections writes, import steps, writes of Personal facts, Film removal or restore and Film merges. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, so a missed call is repaired; the owner's «stop all» of [ADR 0303](0303-owner-pause-of-background-work.md) holds it. No new cron or queue, and never from a read.
 - Several changes between two evaluations are seen as their net result; one that reverts in between produces no Event.
 
