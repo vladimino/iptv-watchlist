@@ -2197,6 +2197,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1219. Airing shifts do not reopen retry or terminal holds; a given-up observation is looked at again after 30 days; SQL and resolver agree."
  },
+ "discovery-daytime-runs.mjs": {
+  "suite": "core",
+  "note": "AIR-1187. A drained series is opened again for the same programme only when a pass would take a row now; a daytime series starts no second lap."
+ },
  "discovery-recovery.mjs": {
   "suite": "core"
  },
