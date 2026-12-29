@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
+import {scrubTarget,withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
@@ -109,6 +109,16 @@ export async function executorCase({file,profileHash}){
    env.AI.run=model1;
    assert.deepEqual([down.failed,down.rating,down.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
    keywords=[];
+
+   // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay
+   const profile={predictionInstruction:'Контрасты: Black Dog 4.0 и Money Train 3.5. Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['Black Dog','сильный heist'],anchorFilms:[{title:'Other',reason:'лучше, чем Black Dog. Хорош темп.'}]};
+   assert.deepEqual(scrubTarget(profile,['Black Dog','Чёрный пёс','Heist']),{predictionInstruction:'Money Train 3.5. Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['сильный heist'],anchorFilms:[{title:'Other',reason:'Хорош темп.'}]});
+   assert.deepEqual(scrubTarget(profile,['Unrelated']),profile);
+   const left=(text,name)=>scrubTarget({text},[name]).text;
+   for(const [text,name] of [['Mr. Nobody 4.0','Mr. Nobody'],['Dr. Strangelove: 4.5','Dr. Strangelove'],['Как в «Схватке»: 4.5','Схватка'],['BLACK DOG 4.0','Black Dog'],['Ocean’s Eleven 4.5','Ocean\'s Eleven'],['Mission: Impossible - Fallout 4.0','Mission: Impossible – Fallout'],['M 5.0','M'],['Alien: 4.0','Alien'],['Black Dog: Отличный финал, 4.5.','Black Dog'],['Схватка: Моя оценка 4.5','Схватка'],['Black Dog, по-моему, 4.0, а Ronin 3.0.','Black Dog'],['Black Dog — слабый финал и оценка 2.5, Ronin 3.0.','Black Dog'],['Чёрного пса 4.0','Чёрный пёс'],['Крёстного отца ставлю 5.0','Крёстный отец'],['После Дня сурка 4.5','День сурка'],['Black Dog 5 из 5.','Black Dog'],['Black Dog 4/5.','Black Dog'],['Острова проклятых 4.5','Остров проклятых'],['Гнева 4.0','Гнев']])assert.equal(left(text,name),'',text);
+   for(const [text,name] of [['Toy Story 2=4.0.','Toy Story'],['Уровень M важен.','M'],['Здесь игра актёров важна.','Игра']])assert.equal(left(text,name),text,text);
+   assert.equal(left('Money Train 3.5 и Black Dog 4.0.','Black Dog'),'Money Train 3.5 и');
+   assert.deepEqual(scrubTarget({ratings:{'Black Dog':4,Other:3},anchorFilms:[{title:'Black Dog',rating:4},{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения. Как в Black Dog.']},['Black Dog']),{ratings:{Other:3},anchorFilms:[{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения.']});
 
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
