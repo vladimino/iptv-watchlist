@@ -70,7 +70,7 @@ register({
  },
  applied:stored=>Boolean(stored.executedAt),
  // A replay of an executed confirmation writes nothing: after an undo the decision hash is the confirmed one again.
- run:(confirmation,env,stored)=>stored.executedAt?notFilmState(stored.args.key,env):notFilmApply(env,stored.args),
+ run:(confirmation,env,stored)=>stored.executedAt?Response.json({...stored.outcome,replayed:true}):notFilmApply(env,stored.args),
  readback:(confirmation,env,stored)=>notFilmState(stored.args.key,env),
 });
 
@@ -96,7 +96,9 @@ register({
   return {pin:version,subject:{kind:'observation',id:args.key},records:[{id:args.key,version}],details:state};
  },
  applied:stored=>Boolean(stored.executedAt),
- run:(confirmation,env,stored)=>stored.executedAt?addedState(stored.args,env):addFilmRemoveApply(env,stored.args),
+ // A removal refused with HTTP 200 is not an execution: the same confirmation asks the writer again.
+ done:body=>body.result==='removed'||body.result==='absent',
+ run:(confirmation,env,stored)=>stored.executedAt?Response.json({...stored.outcome,replayed:true}):addFilmRemoveApply(env,stored.args),
  readback:(confirmation,env,stored)=>addedState(stored.args,env),
 });
 

@@ -1,8 +1,8 @@
 # ADR 0320: The owner's assistant may make a manual choice and add a missing film from `/mcp/site`
 
 **Status:** Accepted  
-**Original decision date:** 2026-12-30  
-**Recorded at:** 2026-12-30  
+**Original decision date:** 2026-12-29  
+**Recorded at:** 2026-12-29  
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2514#issuecomment-8203041433  
 **Related work:** [AIR-1276](https://trello.com/c/dYDnb44s)  
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md) and [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md): their rule that the MCP action keeps its refusals and adds nothing)  
@@ -26,7 +26,7 @@ The «Лимб» queue holds more than a thousand records, and answering them on
 
 ## Consequences
 
-A confirmation is not proof that a human approved. A mistaken or injected call can now attach a title to the wrong film or add a film. The limits are the owner's approval of the list, the client's tool approval, one record per confirmation, and revoke and removal. Each confirm and execute that adds a film reads TMDB once.
+A confirmation is not proof that a human approved. A mistaken or injected call can now attach a title to the wrong film or add a film. The limits are the owner's approval of the list, the client's tool approval, one record per confirmation, and revoke and removal. Each confirm and execute that adds a film reads TMDB once. If an executed «Не фильм» or removal loses the mark that it ran (a failed write after the change) and the owner reverses it, repeating the confirmation within its ten minutes applies it again.
 
 ## Recovery and migration boundary
 

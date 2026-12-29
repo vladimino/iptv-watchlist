@@ -278,9 +278,15 @@ assert.equal((await call('/api/admin/limb/answers')).body.answers.find(a=>a.key=
  const requestId=asked.body.confirmation.idempotencyKey;
  assert.ok((await tool('limb_read',{view:'answers'})).body.answers.some(row=>row.requestId===requestId));
  assert.match((await issue('discovery_added_film_remove',{key:gora,requestId})).text,/not_revoked/);
+ assert.equal((await tool('limb_read',{view:'answers'})).body.next,null);
  const revocable=await tool('admin_preview',{action:'discovery_identity_revoke',key:gora,requestId});
  await go('discovery_identity_revoke',await issue('discovery_identity_revoke',{key:gora,pin:revocable.body.pin,requestId,basis:'undo'}));
  const removal=await issue('discovery_added_film_remove',{key:gora,requestId});
+ // A refused removal is answered again as a refusal and the same confirmation still works once the reason is gone.
+ sqlite(file,`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('${filmOf('111')}','rating',4,'${T}','owner','k2','${'b'.repeat(64)}',1,'${T}')`);
+ for(let i=0;i<2;i++)assert.deepEqual((await go('discovery_added_film_remove',removal)).body.reasons,['rating']);
+ sqlite(file,`DELETE FROM personal_fact WHERE source_key='k2'`);
+ assert.equal((await go('discovery_added_film_remove',removal)).body.result,'removed');
  assert.equal((await go('discovery_added_film_remove',removal)).body.result,'removed');
  assert.equal(removed('111'),1);
  // «Не фильм» and its undo; a stale hash is refused and a replay of an executed mark does not mark again.

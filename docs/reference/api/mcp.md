@@ -94,7 +94,7 @@ Page limits are the routes' own (25 for queues and limb, 100 for channels; see [
 
 ### «Лимб» on `/mcp/site` (AIR-1276, [ADR 0320](../../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md))
 
-`limb_read` ([`src/mcp-tools/limb.js`](../../../src/mcp-tools/limb.js)) runs the [«Лимб» reads](admin.md) in process: `view` `stuck` (`after?`), `candidates` (`key`, `q?`), `not_film` (`after?`), `answers`. The selection, cursor, candidates, `decisionHash` and errors are the page's. It writes nothing; only `candidates` calls TMDB, for the one key asked. An answer above 512 KiB is refused whole. A `stuck` window may be empty with `next` set: follow `next` until it is `null`. The cursor walks the active generation; after a new publication, read again from the start.
+`limb_read` ([`src/mcp-tools/limb.js`](../../../src/mcp-tools/limb.js)) runs the [«Лимб» reads](admin.md) in process: `view` `stuck` (`after?`), `candidates` (`key`, `q?`), `not_film` (`after?`), `answers` (`after?`; 500 rows a page). The selection, cursor, candidates, `decisionHash` and errors are the page's. It writes nothing; only `candidates` calls TMDB, for the one key asked. An answer above 512 KiB is refused whole. A `stuck` window may be empty with `next` set: follow `next` until it is `null`. The cursor walks the active generation; after a new publication, read again from the start.
 
 Writes go through `admin_preview` and `admin_execute`, one record per confirmation:
 

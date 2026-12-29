@@ -5,9 +5,16 @@ const LIMB_MCP_VIEWS={
  stuck:{path:'stuck',required:[],optional:['after']},
  candidates:{path:'candidates',required:['key'],optional:['q']},
  not_film:{path:'not-film',required:[],optional:['after']},
- answers:{path:'answers',required:[],optional:[]},
+ answers:{path:'answers',required:[],optional:['after']},
 };
 const LIMB_MCP_PROPERTIES={view:{type:'string',enum:Object.keys(LIMB_MCP_VIEWS)},key:{type:'string',minLength:1,maxLength:600},q:{type:'string',minLength:1,maxLength:200},after:{type:'string',minLength:1,maxLength:600}};
+
+// The page reads «Мои ответы» whole; a tool answer is bounded, so it is handed out in slices. `after` is the number of rows already read.
+const LIMB_MCP_ANSWERS=500;
+function limbMcpAnswersPage(body,after){
+ const from=/^\d{1,6}$/.test(after??'')?Number(after):0,end=from+LIMB_MCP_ANSWERS;
+ return Response.json({...body,answers:body.answers.slice(from,end),next:end<body.answers.length?String(end):null});
+}
 
 async function limbMcpRead(args,env){
  const view=Object.hasOwn(LIMB_MCP_VIEWS,args.view??'')?LIMB_MCP_VIEWS[args.view]:null;
@@ -18,7 +25,10 @@ async function limbMcpRead(args,env){
  if(invalid!==undefined)return {result:mcpToolError('"'+invalid+'" has the wrong type or is out of bounds.')};
  const url=new URL('/api/admin/limb/'+view.path,'https://iptv.internal');
  for(const name of view.optional.concat(view.required))if(args[name]!==undefined)url.searchParams.set(name,args[name]);
- const answered=await mcpDomain(async()=>{try{return await adminLimbRoute(new Request(url),env,url);}catch{return Response.json({error:'admin_read_failed'},{status:503});}});
+ const answered=await mcpDomain(async()=>{try{
+  const response=await adminLimbRoute(new Request(url),env,url);
+  return args.view==='answers'&&response.ok?limbMcpAnswersPage(await response.json(),args.after):response;
+ }catch{return Response.json({error:'admin_read_failed'},{status:503});}});
  if(new TextEncoder().encode(answered.result?.content?.[0]?.text||'').byteLength<=LIMB_MCP_MAX_BYTES)return answered;
  return {result:mcpToolError('response_too_large: the answer exceeds '+LIMB_MCP_MAX_BYTES+' bytes.')};
 }
@@ -26,7 +36,7 @@ async function limbMcpRead(args,env){
 mcpPublish('/mcp/site',{
  instructions:'limb_read reads the «Лимб» queue of unidentified programme records and the TMDB choices for one of them. To resolve several: read candidates one key at a time, show the owner the exact list of key and movie, and run admin_execute only for the approved entries, one key per confirmation; after a lost reply repeat the same call, and stop on an unknown outcome or an EPG pause.',
  tools:[
-  {definition:{name:'limb_read',title:'Limb queue and choices',description:'Read-only. view stuck: one window of unresolved records with a reason group (ready = the known movie is in the catalogue); follow "next" through "after" until it is null, also past an empty page. view candidates (key; q = other title, "title year" or a TMDB movie link): the programme facts, up to 6 TMDB movies with refusal (null = accepted as is), decisionHash, onlyCurrent, current; this view calls TMDB. view not_film: records marked «не фильм». view answers: the owner\'s standing answers with requestId. To write, use admin_preview and admin_execute: discovery_identity_correct, discovery_not_film, discovery_identity_revoke, discovery_added_film_remove. A refusal year_conflict, year_unknown, film_year_unknown or identity_ambiguous needs manualChoice true; film_absent needs addFilm true.',
+  {definition:{name:'limb_read',title:'Limb queue and choices',description:'Read-only. view stuck: one window of unresolved records with a reason group (ready = the known movie is in the catalogue); follow "next" through "after" until it is null, also past an empty page. view candidates (key; q = other title, "title year" or a TMDB movie link): the programme facts, up to 6 TMDB movies with refusal (null = accepted as is), decisionHash, onlyCurrent, current; this view calls TMDB. view not_film: records marked «не фильм». view answers: the owner\'s standing answers with requestId, 500 a page ("next" through "after"). To write, use admin_preview and admin_execute: discovery_identity_correct, discovery_not_film, discovery_identity_revoke, discovery_added_film_remove. A refusal year_conflict, year_unknown, film_year_unknown or identity_ambiguous needs manualChoice true; film_absent needs addFilm true.',
    inputSchema:{type:'object',properties:LIMB_MCP_PROPERTIES,required:['view'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}},
    handler:(args,{env})=>limbMcpRead(args,env)},
  ],

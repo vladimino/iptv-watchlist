@@ -116,6 +116,7 @@ async function addFilmRemoveApply(env,body){
   }finally{await releaseDiscoveryLease(env,lease);}
  }catch(error){
   console.error(JSON.stringify({event:'added_film_remove_failed',code:error?.code??null}));
-  return drRefused('storage_unavailable',503);
+  // The removal may already have happened (a failed lease release, for one).
+  return drRefused('storage_unavailable',503,{state:'unknown'});
  }
 }
