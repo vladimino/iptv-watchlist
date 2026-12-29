@@ -334,9 +334,11 @@ flowchart LR
     redir["film_redirect"] --> step
     ep["film_show_episode"] --> step
     head["Generation headers: covered days"] --> read["Finds and Watchlist reads"]
+    head --> step
     step --> proj[("film_airing_rarity (proposed)")]
     proj --> read
     proj --> note["Notification reconciling step"]
+    note -->|writes episodes| ep
 ```
 
 The step recomputes only Films whose airing days, identity or episode changed. A reader answers `unknown` while the projection is not reliable.
