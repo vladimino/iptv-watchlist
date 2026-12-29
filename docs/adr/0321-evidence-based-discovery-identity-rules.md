@@ -1,4 +1,4 @@
-# ADR 0320: Discovery identity is decided by evidence, not by title shape (draft)
+# ADR 0321: Discovery identity is decided by evidence, not by title shape (draft)
 
 **Status:** Proposed  
 **Original decision date:** unknown (not decided)  
