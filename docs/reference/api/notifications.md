@@ -105,6 +105,6 @@ After an "on" the Worker answers first and then runs the reconciling step for th
 
 GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effects.md)).
 
-## Proposed, not implemented: rare reasons ([ADR 0321](../adr/0321-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8), Proposed)
+## Proposed, not implemented: rare reasons ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8), Proposed)
 
 No route accepts or returns these today. The proposal adds the reason kinds and settings `rare` (Watchlist) and `rare_find` (outside the Watchlist), each with its own type; neither may fall back to `find` or `person` in grouping or filtering.

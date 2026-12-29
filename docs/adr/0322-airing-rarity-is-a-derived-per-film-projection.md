@@ -1,4 +1,4 @@
-# ADR 0321: Airing rarity is a derived per-Film projection of the airing history
+# ADR 0322: Airing rarity is a derived per-Film projection of the airing history
 
 **Status:** Proposed  
 **Original decision date:** unknown (not decided)  
@@ -100,7 +100,7 @@ One level-triggered step on the existing hourly invocation, after the notificati
 | New episode | `episode_at` differs from `held_episode_at`; the row is inserted if absent |
 | Removal (ADR 0311) | No write; hidden at read, restored as it was |
 
-**Candidates and evaluation.** Two sources give candidate Films: the history range and pinned started rows, and the rows with `latest_day` on or after the range start. Both **must be paged**, with cursors and the target publication stored, so that a long outage is finished over several passes. A page only names candidates. Whether a stored day is no longer observed is decided **per Film over the whole range**, read by `(canonical_film_id, start_ms)` with the pinned started rows, never from one page.
+**Candidates and evaluation.** Three sources give candidate Films: the history range and pinned started rows; the rows with `latest_day` on or after the range start; and the `stale` rows, including newly inserted ones with no days. All **must be paged**, with cursors and the target publication stored, so that a long outage is finished over several passes. A page only names candidates. Whether a stored day is no longer observed is decided **per Film over the whole range**, read by `(canonical_film_id, start_ms)` with the pinned started rows, never from one page.
 
 If `maintained_published_at` is more than 60 days old, the step sets `needs_refill`; only a completed fill clears it.
 
