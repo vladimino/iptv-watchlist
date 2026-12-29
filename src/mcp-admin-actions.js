@@ -7,7 +7,8 @@
 //   - the domain issues it: `issue(args, env)` answers a Response whose body has `confirmation` (args carry `idempotencyKey`); the writer enforces expiry and replay;
 //   - this framework issues it: `capability` (an AdminActions.defineCapability spec), `observe(args, env)` -> Response (refusal) or {pin, subject, records: [{id, version}], details, state},
 //     and `applied(stored, env)` -> true ONLY on proof that THIS confirmation was executed (the target state alone is no proof: someone else may have produced it), so that after expiry
-//     only a replay of its own execution reaches the writer. `stored.executedAt` is set after a run of this confirmation answered success.
+//     only a replay of its own execution reaches the writer. `stored.executedAt` and `stored.outcome` (the answer) are set after a run of this confirmation answered success;
+//     `done(body)`, when given, says whether an HTTP success is one (a 200 refusal is not).
 //   `run(confirmation, env, stored)` answers the writer's Response. Nothing here reads the module scope at load time: domain constants are declared later in the bundle.
 const MCP_ADMIN_ACTIONS=new Map();
 const MCP_ADMIN_PREFIX='admin/actions/mcp/v1/';
@@ -31,6 +32,7 @@ function mcpAdminFits(schema,value){
  if(schema.type==='integer')return Number.isInteger(value)&&value>=schema.minimum&&value<=schema.maximum;
  if(schema.type==='array')return Array.isArray(value)&&value.length>=(schema.minItems??0)&&value.length<=schema.maxItems&&value.every(item=>mcpAdminFits(schema.items,item));
  if(schema.type==='object')return mcpIsObject(value);
+ if(schema.type==='boolean')return typeof value==='boolean';
  if(typeof value!=='string')return false;
  if(schema.enum)return schema.enum.includes(value);
  return value.length>=(schema.minLength??0)&&value.length<=(schema.maxLength??200)&&(!schema.pattern||new RegExp(schema.pattern).test(value));
@@ -87,7 +89,7 @@ async function mcpAdminRun(spec,confirmation,env){
  const response=await spec.run(stored.confirmation,env,stored);
  const body=await response.json();
  // The proof of execution for `applied`. Best effort: if it is lost, an expired replay is refused, never run.
- if(!spec.issue&&response.ok&&!stored.executedAt)try{await env.BUCKET.put(MCP_ADMIN_PREFIX+confirmation.idempotencyKey+'.json',JSON.stringify({...stored,executedAt:new Date().toISOString()}),{httpMetadata:{contentType:'application/json'}});}catch{}
+ if(!spec.issue&&response.ok&&!stored.executedAt&&(spec.done?.(body)??true))try{await env.BUCKET.put(MCP_ADMIN_PREFIX+confirmation.idempotencyKey+'.json',JSON.stringify({...stored,executedAt:new Date().toISOString(),outcome:body}),{httpMetadata:{contentType:'application/json'}});}catch{}
  let readback;
  // A failed readback never turns a finished write into a failure: it is reported as unread.
  try{const read=await spec.readback(stored.confirmation,env,stored);readback={httpStatus:read.status,...await read.json()};}
