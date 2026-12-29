@@ -83,7 +83,7 @@ Events owns the history. Collections stores per collection only what a once-only
 
 One idempotent evaluator compares the computed state with the stored state and commits the state change together with its Events, or neither.
 
-- Every composition writer (Collections writes, each step of an import, Film removal and restore, Film merge) runs it before and after its change. Writers of Personal facts run it best-effort after their commit. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, under the owner pause of [ADR 0303](0303-owner-pause-of-background-processes.md), so a missed call is repaired. No new cron or queue, and never from a read.
+- Every composition writer (Collections writes, each step of an import, Film removal and restore, Film merge) runs it before and after its change. Writers of Personal facts run it best-effort after their commit. The existing hourly Worker tick runs it over all collections in bounded pages with a cursor, under the owner pause of [ADR 0303](0303-owner-pause-of-background-work.md), so a missed call is repaired. No new cron or queue, and never from a read.
 - If the facts cannot be read, or a Letterboxd archive import is still running, it changes nothing.
 - The cause is composition when the digest changed, otherwise viewing.
 - 50% and 75% produce an Event when viewing takes progress from below the mark to it or above, once per collection ever. A composition change produces none and does not use up the one Event.
