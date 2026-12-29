@@ -62,13 +62,13 @@ Illustrative, not approved DDL; no migration number is assigned by this record.
 | Table | Content |
 | --- | --- |
 | `film_airing_rarity` | `film_id` primary key; `recent_days` (the up to 6 latest distinct airing days); `latest_day`; `rare_from`; `stale`; `held_episode_at`, `held_state` (`rare`, `not_rare`, `unknown`), `held_until`, `held_from_day`, `held_previous_day`; `revision`. One secondary index, on `latest_day` |
-| `film_airing_rarity_state` | one row: fill cursor and completion, `activated_at`, `history_since`, `last_success_at`, `maintained_published_at` |
+| `film_airing_rarity_state` | one row: fill cursor and completion, `activated_at`, `history_since`, `last_success_at`, `maintained_published_at`, the detection scan's cursor and target |
 
 `rare_from` is `NULL` when there are fewer than 6 stored days, otherwise the 6th latest day plus 60 days. The Film is rare on a day `today` exactly when `rare_from IS NULL OR rare_from <= today`. **Ageing needs no write.** A raised threshold or a longer window needs a new fill.
 
 A row exists for every Film with at least one airing day. The step also inserts a row with no days when a Film without one needs an episode snapshot (a first known airing). No slot, channel or title is copied, and there is no second history.
 
-**Keeping the property through a run of shows.** The episode is the existing `film_show_episode` of ADR 0291; no second lifecycle is added. When the maintenance step sees an `episode_at` other than `held_episode_at`, it evaluates the rule **as of before the episode**: `held_from_day` is the earlier of the Madrid day of `episode_at` and that of the earliest current show; the airing days are those in the 60 days before it. The snapshot needs at least 45 covered days among the 60 before `held_from_day` (the same minimum as option A); with fewer, `held_state` is `unknown` and gives no hold. Otherwise it is `rare` or `not_rare`; only `rare` sets `held_until`, to `held_from_day` plus 60 days. `held_previous_day` is the latest airing day before `held_from_day`, or `NULL`.
+**Keeping the property through a run of shows.** The episode is the existing `film_show_episode` of ADR 0291; no second lifecycle is added. When the maintenance step sees an `episode_at` other than `held_episode_at`, it evaluates the rule **as of before the episode**: `held_from_day` is derived from the episode, not from when the step runs: the earliest day, among history and current shows with a start at or after `episode_at − 72 h`, but no later than the Madrid day of `episode_at`; with none, that day. A first snapshot taken late therefore does not count the episode's own days. The airing days are those in the 60 days before it. The snapshot needs at least 45 covered days among the 60 before `held_from_day` (the same minimum as option A); with fewer, `held_state` is `unknown` and gives no hold. Otherwise it is `rare` or `not_rare`; only `rare` sets `held_until`, to `held_from_day` plus 60 days. `held_previous_day` is the latest airing day before `held_from_day`, or `NULL`.
 
 `held_from_day` is fixed for the episode, but every recompute of the row (a changed or `stale` row, a merge) evaluates the snapshot again from the facts then stored. A repair or correction that adds earlier days therefore ends a hold that was wrong. The episode's own days are never part of it.
 
@@ -80,7 +80,9 @@ The answer is `rare`, `not_rare` or `unknown`. A reader first decides, once per 
 
 A Film with no known airing day and no known current or future show is `unknown`: something never scheduled is not presented as a rare guest. A show row whose key resolves to no canonical Film is also `unknown`; the absence of a projection row never makes it rare.
 
-When reliable, any other Film is rare when its row is not `stale` and either `rare_from` allows it, or `held_episode_at` equals the current episode's `episode_at`, `held_until >= today` and the episode is current. A resolved Film with a known current or future show and no row has no known airing day and is rare (first known appearance). A survivor whose retired id still has a row is `unknown` until that row is folded in (probe by `film_redirect_by_target`). A removed Film (ADR 0311) is excluded by the existing rule.
+A Film whose row is `stale` is `unknown`: never `rare` or `not_rare`, and it gives no notification reason.
+
+When reliable, any other Film is rare when either `rare_from` allows it, or `held_episode_at` equals the current episode's `episode_at`, `held_until >= today` and the episode is current. A resolved Film with a known current or future show and no row has no known airing day and is rare (first known appearance). A survivor whose retired id still has a row is `unknown` until that row is folded in (probe by `film_redirect_by_target`). A removed Film (ADR 0311) is excluded by the existing rule.
 
 **The filter is a predicate of the statement that selects the page, before its `LIMIT`**, on the canonical Film id of the show (in the Finds, the Film whose TMDB claim keys the row). The Watchlist, which has no `LIMIT`, reads the same answer by primary key. Filtering after the limit is forbidden. The prediction floor, last-chance and other filters are unchanged and combine with it. No GET writes.
 
@@ -100,11 +102,11 @@ One level-triggered step on the existing hourly invocation, after the notificati
 
 The scan grows with the time since the last successful pass. If that exceeds the 60-day window, the projection is not reliable until it is filled again.
 
-A recompute reads the Film's family by `(canonical_film_id, start_ms)` over the window, the pinned started rows, the latest earlier day and, for a snapshot, the 60 days before `held_from_day`. Changed rows are written by compare-and-set on `revision`, in bounded batches. `maintained_published_at` and `last_success_at` advance only after all affected Films are done, so a failed or partial pass is repeated in full by the next one.
+A recompute reads the Film's family by `(canonical_film_id, start_ms)` over the window, the pinned started rows, the latest earlier day and, for a snapshot, the 60 days before `held_from_day`. Changed rows are written by compare-and-set on `revision`, in bounded batches. The detection scan **must be paged** by `(start_ms, channel_id)` with its cursor and target publication stored, so that the range left by a long outage is finished over several passes. `maintained_published_at` and `last_success_at` advance only when the whole range and its affected Films are done; a failed page is repeated from the cursor.
 
-**Missed capture.** A publication that omitted the history statement loses nothing while the slots are in a later run's 72-hour archive, as ADR 0298 states; beyond that the days are lost, which errs towards rare. **EPG is never blocked:** the step is outside publication and Discovery, and its failure only makes the answer `unknown` after 48 hours. Between a change and the next pass the previous value can be served; this lag of about an hour is accepted.
+**Missed capture.** A publication that omitted the history statement loses nothing while the slots are in a later run's 72-hour archive, as ADR 0298 states; beyond that the days are lost, which errs towards rare. **EPG is never blocked:** the step is outside publication and Discovery, and its failure only makes the answer `unknown` after 48 hours. Between a change and a completed pass the previous value can be served. The lag is normally one pass interval but is bounded only by the 48-hour reliability gate; that is accepted.
 
-**Older than the scanned range.** A history repair changes days the step does not compare. The operation that writes such history must mark the affected rows `stale` (inserting missing ones), and the step recomputes them. A claim move that makes an old attachment stale has no such operation: the wrongly counted (or uncounted) day stays until the row is recomputed for another reason, or else until that day leaves the window, at most 60 days after it; a snapshot taken from it lasts at most until its `held_until`. Nothing schedules a new fill for it. Pruned generations need nothing: their slots are in history and their headers stay (ADR 0314).
+**Older than the scanned range.** A history repair changes days the step does not compare. The operation that writes such history must mark the affected rows `stale` (inserting missing ones), and the step recomputes them. **Once the fill has started, every run or revert of an attach script must mark the affected rows `stale` before it changes history**; the existing attach tooling marks nothing, so it must be extended first. A claim move that makes an old attachment stale has no such operation: the wrongly counted (or uncounted) day stays until the row is recomputed for another reason, or else until that day leaves the window, at most 60 days after it; a snapshot taken from it lasts at most until its `held_until`. Nothing schedules a new fill for it. Pruned generations need nothing: their slots are in history and their headers stay (ADR 0314).
 
 ### 6. Fill
 
@@ -144,6 +146,7 @@ Reliable projection unless stated.
 | No row, a future show | rare; after a notification-eligible episode, first known |
 | Never scheduled: no day, no current or future show | `unknown` |
 | Show key resolves to no Film | `unknown`, never rare |
+| Row marked `stale`, not yet recomputed | `unknown`; no rare reason |
 | Step off for 5 days, 6th airing day captured meanwhile | found in history by the next pass; `unknown` in between once 48 hours passed |
 | Attach repair adds earlier days during a held run | snapshot evaluated again; hold ends if more than 5 |
 | Fill incomplete, or 44 covered days | `unknown` |
