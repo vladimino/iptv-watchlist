@@ -31,6 +31,7 @@ function mcpAdminFits(schema,value){
  if(schema.type==='integer')return Number.isInteger(value)&&value>=schema.minimum&&value<=schema.maximum;
  if(schema.type==='array')return Array.isArray(value)&&value.length>=(schema.minItems??0)&&value.length<=schema.maxItems&&value.every(item=>mcpAdminFits(schema.items,item));
  if(schema.type==='object')return mcpIsObject(value);
+ if(schema.type==='boolean')return typeof value==='boolean';
  if(typeof value!=='string')return false;
  if(schema.enum)return schema.enum.includes(value);
  return value.length>=(schema.minLength??0)&&value.length<=(schema.maxLength??200)&&(!schema.pattern||new RegExp(schema.pattern).test(value));

@@ -27,7 +27,7 @@ const adminJwt=await probe.token();
 const now=Date.now();
 // One channel per observation, except where the test does not care: a slot holds one Film.
 const item=(key,title,channelId)=>({key,title,normalizedTitle:title.toLowerCase(),year:2001,durations:[95],shows:[{channelId,channel:'Первый',start:now+3*3600000,end:now+5*3600000}],seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000});
-const names=['Туман','Берег','Остров','Маяк','Лес','Река','Поле','Фильм 900'];
+const names=['Туман','Берег','Остров','Маяк','Лес','Река','Поле','Фильм 900','Гора','Степь'];
 const items=names.map(name=>item(name.toLowerCase()+'|2001',name,['Поле','Фильм 900'].includes(name)?name:'c1'));
 // A second record of the same title, for a group of two.
 items.push({...item('фильм 900|2002','Фильм 900','second'),year:2002});
@@ -45,7 +45,7 @@ await Authority.releaseLease(authorityEnv,lease.lease);
 
 // TMDB: one movie per id; 99 is a documentary, 404 does not exist.
 const tmdb=[];
-const movie=id=>({id,title:'Фильм '+id,original_title:'Film '+id,release_date:'2001-05-05',runtime:95,overview:'О фильме.',genres:id===99?[{id:99,name:'документальный'}]:[{id:18,name:'драма'}],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}});
+const movie=id=>({id,title:'Фильм '+id,original_title:'Film '+id,release_date:id===111?'1990-05-05':'2001-05-05',runtime:95,overview:'О фильме.',genres:id===99?[{id:99,name:'документальный'}]:[{id:18,name:'драма'}],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}});
 const realFetch=globalThis.fetch;
 globalThis.fetch=async(input,init)=>{
  const url=String(input?.url??input),found=/themoviedb\.org\/3\/movie\/(\d+)/.exec(url);
@@ -242,4 +242,57 @@ assert.equal(listed.body.truncated,false);
 // A record that left the programme keeps its title.
 sqlite(file,`UPDATE discovery_observation SET residence='archive', source_key='archive:x' WHERE observation_key='${wood}'`);
 assert.equal((await call('/api/admin/limb/answers')).body.answers.find(a=>a.key===wood).title,'Лес');
+// AIR-1276 (ADR 0320): the same answers over /mcp/site. `limb_read` is the page's own read; admin_execute honours a manual choice and adds a film only when asked.
+{
+ const mcpJwt=await probe.jwt();
+ const tool=async(name,args,jwt=mcpJwt)=>{
+  const response=await bundle.worker.fetch(new Request(SITE+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,{waitUntil(){}});
+  if(response.status!==200)return {status:response.status};
+  const {result}=await response.json();
+  return {status:200,error:result.isError===true,text:result.content[0].text,body:result.isError?null:JSON.parse(result.content[0].text)};
+ };
+ const gora='гора|2001',steppe='степь|2001';
+ assert.notEqual((await tool('limb_read',{view:'stuck'},adminJwt)).status,200,'another audience is refused');
+ const calls=tmdb.length;
+ const list=await tool('limb_read',{view:'stuck'});
+ assert.deepEqual(list.body.rows,(await call('/api/admin/limb/stuck',{headers:{'Cf-Access-Jwt-Assertion':adminJwt}})).body.rows);
+ assert.ok(list.body.rows.some(row=>row.key===gora)&&'next' in list.body);
+ assert.equal(tmdb.length,calls,'the list calls no TMDB');
+ assert.equal((await tool('limb_read',{view:'stuck',key:gora})).error,true,'an argument the view does not name is refused');
+ const choices=await tool('limb_read',{view:'candidates',key:gora,q:'https://www.themoviedb.org/movie/111'});
+ assert.deepEqual([choices.body.candidates[0].tmdbId,choices.body.candidates[0].refusal,typeof choices.body.decisionHash],['111','film_absent','string'],choices.text);
+ const idem=()=>'mcp-limb-test-'+String(++serial).padStart(4,'0');
+ const issue=async(action,args)=>tool('admin_execute',{action,step:'confirm',idempotencyKey:idem(),...args});
+ const go=async(action,issued)=>(assert.ok(issued.body,action+': '+issued.text),tool('admin_execute',{action,step:'run',confirmation:issued.body.confirmation}));
+ const view=await tool('admin_preview',{action:'discovery_identity_correct',key:gora});
+ const assign={key:gora,pin:view.body.pin,effect:'assign',tmdbId:'111',basis:'owner approved'};
+ // Without the flags the old answers stay, and nothing is added.
+ assert.match((await issue('discovery_identity_correct',assign)).text,/film_absent/);
+ assert.match((await issue('discovery_identity_correct',{...assign,addFilm:true})).text,/year_conflict/);
+ assert.equal(admitted('111'),0);
+ const asked=await issue('discovery_identity_correct',{...assign,addFilm:true,manualChoice:true});
+ assert.deepEqual([asked.body.command.addFilm,asked.body.command.manualChoice,admitted('111')],[true,true,0],asked.text);
+ const done=await go('discovery_identity_correct',asked);
+ assert.deepEqual([done.body.receipt.state,done.body.receipt.filmAdded,admitted('111')],['applied',true,1],done.text);
+ assert.equal((await go('discovery_identity_correct',asked)).body.replayed,true);
+ const requestId=asked.body.confirmation.idempotencyKey;
+ assert.ok((await tool('limb_read',{view:'answers'})).body.answers.some(row=>row.requestId===requestId));
+ assert.match((await issue('discovery_added_film_remove',{key:gora,requestId})).text,/not_revoked/);
+ const revocable=await tool('admin_preview',{action:'discovery_identity_revoke',key:gora,requestId});
+ await go('discovery_identity_revoke',await issue('discovery_identity_revoke',{key:gora,pin:revocable.body.pin,requestId,basis:'undo'}));
+ const removal=await issue('discovery_added_film_remove',{key:gora,requestId});
+ assert.equal((await go('discovery_added_film_remove',removal)).body.result,'removed');
+ assert.equal(removed('111'),1);
+ // «Не фильм» and its undo; a stale hash is refused and a replay of an executed mark does not mark again.
+ const state=await tool('admin_preview',{action:'discovery_not_film',key:steppe});
+ assert.match((await issue('discovery_not_film',{key:steppe,notFilm:true,expectedDecisionHash:'stale'})).text,/record_changed/);
+ const mark=await issue('discovery_not_film',{key:steppe,notFilm:true,expectedDecisionHash:state.body.decisionHash});
+ assert.equal((await go('discovery_not_film',mark)).body.changed,true);
+ const marked=await tool('limb_read',{view:'not_film'});
+ const row=marked.body.rows.find(entry=>entry.key===steppe);
+ assert.ok(row,marked.text);
+ assert.equal((await go('discovery_not_film',await issue('discovery_not_film',{key:steppe,notFilm:false,expectedDecisionHash:row.decisionHash}))).body.changed,true);
+ await go('discovery_not_film',mark);
+ assert.equal((await tool('admin_preview',{action:'discovery_not_film',key:steppe})).body.notFilm,false);
+}
 console.log('limb-add-film: ok');

@@ -92,6 +92,21 @@ Page limits are the routes' own (25 for queues and limb, 100 for channels; see [
 
 `channel_override` and `channel_category` change up to 200 channels in one confirm and run, all or nothing under one new revision ([channel lists](admin-actions.md#channels-settings-identity-work-and-lid-re-check-air-1091)).
 
+### «Лимб» on `/mcp/site` (AIR-1276, [ADR 0320](../../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md))
+
+`limb_read` ([`src/mcp-tools/limb.js`](../../../src/mcp-tools/limb.js)) runs the [«Лимб» reads](admin.md) in process: `view` `stuck` (`after?`), `candidates` (`key`, `q?`), `not_film` (`after?`), `answers`. The selection, cursor, candidates, `decisionHash` and errors are the page's. It writes nothing; only `candidates` calls TMDB, for the one key asked. An answer above 512 KiB is refused whole. A `stuck` window may be empty with `next` set: follow `next` until it is `null`. The cursor walks the active generation; after a new publication, read again from the start.
+
+Writes go through `admin_preview` and `admin_execute`, one record per confirmation:
+
+| Action | Confirm arguments beyond the preview ones |
+|---|---|
+| `discovery_identity_correct` | `pin`, `effect`, `tmdbId`, `basis`; optional `supersedes`, `manualChoice` (a year or same-title refusal), `addFilm` (a movie outside the catalogue; the answer then has `command.addFilm`) |
+| `discovery_not_film` | `notFilm`, `expectedDecisionHash` |
+| `discovery_identity_revoke` | `pin`, `requestId`, `basis` |
+| `discovery_added_film_remove` | `requestId` of the revoked assign (the Film is removed only when that answer added it) |
+
+For several records the client shows the owner the exact list, runs only approved entries, repeats the same call after a lost reply and stops on an unknown outcome or an EPG pause.
+
 ### Favourite channels on `/mcp/site`
 
 AIR-1125, module `src/mcp-tools/favourites.js`: the read tool `favourite_channels_get`, the admin action `channel_favourite` and the `favouritesOnly` filter of `programme_search` ([contract](channel-favourites.md#mcp-mcpsite)).
