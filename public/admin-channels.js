@@ -19,7 +19,7 @@ const CHANNELS_ERROR_TEXT = {
   invalid_import: 'Сервер не принял плейлист. Ничего не записано.',
   body_too_large: 'Плейлист слишком большой. Ничего не записано.',
 };
-const channelsState = {data: null, items: [], ids: [], policy: '', unclassified: false, unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
+const channelsState = {data: null, items: [], ids: [], policy: '', sort: 'name', unclassified: false, unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
   view: 0, pending: true, parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null};
 const channelsEl = selector => document.querySelector(selector);
 function channelsEscape(value) {
@@ -66,6 +66,12 @@ function channelsRenderFilters() {
   channelsEl('#channels-unlisted').setAttribute('aria-pressed', String(channelsState.unlisted));
   channelsEl('#channels-unlisted').hidden = !data.totals.unlisted && !channelsState.unlisted;
 }
+// The short label of a category; two categories that would read the same keep their full names.
+function channelsCategoryLabel(name) {
+  const label = EpgChannelAdmin.categoryLabel(name);
+  const twins = (channelsState.data.categories || []).filter(c => EpgChannelAdmin.categoryLabel(c.name) === label);
+  return twins.length > 1 ? name : label;
+}
 function channelsEditorHtml(row) {
   const owner = row.ownerCategory ? row.ownerCategory.key : '';
   const provider = row.category ? 'Как в плейлисте: ' + row.category.name : 'Без категории';
@@ -80,19 +86,39 @@ function channelsItemHtml(row) {
   const id = channelsEscape(row.channelId);
   const name = channelsEscape(row.name || row.channelId);
   const category = (row.ownerCategory || row.category || {}).name;
+  const label = category ? channelsCategoryLabel(category) : 'Без категории';
   const open = channelsState.open === row.channelId;
   return `<li class="ch-item" data-channel="${id}">
     <div class="ch-row">
       <label class="ch-pick"><input type="checkbox" data-select aria-label="Выбрать ${name}"${channelsState.selected.has(row.channelId) ? ' checked' : ''}></label>
       <button type="button" class="pl-row" data-open aria-expanded="${open}">
-        <span class="pl-name">${name}<i>${channelsEscape(category || '')}${row.listed ? '' : ' · нет в плейлисте'}</i></span>
+        <span class="pl-name">${name}${row.listed ? '' : '<i>нет в плейлисте</i>'}</span>
+        <span class="ch-cat${category ? '' : ' is-none'}">${channelsEscape(label)}</span>
         <span class="ch-policy ch-policy-${row.effective.policy}">${channelsPolicyName(row.effective.policy)}</span>
       </button>
     </div>${open ? channelsEditorHtml(row) : ''}</li>`;
 }
+function channelsGroupName(row, key, sort) {
+  if (sort === 'policy') return channelsPolicyName(key);
+  return key ? channelsCategoryLabel((row.ownerCategory || row.category).name) : 'Без категории';
+}
+// Rows arrive in the server's order, so a heading stands before the first row of each group; its count is the whole filtered group, not the loaded part.
+function channelsListItemsHtml() {
+  const {sort, groups} = channelsState.data;
+  const totals = new Map((groups || []).map(group => [group.key, group.total]));
+  let last = null;
+  return channelsState.items.map(row => {
+    if (!totals.size) return channelsItemHtml(row);
+    const key = EpgChannelAdmin.groupKeyOf(row, sort);
+    const head = key === last ? '' : `<li class="ch-group"><h2>${channelsEscape(channelsGroupName(row, key, sort))}<small>${totals.get(key)}</small></h2></li>`;
+    last = key;
+    return head + channelsItemHtml(row);
+  }).join('');
+}
 function channelsRenderItems() {
   const data = channelsState.data;
-  channelsEl('#channels-items').innerHTML = channelsState.items.map(channelsItemHtml).join('');
+  channelsEl('#channels-items').innerHTML = channelsListItemsHtml();
+  channelsEl('#channels-items').className = 'pl-list ch-list sort-' + (data.sort || 'name');
   channelsEl('#channels-more').hidden = data.page.next === null;
   channelsRenderSelection();
 }
@@ -124,14 +150,22 @@ async function channelsLoad({append = false, keep = 0} = {}) {
   const turn = ++channelsState.load;
   const filters = channelsFilters();
   let items = append ? channelsState.items : [];
-  const want = append ? items.length + CHANNELS_PAGE_SIZE : Math.max(keep, CHANNELS_PAGE_SIZE);
+  let want = append ? items.length + CHANNELS_PAGE_SIZE : Math.max(keep, CHANNELS_PAGE_SIZE);
+  // Rows of two revisions never share a list: a change made elsewhere would repeat or skip rows, so the list is read again from its start.
+  let revision = append ? channelsState.data.revision : null;
   let result;
-  do {
-    result = await getChannels({...filters, offset: items.length, limit: want - items.length, ids: 1});
+  for (;;) {
+    result = await getChannels({...filters, sort: channelsState.sort, offset: items.length, limit: want - items.length, ids: 1});
     if (turn !== channelsState.load) return false;
     if (!result.ok || !result.body.available) break;
+    if (revision !== null && result.body.revision !== revision) {items = []; revision = null; continue;}
+    revision = result.body.revision;
     items = items.concat(result.body.channels);
-  } while (items.length < want && result.body.page.next !== null);
+    // The open channel stays on the page wherever the new order put it.
+    const at = channelsState.open ? (result.body.ids || []).indexOf(channelsState.open) : -1;
+    if (at >= want) want = (Math.floor(at / CHANNELS_PAGE_SIZE) + 1) * CHANNELS_PAGE_SIZE;
+    if (items.length >= want || result.body.page.next === null) break;
+  }
   const loading = channelsEl('#channels-loading');
   if (!result.ok || !result.body.available) {
     loading.hidden = false;
@@ -170,6 +204,26 @@ function channelsRefilter() {
   channelsLoad({});
 }
 
+// Another order of the same channels: the selection, the open editor and the number of loaded rows stay.
+function channelsResort(sort) {
+  if (sort === channelsState.sort) return;
+  channelsState.sort = sort;
+  for (const button of channelsEl('#channels-sort').querySelectorAll('[data-sort]')) button.setAttribute('aria-pressed', String(button.dataset.sort === sort));
+  // Until the new order arrives, «Показать ещё» and the checkboxes wait.
+  channelsState.pending = true;
+  channelsRenderSelection();
+  channelsFollowOpen(() => channelsLoad({keep: channelsState.items.length}));
+}
+// Reloads and, when the open channel changed its place, brings it back into view.
+async function channelsFollowOpen(load) {
+  const id = channelsState.open;
+  const place = () => channelsState.items.findIndex(item => item.channelId === id);
+  const before = id ? place() : -1;
+  if (await load() === false || !id || channelsState.open !== id || place() < 0 || place() === before) return;
+  const node = channelsEl('#channels-items').querySelector?.(`[data-channel="${id}"]`);
+  if (node) node.scrollIntoView({block: 'nearest'});
+}
+
 // ---- one channel --------------------------------------------------------------------------------------------------------------------------------
 async function channelsSave(channelId, kind, value) {
   if (channelsState.busy) return;
@@ -184,7 +238,7 @@ async function channelsSave(channelId, kind, value) {
     if (result.ok) channelsMessage(`${result.body.changed ? 'Сохранено' : 'Уже так'}. ${channelsSavedClause()}`, false);
     else if (channelsUnknown(result)) await channelsReadBackOne(channelId, kind, value);
     else channelsMessage(channelsErrorText(result), true);
-    await channelsLoad({keep: channelsState.items.length});
+    await channelsFollowOpen(() => channelsLoad({keep: channelsState.items.length}));
   } finally {
     channelsState.busy = false;
   }
@@ -391,6 +445,10 @@ function channelsInit() {
   channelsEl('#channels-policy').addEventListener('click', event => {
     const button = event.target.closest('[data-policy]');
     if (button) {channelsState.policy = button.dataset.policy; channelsRefilter();}
+  });
+  channelsEl('#channels-sort').addEventListener('click', event => {
+    const button = event.target.closest('[data-sort]');
+    if (button && !channelsState.busy) channelsResort(button.dataset.sort);
   });
   channelsEl('#channels-unlisted').addEventListener('click', () => {channelsState.unlisted = !channelsState.unlisted; channelsRefilter();});
   channelsEl('#channels-more').addEventListener('click', () => {if (!channelsState.pending) channelsLoad({append: true});});

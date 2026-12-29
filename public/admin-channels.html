@@ -37,6 +37,8 @@
             <button type="button" id="channels-import-toggle" class="pc-link" aria-expanded="false" aria-controls="channels-import">Обновить плейлист</button>
           </div>
 
+          <div class="ch-sort"><span>Сортировка</span><div id="channels-sort" class="f-seg" role="group" aria-label="Сортировка"><button type="button" data-sort="name" aria-pressed="true">по алфавиту</button><button type="button" data-sort="category" aria-pressed="false">по категории</button><button type="button" data-sort="policy" aria-pressed="false">по политике</button></div></div>
+
           <section id="channels-import" class="pc-confirm ch-import" aria-label="Плейлист" hidden>
             <label class="pc-button is-quiet ch-file">Выбрать файл M3U<input id="channels-file" type="file" accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain"></label>
             <div id="channels-parsed" hidden></div>
@@ -45,6 +47,7 @@
 
           <section id="channels-list-section" aria-label="Список каналов">
             <label class="ch-all"><input id="channels-all" type="checkbox"><span id="channels-count" role="status"></span></label>
+            <div class="ch-cols" aria-hidden="true"><span></span><div><span>Канал</span><span>Категория</span><span>Политика</span></div></div>
             <ul id="channels-items" class="pl-list ch-list"></ul>
             <button type="button" id="channels-more" class="pc-link pl-more" hidden>Показать ещё</button>
           </section>
