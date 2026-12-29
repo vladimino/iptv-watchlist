@@ -142,4 +142,22 @@ assert.equal((await read('Continuation')).record.stage,'complete',JSON.stringify
 await persist('Workflow',{...(await read('Workflow')).record,phase:'stopped',reason:'complete'});
 created.splice(0);
 await rests('the pass left nothing due');
+// 8. The queue the status shows is what a pass would take, and a row the pass leaves alone does not keep its series open.
+const rows=[
+ ['taken-new',null,1],
+ ['taken-ambiguous-due',{status:'ambiguous',retryAt:PAST},1],
+ ['taken-month-old',{status:'no_confident_match',attempts:5,terminalReason:'repeated_uncertain_match',retryAt:null,checkedAt:new Date(NOW-31*24*HOUR).toISOString()},1],
+ ['waiting',waiting(new Date(NOW+24*HOUR).toISOString()),0],
+ ['excluded-same-evidence',{status:'excluded_nonfilm',reason:'series_part'},0],
+];
+for(const [key,decision,takes] of rows){
+ const item={key,title:'Film '+key,normalizedTitle:'film '+key,year:2001,durations:[100],shows:[{channelId:'c',channel:'C',start:NOW+HOUR,end:NOW+2*HOUR}],seenInLatestSnapshot:true,lastAiring:NOW+HOUR};
+ const stored=decision&&{evidenceKey:Authority.evidenceKey(item),checkedAt:PAST,...decision};
+ assert.equal(await call('discoveryCounts(['+JSON.stringify(item)+'],'+JSON.stringify({[key]:stored})+','+NOW+').readyNow'),takes,key);
+}
+await observe('serial',{title:'Film 3 серия',decision:{status:'excluded_nonfilm',reason:'series_part',evidenceKey:'other'}});
+await persist('Continuation',{stage:'paused',reason:'due_work',at:PAST,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN});
+const skipped=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+assert.deepEqual([skipped.checked,skipped.remaining],[0,0],JSON.stringify(skipped));
+assert.equal((await read('Continuation')).record.stage,'complete');
 console.log('discovery daytime runs: ok');

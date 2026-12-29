@@ -140,11 +140,24 @@ function resolutionActionability(candidate,decision,now=Date.now()){
  return false;
 }
 function discoveryReady(candidate,decision,now){return resolutionActionability(candidate,decision,now);}
-// AIR-1187: whether a pass started now would take at least one row. It reads the pass's own SQL set and applies the pass's own rule (the cheap pass
-// stores a new exclusion for a screened row; every other row is taken when it is actionable), so rows the pass leaves alone never start one.
+// AIR-1187: the row part of the pass's SQL selection (ACTIONABLE_FROM in discovery-authority.js), and then the pass's own rule: the cheap pass stores a
+// new exclusion for a screened row, every other selected row is taken when it is actionable. This one predicate is what «in the queue» means: the daytime
+// restart, the status counts and the chunk's own remainder use it, so a row a pass would leave alone neither starts a pass, nor is shown, nor keeps a series open.
+function discoveryPassSelects(candidate,decision,now){
+ if(!decision)return true;
+ if(decision.status==='verified')return false;
+ if(decision.status==='excluded_nonfilm')return !!decision.evidenceKey&&decision.evidenceKey!==candidateEvidence(candidate);
+ if(!sameObserved(decision.evidenceKey,candidate))return true;
+ if(decision.terminalReason&&!descriptionRecheck(candidate,decision)&&!terminalRecheckDue(decision,now))return false;
+ return !(decision.retryAt&&Date.parse(decision.retryAt)>now);
+}
+function discoveryPassTakes(candidate,decision,now=Date.now()){
+ if(candidateActivity(candidate,now)!=='current'||!discoveryPassSelects(candidate,decision,now))return false;
+ return screenedNonfilmReason(candidate,decision)?decision?.status!=='excluded_nonfilm':resolutionActionability(candidate,decision,now);
+}
 async function discoveryDueWork(env,now=Date.now()){
  const rows=await DiscoveryAuthority.selectDueObservations(env,{now});
- return rows.some(({candidate,decision})=>screenedNonfilmReason(candidate,decision)?decision?.status!=='excluded_nonfilm':resolutionActionability(candidate,decision,now));
+ return rows.some(({candidate,decision})=>discoveryPassTakes(candidate,decision,now));
 }
 // An owner rejection or assignment stays on the decision when a later chunk rewrites the uncertain fields. Scoring is
 // not carried: the next attempt scores again. A rejected accepted id is searched again so a different id can be
@@ -182,7 +195,8 @@ function recordUncertain(decisions,candidate,status,now=Date.now(),reason=null){
 function emptyDiscoveryCounts(){return {ledgerTotal:0,currentUnresolved:0,readyNow:0,retryBackoff:0,historicalUnresolved:0,ambiguous:0,terminalNoMatch:0,rejectedNonfilm:0,expiredInactive:0};}
 function countDiscoveryItem(counts,candidate,decision,now){
  counts.ledgerTotal++;
- const activity=candidateActivity(candidate,now);
+ const activity=candidateActivity(candidate,now),taken=discoveryPassTakes(candidate,decision,now);
+ if(taken)counts.readyNow++;
  if(screenedNonfilmReason(candidate,decision)){counts.rejectedNonfilm++;return;}
  if(decision?.status==='verified')return;
  if(activity==='expired'){counts.expiredInactive++;return;}
@@ -190,8 +204,7 @@ function countDiscoveryItem(counts,candidate,decision,now){
  if(decision?.terminalReason&&sameObserved(decision.evidenceKey,candidate)){counts.terminalNoMatch++;return;}
  counts.currentUnresolved++;
  if(decision?.status==='ambiguous')counts.ambiguous++;
- else if(decision?.retryAt&&Date.parse(decision.retryAt)>now)counts.retryBackoff++;
- else counts.readyNow++;
+ else if(!taken&&decision?.retryAt&&Date.parse(decision.retryAt)>now)counts.retryBackoff++;
 }
 function discoveryCounts(items,decisions,now=Date.now()){
  const counts=emptyDiscoveryCounts();
@@ -1315,7 +1328,9 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  if((walkComplete||checked>0)&&Date.now()+writeEstimate(1)<=persistLimit()){try{await fence();await timedWrite(()=>saveScorePreview(env,source,preview));}catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt='preview';throw lost(e,'preview');}}
  timings.writeMaxMs=writeCostMs;
  const settled=checked+screenedOut+knownAliases;
- const remaining=Number.isInteger(selected.remaining)?Math.max(0,selected.remaining-settled-deferred):null;
+ // AIR-1187: a row the SQL selects and this pass leaves alone is not remaining work; counted, it would renew the series until the next programme.
+ const leftAlone=selected.items.filter(row=>!queued.has(row.candidate.key)&&!discoveryPassTakes(row.candidate,row.decision||null,nowSelect)).length;
+ const remaining=Number.isInteger(selected.remaining)?Math.max(0,selected.remaining-settled-deferred-leftAlone):null;
  // AIR-1005: candidates an earlier chunk deferred to their own retry time do not pace a lap that is moving: the series continues inside its chunk budget and takes the wake once the lap ends. A lap that did not move waits as before.
  if(!error&&!retryAt&&remaining===0&&waitingRetry>0&&!(lapPending&&lapAdvanced))retryAt=waitingWake;
  // Cursor losslessness: advance only through a key-ordered prefix that this chunk handled (cheap skip, TMDB
