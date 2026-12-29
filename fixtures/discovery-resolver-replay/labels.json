@@ -1,0 +1,75 @@
+{
+ "schemaVersion": 1,
+ "observationsSha256": "8b92ea9083feeb428c3646610405248f64dfa4a2dd73b5e4a4e1e57a2c602f76",
+ "labels": {
+  "видеодром|": {
+   "verdict": "film",
+   "tmdbId": "900001",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "тихая гавань у дальнего моря|": {
+   "verdict": "film",
+   "tmdbId": "900002",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "глория|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "1984|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "вий|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "выход 8|2025": {
+   "verdict": "film",
+   "tmdbId": "900008",
+   "basis": "manual_research",
+   "allSlots": "same",
+   "slots": [
+    {
+     "channelId": "ch9",
+     "start": 1894277340000,
+     "verdict": "other"
+    }
+   ]
+  },
+  "дом|": {
+   "verdict": "film",
+   "tmdbId": "900099",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "подводный мир океана|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "старый маяк на холме|": {
+   "verdict": "film",
+   "tmdbId": "900011",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "оранжерея|2017": {
+   "verdict": "film",
+   "tmdbId": "900012",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "неснятая картина без года|": {
+   "verdict": "film",
+   "tmdbId": "900020",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "хроника большой реки|2020": {
+   "verdict": "not_film",
+   "basis": "external_reference"
+  }
+ }
+}

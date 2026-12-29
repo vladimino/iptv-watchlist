@@ -1,0 +1,786 @@
+{
+ "schemaVersion": 1,
+ "id": "synthetic-e0",
+ "synthetic": true,
+ "now": "2030-01-10T12:00:00.000Z",
+ "programmeRunId": "synthetic-run",
+ "catalogue": [
+  {
+   "id": "tmdb_900001",
+   "tmdbId": "900001",
+   "canonicalIdentity": "tmdb:900001",
+   "title": "Видеодром",
+   "original": "Видеодром",
+   "aliases": [
+    "Видеодром"
+   ],
+   "year": 1983,
+   "runtime": 84,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900002",
+   "tmdbId": "900002",
+   "canonicalIdentity": "tmdb:900002",
+   "title": "Тихая гавань у дальнего моря",
+   "original": "Тихая гавань у дальнего моря",
+   "aliases": [
+    "Тихая гавань у дальнего моря"
+   ],
+   "year": 2001,
+   "runtime": 101,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900003",
+   "tmdbId": "900003",
+   "canonicalIdentity": "tmdb:900003",
+   "title": "Глория",
+   "original": "Глория",
+   "aliases": [
+    "Глория"
+   ],
+   "year": 1980,
+   "runtime": 123,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900004",
+   "tmdbId": "900004",
+   "canonicalIdentity": "tmdb:900004",
+   "title": "Глория",
+   "original": "Глория",
+   "aliases": [
+    "Глория"
+   ],
+   "year": 1999,
+   "runtime": 108,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900005",
+   "tmdbId": "900005",
+   "canonicalIdentity": "tmdb:900005",
+   "title": "1984",
+   "original": "1984",
+   "aliases": [
+    "1984"
+   ],
+   "year": 1984,
+   "runtime": 111,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900006",
+   "tmdbId": "900006",
+   "canonicalIdentity": "tmdb:900006",
+   "title": "Вий",
+   "original": "Вий",
+   "aliases": [
+    "Вий"
+   ],
+   "year": 1967,
+   "runtime": 77,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900007",
+   "tmdbId": "900007",
+   "canonicalIdentity": "tmdb:900007",
+   "title": "Вий",
+   "original": "Вий",
+   "aliases": [
+    "Вий"
+   ],
+   "year": 2014,
+   "runtime": 110,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900008",
+   "tmdbId": "900008",
+   "canonicalIdentity": "tmdb:900008",
+   "title": "Выход 8",
+   "original": "Выход 8",
+   "aliases": [
+    "Выход 8"
+   ],
+   "year": 2025,
+   "runtime": 95,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900009",
+   "tmdbId": "900009",
+   "canonicalIdentity": "tmdb:900009",
+   "title": "Дом",
+   "original": "Дом",
+   "aliases": [
+    "Дом"
+   ],
+   "year": 1990,
+   "runtime": 100,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900010",
+   "tmdbId": "900010",
+   "canonicalIdentity": "tmdb:900010",
+   "title": "Подводный мир океана",
+   "original": "Подводный мир океана",
+   "aliases": [
+    "Подводный мир океана"
+   ],
+   "year": 1990,
+   "runtime": 123,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900011",
+   "tmdbId": "900011",
+   "canonicalIdentity": "tmdb:900011",
+   "title": "Старый маяк на холме",
+   "original": "Старый маяк на холме",
+   "aliases": [
+    "Старый маяк на холме"
+   ],
+   "year": 1995,
+   "runtime": null,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900012",
+   "tmdbId": "900012",
+   "canonicalIdentity": "tmdb:900012",
+   "title": "Оранжерея",
+   "original": "Оранжерея",
+   "aliases": [
+    "Оранжерея"
+   ],
+   "year": 2018,
+   "runtime": 62,
+   "genres": [
+    "Драма"
+   ]
+  }
+ ],
+ "watchlist": [],
+ "observations": [
+  {
+   "key": "видеодром|",
+   "title": "Видеодром",
+   "normalizedTitle": "видеодром",
+   "year": null,
+   "duration": 85,
+   "durations": [
+    85
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch1",
+     "start": 1894276860000,
+     "end": 1894281960000
+    }
+   ]
+  },
+  {
+   "key": "тихая гавань у дальнего моря|",
+   "title": "Тихая гавань у дальнего моря",
+   "normalizedTitle": "тихая гавань у дальнего моря",
+   "year": null,
+   "duration": 103,
+   "durations": [
+    103
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch2",
+     "start": 1894276920000,
+     "end": 1894283100000
+    }
+   ]
+  },
+  {
+   "key": "глория|",
+   "title": "Глория",
+   "normalizedTitle": "глория",
+   "year": null,
+   "duration": 117,
+   "durations": [
+    117
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch3",
+     "start": 1894276980000,
+     "end": 1894284000000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "1984|",
+   "title": "1984",
+   "normalizedTitle": "1984",
+   "year": null,
+   "duration": 106,
+   "durations": [
+    106,
+    109
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch4",
+     "start": 1894277040000,
+     "end": 1894283400000
+    },
+    {
+     "channelId": "ch5",
+     "start": 1894277100000,
+     "end": 1894283640000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "вий|",
+   "title": "Вий",
+   "normalizedTitle": "вий",
+   "year": null,
+   "duration": 75,
+   "durations": [
+    75,
+    110
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch6",
+     "start": 1894277160000,
+     "end": 1894281660000
+    },
+    {
+     "channelId": "ch7",
+     "start": 1894277220000,
+     "end": 1894283820000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "выход 8|2025",
+   "title": "Выход 8",
+   "normalizedTitle": "выход 8",
+   "year": 2025,
+   "duration": 95,
+   "durations": [
+    95,
+    155
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch8",
+     "start": 1894277280000,
+     "end": 1894282980000
+    },
+    {
+     "channelId": "ch9",
+     "start": 1894277340000,
+     "end": 1894286640000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "дом|",
+   "title": "Дом",
+   "normalizedTitle": "дом",
+   "year": null,
+   "duration": 101,
+   "durations": [
+    101
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch10",
+     "start": 1894277400000,
+     "end": 1894283460000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "подводный мир океана|",
+   "title": "Подводный мир океана",
+   "normalizedTitle": "подводный мир океана",
+   "year": null,
+   "duration": 122,
+   "durations": [
+    122
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch11",
+     "start": 1894277460000,
+     "end": 1894284780000
+    }
+   ],
+   "tags": [
+    "negative"
+   ],
+   "storedDecision": {
+    "status": "no_confident_match",
+    "rejectedTmdbIds": [
+     "900010"
+    ]
+   }
+  },
+  {
+   "key": "старый маяк на холме|",
+   "title": "Старый маяк на холме",
+   "normalizedTitle": "старый маяк на холме",
+   "year": null,
+   "duration": 90,
+   "durations": [
+    90
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch12",
+     "start": 1894277520000,
+     "end": 1894282920000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "оранжерея|2017",
+   "title": "Оранжерея",
+   "normalizedTitle": "оранжерея",
+   "year": 2017,
+   "duration": 59,
+   "durations": [
+    59
+   ],
+   "description": "Молодой садовник приезжает в старую усадьбу, чтобы восстановить заброшенный зимний сад, и постепенно понимает, что каждое растение хранит память о прежних хозяевах дома. Ему предстоит выбрать между выгодной продажей земли и обещанием, данным одинокой хозяйке накануне долгой суровой зимы.",
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch13",
+     "start": 1894277580000,
+     "end": 1894281120000
+    }
+   ]
+  },
+  {
+   "key": "неснятая картина без года|",
+   "title": "Неснятая картина без года",
+   "normalizedTitle": "неснятая картина без года",
+   "year": null,
+   "duration": 95,
+   "durations": [
+    95
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch14",
+     "start": 1894277640000,
+     "end": 1894283340000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "хроника большой реки|2020",
+   "title": "Хроника большой реки",
+   "normalizedTitle": "хроника большой реки",
+   "year": 2020,
+   "duration": 92,
+   "durations": [
+    92
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch15",
+     "start": 1894277700000,
+     "end": 1894283220000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "фильм без записанного поиска|",
+   "title": "Фильм без записанного поиска",
+   "normalizedTitle": "фильм без записанного поиска",
+   "year": null,
+   "duration": 95,
+   "durations": [
+    95
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch16",
+     "start": 1894277760000,
+     "end": 1894283460000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "тихая гавань у дальнего моря|2001",
+   "title": "Тихая гавань у дальнего моря",
+   "normalizedTitle": "тихая гавань у дальнего моря",
+   "year": 2001,
+   "duration": 101,
+   "durations": [
+    101
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "shows": [
+    {
+     "channelId": "ch17",
+     "start": 1894277820000,
+     "end": 1894283880000
+    }
+   ],
+   "tags": [
+    "negative"
+   ],
+   "programmeRunId": "older-run"
+  }
+ ],
+ "tmdb": {
+  "movie/900001?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900001,
+   "title": "Видеодром",
+   "original_title": "Видеодром",
+   "release_date": "1983-06-01",
+   "runtime": 84,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900002?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900002,
+   "title": "Тихая гавань у дальнего моря",
+   "original_title": "Тихая гавань у дальнего моря",
+   "release_date": "2001-06-01",
+   "runtime": 101,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900003?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900003,
+   "title": "Глория",
+   "original_title": "Глория",
+   "release_date": "1980-06-01",
+   "runtime": 123,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900004?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900004,
+   "title": "Глория",
+   "original_title": "Глория",
+   "release_date": "1999-06-01",
+   "runtime": 108,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900005?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900005,
+   "title": "1984",
+   "original_title": "1984",
+   "release_date": "1984-06-01",
+   "runtime": 111,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900006?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900006,
+   "title": "Вий",
+   "original_title": "Вий",
+   "release_date": "1967-06-01",
+   "runtime": 77,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900007?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900007,
+   "title": "Вий",
+   "original_title": "Вий",
+   "release_date": "2014-06-01",
+   "runtime": 110,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900008?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900008,
+   "title": "Выход 8",
+   "original_title": "Выход 8",
+   "release_date": "2025-06-01",
+   "runtime": 95,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900009?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900009,
+   "title": "Дом",
+   "original_title": "Дом",
+   "release_date": "1990-06-01",
+   "runtime": 100,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900010?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900010,
+   "title": "Подводный мир океана",
+   "original_title": "Подводный мир океана",
+   "release_date": "1990-06-01",
+   "runtime": 123,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900011?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900011,
+   "title": "Старый маяк на холме",
+   "original_title": "Старый маяк на холме",
+   "release_date": "1995-06-01",
+   "runtime": 0,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900012?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900012,
+   "title": "Оранжерея",
+   "original_title": "Оранжерея",
+   "release_date": "2018-06-01",
+   "runtime": 62,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": "Молодой садовник приезжает в старую усадьбу, чтобы восстановить заброшенный зимний сад, и постепенно понимает, что каждое растение хранит память о прежних хозяевах дома. Ему предстоит выбрать между выгодной продажей земли и обещанием, данным одинокой хозяйке накануне долгой суровой зимы."
+  },
+  "search/movie?query=%D0%9E%D1%80%D0%B0%D0%BD%D0%B6%D0%B5%D1%80%D0%B5%D1%8F&language=ru-RU&include_adult=false": {
+   "total_pages": 1,
+   "results": [
+    {
+     "id": 900012,
+     "title": "Оранжерея",
+     "original_title": "Оранжерея",
+     "release_date": "2018-06-01"
+    }
+   ]
+  },
+  "search/movie?query=%D0%9F%D0%BE%D0%B4%D0%B2%D0%BE%D0%B4%D0%BD%D1%8B%D0%B9+%D0%BC%D0%B8%D1%80+%D0%BE%D0%BA%D0%B5%D0%B0%D0%BD%D0%B0&language=ru-RU&include_adult=false": {
+   "total_pages": 1,
+   "results": [
+    {
+     "id": 900010,
+     "title": "Подводный мир океана",
+     "original_title": "Подводный мир океана",
+     "release_date": "1990-06-01"
+    }
+   ]
+  },
+  "search/movie?query=%D0%9D%D0%B5%D1%81%D0%BD%D1%8F%D1%82%D0%B0%D1%8F+%D0%BA%D0%B0%D1%80%D1%82%D0%B8%D0%BD%D0%B0+%D0%B1%D0%B5%D0%B7+%D0%B3%D0%BE%D0%B4%D0%B0&language=ru-RU&include_adult=false": {
+   "total_pages": 1,
+   "results": [
+    {
+     "id": 900020,
+     "title": "Неснятая картина без года",
+     "original_title": "Неснятая картина без года",
+     "release_date": "2003-06-01"
+    }
+   ]
+  },
+  "movie/900020?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900020,
+   "title": "Неснятая картина без года",
+   "original_title": "Неснятая картина без года",
+   "release_date": "2003-06-01",
+   "runtime": 95,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "search/movie?query=%D0%A5%D1%80%D0%BE%D0%BD%D0%B8%D0%BA%D0%B0+%D0%B1%D0%BE%D0%BB%D1%8C%D1%88%D0%BE%D0%B9+%D1%80%D0%B5%D0%BA%D0%B8&language=ru-RU&include_adult=false&year=2020": {
+   "total_pages": 1,
+   "results": [
+    {
+     "id": 900021,
+     "title": "Хроника большой реки",
+     "original_title": "Хроника большой реки",
+     "release_date": "2020-06-01"
+    }
+   ]
+  },
+  "movie/900021?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900021,
+   "title": "Хроника большой реки",
+   "original_title": "Хроника большой реки",
+   "release_date": "2020-06-01",
+   "runtime": 92,
+   "genres": [
+    {
+     "id": 99,
+     "name": "документальный"
+    }
+   ],
+   "overview": ""
+  }
+ }
+}
