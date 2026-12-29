@@ -53,6 +53,24 @@ export function withoutTarget(anchors,metadata,filmId){
  return (Array.isArray(anchors)?anchors:[]).filter(anchor=>!(anchor.filmId&&anchor.filmId===filmId)&&!(anchor.tmdbId&&String(anchor.tmdbId)===tmdb)&&![anchor.title,...String(anchor.title??'').split('/')].some(title=>own.has(titleKey(title))));
 }
 
+// The owner's opinion of the target also sits in the free text of the profile (instruction, rules, other anchors' reasons): every sentence or
+// list item that names the target is dropped. A title is matched as written (case kept, so a rule word such as «heist» survives a Film «Heist»),
+// without a leading article or a sequel number; losing a neighbouring sentence is the safe side.
+const namePattern=name=>{
+ const bare=String(name??'').replaceAll('ё','е').replace(/\(\s*\d{4}\s*\)/g,' ').trim().replace(/^(The|A|An)\s+/,'').replace(/\s+(\d{1,2}|[IVX]{1,4})$/,'').trim();
+ return bare.length<2?null:new RegExp('(?<![\\p{L}\\p{N}])'+bare.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\p{L}\\p{N}])','u');
+};
+export function scrubTarget(profile,names){
+ const patterns=names.map(namePattern).filter(Boolean),named=text=>patterns.some(pattern=>pattern.test(text.replaceAll('ё','е')));
+ const scrub=value=>{
+  if(typeof value==='string')return named(value)?value.split(/(?<=[.;!?])(?=\s)|(?<=\n)/).filter(part=>!named(part)).join('').trim():value;
+  if(Array.isArray(value))return value.filter(item=>!(typeof item==='string'&&named(item))&&!(item&&typeof item.title==='string'&&named(item.title))).map(scrub);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,scrub(item)]));
+  return value;
+ };
+ return patterns.length?scrub(profile):profile;
+}
+
 // Two to four distinct mood labels are required by both contracts; the second source and then placeholders fill a short list.
 function moods(first,second){
  const out=[...new Set([...list(first,4,45),...list(second,4,45)])].slice(0,4);

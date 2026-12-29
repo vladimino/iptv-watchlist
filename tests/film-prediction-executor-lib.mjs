@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
+import {scrubTarget,withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
@@ -109,6 +109,12 @@ export async function executorCase({file,profileHash}){
    env.AI.run=model1;
    assert.deepEqual([down.failed,down.rating,down.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
    keywords=[];
+
+   // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay
+   const profile={predictionInstruction:'Контрасты: Black Dog 4.0 и Money Train 3.5. Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['Black Dog','сильный heist'],anchorFilms:[{title:'Other',reason:'лучше, чем Black Dog. Хорош темп.'}]};
+   assert.deepEqual(scrubTarget(profile,['Black Dog','Чёрный пёс','Heist']),{predictionInstruction:'Trespass 3.0. Правило heist важно; Toy Story 2=4.0.',positive:['сильный heist'],anchorFilms:[{title:'Other',reason:'Хорош темп.'}]});
+   assert.equal(scrubTarget(profile,['Toy Story 3']).predictionInstruction.includes('Toy Story'),false);
+   assert.deepEqual(scrubTarget(profile,['Unrelated']),profile);
 
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
