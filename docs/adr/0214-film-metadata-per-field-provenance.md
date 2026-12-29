@@ -1,6 +1,7 @@
 # ADR 0214: Each `film_metadata` field carries provenance bound to its value; one writer rule protects owner values and replaces an automatic value only with a higher-ranked observation
 
 **Status:** Accepted  
+**Amended by ADR 0321:** Amended in part by [ADR 0321](0321-collections-are-derived-from-provenance-and-exclusions.md) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2516#issuecomment-8203476980)): release facts are stored outside its field list and its no-refresh behaviour does not apply to them. It takes effect with the delivery that implements it.  
 **Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Decision 10 is unchanged for Films; the Person scope has its own `recheck_at` policy.  
 **Original decision date:** 2026-11-25 ([Product Owner final disposition](https://github.com/vladimino/iptv-watchlist/pull/988#issuecomment-7154541718): «Принимаю», after the [final technical review](https://github.com/vladimino/iptv-watchlist/pull/988#pullrequestreview-6052637302) of `c9b8ea2`).  
 **Recorded at:** 2026-11-24. Revised:

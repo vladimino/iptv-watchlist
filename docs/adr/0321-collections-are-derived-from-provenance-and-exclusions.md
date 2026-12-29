@@ -1,9 +1,9 @@
 # ADR 0321: Collections are D1 provenance and exclusions; composition, progress and release state are derived
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-29 (product contract); architecture disposition pending  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30 (Europe/Madrid; accepted as proposed)  
 **Recorded at:** 2026-12-29  
-**Approval source:** not documented  
+**Approval source:** [owner decision recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2516#issuecomment-8203476980)  
 **Related work:** [AIR-1257](https://trello.com/c/BxeNfmpc)  
 **Supersedes:** None. Amends in part ADR 0214, 0219, 0241, 0244 and 0256, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
