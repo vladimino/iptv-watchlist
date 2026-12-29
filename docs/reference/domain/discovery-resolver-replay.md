@@ -5,6 +5,7 @@
 ## Commands
 
 ```
+node scripts/discovery-resolver-replay.mjs build --rows rows.json --id <id> --now <ISO time> --out d.json
 node scripts/discovery-resolver-replay.mjs hash --dataset d.json
 node scripts/discovery-resolver-replay.mjs run --dataset d.json [--ref <git ref> | --code <dir>] --out results.json
 node scripts/discovery-resolver-replay.mjs compare --base base.json --new new.json --labels labels.json [--e0 e0.json] [--out report.json]
@@ -16,7 +17,7 @@ A rule slice `E(k)` is one commit. Run the same dataset file on the E0 ref, on `
 
 Each observation is evaluated once, as if new: the stored status, attempts and backoff are dropped, and the owner markers (rejected ids, «Не фильм», «Это фильм», revoked assignments) stay. The order is that of the paged chunk: screening, the scan-confirmed id, actionability at the pinned `now`, catalogue candidates, TMDB search when the catalogue does not answer, the score, the gate, the movie detail, the namesake search, and for a verification the per-duration anchor and the per-slot rule ([ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md)). The stored status is reported beside the outcome with `reachableNow`: whether the resolver would look at the stored row at the pinned time.
 
-Not replayed: the EPG scan ([ADR 0151](../../adr/0151-epg-known-film-title-collision.md) attachment before Discovery), chunk budgets and order, writes and fences, revalidation of verified rows, and owner assignments. A rule that needs a new input (for example other observations' decisions) needs that input in the dataset and in the script in the same commit. The script mirrors the composition of the candidate loop; `tests/discovery-resolver-replay.mjs` fails when those lines of `src/discovery.js` move.
+Not replayed: the EPG scan ([ADR 0151](../../adr/0151-epg-known-film-title-collision.md) attachment before Discovery), chunk budgets and order, writes and fences, revalidation of verified rows, and owner assignments. A rule that needs a new input (for example other observations' decisions) needs that input in the dataset and in the script in the same commit. The script mirrors the composition of the paged chunk. The alias index, the cheap pass and the candidate loop of `src/discovery.js` are pinned as exact text (`MIRRORED_SHA256`): a version whose blocks differ is refused, and the test fails. A commit that changes them re-mirrors the change in the script and updates the hash; the versions before it are then run with the script of their own commit, and their result files compared with the later one.
 
 ## Dataset
 
@@ -30,7 +31,7 @@ One JSON file, kept outside the repository because it holds production facts. On
 | `observations[]` | `key`, `title`, `normalizedTitle`, `year`, `duration`, `durations`, `description`, `categories`, `confirmedTmdbId`, `confirmedSlots`, `seenInLatestSnapshot`, `lastSeenAt`, `lastAiring`, `shows[] {channelId,start,end}`, `storedDecision`, `tags[]` |
 | `tmdb` | recorded answers keyed by the exact request path |
 
-`null` means the programme has no value. An absent `normalizedTitle`, `year`, `durations`, `description` or `shows` is refused as not captured.
+`null` means the programme has no value. The dataset is refused when an observation lacks any field of the table except `tags` and `confirmedSlots`, when a broadcast lacks `channelId`, `start` or `end`, or when a catalogue or watchlist film lacks `id`, `tmdbId`, `title`, `original`, `aliases`, `year` or `runtime`.
 
 The manifest of a set records: dataset id, capture time, programme run, discovery generation, schema version, code commit of the capture, the queries run with their row counts, catalogue coverage (complete, or the subset rule), the TMDB capture time, the number of observations per stratum and both SHA-256 values.
 
@@ -55,7 +56,7 @@ WHERE o.source_key='active' AND o.observation_key>?1 AND o.residence='active' AN
 ORDER BY o.observation_key LIMIT 500;
 
 -- Q2: facts of the sampled keys; ?1 = JSON array of at most 100 keys. Primary-key seeks: about 2 rows read per key.
-SELECT o.observation_key, o.last_seen_at, o.last_airing, o.payload_json, d.payload_json AS decision_json
+SELECT o.observation_key, o.seen_in_latest, o.programme_run_id, o.payload_json, d.payload_json AS decision_json
 FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key
 WHERE o.source_key='active' AND o.observation_key IN (SELECT value FROM json_each(?1));
 
@@ -77,7 +78,20 @@ FROM discovery_admission WHERE film_id>?1 AND state='current' ORDER BY film_id L
 SELECT ordinal, payload_json FROM published_epg_document WHERE programme_run_id=?1 AND kind='programme' ORDER BY ordinal;
 ```
 
-Rows read, with `A` active observations, `S` sampled keys, `C` admission rows: Q1 at most about `2A`; Q2 about `2S`; Q3 the slots of the sampled keys; Q4 about `C`; Q5 a few. Take `A` and `C` from a current count the owner has approved, not from a dated record. None of the queries scans a table per title.
+`build` turns the rows of Q0 and Q2 to Q5 into the dataset. Its input is one JSON object, each list holding the rows of all pages as D1 returns them: `{authority: <the Q0 row>, observations: [Q2], shows: [Q3], admissions: [Q4], report: [Q5], tmdb: {}}`. A missing column is refused. The mapping:
+
+| Dataset field | Source |
+| --- | --- |
+| `programmeRunId`; an observation's own `programmeRunId` when it differs | Q0 `programme_run_id`; Q2 `programme_run_id` |
+| observation `key`, `seenInLatestSnapshot`, `storedDecision` | Q2 `observation_key`, `seen_in_latest` (1, 0, null), `decision_json` (null when no decision) |
+| `title`, `normalizedTitle`, `year`, `durations` | the same names in Q2 `payload_json`; required there |
+| `duration`, `description`, `categories`, `confirmedTmdbId`, `confirmedSlots`, `lastSeenAt`, `lastAiring` | the same names in Q2 `payload_json`, which is the whole scan record: an omitted one is `null` or `[]` |
+| `shows[] {channelId, start, end}` | Q3 `channel_id`, `start_ms`, `end_ms` |
+| film `id`, `tmdbId`, `canonicalIdentity`, `movieTitles`, `externalIds`, `conflictingTmdbIds` | Q4 `film_id`, `tmdb_id`, `canonical_identity`, `movie_titles`, `external_ids`, `conflicting_tmdb_ids` |
+| film `title`, `original`, `aliases`, `year`, `runtime` | Q4 columns of the same names; JSON columns are parsed |
+| `watchlist[]` | `films` of the Q5 text joined in `ordinal` order |
+
+`tags` are added to the dataset by hand. Rows read, with `A` active observations, `S` sampled keys, `C` admission rows: Q1 at most about `2A`; Q2 about `2S`; Q3 the slots of the sampled keys; Q4 about `C`; Q5 a few. Take `A` and `C` from a current count the owner has approved, not from a dated record. None of the queries scans a table per title.
 
 A rule that uses other observations' verified decisions needs one more pass over `discovery_decision` (keyset on `observation_key`, `status='verified'`): that table has no index on `tmdb_id`, so the pass reads every decision once. It is not part of the E0 set.
 
@@ -96,18 +110,26 @@ Labels are a separate file, so a run never reads them: `{schemaVersion:1, observ
 - A slot label is `same`, `other` or `unknown` per `(channelId, start)`; `allSlots:"same"` records that every broadcast was checked. An attached slot without a label makes the resolution `unknown`.
 - The labeler sees the observation facts and external sources, not the replay output.
 - The split is computed: items tagged `negative` form the negative set; of the rest, a hash of the normalized title puts about one fifth into `holdout`. A rule is not tuned on holdout or negative items.
+- The `negative` tag is set by hand and `basis` is a declared string. That the labels and the negative set are independent is a process rule the tool does not verify.
 
 ## Report
 
-Per split, with numerators and denominators: correct, wrong Film, not a film, wrong slot, unknown, insufficient, precision on labelled resolutions, coverage, unresolved, missed films, TMDB requests and attached slots. Every changed decision is listed with the old and new outcome, the proposed TMDB id, the candidates with their title, year and runtime relations, the competitors, the slots, the anchor and the label.
+Per split (`all`, `tune`, `holdout`, `negative`, `queueStored` for observations with a stored decision, `queueNew` for the rest), with numerators and denominators: correct, wrong Film, not a film, wrong slot, unattached, unknown, insufficient, precision on labelled resolutions, coverage, unresolved, missed films, TMDB requests and attached slots. `delta` counts, per split, regressions, newly correct, new false positives and changed decisions. A decision changed when its outcome, anchor or attached slots changed; each is listed with the old and new outcome, the proposed TMDB id, the candidates with their title, year and runtime relations, the competitors, the slots, the lost slots, both anchors and the label.
 
-The verdict is `HOLD` on any new false positive, any regression of a correct resolution, any changed automatic decision that is not proven correct, or any observation with insufficient coverage. `no_blocker_observed` is not a GO.
+A resolution with no attached broadcast is `unattached`, not correct. The verdict is `HOLD` on:
+
+- a new false positive;
+- a regression: a correct resolution that is no longer correct, or a broadcast labelled as the Film that the base attached and the new version does not;
+- a changed automatic decision that is unlabelled, attaches nothing, or has an anchor duration the base lacked and no labelled broadcast of that length proves;
+- insufficient coverage in either run.
+
+`no_blocker_observed` is not a GO.
 
 The tool does not measure CPU time or D1 rows. Estimate write impact from the change in verified observations and attached slots (one decision and its history, one admission for a new or changed Film, one row per slot), and TMDB impact from `tmdbRequests`.
 
 ## Rules a change would touch
 
-Line numbers are those of commit `8189b4ac5`, the E0 baseline.
+Line numbers are those of commit `50ba5ce74`, the E0 baseline.
 
 ### Rules in force
 
@@ -119,16 +141,16 @@ Line numbers are those of commit `8189b4ac5`, the E0 baseline.
 | Runtime bands of the score; a conflict is a contradiction | `scored-resolution.js:106-114` |
 | Competitors are exact titles with a compatible year, whatever the runtime | `scored-resolution.js:115,127-131` |
 | `year_required` or a competitor gives `ambiguous` before any detail read | `scored-resolution.js:144-145`; `resolution-acceptance.js:5-10` |
-| Catalogue answers the title, so TMDB is not searched ([ADR 0304](../../adr/0304-search-tmdb-when-no-catalogue-year-is-compatible.md)) | `src/discovery.js:378-387` |
+| Catalogue answers the title, so TMDB is not searched ([ADR 0304](../../adr/0304-search-tmdb-when-no-catalogue-year-is-compatible.md)) | `src/discovery.js:402-411` |
 | Detail: title, year within one, one duration within `max(10, 12%)` without a year or `max(25, 20%)` with it | `resolution-acceptance.js:182-188` |
-| Detail: any compatible-year rival of the title blocks, whatever its runtime | `resolution-acceptance.js:189-190`; `discovery.js:342-352` |
-| Confirmation only from this observation's verified decision or an owner review ([ADR 0010](../../adr/0010-scored-detail-verification.md)) | `resolution-acceptance.js:32-39,255`; `discovery.js:340` |
+| Detail: any compatible-year rival of the title blocks, whatever its runtime | `resolution-acceptance.js:189-190`; `discovery.js:366-376` |
+| Confirmation only from this observation's verified decision or an owner review ([ADR 0010](../../adr/0010-scored-detail-verification.md)) | `resolution-acceptance.js:32-39,255`; `discovery.js:364` |
 | Short title, adjacent year: held unless the description matches ([ADR 0316](../../adr/0316-long-epg-description-confirms-a-short-title-adjacent-year-identity.md)) | `resolution-acceptance.js:203-235,276-284`; `discovery.js:105-128` |
 | New Film: exact title, known year, runtime within `max(10, 12%)` | `resolution-acceptance.js:196-201,285-286` |
 | Scan attachment only when one trusted identity remains ([ADR 0151](../../adr/0151-epg-known-film-title-collision.md)) | `src/sources.js:439-472` |
-| Per-duration anchor and per-slot eligibility, tolerance `min(10, max(5, 5%))` ([ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md)) | `discovery.js:624-636`; `src/domain/slot-evidence.js:25-27,59-68` |
-| Retries after 1, 2, 4, 7 days, five attempts, give-up re-checked after 30 days ([ADR 0007](../../adr/0007-persistent-discovery-evidence.md)) | `discovery.js:11,79-90,171-176,369-372` |
-| The gate is the only resolver and writer ([ADR 0036](../../adr/0036-scored-resolution-only.md)) | `discovery.js:362-368` |
+| Per-duration anchor and per-slot eligibility, tolerance `min(10, max(5, 5%))` ([ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md)) | `discovery.js:648-660`; `src/domain/slot-evidence.js:17-19,59-68` |
+| Retries after 1, 2, 4, 7 days, five attempts, give-up re-checked after 30 days ([ADR 0007](../../adr/0007-persistent-discovery-evidence.md)) | `discovery.js:11,79-90,195-200,393-396` |
+| The gate is the only resolver and writer ([ADR 0036](../../adr/0036-scored-resolution-only.md)) | `discovery.js:386-392` |
 
 ### What each change would touch
 

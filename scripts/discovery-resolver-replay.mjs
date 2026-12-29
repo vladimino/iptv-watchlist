@@ -3,6 +3,7 @@
 // recorded inputs, and a missing one makes the observation `insufficient`, never resolved and never held.
 // Contract: docs/reference/domain/discovery-resolver-replay.md.
 //
+//   node scripts/discovery-resolver-replay.mjs build --rows rows.json --id <id> --now <ISO> --out d.json
 //   node scripts/discovery-resolver-replay.mjs hash --dataset d.json
 //   node scripts/discovery-resolver-replay.mjs run --dataset d.json [--ref <ref>|--code <dir>] --out results.json
 //   node scripts/discovery-resolver-replay.mjs compare --base base.json --new new.json --labels labels.json [--e0 e0.json] [--out report.json]
@@ -29,6 +30,37 @@ function stable(value){
  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+stable(value[key])).join(',')+'}';
  return JSON.stringify(value??null);
 }
+// The rows of the reference queries (Q0, Q2 to Q5), exactly as D1 returns them, into a dataset. A missing column is refused.
+export function buildDataset(rows,{id,now}){
+ const column=(row,name)=>{if(!Object.hasOwn(row,name))throw new Error('column '+name+' is missing from a query result');return row[name];};
+ const json=(text,fallback)=>text==null?fallback:typeof text==='string'?JSON.parse(text):text;
+ const programmeRunId=column(rows.authority,'programme_run_id');
+ const shows=new Map();
+ for(const row of rows.shows){
+  const key=column(row,'observation_key'),list=shows.get(key)||[];
+  list.push({channelId:column(row,'channel_id'),start:column(row,'start_ms'),end:column(row,'end_ms')});shows.set(key,list);
+ }
+ const observations=rows.observations.map(row=>{
+  const key=column(row,'observation_key'),payload=json(column(row,'payload_json')),seen=column(row,'seen_in_latest'),run=column(row,'programme_run_id');
+  for(const field of ['title','normalizedTitle','year','durations'])if(payload?.[field]===undefined)throw new Error(key+': payload_json has no '+field);
+  // The stored payload is the whole record of the scan, so a field it omits is one the programme did not have.
+  return {key,title:payload.title,normalizedTitle:payload.normalizedTitle,year:payload.year,duration:payload.duration??null,durations:payload.durations,description:payload.description??null,
+   categories:payload.categories??[],confirmedTmdbId:payload.confirmedTmdbId==null?null:String(payload.confirmedTmdbId),...(payload.confirmedSlots?{confirmedSlots:payload.confirmedSlots}:{}),
+   seenInLatestSnapshot:seen==null?null:!!seen,lastSeenAt:payload.lastSeenAt??null,lastAiring:payload.lastAiring??null,shows:shows.get(key)||[],
+   storedDecision:json(column(row,'decision_json'),null),...(run===programmeRunId?{}:{programmeRunId:run})};
+ });
+ const film=value=>({id:String(value.id),tmdbId:value.tmdbId==null?null:String(value.tmdbId),canonicalIdentity:value.canonicalIdentity??null,title:value.title,original:value.original??null,
+  aliases:value.aliases??[],movieTitles:value.movieTitles??[],year:value.year??null,runtime:value.runtime??null,externalIds:value.externalIds??[],conflictingTmdbIds:value.conflictingTmdbIds??[]});
+ const catalogue=rows.admissions.map(row=>film({id:column(row,'film_id'),tmdbId:column(row,'tmdb_id'),canonicalIdentity:column(row,'canonical_identity'),title:column(row,'title'),original:column(row,'original'),
+  aliases:json(column(row,'aliases'),[]),movieTitles:json(column(row,'movie_titles'),[]),year:column(row,'year'),runtime:column(row,'runtime'),externalIds:json(column(row,'external_ids'),[]),conflictingTmdbIds:json(column(row,'conflicting_tmdb_ids'),[])}));
+ if(new Set(catalogue.map(item=>item.id)).size!==catalogue.length)throw new Error('a catalogue film was read twice');
+ const chunks=[...rows.report].sort((a,b)=>Number(a.ordinal)-Number(b.ordinal));
+ if(!chunks.length||chunks.some((row,index)=>Number(column(row,'ordinal'))!==index))throw new Error('the programme report chunks are not complete');
+ const report=JSON.parse(chunks.map(row=>column(row,'payload_json')).join(''));
+ if(!Array.isArray(report?.films))throw new Error('the programme report has no films');
+ return validateDataset({schemaVersion:1,id,now,programmeRunId,catalogue,watchlist:report.films.map(film),observations,tmdb:rows.tmdb??{}});
+}
+
 // The hash that pins labels: the observations only, so recording more TMDB answers does not invalidate a label.
 export function observationsSha256(dataset){
  return sha(stable([...dataset.observations].sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0)));
@@ -37,6 +69,43 @@ export function observationsSha256(dataset){
 export function splitOf(observation){
  if(observation.tags?.includes('negative'))return 'negative';
  return parseInt(sha(String(observation.normalizedTitle)).slice(0,2),16)%5===0?'holdout':'tune';
+}
+
+// The composition this script mirrors: the alias index, the cheap pass and the candidate loop of the paged chunk, as exact text. A version whose blocks
+// differ is refused, not replayed with the old order: re-mirror the change in `replayObservation` and update the hash in the same commit.
+export const MIRRORED_SHA256='65502d6274b13561303cfacdd245c6c8f33580b050096252674e441bed4c11fa';
+const MIRRORED_BLOCKS=[
+ [' const indexFilm=film=>{','\n'],
+ [' for(const film of [...Object.values(films),...watchlist])indexFilm(film);','\n'],
+ ['  const reason=screenedNonfilmReason(candidate,stored);','  pending.push(candidate);'],
+ [' if(!error)for(const candidate of pending){',' if(starved.length&&']
+];
+export function mirroredSha256(discoverySource){
+ const at=discoverySource.indexOf('async function resolvePagedDiscoveryChunk(');
+ if(at<0)throw new Error('the paged chunk is not in src/discovery.js');
+ return sha(MIRRORED_BLOCKS.map(([from,to])=>{
+  const start=discoverySource.indexOf(from,at),end=start<0?-1:discoverySource.indexOf(to,start+from.length);
+  if(end<0)throw new Error('a mirrored block is not in src/discovery.js: '+from.trim());
+  return discoverySource.slice(start,end);
+ }).join('\u0000'));
+}
+
+const isText=value=>typeof value==='string'&&value!=='';
+const isNullable=(value,test)=>value===null||test(value);
+const OBSERVATION_FIELDS={
+ title:isText,normalizedTitle:isText,year:v=>isNullable(v,Number.isInteger),duration:v=>isNullable(v,Number.isFinite),
+ durations:v=>Array.isArray(v)&&v.every(Number.isFinite),description:v=>isNullable(v,x=>typeof x==='string'),categories:Array.isArray,
+ confirmedTmdbId:v=>isNullable(v,isText),seenInLatestSnapshot:v=>isNullable(v,x=>typeof x==='boolean'),lastSeenAt:v=>isNullable(v,x=>Number.isFinite(Number(x))),
+ lastAiring:v=>isNullable(v,x=>Number.isFinite(Number(x))),storedDecision:v=>isNullable(v,x=>typeof x==='object'&&!Array.isArray(x)),
+ shows:v=>Array.isArray(v)&&v.length>0&&v.every(show=>isText(show?.channelId)&&Number.isFinite(show.start)&&Number.isFinite(show.end))
+};
+const FILM_FIELDS={id:isText,title:isText,original:v=>isNullable(v,x=>typeof x==='string'),aliases:Array.isArray,year:v=>isNullable(v,Number.isFinite),runtime:v=>isNullable(v,Number.isFinite)};
+// An absent field or a field of another shape is a capture error: a replay over it would compare two versions on facts neither of them would see.
+function checkFields(problems,name,record,fields){
+ for(const [field,test] of Object.entries(fields)){
+  if(record?.[field]===undefined)problems.push(name+': '+field+' was not captured');
+  else if(!test(record[field]))problems.push(name+': '+field+' has the wrong shape');
+ }
 }
 
 export function validateDataset(dataset){
@@ -52,10 +121,13 @@ export function validateDataset(dataset){
   if(!item?.key||seen.has(item.key))problems.push('missing or duplicate observation key: '+item?.key);
   seen.add(item?.key);
   // `null` means the programme has none; an absent field means it was not captured, which the gate cannot tell apart.
-  for(const field of ['normalizedTitle','year','durations','description','shows'])if(item?.[field]===undefined)problems.push(item?.key+': '+field+' was not captured');
+  checkFields(problems,item?.key,item,OBSERVATION_FIELDS);
  }
+ for(const film of Array.isArray(dataset?.catalogue)?dataset.catalogue:[])checkFields(problems,'catalogue '+(film?.id??film?.film_id),film,{...FILM_FIELDS,tmdbId:isText});
+ for(const film of Array.isArray(dataset?.watchlist)?dataset.watchlist:[])checkFields(problems,'watchlist '+film?.id,film,{...FILM_FIELDS,tmdbId:v=>isNullable(v,isText)});
+ if(Array.isArray(dataset?.catalogue)&&!dataset.catalogue.length)problems.push('catalogue is empty');
  if(!seen.size)problems.push('observations are empty');
- if(problems.length)throw new Error('invalid dataset: '+problems.join('; '));
+ if(problems.length)throw new Error('invalid dataset: '+problems.slice(0,20).join('; ')+(problems.length>20?'; and '+(problems.length-20)+' more':''));
  return dataset;
 }
 
@@ -64,6 +136,7 @@ export function loadResolver({ref=null,code=null}={}){
  const read=file=>ref?execFileSync('git',['show',ref+':'+file],{cwd:ROOT,encoding:'utf8',maxBuffer:64*1024*1024}):fs.readFileSync(path.join(code||ROOT,file),'utf8');
  const context=vm.createContext({URLSearchParams}),slots=vm.createContext({}),files={};
  for(const file of RESOLVER_FILES){const source=read(file);files[file]=sha(source);vm.runInContext(source,context,{filename:file});}
+ if(mirroredSha256(read('src/discovery.js'))!==MIRRORED_SHA256)throw new Error('the candidate loop of this version is not the one this script mirrors: replay it with the script of its own commit');
  const slotSource=read(SLOT_FILE);files[SLOT_FILE]=sha(slotSource);
  vm.runInContext(slotSource.replace(/^export /gm,''),slots,{filename:SLOT_FILE});
  let commit=null,dirty=null;
@@ -106,7 +179,7 @@ export async function replayObservation(live,dataset,item,shared){
   requests.used.push(request);return plain(dataset.tmdb[request]);
  };
  const row={key:item.key,split:splitOf(item),outcome:null,score:null,searched:false,considered:[],competitors:[],anchor:[],slots:[],requests,
-  stored:stored?{status:stored.status??null,reason:stored.reason??null,terminal:!!stored.terminalReason,reachableNow:live.call('resolutionActionability',candidate,plain(stored),now)}:null};
+  stored:stored?{status:stored.status??null,reason:stored.reason??null,terminal:!!stored.terminalReason,reachableNow:live.call('discoveryPassTakes',candidate,plain(stored),now)}:null};
  const held=(status,reason,klass='held')=>{row.outcome={class:klass,via:null,status,reason,tmdbId:null};return row;};
  const attach=(decision,via,reason)=>{
   row.outcome={class:'resolved',via,status:'verified',reason,tmdbId:String(decision.tmdbId)};
@@ -179,6 +252,7 @@ export function validateLabels(labels,results){
 }
 
 const WRONG=['wrong_film','wrong_not_film','wrong_slot'];
+const slotVerdict=(label,slot)=>(label?.slots||[]).find(item=>String(item.channelId)===String(slot.channelId)&&Number(item.start)===Number(slot.start))?.verdict??label?.allSlots??'unknown';
 export function classify(row,label){
  const outcome=row.outcome;
  if(outcome.class==='insufficient')return 'insufficient';
@@ -189,20 +263,25 @@ export function classify(row,label){
  if(!label||label.verdict==='unknown'||label.verdict==='ambiguous')return 'unknown';
  if(label.verdict==='not_film')return 'wrong_not_film';
  if(String(label.tmdbId)!==outcome.tmdbId)return 'wrong_film';
- const slotVerdict=slot=>(label.slots||[]).find(item=>String(item.channelId)===String(slot.channelId)&&Number(item.start)===Number(slot.start))?.verdict??label.allSlots??'unknown';
- const verdicts=row.slots.filter(slot=>slot.eligible).map(slotVerdict);
+ const verdicts=row.slots.filter(slot=>slot.eligible).map(slot=>slotVerdict(label,slot));
  if(verdicts.includes('other'))return 'wrong_slot';
+ // The right Film with no broadcast attached has proven nothing about an attachment.
+ if(!verdicts.length)return 'unattached';
  return verdicts.every(verdict=>verdict==='same')?'correct':'unknown';
 }
 
+const SPLITS={all:()=>true,tune:row=>row.split==='tune',holdout:row=>row.split==='holdout',negative:row=>row.split==='negative',
+ // The queue that exists (a stored decision) apart from observations the resolver has not judged yet.
+ queueStored:row=>!!row.stored,queueNew:row=>!row.stored};
+
 export function metrics(results,labels){
  const out={};
- for(const split of ['all','tune','holdout','negative']){
-  const rows=results.items.filter(row=>split==='all'||row.split===split),kinds=rows.map(row=>classify(row,labels[row.key]));
+ for(const [split,member] of Object.entries(SPLITS)){
+  const rows=results.items.filter(member),kinds=rows.map(row=>classify(row,labels[row.key]));
   const count=name=>kinds.filter(kind=>kind===name).length,wrong=kinds.filter(kind=>WRONG.includes(kind)).length;
   const resolved=rows.filter(row=>row.outcome.class==='resolved').length,evaluated=rows.length-count('insufficient');
   const filmLabels=rows.filter(row=>labels[row.key]?.verdict==='film'&&row.outcome.class!=='insufficient').length;
-  out[split]={total:rows.length,evaluated,resolved,correct:count('correct'),wrongFilm:count('wrong_film'),wrongNotFilm:count('wrong_not_film'),wrongSlot:count('wrong_slot'),unknown:count('unknown'),insufficient:count('insufficient'),
+  out[split]={total:rows.length,evaluated,resolved,correct:count('correct'),wrongFilm:count('wrong_film'),wrongNotFilm:count('wrong_not_film'),wrongSlot:count('wrong_slot'),unattached:count('unattached'),unknown:count('unknown'),insufficient:count('insufficient'),
    precision:{numerator:count('correct'),denominator:count('correct')+wrong},
    coverage:{numerator:resolved,denominator:evaluated},
    unresolved:{numerator:evaluated-resolved,denominator:evaluated},
@@ -213,30 +292,54 @@ export function metrics(results,labels){
  return out;
 }
 
-const signature=row=>stable({outcome:row.outcome,slots:row.slots.filter(slot=>slot.eligible).map(slot=>[slot.channelId,slot.start])});
+const attached=row=>row.slots.filter(slot=>slot.eligible);
+// The anchor is part of the decision: it decides which later broadcasts attach.
+const signature=row=>stable({outcome:row.outcome,anchor:row.anchor,slots:attached(row).map(slot=>[slot.channelId,slot.start])});
+// Broadcasts labelled as this Film that the base attached and the new version does not.
+function lostSlots(old,row,label){
+ if(label?.verdict!=='film'||old.outcome.tmdbId!==String(label.tmdbId))return [];
+ const kept=new Set(row.outcome.tmdbId===old.outcome.tmdbId?attached(row).map(slot=>slot.channelId+'|'+slot.start):[]);
+ return attached(old).filter(slot=>slotVerdict(label,slot)==='same'&&!kept.has(slot.channelId+'|'+slot.start));
+}
+// An anchor duration the base did not have is proven only by a broadcast of that length labelled as the same Film.
+function unprovenAnchor(old,row,label){
+ return row.anchor.filter(minutes=>!old.anchor.includes(minutes)&&!row.slots.some(slot=>slot.minutes===minutes&&slotVerdict(label,slot)==='same'));
+}
 
 export function compareResults(base,next,labelFile){
  if(base.observationsSha256!==next.observationsSha256)throw new Error('the two runs used different observations');
  if(base.datasetSha256!==next.datasetSha256)throw new Error('the two runs used different dataset files: rerun both on one file');
  const labels=validateLabels(labelFile,base),before=new Map(base.items.map(row=>[row.key,row]));
- const changed=[],hold=[];
+ const changed=[],hold=[],regressions=new Set(),newCorrect=new Set(),newFalsePositive=new Set();
  for(const row of next.items){
   const old=before.get(row.key);
   if(!old)throw new Error('key missing in the base run: '+row.key);
   const label=labels[row.key]??null,oldKind=classify(old,label),newKind=classify(row,label),differs=signature(old)!==signature(row);
-  if(newKind==='insufficient')hold.push({key:row.key,why:'insufficient_coverage'});
+  // A gap on either side hides what changed.
+  if(oldKind==='insufficient'||newKind==='insufficient')hold.push({key:row.key,why:'insufficient_coverage'});
   if(!differs)continue;
-  changed.push({key:row.key,split:row.split,label,oldKind,newKind,old:old.outcome,new:row.outcome,score:row.score,considered:row.considered,competitors:row.competitors,slots:row.slots,anchor:row.anchor,descriptionMatch:row.descriptionMatch??null,requests:row.requests,stored:row.stored});
-  if(WRONG.includes(newKind))hold.push({key:row.key,why:'new_false_positive:'+newKind});
-  if(oldKind==='correct'&&newKind!=='correct')hold.push({key:row.key,why:'regression'});
-  if(newKind==='unknown')hold.push({key:row.key,why:'unlabelled_automatic_decision'});
+  const lost=lostSlots(old,row,label),anchor=unprovenAnchor(old,row,label);
+  changed.push({key:row.key,split:row.split,label,oldKind,newKind,old:old.outcome,new:row.outcome,score:row.score,considered:row.considered,competitors:row.competitors,slots:row.slots,lostSlots:lost,oldAnchor:old.anchor,anchor:row.anchor,descriptionMatch:row.descriptionMatch??null,requests:row.requests,stored:row.stored});
+  const flag=why=>hold.push({key:row.key,why});
+  if(WRONG.includes(newKind)){flag('new_false_positive:'+newKind);newFalsePositive.add(row.key);}
+  if((oldKind==='correct'&&newKind!=='correct')||lost.length){flag('regression');regressions.add(row.key);}
+  if(newKind==='unknown')flag('unlabelled_automatic_decision');
+  if(newKind==='unattached')flag('automatic_decision_without_attachment');
+  // The other kinds of a resolution are held already.
+  if(newKind==='correct'&&anchor.length)flag('unproven_anchor');
+  if(newKind==='correct'&&oldKind!=='correct')newCorrect.add(row.key);
  }
+ const delta=Object.fromEntries(Object.entries(SPLITS).map(([split,member])=>{
+  const keys=new Set(next.items.filter(member).map(row=>row.key)),count=set=>[...set].filter(key=>keys.has(key)).length;
+  return [split,{regressions:count(regressions),newCorrect:count(newCorrect),newFalsePositive:count(newFalsePositive),changed:changed.filter(item=>keys.has(item.key)).length}];
+ }));
  return {
   // `no_blocker_observed` is not a GO: the rule still needs independent review and the owner's consent.
   verdict:hold.length?'HOLD':'no_blocker_observed',hold,
   base:base.version,new:next.version,
   metrics:{base:metrics(base,labels),new:metrics(next,labels)},
-  newCorrect:changed.filter(item=>item.newKind==='correct'&&item.oldKind!=='correct').map(item=>item.key),
+  delta,
+  newCorrect:[...newCorrect],
   changed
  };
 }
@@ -249,6 +352,7 @@ async function main(argv){
  }
  const read=name=>{if(!args[name])throw new Error('--'+name+' is required');return JSON.parse(fs.readFileSync(args[name],'utf8'));};
  const write=value=>{const text=JSON.stringify(value,null,1)+'\n';if(args.out)fs.writeFileSync(args.out,text);else process.stdout.write(text);};
+ if(command==='build')return write(buildDataset(read('rows'),{id:args.id,now:args.now}));
  if(command==='hash')return process.stdout.write(observationsSha256(validateDataset(read('dataset')))+'\n');
  if(command==='run')return write(await runReplay(read('dataset'),{ref:args.ref,code:args.code}));
  if(command==='compare'){
@@ -258,7 +362,7 @@ async function main(argv){
   if(report.verdict==='HOLD'||report.againstE0?.verdict==='HOLD')process.exitCode=1;
   return;
  }
- throw new Error('command must be hash, run or compare');
+ throw new Error('command must be build, hash, run or compare');
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=2;});

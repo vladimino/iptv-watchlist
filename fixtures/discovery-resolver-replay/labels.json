@@ -1,7 +1,28 @@
 {
  "schemaVersion": 1,
- "observationsSha256": "8b92ea9083feeb428c3646610405248f64dfa4a2dd73b5e4a4e1e57a2c602f76",
+ "observationsSha256": "b91509d39fe4fc31682a2c2056792ba1f5776eb2e4775a2d8c7dde2131e078df",
  "labels": {
+  "20000 лье под водой|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "голдфингер|1964": {
+   "verdict": "film",
+   "tmdbId": "900015",
+   "basis": "manual_research",
+   "allSlots": "same",
+   "slots": [
+    {
+     "channelId": "ch21",
+     "start": 1894278060000,
+     "verdict": "other"
+    }
+   ]
+  },
+  "большой концерт на площади|2019": {
+   "verdict": "not_film",
+   "basis": "external_reference"
+  },
   "видеодром|": {
    "verdict": "film",
    "tmdbId": "900001",

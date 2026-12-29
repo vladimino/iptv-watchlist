@@ -184,6 +184,51 @@
    "genres": [
     "Драма"
    ]
+  },
+  {
+   "id": "tmdb_900013",
+   "tmdbId": "900013",
+   "canonicalIdentity": "tmdb:900013",
+   "title": "20000 лье под водой",
+   "original": "20000 лье под водой",
+   "aliases": [
+    "20000 лье под водой"
+   ],
+   "year": 1954,
+   "runtime": 122,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900014",
+   "tmdbId": "900014",
+   "canonicalIdentity": "tmdb:900014",
+   "title": "20000 лье под водой",
+   "original": "20000 лье под водой",
+   "aliases": [
+    "20000 лье под водой"
+   ],
+   "year": 1975,
+   "runtime": 123,
+   "genres": [
+    "Драма"
+   ]
+  },
+  {
+   "id": "tmdb_900015",
+   "tmdbId": "900015",
+   "canonicalIdentity": "tmdb:900015",
+   "title": "Голдфингер",
+   "original": "Голдфингер",
+   "aliases": [
+    "Голдфингер"
+   ],
+   "year": 1964,
+   "runtime": 110,
+   "genres": [
+    "Драма"
+   ]
   }
  ],
  "watchlist": [],
@@ -201,6 +246,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch1",
@@ -222,6 +270,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch2",
@@ -243,6 +294,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch3",
@@ -268,6 +322,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch4",
@@ -298,6 +355,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch6",
@@ -328,6 +388,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch8",
@@ -357,6 +420,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch10",
@@ -381,6 +447,14 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": {
+    "status": "no_confident_match",
+    "rejectedTmdbIds": [
+     "900010"
+    ]
+   },
    "shows": [
     {
      "channelId": "ch11",
@@ -390,13 +464,7 @@
    ],
    "tags": [
     "negative"
-   ],
-   "storedDecision": {
-    "status": "no_confident_match",
-    "rejectedTmdbIds": [
-     "900010"
-    ]
-   }
+   ]
   },
   {
    "key": "старый маяк на холме|",
@@ -411,6 +479,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch12",
@@ -435,6 +506,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch13",
@@ -456,6 +530,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch14",
@@ -480,6 +557,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch15",
@@ -504,6 +584,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch16",
@@ -528,6 +611,9 @@
    "categories": [],
    "seenInLatestSnapshot": true,
    "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
    "shows": [
     {
      "channelId": "ch17",
@@ -539,6 +625,101 @@
     "negative"
    ],
    "programmeRunId": "older-run"
+  },
+  {
+   "key": "20000 лье под водой|",
+   "title": "20000 лье под водой",
+   "normalizedTitle": "20000 лье под водой",
+   "year": null,
+   "duration": 122,
+   "durations": [
+    122,
+    123
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
+   "shows": [
+    {
+     "channelId": "ch18",
+     "start": 1894277880000,
+     "end": 1894285200000
+    },
+    {
+     "channelId": "ch19",
+     "start": 1894277940000,
+     "end": 1894285320000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "голдфингер|1964",
+   "title": "Голдфингер",
+   "normalizedTitle": "голдфингер",
+   "year": 1964,
+   "duration": 110,
+   "durations": [
+    110,
+    140
+   ],
+   "description": null,
+   "categories": [],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
+   "shows": [
+    {
+     "channelId": "ch20",
+     "start": 1894278000000,
+     "end": 1894284600000
+    },
+    {
+     "channelId": "ch21",
+     "start": 1894278060000,
+     "end": 1894286460000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
+  },
+  {
+   "key": "большой концерт на площади|2019",
+   "title": "Большой концерт на площади",
+   "normalizedTitle": "большой концерт на площади",
+   "year": 2019,
+   "duration": 96,
+   "durations": [
+    96
+   ],
+   "description": null,
+   "categories": [
+    "Концерт"
+   ],
+   "seenInLatestSnapshot": true,
+   "confirmedTmdbId": null,
+   "lastSeenAt": 1894276800000,
+   "lastAiring": 1894280400000,
+   "storedDecision": null,
+   "shows": [
+    {
+     "channelId": "ch22",
+     "start": 1894278120000,
+     "end": 1894283880000
+    }
+   ],
+   "tags": [
+    "negative"
+   ]
   }
  ],
  "tmdb": {
@@ -710,6 +891,48 @@
    ],
    "overview": "Молодой садовник приезжает в старую усадьбу, чтобы восстановить заброшенный зимний сад, и постепенно понимает, что каждое растение хранит память о прежних хозяевах дома. Ему предстоит выбрать между выгодной продажей земли и обещанием, данным одинокой хозяйке накануне долгой суровой зимы."
   },
+  "movie/900013?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900013,
+   "title": "20000 лье под водой",
+   "original_title": "20000 лье под водой",
+   "release_date": "1954-06-01",
+   "runtime": 122,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900014?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900014,
+   "title": "20000 лье под водой",
+   "original_title": "20000 лье под водой",
+   "release_date": "1975-06-01",
+   "runtime": 123,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
+  "movie/900015?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900015,
+   "title": "Голдфингер",
+   "original_title": "Голдфингер",
+   "release_date": "1964-06-01",
+   "runtime": 110,
+   "genres": [
+    {
+     "id": 18,
+     "name": "драма"
+    }
+   ],
+   "overview": ""
+  },
   "search/movie?query=%D0%9E%D1%80%D0%B0%D0%BD%D0%B6%D0%B5%D1%80%D0%B5%D1%8F&language=ru-RU&include_adult=false": {
    "total_pages": 1,
    "results": [
@@ -778,6 +1001,31 @@
     {
      "id": 99,
      "name": "документальный"
+    }
+   ],
+   "overview": ""
+  },
+  "search/movie?query=%D0%91%D0%BE%D0%BB%D1%8C%D1%88%D0%BE%D0%B9+%D0%BA%D0%BE%D0%BD%D1%86%D0%B5%D1%80%D1%82+%D0%BD%D0%B0+%D0%BF%D0%BB%D0%BE%D1%89%D0%B0%D0%B4%D0%B8&language=ru-RU&include_adult=false&year=2019": {
+   "total_pages": 1,
+   "results": [
+    {
+     "id": 900022,
+     "title": "Большой концерт на площади",
+     "original_title": "Большой концерт на площади",
+     "release_date": "2019-06-01"
+    }
+   ]
+  },
+  "movie/900022?language=ru-RU&append_to_response=credits,translations,alternative_titles": {
+   "id": 900022,
+   "title": "Большой концерт на площади",
+   "original_title": "Большой концерт на площади",
+   "release_date": "2019-06-01",
+   "runtime": 96,
+   "genres": [
+    {
+     "id": 10402,
+     "name": "музыка"
     }
    ],
    "overview": ""
