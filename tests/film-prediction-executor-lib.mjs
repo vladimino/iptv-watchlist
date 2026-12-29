@@ -96,6 +96,18 @@ export async function executorCase({file,profileHash}){
    for(const result of named.results.slice(1)){assert.deepEqual(Object.keys(result),['filmId','title','failed','rating','p4','basis','webChars','color']);assert.deepEqual([result.failed,result.rating,result.p4,result.color],[null,4,1,'чёрно-белый'],JSON.stringify(result));assert.ok(result.webChars>0&&result.title);}
    assert.deepEqual(['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count),before);
    assert.equal((await run({filmIds:Array(21).fill('film:1')})).reason,'invalid_film_ids');
+   // compared models: listed ones only, each on the same prompt as the executor model
+   prompts.length=0;
+   const compared=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3','@cf/unknown/model']})).results[0].compared;
+   assert.deepEqual(compared,{'@cf/zai-org/glm-5.3':{rating:4,p4:1}});
+   const arms=prompts.filter(messages=>!messages[0].content.startsWith('Извлеки'));
+   assert.deepEqual([arms.length,arms[0][1].content===arms[1][1].content],[2,true]);
+   // a comparison that fails is named and keeps the executor result
+   const model1=env.AI.run;
+   env.AI.run=async(model,input)=>{if(model==='@cf/zai-org/glm-5.3'){assert.deepEqual([input.reasoning_effort,input.max_completion_tokens],['low',8000]);throw new Error('down');}return model1(model,input);};
+   const down=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3']})).results[0];
+   env.AI.run=model1;
+   assert.deepEqual([down.failed,down.rating,down.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
    keywords=[];
 
    env.PREDICTION_EXECUTOR='on';
