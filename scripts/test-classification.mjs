@@ -412,6 +412,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-answer-packet.mjs": {
+  "suite": "core"
+ },
  "discovery-lease-fences.mjs": {
   "suite": "core"
  },
