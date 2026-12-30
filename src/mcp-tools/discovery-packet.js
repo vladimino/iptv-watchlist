@@ -66,8 +66,8 @@ async function packetPreview(env,items){
       let entry=film.film;
       row.filmInCatalog=!!film.film;
       if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
-      else if(!item.addFilm)reason='film_absent';
-      else{
+      // Without addFilm an absent film is for the command rules: a confirmed id is accepted, any other is `film_absent`.
+      else if(item.addFilm){
        // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
        const built=await addFilmEntry(env,{tmdbId:item.tmdbId,key:item.key,observation:observed.record});
        if(built.refused)reason=built.refused;else{entry=built.entry;adding=true;}
