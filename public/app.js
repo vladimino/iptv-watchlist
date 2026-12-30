@@ -1469,7 +1469,7 @@ function rarityAvailable(){return (films||[]).some(film=>!!film.rarity)||(findsS
 // The grid is cut from the programme films alone: rarity in the Finds answer says nothing about them.
 function rarityGap(){return state.rareOnly&&!!report&&!(films||[]).some(film=>!!film.rarity);}
 // The one comet of every surface. It is not the sign of an exceptional find.
-function rareMark(film){return isRare(film)?`<span class="rare-badge" role="img" aria-label="Редкий гость" title="Редкий гость">${rareCometSVG()}</span>`:'';}
+function rareMark(film){return isRare(film)?`<span class="rare-badge" role="img" aria-label="Редкий гость" title="Редкий гость">${rareCometSVG()}Редкий гость</span>`:'';}
 // Genres, mechanics and moods are AND: the film has every selected value (ADR 0065 amendment).
 function hasAll(have,wanted){for(const value of wanted)if(!have.has(value))return false;return true;}
 function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && (!state.rareOnly||isRare(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size||hasAll(findsGenreKeys(film.genres),findsGenreKeys(state.genres))) && hasAnyCountry(film.countries,state.countries) && hasAll(facets.mechanics,state.mechanics) && hasAll(facets.moods,state.moods) && matchesChannels(film) && matchesExecution(film); }
@@ -2242,7 +2242,7 @@ function card(film){
   classes:`${film.catalogOnly?' is-catalog':''}${startedIds.has(String(film.id))?' is-started':''}${hasScore?' has-score':''}`,
   badges:catalogBadge(film)+soonBadge(film),
   titleLink:filmLinkHTML(film,filmTitleHTML(film)),
-  flags:lastChanceBadge(film)+rareMark(film),
+  flags:rareMark(film)+lastChanceBadge(film),
   tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
 // One show of the guide: the time column. A status is said only for the show on air (ADR 0288); an estimated end is marked «≈».
