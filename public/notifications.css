@@ -23,6 +23,8 @@
 .notify-status{margin:0;padding:14px;color:var(--muted);font-size:14px}
 .notify-group.is-anticipated .notify-group-name{color:var(--lime)}
 .notify-group.is-find .notify-group-name{color:#f3c981}
+.notify-group.is-rare .notify-group-name,.notify-group.is-rare_find .notify-group-name{color:#7fd6c8}
+.events-type-options button[hidden]{display:none}
 .notify-group.is-person .notify-group-name{color:var(--blue)}
 .notify-group-name{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:17px;font-weight:750;overflow-wrap:anywhere}
 .notify-group-name svg{flex:none}

@@ -46,6 +46,14 @@ function server(rows,{groupPage=10}={}){
 const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
 const ids=group=>plain(group.items.map(row=>row.id));
 
+// ---- rare guest words (ADR 0322): days only between two known ends with every day between them covered; a first known airing is not «never» ----
+{
+ const group={key:'rare',kind:'rare'},text=rare=>N.rowHtml(item(1,{rare}),group,{now:NOW});
+ assert.match(text({kind:'rare',startDay:'2027-03-01',previousDay:'2027-01-30',coveredDays:29}),/снова в программе после 29 дней/);
+ assert.match(text({kind:'rare',startDay:'2027-03-01',previousDay:'2027-01-30',coveredDays:20}),/снова в программе после перерыва/);
+ assert.match(text({kind:'rare',startDay:'2027-03-01',previousDay:null,coveredDays:null}),/первый известный показ/);
+}
+
 // ---- feed route answers 404: one read, nothing to show, no write ----
 {
  const calls=[];
