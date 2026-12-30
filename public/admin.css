@@ -866,6 +866,13 @@ button.fc-home{cursor:pointer}button.fc-home:hover:enabled{color:var(--lime);bac
 .cl-positions{list-style:none;margin:8px 0;padding:0}
 .cl-positions li{display:flex;flex-direction:column;padding:5px 0;font-size:14px}
 @media(max-width:800px){.cl .f-seg{width:100%;display:flex}.cl .f-seg button{flex:1 1 0;min-height:44px;padding:2px 4px}.cl .ch-select{flex:1 1 100%;min-height:44px;font-size:16px}.cl-q{flex:1 1 100%;height:44px;font-size:16px}.cl .pc-button{min-height:44px}}
+/* AIR-1261: the limits of the «Списки» overview on /admin/collections. */
+.cl-limits{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px;margin-bottom:18px;padding:14px;border:1px solid var(--line);border-radius:12px;min-width:0}
+.cl-limits h2,.cl-limits p{flex:1 0 100%;margin:0}
+.cl-limits label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);min-width:0}
+.cl-limits input{width:100%;min-height:38px}
+.cl-limits p:empty{display:none}
+@media(max-width:760px){.cl-limits label,.cl-limits button{flex:1 0 100%}.cl-limits input,.cl-limits button{min-height:44px}}
 /* AIR-1298: «Прогноз» on the Film card. */
 .fc-pred{margin:24px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:14px}.fc-pred[hidden]{display:none}.fc-pred>b{display:block;color:var(--muted);font-size:13px;margin-bottom:2px}.fc-pred p{margin:0 0 2px}.fc-pred .fc-stuck{color:#f3c981}.fc-pred>.pc-link{min-height:44px}.fc-pred>.pc-error{margin-top:8px}
 #admin-stuck{margin-bottom:22px}

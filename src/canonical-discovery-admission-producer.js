@@ -13,7 +13,7 @@
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
 import {reconcileOwnOrigin} from './canonical-producer-adapters.js';
 import {mutateFilm} from './canonical-mutations.js';
-import {reconcileDiscoveryMovie} from './discovery-unified-admission.js';
+import {reconcileDiscoveryMovie,reconcileDiscoveryMovies} from './discovery-unified-admission.js';
 import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -346,27 +346,38 @@ export async function admitDiscoveryFilms(env,{films={},written=[],deadline=null
    out[DISCOVERY_ADMISSION_REFUSALS.has(error?.code)?'refused':'failed']++;
   }
  };
- let attempts=0;
+ const settleUnit=async(input,done)=>{
+  if(done.errorClass&&done.outcome==='failed'){out[DISCOVERY_ADMISSION_REFUSALS.has(done.errorClass)?'refused':'failed']++;return;}
+  const retryable=admissionRetryable(done);
+  const state=done.outcome==='admitted'||done.outcome==='attached'?'applied':done.outcome==='present'?'noop':retryable?'unsettled':'refused';
+  if(state==='noop')out.noop++;else if(state==='refused')out.refused++;else if(state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
+  // AIR-721: only an entry that carries an explicit Russian title proof, and only after the film unit reached a terminal result; the film unit never depends on it and a failure here is counted, never thrown.
+  if(input.titleSource&&(state==='applied'||state==='noop')){if(tight())out.localizationDeferred=(out.localizationDeferred||0)+1;else await localize(input.tmdbId);}
+ };
  const unit=async input=>{
-  attempts++;
-  let result;
-  try{
-   const done=await reconcileDiscoveryMovie(env,input.tmdbId,{now:clock});
-   const retryable=admissionRetryable(done);
-   result={state:done.outcome==='admitted'||done.outcome==='attached'?'applied':done.outcome==='present'?'noop':retryable?'unsettled':'refused'};
-   if(result.state==='noop')out.noop++;else if(result.state==='refused')out.refused++;else if(result.state==='applied')out.applied++;else out.unsettled=(out.unsettled||0)+1;
-  }catch(error){
+  let done;
+  try{done=await reconcileDiscoveryMovie(env,input.tmdbId,{now:clock});}
+  catch(error){
    if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;
    return;
   }
-  // AIR-721: only an entry that carries an explicit Russian title proof, and only after the film unit reached a terminal result; the film unit never depends on it and a failure here is counted, never thrown.
-  if(input.titleSource&&(result.state==='applied'||result.state==='noop')){if(tight())out.localizationDeferred=(out.localizationDeferred||0)+1;else await localize(input.tmdbId);}
+  await settleUnit(input,done);
  };
- const keys=[...new Set(written)];
- for(const key of keys){
-  if(late()||attempts>=admitLimit){out.deferred++;continue;}
+ // The written films are admitted together (one plan, chunked commits); the deadline stops between chunks.
+ const batch=[];
+ for(const key of [...new Set(written)]){
+  if(late()||batch.length>=admitLimit){out.deferred++;continue;}
   const input=admissionInput(key,films[key],clock());
-  if(input)await unit(input);
+  if(input)batch.push(input);
+ }
+ if(batch.length){
+  try{
+   const results=await reconcileDiscoveryMovies(env,batch.map(input=>input.tmdbId),{now:clock,deadline});
+   for(const input of batch){
+    const done=results.get(input.tmdbId);
+    if(done)await settleUnit(input,done);else out.deferred++;
+   }
+  }catch{out.failed+=batch.length;}
  }
  try{
   if(!late()){const settled=await reconcileOwnOrigin(env,{origin:DISCOVERY_ORIGIN,operations:discoveryAdmissionRegistry(env,now),now:clock});out.reconciled=Number(settled?.considered??settled?.results?.length??0);}

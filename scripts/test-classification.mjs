@@ -109,9 +109,21 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1292. Recheck of a missing Russian title or synopsis: schedule on settle and on the catch-up page, lowest lane, owner lock, Russian values kept, data that appears later arrives."
  },
+ "catalog-enrichment-tv.mjs": {
+  "suite": "core",
+  "note": "AIR-1299, ADR 0328. A TMDB TV Film in enrichment: typed tv:<id> anchor, movie/TV number safety, TV payload and localization, agreement, credits from Letterboxd, failure states, idempotency, the settled backlog."
+  },
  "film-release.mjs": {
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
+ },
+ "collections-home-film.mjs": {
+  "suite": "core",
+  "note": "AIR-1263. /api/collections/selection and /film, the Finds collection filter cut before the LIMIT by film.id, refusal, saved scenario key; no write on read."
+ },
+ "collections-ui.mjs": {
+  "suite": "core",
+  "note": "AIR-1263. Film page lists popup and section (autosave, «Сохранено» after success only, restore and retry, global exclusion) and the main page filter selection."
  },
  "collections-events.mjs": {
   "suite": "core",
@@ -2678,6 +2690,9 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admission-many.mjs": {
+  "suite": "core"
+ },
  "film-admission-tmdb-first.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."
@@ -3128,6 +3143,9 @@ export const FILES={
  "legacy-prediction-runner-retired.mjs": {
   "suite": "core"
  },
+ "prediction-run-list.mjs": {
+  "suite": "core"
+ },
  "film-prediction-submit-contract-lib.mjs": {
   "suite": "core"
  },
@@ -3206,6 +3224,9 @@ export const FILES={
   "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
  "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-census-slices.mjs": {
   "suite": "core"
  },
  "film-prediction-selection-rows-read.mjs": {

@@ -159,6 +159,46 @@ async function clConfirmed() {
   else clMessage(collectionsUnknown(result) ? CL_UNKNOWN : `Не получилось (${result.error}). Ничего не изменено.`, true);
 }
 
+// ---- the limits of the overview ----
+const CL_LIMITS = [{key: 'collections.near_percent', input: '#cl-near', max: 50}, {key: 'collections.few_count', input: '#cl-few', max: 999}];
+const clLimits = {items: null, busy: false};
+function clLimitsShow(values, status) {
+  const items = values?.editable?.available ? values.editable.items : null;
+  clLimits.items = items;
+  for (const limit of CL_LIMITS) {
+    clEl(limit.input).value = items ? items[limit.key].value : '';
+    clEl(limit.input).disabled = !items;
+  }
+  clEl('#cl-limits-save').disabled = !items;
+  clEl('#cl-limits-status').textContent = items ? status || '' : 'Сохранённые пороги не прочитаны: менять их сейчас нельзя.';
+}
+async function clLimitsLoad(status) {
+  const answer = await collectionsLimitsGet();
+  clLimitsShow(answer.status === 200 ? answer.body : null, status);
+}
+async function clLimitsSave() {
+  if (clLimits.busy || !clLimits.items) return;
+  const wanted = CL_LIMITS.map(limit => ({...limit, value: Number(clEl(limit.input).value), item: clLimits.items[limit.key]}));
+  if (wanted.some(limit => !Number.isInteger(limit.value) || limit.value < 1 || limit.value > limit.max)) {
+    clEl('#cl-limits-status').textContent = 'Нужны целые числа: процент от 1 до 50, фильмы от 1 до 999.';
+    return;
+  }
+  const changed = wanted.filter(limit => limit.value !== limit.item.value);
+  if (!changed.length) {clEl('#cl-limits-status').textContent = 'Нечего сохранять.'; return;}
+  clLimits.busy = true;
+  clEl('#cl-limits-save').disabled = true;
+  let message = 'Сохранено.';
+  for (const limit of changed) {
+    const answer = await collectionsLimitPost({key: limit.key, value: limit.value === limit.item.default ? null : limit.value, expectedRevision: limit.item.revision});
+    if (answer.status === 200 && answer.body?.outcome === 'applied') continue;
+    message = answer.status === 409 && answer.body?.outcome === 'rejected' ? 'Значение уже изменилось в другом месте. Показано то, что записано сейчас.'
+      : 'Сайт не подтвердил запись. Показано то, что записано сейчас.';
+    break;
+  }
+  clLimits.busy = false;
+  await clLimitsLoad(message);
+}
+
 // ---- page ----
 function clRender() {
   for (const button of document.querySelectorAll('#cl-tabs button')) button.setAttribute('aria-pressed', String(button.dataset.tab === clState.tab));
@@ -247,8 +287,10 @@ async function clStart() {
   clState.tab = CL_TABS.includes(params.get('tab')) ? params.get('tab') : 'exclusions';
   clState.q = params.get('q') || '';
   clEl('#cl-q').value = clState.q;
+  clEl('#cl-limits').addEventListener('submit', event => {event.preventDefault(); clLimitsSave();});
+  clLimitsLoad();
   clEl('.cl').addEventListener('click', clClick);
-  clEl('.cl').addEventListener('submit', event => {event.preventDefault(); const query = event.target.q.value.trim(); if (query) clSearch(query);});
+  clEl('#cl-content').addEventListener('submit', event => {event.preventDefault(); const query = event.target.q.value.trim(); if (query) clSearch(query);});
   clEl('#cl-q').addEventListener('input', event => {clState.q = event.target.value.trim(); clState.confirm = null; clUrl(); if (clState.tab === 'exclusions') clRender();});
   clEl('#cl-collection').addEventListener('change', event => {clState.collection = event.target.value; clSwitch();});
   const lists = await collectionsGet('');

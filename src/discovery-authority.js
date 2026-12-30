@@ -1658,6 +1658,8 @@ const transferOrigin=(context,gate)=>{
 // (never inside a batch, no network in a transaction): a lost wake is recovered by the reconcile, an old Worker version has no hook, and while the producer is dormant (not bundled, schema absent, control not active) it is a no-op.
 async function wakeEnrichment(env){
  if(typeof CatalogEnrichmentRunner==='undefined')return;
+ // One operation of many writes (the «Лимб» packet) asks once, after its last write (`env.deferredWake`).
+ if(env.deferredWake){env.deferredWake.wanted=true;return;}
  try{if(await CatalogEnrichmentRunner.hasRunnable(env,{now:new Date().toISOString()}))await CatalogEnrichmentRunner.kick(env);}catch{/* the reconcile recovers a lost wake */}
 }
 async function transferHasOrigin(db){

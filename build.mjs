@@ -19,6 +19,7 @@ assets['/filter-memory.js']={body:fs.readFileSync('public/filter-memory.js','utf
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/countries.js']={body:fs.readFileSync('public/countries.js','utf8'),type:'text/javascript'};
+assets['/film-lists.js']={body:fs.readFileSync('public/film-lists.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
 assets['/person-bell.js']={body:fs.readFileSync('public/person-bell.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
@@ -172,7 +173,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/event-reference-d1.js','EventReferenceD1','const {requireD1Route}=EventAuthority;\n'+
   'const {PROBE_SQL,eventRecordSchemaVerdict,eventOccurredAt,legacyKeyOf,publishEvent,readEvent}=EventRecordStore;'),
  scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\n'+
-  'const {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n'),
+  'const {controlGuard,leaseGuard,tvAnchorSql}=CatalogEnrichmentPlan;\n'),
  scoped('src/canonical-producer-fence.js','ProducerFence'),
  scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\n'+
   'const {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;'),
@@ -360,7 +361,8 @@ writeAtomic('dist/server/index.js',[
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;\n'+
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
-  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);'),
+  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
+  'const reconcileDiscoveryMovies=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovies(...args);'),
  scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
@@ -599,7 +601,8 @@ writeAtomic('dist/server/index.js',[
  scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),
  scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\n'+
   'const {UpstreamCooldownSkip}=UpstreamCooldown;\n'+
-  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'+
+  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,mapTvGenres,readYear,readRuntime,readOriginalTitle,isTvAnchor,tvIdOf}=CatalogEnrichmentPlan;\n'+
+  'const pageTmdbObservation=(...args)=>LetterboxdRatedAdmission.pageTmdbObservation(...args);\n'+
   'const {tmdbDetailOf}=FilmTmdbDetail;\n'),
  scopedImports('src/film-release.js','FilmRelease','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
@@ -634,7 +637,7 @@ writeAtomic('dist/server/index.js',[
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
   'const {staleTmdbCredits}=CatalogEnrichmentCreditRemoval;\n'+
-  'const {writeFilmTmdbDetail,missingSchema}=FilmTmdbDetail;\n'+
+  'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
   'const {ensureReleaseRow,releaseAnchor,releaseReady,writeFilmRelease}=FilmRelease;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
@@ -763,7 +766,7 @@ writeAtomic('dist/server/index.js',[
   'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
-  'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
+  'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead,dueTvFilms,markTvFilms}=CatalogEnrichmentStore;\n'+
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
@@ -792,8 +795,8 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
  scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
-  'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
-  'const {filmWitnessSpecs,ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\n'+
+  'const {RETRY_POLICY,digestOf,markFailedAttempt,reserveKeyedReceipts}=CanonicalReceipts;\n'+
+  'const {OPERATION_KEY_ROUNDS,filmWitnessSpecs,keyedRequestIdOf,ownedAttemptCondition,reconcileOperationKey,runOperationKey}=ReceiptOperationKey;\n'+
   'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\n'+
   'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
   'const {admissionOperationKey}=LetterboxdAdmissionD1;\n'+
@@ -803,7 +806,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {claimLedgerEligibleProofGuard,claimLedgerGuard,claimLedgerGuardStatement,readClaimLedgerDecision}=ClaimLedgerVeto;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/discovery-unified-admission.js','DiscoveryUnifiedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\n'+
-  'const {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
+  'const {TMDB_MOVIE_PROOF_KIND,admitTmdbMany,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/letterboxd-diary-feed.js','LetterboxdDiaryFeed','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;\n'+
@@ -819,7 +822,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
   'const {readCompletedAt}=CollectionEvents;\nconst {listAnticipated}=FilmAnticipation;\nconst {genreKey,genresOf,startedFilmsStatement}=FilmSearchReader;\nconst {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\nconst {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
-  'const {CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
+  'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
@@ -828,8 +831,8 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
   'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
-  'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
+  'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
+  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {readCollectionLimits}=OwnerSettings;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

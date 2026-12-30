@@ -473,6 +473,15 @@ for(const stage of ['legacy','r2','prepared']){
  assert.equal(out.state,'done');assert.ok(out.failed>=1);
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
 }
+{
+ // the read of the written films' current rows fails: the pass is counted, never thrown
+ const file=database();
+ admit(file,603);
+ const env=envOf(file,{onQuery:async sql=>{if(sql.includes('tmdb_id IN (SELECT value FROM json_each'))throw new Error('D1 transport');}});
+ const out=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:SOON,sweepLimit:0,localizationLimit:0});
+ assert.equal(out.state,'done');assert.equal(out.failed,1);
+ assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
+}
 
 // 11. The REAL call path (review of #590): `upsertAdmissions` of src/discovery-authority.js with the module in the global scope, as the Worker bundle has it. (a) The caller's `canonicalDeadline` (else `deadline`) is what reaches the unit; (b) a call with
 // NOTHING written still reaches it (so the bounded sweep and reconcile run); (c) a past budget defers the admission and a later empty call completes it; (d) the hook never changes the call's result and never throws.

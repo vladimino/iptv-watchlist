@@ -105,7 +105,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 
 .runtime-input{display:flex;flex-direction:column;gap:6px}.runtime-input span{font-size:12px;color:var(--muted)}.runtime-input input{width:100%;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px 10px;font-size:14px}
 .rare-badge{display:flex;align-items:center;gap:5px;width:max-content;max-width:100%;margin-top:8px;padding:3px 7px;border:1px solid #7f74ad;border-radius:5px;background:#2b2640;color:#cfc4ff;font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap}.rare-badge svg{flex:none}.guide-rare{display:block;flex-basis:100%;width:100%;grid-column:1/-1}.guide-rare .rare-badge{margin-top:4px}
-.film-rarity{margin:0 0 12px;padding:10px 12px;border:1px solid #7f74ad;border-radius:8px;background:#2b2640}.film-rarity p{margin:0}.film-rarity .film-rarity-title{display:flex;align-items:center;gap:6px;margin-bottom:4px;color:#cfc4ff}
+.film-shows-title{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.film-shows-title .rare-badge{margin:0}.film-rarity-facts{display:flex;flex-wrap:wrap;gap:8px 36px;margin:0 0 14px}.film-rarity-facts dt{margin:0 0 3px;color:var(--muted);font-size:11px}.film-rarity-facts dd{margin:0;font-size:17px;font-weight:650}.film-rarity-facts small{color:var(--muted);font-size:12px;font-weight:400}
 .last-chance-badge{display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:100%;margin-top:8px;padding:3px 7px;border:1px solid #987548;border-radius:5px;background:#392e1f;color:#f3c981;font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap}.last-chance-badge svg{flex:none}
 
 
@@ -497,5 +497,20 @@ html:not(.events-screen) .event-head .event-status{position:relative;gap:0;paddi
 html.events-screen .activity-event{padding:12px 14px;gap:12px}html.events-screen .event-icon{width:34px;height:34px;border-radius:9px}html.events-screen .event-icon svg{width:19px;height:19px}
 @media(min-width:761px){html.events-screen .events-main{position:relative;min-height:calc(100dvh - 165px)}html.events-screen .events-main>.activity{position:absolute;inset:0;display:flex;flex-direction:column}html.events-screen .events-main .activity-scroll{flex:1;min-height:0;max-height:none}html.events-screen .filters>.events-results{margin-bottom:0}}
 .film-shows-head{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:36px;margin-bottom:6px}.film-section .film-shows-head h2{margin:0}.film-wrong{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font-size:13px;text-decoration:none;white-space:nowrap}
+/* AIR-1263: «Списки» on the Film page. */
+.film-lists{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}
+.film-lists a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);text-decoration:none;overflow-wrap:anywhere}
+.film-lists a:hover{border-color:var(--lime);color:var(--lime)}
+.film-lists-dialog{width:min(420px,calc(100vw - 24px))}
+.film-lists-options{list-style:none;margin:0 0 12px;padding:0}
+.film-lists-options label{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;overflow-wrap:anywhere}
+.film-lists-options input{flex:none;width:20px;height:20px;accent-color:var(--lime)}
+.film-lists-error{margin:0 0 6px;color:#ffcfbd;font-size:13px}
+.film-lists-error .film-link{padding:0;min-height:32px}
+.film-lists-global{margin:0 0 12px;font-size:14px}
+.film-lists-action{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;cursor:pointer}
+.film-lists-toast{position:sticky;bottom:0;margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-left:4px solid #3fb950;border-radius:8px;background:var(--surface);font-size:14px}
+.film-lists-toast:empty{padding:0;border:0;margin:0}
+.film-lists-button:disabled{opacity:.45;cursor:not-allowed}
 /* AIR-1261: six sections in one row on a phone. */
 @media(max-width:480px){.main-nav a{padding:0 2px;font-size:12.5px}}

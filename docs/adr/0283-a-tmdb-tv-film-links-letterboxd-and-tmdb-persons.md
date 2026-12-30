@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2009#issuecomment-7995740758)  
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)  
 **Supersedes:** None. Amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (which Films the link covers)  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0328:** [ADR 0328](0328-catalog-enrichment-enriches-an-admitted-tmdb-tv-film.md) (Accepted 2026-12-30): a TMDB TV id of this anchor rule is an enrichment anchor, so "TMDB TV is not an enrichment source" no longer holds; the link rule and the Letterboxd credit source are unchanged.
 
 ## Context
 

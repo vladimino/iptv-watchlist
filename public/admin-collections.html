@@ -23,6 +23,13 @@
     <div class="admin-workspace">
       <nav class="admin-views" aria-label="Разделы"><a href="/admin" data-return-carry>Панель управления</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/collections" aria-current="page" data-return-carry>Списки</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
       <div class="admin-main ch cl">
+        <form id="cl-limits" class="cl-limits" aria-labelledby="cl-limits-title" novalidate>
+          <h2 id="cl-limits-title">Пороги обзора</h2>
+          <label>Почти завершены: остаток меньше, %<input id="cl-near" class="pc-input" type="number" min="1" max="50" step="1" inputmode="numeric" disabled></label>
+          <label>Осталось мало: остаток меньше, фильмов<input id="cl-few" class="pc-input" type="number" min="1" max="999" step="1" inputmode="numeric" disabled></label>
+          <button type="submit" class="pc-button" id="cl-limits-save" disabled>Сохранить</button>
+          <p id="cl-limits-status" class="pl-note" role="status">Читаю…</p>
+        </form>
         <div class="ch-filters">
           <div id="cl-tabs" class="f-seg" role="group" aria-label="Что показать"><button type="button" data-tab="exclusions" aria-pressed="true">Исключения</button><button type="button" data-tab="history" aria-pressed="false">Источники и импорты</button><button type="button" data-tab="unsettled" aria-pressed="false">Нерешённые</button></div>
           <select id="cl-collection" class="ch-select" aria-label="Список"><option value="">Все списки</option></select>

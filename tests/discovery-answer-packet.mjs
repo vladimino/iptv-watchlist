@@ -125,7 +125,7 @@ assert.match((await run({...issued.body.confirmation,pin:'x'.repeat(64)})).text,
 env.DISCOVERY_PACKET_QUERY_BUDGET=900;
 const before=env.DB.calls.queries;
 const first=await run(issued.body.confirmation);
-// Query ceiling of one add and one existing Film: 798 before the run reused its gate, schema and TMDB answers, 502 after.
+// Query ceiling of one add and one existing Film: 798 before the run reused its gate, schema and TMDB answers, 502 after; then one enrichment wake per call.
 assert.ok(env.DB.calls.queries-before<=600,'queries '+(env.DB.calls.queries-before));
 assert.equal(first.error,false,first.text);
 assert.deepEqual([first.body.state,first.body.stopped,first.body.totals.applied,first.body.totals.remaining],['partial','call_budget',2,4],first.text);

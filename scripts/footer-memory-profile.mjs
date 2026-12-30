@@ -30,6 +30,16 @@ const G1 = '22222222-2222-4222-8222-222222222222', H = 3600000;
 const RELATIONAL = process.env.RELATIONAL === '1', P7 = RELATIONAL ? createHash('sha256').update('p7').digest('hex') : 'p7';
 const sha = text => createHash('sha256').update(text).digest('hex');
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+// The versions the code compares stored predictions with, read from the source: a fixture pinned to an older version holds no current prediction (schema 2, ADR 0324).
+// A Buffer, not a string, so the source text does not weigh on the measured heap.
+const VERSIONS = (() => {
+  const text = fs.readFileSync(path.join(cwd, 'src/enrichment.js'));
+  return Object.fromEntries(['FINGERPRINT_SCHEMA_VERSION', 'FINGERPRINT_PROMPT_VERSION', 'PREDICTION_PROMPT_VERSION'].map(name => {
+    const at = text.indexOf('\nconst ' + name + '='), value = at < 0 ? NaN : parseInt(text.toString('utf8', at + name.length + 8, at + name.length + 16), 10);
+    if (!(value > 0)) throw new Error('src/enrichment.js does not declare ' + name + ' as a number');
+    return [name, value];
+  }));
+})();
 
 if (process.argv.includes('--build')) {
   fs.rmSync(FIX, {recursive: true, force: true}); fs.mkdirSync(FIX, {recursive: true});
@@ -52,12 +62,12 @@ if (process.argv.includes('--build')) {
   const catalogFilms = []; for (let i = 0; i < 2600; i++) {const c = catalog['tmdb_' + tmdbOf(i * 3 % N_CATALOG)]; catalogFilms.push({id: c.id, tmdbId: c.tmdbId, title: c.title, original: c.original, year: c.year, genres: c.genres, poster: c.poster, shows: showsFor()});}
   const programme = {runId: G1, updatedAt: T, watchlistCount: watchlistFilms.length, watchlistUpdatedAt: T, films: programmeFilms, catalogFilms, stats: {epgStart: T, epgEnd: T, channels: 120, scanned: 90000, titleMissing: 0, titleProvisional: 3, metadataMissing: 2}};
   const watchlist = {updatedAt: T, films: watchlistFilms};
-  const fpSchema = 1, promptVersion = 1;
-  const prediction = () => ({predictedRating: Math.round((2.5 + rnd() * 2.4) * 10) / 10, probability4Plus: Math.round(rnd() * 100) / 100, confidence: pick(['low', 'medium', 'high']), matchSignals: [text(70), text(70), text(70)], mainRisk: text(150), moodLabels: [text(9), text(10)], tasteProfileVersion: 7, tasteProfileHash: P7, fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, predictionPromptVersion: promptVersion, generatedAt: T, trigger: 'scheduled'});
-  const features = () => ({fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, invalidatedAt: null, plotMechanics: [text(90), text(90), text(90), text(90)], moodLabels: [text(9), text(10), text(8)], execution: {pacing: text(30), tone: text(30), payoff: 'strong', craft: text(40), ending_quality: 'mixed', hero_vulnerability: 'high'}});
+  const fpSchema = VERSIONS.FINGERPRINT_SCHEMA_VERSION, fpPrompt = VERSIONS.FINGERPRINT_PROMPT_VERSION, promptVersion = VERSIONS.PREDICTION_PROMPT_VERSION;
+  const prediction = () => ({predictedRating: Math.round((2.5 + rnd() * 2.4) * 10) / 10, probability4Plus: Math.round(rnd() * 100) / 100, confidence: pick(['low', 'medium', 'high']), matchSignals: [text(70), text(70), text(70)], mainRisk: text(150), moodLabels: [text(9), text(10)], tasteProfileVersion: 7, tasteProfileHash: P7, fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: fpPrompt, predictionPromptVersion: promptVersion, generatedAt: T, trigger: 'scheduled'});
+  const features = () => ({fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: fpPrompt, invalidatedAt: null, plotMechanics: [text(90), text(90), text(90), text(90)], moodLabels: [text(9), text(10), text(8)], execution: {pacing: text(30), tone: text(30), payoff: 'strong', craft: text(40), ending_quality: 'mixed', hero_vulnerability: 'high'}});
   // The R2 view index is the older mirror the overlays start from: the same entries with their stored facts (all replaced by D1 at d1).
   const index = {};
-  for (let i = 0; i < N_CATALOG; i++) {if (i >= 5600) {index['tmdb_' + tmdbOf(i)] = i % 9 === 0 ? {watched: true, actualRating: 3.5} : {}; continue;} const f = features(), item = {fingerprintHash: 'f', fingerprint: {plotMechanics: f.plotMechanics, moodLabels: f.moodLabels, execution: f.execution, fingerprintHash: 'f'}, prediction: prediction(), impactFeatures: {fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, plotMechanics: f.plotMechanics.slice(0, 2), execution: {pacing: f.execution.pacing}}, moodFacet: {mappingVersion: 3, rawLabels: f.moodLabels, moodIds: ['calm', 'dark'], mapping: [], unmapped: []}}; if (i % 9 === 0) {item.watched = true; item.actualRating = Math.round(rnd() * 10) / 2;} index['tmdb_' + tmdbOf(i)] = item;}
+  for (let i = 0; i < N_CATALOG; i++) {if (i >= 5600) {index['tmdb_' + tmdbOf(i)] = i % 9 === 0 ? {watched: true, actualRating: 3.5} : {}; continue;} const f = features(), item = {fingerprintHash: 'f', fingerprint: {plotMechanics: f.plotMechanics, moodLabels: f.moodLabels, execution: f.execution, fingerprintHash: 'f'}, prediction: prediction(), impactFeatures: {fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: fpPrompt, plotMechanics: f.plotMechanics.slice(0, 2), execution: {pacing: f.execution.pacing}}, moodFacet: {mappingVersion: 3, rawLabels: f.moodLabels, moodIds: ['calm', 'dark'], mapping: [], unmapped: []}}; if (i % 9 === 0) {item.watched = true; item.actualRating = Math.round(rnd() * 10) / 2;} index['tmdb_' + tmdbOf(i)] = item;}
   for (let i = 0; i < 1500; i++) {const lid = i < N_LID ? lidOf(i) : lidOf(200000 + i); index[lid] = {watched: true, actualRating: i % 3 ? Math.round(rnd() * 10) / 2 : null, ...(i % 2 ? {watchlist: true} : {})};}
   const queueIds = Object.keys(catalog);
   const queue = {schemaVersion: 3, programmeRunId: G1, hotPending: queueIds.slice(0, 3000), coldPending: queueIds.slice(3000, 9000), pending: queueIds.slice(0, 9000), priorityCount: 3000, coldRemaining: 6000, retries: Object.fromEntries(queueIds.slice(0, 2000).map((id, i) => [id, {attempts: 1 + i % 3, retryAt: now + (i % 5 - 2) * H, lastError: text(40)}])), work: Object.fromEntries(queueIds.slice(0, 4000).map(id => [id, {migration: false, reason: 'missing'}]))};
@@ -112,7 +122,7 @@ if (process.argv.includes('--build')) {
   for (let i = 0; i < N_PRED; i++) {
     const id = 'tmdb_' + tmdbOf(i), display = {...prediction(), filmId: id, runId: 'run-' + i}, f = features();
     sql += `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},7,${q(P7)},'f',${fpSchema},${promptVersion},${display.predictedRating},${q('pv/' + id)},${q('a'.repeat(64))},${q(T)},${q(JSON.stringify(display))});\n`;
-    sql += `INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},'f',${fpSchema},1,${q(T)},NULL,${q('fp/' + id)},${q('b'.repeat(64))},${q(JSON.stringify(f))});\n`;
+    sql += `INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},'f',${fpSchema},${fpPrompt},${q(T)},NULL,${q('fp/' + id)},${q('b'.repeat(64))},${q(JSON.stringify(f))});\n`;
   }
   // Ratings (d1/open, Stages A, B and C flipped): the owner's marks and ratings as `personal_fact` rows of the Film that holds the alias.
   const fact = (scheme, value, kind, factValue) => `INSERT OR IGNORE INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) SELECT film_id,${q(kind)},${factValue},${q(T)},'owner',film_id,${q(sha(scheme + value + kind))},1,${q(T)} FROM film_external_id WHERE scheme=${q(scheme)} AND value=${q(value)} AND trusted=1 AND conflicting=0;\n`;
@@ -146,7 +156,7 @@ if (process.argv.includes('--build')) {
     const basis = label => ({basis_version: BASIS_VERSION, year_state: 'present', year_digest: sha(label + ':y'), year_digest_source: 'field_row', runtime_state: 'present', runtime_digest: sha(label + ':r'), runtime_digest_source: 'field_row', synopsis_state: 'present', synopsis_digest: sha(label + ':s'), synopsis_digest_source: 'value', genres_state: 'missing', genres_digest: null, genres_digest_source: null, original_title_state: 'present', original_title: 'O', credits_state: 'present', credits_signature: 'director:p1', credits_people_version: 1});
     for (let i = 0; i < N_PRED; i++) {
       const filmId = 'film:tmdb:' + tmdbOf(i), f = features(), shown = prediction();
-      const g = {runId: 'seed-run', inputDigest: 'd-' + filmId, discriminator: 0, ...R.fingerprintIdentityOf({...f, content: filmId, kind: 'profile'}), schemaVersion: fpSchema, promptVersion: 1, produced: 'generated', generatedAt: T};
+      const g = {runId: 'seed-run', inputDigest: 'd-' + filmId, discriminator: 0, ...R.fingerprintIdentityOf({...f, content: filmId, kind: 'profile'}), schemaVersion: fpSchema, promptVersion: fpPrompt, produced: 'generated', generatedAt: T};
       const payload = {...shown, filmId, predictedRating: Math.round(shown.predictedRating), tasteProfileVersion: 7, tasteProfileHash: P7, fingerprintHash: g.fingerprintHash, runId: 'seed-run'};
       const version = {versionId: R.versionIdOf(payload), payloadJson: canonicalJson(payload), predictedRating: payload.predictedRating, probability4Plus: payload.probability4Plus, confidence: payload.confidence, profileVersion: 7, profileHash: P7, predictionPromptVersion: promptVersion, runId: 'seed-run', generatedAt: T};
       const result = await repo.commitVersion({filmId, expected: {state: 'absent'}, version, generation: g, basis: basis('v' + i), generationBasis: basis('g' + i), fence});
@@ -200,7 +210,7 @@ if (ROUTE !== 'legacy') {
     globalThis.__P17E_SEAM__ = {
       route: async () => ({route: ROUTE, token: 'profile'}), recovery: async () => recovery,
       planner: (_env, db) => S.createSelectionPlanner(db, {providers: {admission: {sql: 'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}}, verdictOf: async facts => new Map(facts.map(fact => [fact.filmId, {verdict: 'compatible', migration: false}]))}),
-      context: async () => ({now: Date.now(), profileHash: P7, profileVersion: 7, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1, programmeRunId: G1}),
+      context: async () => ({now: Date.now(), profileHash: P7, profileVersion: 7, fingerprintSchemaVersion: VERSIONS.FINGERPRINT_SCHEMA_VERSION, fingerprintPromptVersion: VERSIONS.FINGERPRINT_PROMPT_VERSION, predictionPromptVersion: VERSIONS.PREDICTION_PROMPT_VERSION, programmeRunId: G1}),
     };
   }
 }

@@ -118,7 +118,8 @@ export function buildModelInput(snapshot){
  const original=text(snapshot.view.originalTitle);
  const titleSource=snapshot.titleSource;
  const originalSource=FIELD_SOURCES.originalTitle.source;
- const trustedTmdbId=snapshot.tmdb?.state==='present'?snapshot.tmdb.id:null;
+ // a series' title proof names the token `tv:<id>` (ADR 0328)
+ const trustedTmdbId=snapshot.tmdb?.state==='present'?snapshot.tmdb.id:snapshot.tvToken??null;
  if(unreadable.has('originalTitle'))fields.originalTitle={state:'unknown',proof:'unknown',value:null,reason:'read_failed',source:originalSource};
  else if(original===null)fields.originalTitle={state:'missing',proof:'missing',value:null,reason:'empty',source:originalSource};
  else fields.originalTitle=classifyOriginalProof(snapshot.view.originalTitle,titleSource,trustedTmdbId,originalSource);
@@ -720,6 +721,7 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
    credits:item.credits.map(credit=>{const name=item.names.get(credit.personId);return {personId:credit.personId,role:credit.role,ordinal:credit.ordinal,name:name?.value??null,nameReason:name?.tier==='owner_conflict'?'name_conflict':null};}),
    title:title?.unavailable?{value:null,state:'unknown',reason:title.unavailable}:title?.tier==='owner_conflict'?{value:null,state:'unknown',reason:'title_conflict'}:{value:title?.value??null,state:'ok'},
    tmdb:proof.tmdb?{state:'present',id:proof.tmdb}:{state:'missing',id:null},
+   ...(!proof.tmdb&&proof.tmdbTv?{tvToken:'tv:'+proof.tmdbTv}:{}),
    unreadable:[],
   });
   // Canonical model names stay the effective holders; the persisted signature is the merged legacy-compatible form (not claimed to be the only persistable form).
