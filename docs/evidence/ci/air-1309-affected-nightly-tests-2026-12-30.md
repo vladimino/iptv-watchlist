@@ -80,7 +80,7 @@ Added to mean core feedback at higher load:
 
 ## 6. Addendum, 30 Dec 2026, after the merge
 
-**Corrections of the selector.** A review found references that gave neither an edge nor "unresolvable": a path after a variable (`root+'/src/x.js'`, also as a template), a path inside a longer text (`node scripts/x.mjs`, the code given to `node -e`), and `path.join(cwd,'src','domain','x.js')` in a module that also joins a file directly in `src/`. They now reach the file, or its directory when the name is computed; `tests/test-impact.mjs` has a case for each. A registry that loads but names no non-functional test gave three green empty jobs; it now makes them red.
+**Corrections of the selector.** A review found references that gave neither an edge nor "unresolvable": a path after a variable (`root+'/src/x.js'`, also as a template), a path inside a longer text (`node scripts/x.mjs`, the code given to `node -e`), and `path.join(cwd,'src','domain','x.js')` in a module that also joins a file directly in `src/`. These forms now reach the file. With a computed name they reach the files that the module's literals match, or the whole directory when none matches; a partial match can still miss a file. `tests/test-impact.mjs` has a case for each form. A registry that loads but names no non-functional test gave three green empty jobs; it now makes them red.
 
 Measured before (`2a50a3f64`) and after the correction:
 
@@ -92,9 +92,9 @@ Measured before (`2a50a3f64`) and after the correction:
 | Runner minutes of the files, median / p90 / max | 12.1 / 16.6 / 21.1 | same |
 | Core shadow, mean / median of the skipped weight | 45.3% / 58.8% | same; 107 more picks |
 | Pairs of non-functional test and file it reaches, on `c85c84d43` | 50,640 | 50,846: 206 added, none lost |
-| The same for core | 427,253 | 434,492: 7,239 added, none lost |
+| The same for core | 427,253 | 434,495: 7,242 added, none lost |
 
-So the 40 merges and nine failures contain no case that the gap would have missed. Three core tests that counted as unresolvable are now followed: the script they reach imports by `import(R+'/scripts/...')`. Still silent, by [the guidance](../../process/testing-guidance.md#tests-the-affected-test-selector-can-follow): paths made only of variables, path pieces spread from an array, and package scripts.
+So the 40 merges and nine failures contain no case that the gap would have missed. Three core tests that counted as unresolvable are now followed: the script they reach imports by `import(R+'/scripts/...')`. Other references are still missed in silence. Known examples, not a complete list: paths of variables only, a computed name beside another file named in the same directory, an unknown base with a computed name or a listing, a working directory, a bare directory as a command argument, package scripts and unusual string building ([guidance](../../process/testing-guidance.md#tests-the-affected-test-selector-can-follow)).
 
 **First runs on GitHub.** All jobs were green. Duration is from the start to the end of the job; the wait is from its creation to its start.
 

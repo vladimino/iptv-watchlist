@@ -75,7 +75,17 @@ for(const [label,file,expected] of cases){
   assert.deepEqual([reached.unresolved,reached.seen.has('src/mutated.js'),reached.dirs.has('src/')],[[],false,false],'and nothing broad by '+code);
  }
  const route=buildGraph(textTree({...BASE,'src/worker.js':"const page='/walked/';"})).reach('src/worker.js');
- assert.deepEqual([route.seen.size,route.dirs.size],[1,0],'a route in product code is no path');}
+ assert.deepEqual([route.seen.size,route.dirs.size],[1,0],'a route in product code is no path');
+ // A module of src/ that imports fs or child_process does open files.
+ for(const [file,code] of [['src/y.js',"readFileSync(root+'/src/y.js')"],['migrations/0001.sql','readFileSync(`${root}/migrations/0001.sql`)'],['migrations/0001.sql',"readdirSync(root+'/migrations')"],['src/d/y.js',"path.join(root,'src','d','y.js')"]])
+  for(const source of ['node:fs','fs','node:child_process','child_process',null]){
+   const {seen,dirs}=buildGraph(textTree({'src/y.js':'1;','src/d/y.js':'1;','migrations/0001.sql':'','src/tool.js':(source?`import * as io from '${source}';`:'')+code})).reach('src/tool.js');
+   const found=seen.has(file)||[...dirs.keys()].some(dir=>file.startsWith(dir));
+   if(source)assert.ok(found,file+' by '+code+' with '+source);else if(!code.startsWith('path.join'))assert.ok(!found,'a route without fs: '+code);
+  }}
+// A sparse array is read, and a very long text takes linear time (quadratic time would run into the file limit).
+assert.equal(scan('["a",,"b"].join(",")').parseError,undefined);
+scan('const x=`'+'a'.repeat(2e6)+' ${name}`;const y="'+'.'.repeat(2e6)+'a";');
 // A file named only in a message is not the source of a computed import().
 for(const [code,count] of [["throw new Error('see src/b.js, src/ first')",1],['throw new Error(`no src/${name}`)',1],["path.join(root,'src',name)",0]])
  assert.equal(buildGraph(textTree({'src/b.js':'1;','tests/x.mjs':'await import(process.env.TARGET);'+code})).reach('tests/x.mjs').unresolved.length,count,code);

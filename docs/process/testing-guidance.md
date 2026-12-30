@@ -39,7 +39,12 @@ A mutation harness finds the rule it mutates by exact source text (an anchor). M
 `scripts/test-impact.mjs` reads the source of a test to find what it depends on ([rules](agent-workflow.md#affected-nightly-tests-on-a-pull-request)). Keep that readable:
 
 1. **Name a repository file as a literal:** `import '../src/x.js'`, `readFileSync('src/x.js')`, `spawnSync(node, ['scripts/x.mjs'])`. These are followed too: a path after a variable (`root + '/src/x.js'`), in pieces (`path.join(root, 'src', 'domain', 'x.js')`) and inside a longer text (`execSync('node scripts/x.mjs')`, the code given to `node -e`). For a computed name (`'src/' + name`), keep the names as literals in the same module; otherwise the whole directory becomes the dependency.
-   **Not followed, and not reported:** a path that is only variables (`path.join(root, file)`) when no module the test loads has the name as a literal, path pieces kept in an array and spread into the call, and a package script (`npm run build`). Name the file beside such a call.
+   **The selector cannot see everything, and it does not report what it misses.** Known examples, not a complete list; name the file as a literal beside such code:
+   - a path of variables only (`path.join(root, file)`) when no module the test loads has the name as a literal;
+   - a computed name beside a literal that names another file of the same directory: one match replaces the edge to the whole directory;
+   - an unknown base with a computed name or a directory listing (`readdirSync(SRC + '/domain')`, `SRC` imported);
+   - a working directory (the `cwd` option, `cd x && ...`), a bare directory as a command argument (`ls src`) and a package script (`npm run build`);
+   - unusual string building, such as path pieces spread from an array.
 2. **A module that only does `import(variable)` names its source beside it.** Without that the test is unresolvable and runs on every code change; `tests/test-impact.mjs` fails for a non-functional test like this.
 3. **No list of tests per source file exists or should be added.** Edges come from the source, suites and kinds from `scripts/test-classification.mjs`.
 4. `node scripts/test-impact.mjs --base origin/main --head HEAD` prints the selection of committed work locally.

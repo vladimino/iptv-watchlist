@@ -78,21 +78,24 @@ function strings(node,found={out:[],names:[]}){
 }
 // 'src/'+name+'.js' and `src/${name}.js` -> ['src/',null,'.js'].
 function parts(node){
+ if(!node)return [null]; // a hole in an array
  if(node.type==='BinaryExpression'&&node.operator==='+')return [...parts(node.left),...parts(node.right)];
  if(node.type==='TemplateLiteral')return node.quasis.flatMap((quasi,index)=>[quasi.value.cooked,...(index<node.expressions.length?[null]:[])]).filter(part=>part!=='');
- return [node?constant(node):null];
+ return [constant(node)];
 }
 // path.join(root,'src',name) and ['src','x.js'].join('/') are the pieces of one path, as root+'/src/'+name is.
 const joined=nodes=>nodes.flatMap((node,index)=>[...(index?['/']:[]),...parts(node)]);
 // The paths inside a longer text: a shell command, the code given to node -e, a message.
 const PATH_IN_TEXT=/[\w.\/-]+/g;
+// The end of a text made of these characters. Read backwards: /[...]*$/ takes quadratic time on a long text.
+const ending=(text,characters)=>{let at=text.length;while(at&&characters.test(text[at-1]))at--;return text.slice(at);};
 export function scan(text){
  let tree;
  const options={ecmaVersion:'latest',allowHashBang:true,allowReturnOutsideFunction:true,allowAwaitOutsideFunction:true};
  try{tree=parse(text,{...options,sourceType:'module'});}
  catch{try{tree=parse(text,{...options,sourceType:'script'});}catch(error){return {parseError:error.message};}}
  const facts={imports:[],literals:new Set(),words:new Set(),pathWords:new Set(),computed:[],listed:[],consts:new Map(),unknownImports:0};
- const note=value=>{if(value.length<300&&!/\s/.test(value))facts.literals.add(value);for(const word of value.match(PATH_IN_TEXT)??[])if(word!==value)facts.words.add(word.replace(/\.+$/,''));};
+ const note=value=>{if(value.length<300&&!/\s/.test(value))facts.literals.add(value);for(const word of value.match(PATH_IN_TEXT)??[])if(word!==value)facts.words.add(word.slice(0,word.length-ending(word,/\./).length));};
  // The pieces of one string: neighbours are put together, and what stands before an unknown piece ends in the start of a path: root+'/src/'+name, `node scripts/${name}.mjs`.
  const compute=(pieces,call)=>{
   const list=[];for(const piece of pieces)if(piece!==null&&typeof list.at(-1)==='string')list[list.length-1]+=piece;else list.push(piece);
@@ -100,7 +103,7 @@ export function scan(text){
    if(head===null)return;
    note(head);if(index===list.length-1)return;
    const rest=[];for(const piece of list.slice(index+1)){rest.push(piece);if(/[^\w.\/-]/.test(piece??''))break;}
-   const start=/[\w.\/-]*$/.exec(head)[0];facts.computed.push([start,/^[\w.\/-]*/.exec(rest.at(-1)??'')[0],call,start===head]);
+   const start=ending(head,/[\w.\/-]/);facts.computed.push([start,/^[\w.\/-]*/.exec(rest.at(-1)??'')[0],call,start===head]);
   });
  };
  const inner=new Set(),visit=node=>{
@@ -149,8 +152,8 @@ export function buildGraph(tree){
   const here=posix.dirname(file);
   const edge=(target,kind)=>{if(target!==file&&!result.edges.has(target))result.edges.set(target,target==='build.mjs'?'bundle':kind);};
   // A path is relative to the module or to the repository root, where every test runs; so is what follows an unknown directory (root+'/src/x.js').
-  // The Worker's own code opens no files: what starts with a slash there is a route.
-  const product=file.startsWith('src/');
+  // In a module of src/ that imports neither fs nor child_process, what starts with a slash is a route.
+  const product=file.startsWith('src/')&&!facts.imports.some(source=>/^(node:)?(fs(\/promises)?|child_process)$/.test(source));
   const spots=value=>{
    const clean=value.replace(/[?#].*$/,'').replace(/^\/+/,''),relative=product?/^\.\.?\//.test(clean):value.includes('/');
    return clean===''||(product&&value.startsWith('/'))?[]:(relative?[posix.join(here,clean),posix.normalize(clean)]:[clean]).map(spot=>spot.replace(/\/$/,''));
