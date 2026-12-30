@@ -1,6 +1,6 @@
 # Airing Rarity: activation of the rare notifications (AIR-1275)
 
-**Not run.** [`scripts/airing-rarity-activate.mjs`](../../scripts/airing-rarity-activate.mjs) is phase 6 of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md): it sets `film_airing_rarity_state.activated_at` once. A deploy, a schedule and the [fill](airing-rarity-backfill.md) never set it. The production run needs the owner's operation-specific approval.
+**Run on 30 December 2026** ([evidence](../evidence/air-1271-1275-airing-rarity-fill-activation-2026-12-30.md)); acceptance of a natural hourly pass is open. [`scripts/airing-rarity-activate.mjs`](../../scripts/airing-rarity-activate.mjs) is phase 6 of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md): it sets `film_airing_rarity_state.activated_at` once. A deploy, a schedule and the [fill](airing-rarity-backfill.md) never set it. The production run needs the owner's operation-specific approval.
 
 ## Preconditions
 
