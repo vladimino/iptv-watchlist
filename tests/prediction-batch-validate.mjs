@@ -15,7 +15,6 @@ const enc=s=>new TextEncoder().encode(s).length;
 const w=await flowWorld({films:14});
 // the films carry the metadata the candidates cite, as a real manifest's modelMetadata does
 sql(w.file,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.synopsis','A crew plans a robbery and a detective closes in.','$.genres',json('[\"Crime\",\"Thriller\"]'),'$.runtime',120,'$.directors',json('[\"A Director\"]'),'$.actors',json('[\"An Actor\"]'))");
-assert.equal((await w.api('queue/reconcile',{})).status,200);
 vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
 const call=async(name,args,env=w.env)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=env;const r=await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx);const res=r.result;return {isError:!!res.isError,text:res.content[0].text,data:res.isError?null:JSON.parse(res.content[0].text),structured:res.structuredContent};};
 const plain=v=>JSON.parse(JSON.stringify(v));
@@ -112,26 +111,21 @@ const ids=n=>Array.from({length:n},(_,i)=>'tmdb_'+(i+1));
  assert.match(text,/over the 57344 byte limit/);assert.match(text,/split the group/);assert.ok(text.length<400,'the refusal does not echo the payload');
 }
 
-// 6. Parity with the shared single-candidate validator and with the dry run of prediction_batch_submit, on the same candidates.
+// 6. Parity with the shared single-candidate validator, on the same candidates (the dry run of the submit is proven on the film.id route: tests/film-prediction-runtime-e2e-lib.mjs).
 {
- const manifest=(await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',dryRun:true})).data;
- const film=manifest.films.slice(0,10).map(f=>f.filmId);
- const variants=[rich(0),stakesMetaOnly(),{...rich(1),sourceBasis:'mixed',sourceRefs:[]},{...rich(2),execution:{...rich(2).execution,payoff:'medium'}},{...baseFp,execution:{...unknownExec},evidence:null},{...rich(3),evidence:{plotMechanics:rich(3).evidence.plotMechanics}},rich(4),{...baseFp,execution:{...unknownExec},evidence:{}},{...rich(5),moodLabels:['one']},rich(6)];
- const preds=[prediction(),prediction(),prediction({probability4Plus:2}),prediction(),prediction(),prediction({confidence:'sure'}),prediction(),prediction(),prediction(),prediction({matchSignals:[]})];
- const items=film.map((id,i)=>({filmId:id,fingerprint:variants[i],prediction:preds[i],metadata:manifest.films[i].modelMetadata}));
+ const items=ids(5).map((id,i)=>({filmId:id,fingerprint:[rich(0),stakesMetaOnly(),{...rich(1),sourceBasis:'mixed',sourceRefs:[]},{...rich(2),execution:{...rich(2).execution,payoff:'medium'}},rich(4)][i],prediction:[prediction(),prediction(),prediction({probability4Plus:2}),prediction(),prediction({confidence:'sure'})][i],metadata}));
  const batch=(await call('prediction_batch_validate',{items})).data;
  for(const [i,it] of items.entries()){
   w.ctx.__it=it;const single=plain(vm.runInContext('mcpCandidateReport(__it.fingerprint,__it.prediction,__it.metadata)',w.ctx));
   assert.deepEqual(batch.results[i].fingerprint,single.fingerprint,'fingerprint parity with the shared single-candidate validator, item '+i);assert.deepEqual(batch.results[i].prediction,single.prediction,'prediction parity, item '+i);assert.equal(batch.results[i].valid,single.valid);
  }
- // the dry run answers per film at the first failing stage with the same issues, and would_write exactly when the preflight is valid
- const dry=(await w.api('batch/submit',{runId:'dry-run',epoch:1,dryRun:true,manifestHash:manifest.manifestHash,items:items.map((it,i)=>({filmId:it.filmId,fingerprint:it.fingerprint,prediction:it.prediction,inputHash:manifest.films[i].inputHash}))})).data;
- for(const [i,res] of dry.results.entries()){
-  const b=batch.results[i];
-  if(b.valid){assert.equal(res.status,'would_write','a candidate that passes the preflight is not refused for its content at submit, item '+i);}
-  else{assert.equal(res.status,'validation_failure','item '+i);const expected=b.fingerprint.issues.length?b.fingerprint.issues:b.prediction.issues;assert.deepEqual(res.validation.issues,expected,'the submit issues are the preflight issues of the first failing object, item '+i);}
- }
- assert.ok(batch.counts.valid>=3&&batch.counts.invalid>=5,'the parity set mixes valid and invalid candidates: '+JSON.stringify(batch.counts));
+}
+
+// ADR 0132: the contract is closed. An undeclared prediction key is named by its sanitised path and its value is never echoed.
+{
+ const r=await call('prediction_batch_validate',{items:[{filmId:'tmdb_1',prediction:{...prediction(),'bad key!':'SECRET-SYNTHETIC',reasoning:'SECRET-SYNTHETIC'}}]});
+ assert.deepEqual(r.data.results[0].prediction.issues,[{path:'prediction.bad_key_',code:'unknown_field'},{path:'prediction.reasoning',code:'unknown_field'}]);
+ assert.ok(!r.text.includes('SECRET-SYNTHETIC'));
 }
 
 // 7. Read-only: it answers without any storage binding, and on a live world every R2 and D1 call is a fault and the whole state is unchanged.

@@ -8,7 +8,7 @@ import {webcrypto} from 'node:crypto';
 const source=fs.readFileSync('src/domain/prediction-confidence.js','utf8');
 assert.doesNotMatch(source,/\bfetch\b|\bBUCKET\b|crypto|await |Date\.now|Math\.random|actualRating|predictedRating|sourceBasis/,'the assessor stays off storage, ratings and the derived basis');
 assert.match(fs.readFileSync('build.mjs','utf8'),/prediction-confidence\.js/,'the Worker bundle loads the assessor');
-assert.match(fs.readFileSync('src/enrichment.js','utf8'),/assessPredictionConfidence\(/,'submit stores the assessment on a new snapshot');
+assert.match(fs.readFileSync('src/film-prediction-runner.js','utf8'),/assessPredictionConfidence\(/,'submit stores the assessment on a new snapshot');
 for(const file of ['src/worker.js','src/mcp.js','src/prediction-diagnostics.js','public/app.js'])
  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/assessPredictionConfidence/,'only submit calls the assessor: '+file);
 const ctx=vm.createContext({URL});
