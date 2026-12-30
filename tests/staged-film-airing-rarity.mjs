@@ -17,8 +17,8 @@ const statements = migrationStatements(CARRIER);
 assert.equal(statements.length, 3, 'two tables and one index');
 assert.ok(statements.every(s => /^\s*(--[^\n]*\n\s*)*CREATE (TABLE|INDEX) /.test(s)), 'DDL only');
 
-// The whole numbered chain, whatever its head is, then the carrier.
-const file = migrated();
+// The numbered chain up to the predecessor of 0122, then the carrier.
+const file = migrated(121);
 const before = objects(file), version = contract(file);
 exec(file, CARRIER);
 const after = objects(file);

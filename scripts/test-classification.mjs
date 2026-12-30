@@ -69,6 +69,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1269 / ADR 0322. Staged Airing Rarity carrier over the real chain: DDL only, constraints, no existing object changed, keyed and indexed plans."
  },
+ "migration-0122-airing-rarity.mjs": {
+  "suite": "core",
+  "note": "AIR-1269 / ADR 0322. Numbered 0122 Airing Rarity tables: carrier bytes, refusals, rollback, existing objects unchanged, writer and reader on the applied schema, D1 engine."
+ },
  "migration-0119-collections.mjs": {
   "suite": "core",
   "note": "ADR 0321. Numbered 0119 Collections schema: refusals, keys, foreign keys, merge and delete paths, indexed reads."
