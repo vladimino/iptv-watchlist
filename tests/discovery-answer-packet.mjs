@@ -167,4 +167,18 @@ for(const object of bucket.objects.keys())if(object.endsWith(lost.idempotencyKey
 const unproven=await run(lost);
 assert.deepEqual(unproven.body.items.map(row=>row.outcome),['unknown'],unproven.text);
 assert.equal((await tool('admin_preview',{action:'discovery_not_film',key:extraKeys[1]})).body.notFilm,false);
+// A TMDB failure at run is not an answer about the record; a begun item under a held lease stays open; after expiry nothing is executed.
+const flaky=await assigned(extraKeys[2],'7001',{addFilm:true});
+const stub=globalThis.fetch;
+globalThis.fetch=async(input,init)=>String(input?.url??input).includes('/movie/7001')?new Response('{}',{status:500}):stub(input,init);
+const down=await run(flaky.body.confirmation);
+assert.deepEqual([down.body.totals.refused,down.body.totals.remaining,down.body.items[0].reason],[0,1,'tmdb_unavailable'],down.text);
+globalThis.fetch=stub;
+assert.deepEqual((await run(flaky.body.confirmation)).body.items.map(row=>row.outcome),['applied']);
+const late=await assigned(extraKeys[1],'1');
+const realNow=Date.now;
+Date.now=()=>realNow()+2*3600000;
+const tooLate=await run(late.body.confirmation);
+Date.now=realNow;
+assert.match(tooLate.text,/confirmation_expired/);
 console.log('discovery answer packet ok');

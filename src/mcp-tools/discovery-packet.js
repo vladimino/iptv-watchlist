@@ -76,21 +76,24 @@ async function packetPreview(env,items){
  return {rows,totals,programmeRunId};
 }
 
-// Only these refusals say something about the record itself and are final. Every other one (a busy writer, an unread catalogue, a lost race) stops the
-// packet with the item left for the next call.
-const PACKET_STOPS=['writer_active','lease_held','lease_unknown','lease_unread','not_authoritative','in_progress','stale_pin','catalogue_unread','confirmation_expired','confirmation_missing','idempotency_conflict','storage_unavailable','unavailable'];
+// Three kinds of refusal. Only one about the record itself is final. A common fence stops the packet. Anything else (an unread source, a lost race, a
+// reason not listed here) leaves this item for a later call and the packet goes on.
+const PACKET_FINAL=['record_changed','film_absent','film_removed','policy_excluded','tmdb_not_found','tmdb_tv','not_on_decision','already_current','current_verified',
+ 'identity_ambiguous','ambiguous_needs_stronger','already_resolved','target_absent','not_found','year_conflict','year_unknown','film_year_unknown','identity_inconsistent',
+ 'conflicting_identity','title_only','invalid_movie_id','invalid_effect','basis_required'];
+const PACKET_COMMON=['writer_active','writer_closed','lease_held','lease_unknown','lease_unread','not_authoritative','generation_changed','storage_unavailable'];
 
 async function packetReadback(env,key){const stored=await DiscoveryAuthority.readActiveDecision(env,key);return {status:stored?.decision?.status??null,decisionHash:stored?.decisionHash??null};}
 
 // -> {outcome, ...} for a finished item, or {stop, reason, unknown?} when the packet must not go on. `started` says an earlier call began this item and
 // recorded no result: it is then settled from stored proof, never retried blindly.
-async function packetItem(env,item,base,started){
+async function packetItem(env,item,base,started,expired){
  const read=async response=>({status:response.status,body:await response.json()});
  const refused=({body,status})=>{
   const reason=body.reason||body.refusal||body.error||'refused';
   if(body.state==='unknown'||status>=500)return {stop:'unknown_outcome',reason,unknown:true};
-  if(PACKET_STOPS.includes(reason)||PACKET_STOPS.includes(body.refusal??body.error))return {stop:reason,reason};
-  return {outcome:'refused',reason};
+  if(PACKET_COMMON.includes(reason)||PACKET_COMMON.includes(body.refusal??body.error))return {stop:reason,reason};
+  return PACKET_FINAL.includes(reason)?{outcome:'refused',reason}:{later:reason};
  };
  const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
  if(item.effect==='not_film'){
@@ -111,6 +114,8 @@ async function packetItem(env,item,base,started){
  // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
  if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))return {outcome:'refused',reason:'request_id_conflict'};
  if(earlier&&!earlier.receipt&&earlier.state==='running')return {stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId};
+ // After the packet expired a begun item is only settled: its receipt is replayed, nothing is confirmed or executed.
+ if(expired&&!earlier?.receipt)return {outcome:'unknown',reason:'confirmation_expired'};
  let confirmation=earlier?.issued??null;
  if(!earlier){
   if(current?.decisionHash!==item.expectedDecisionHash)return {outcome:'refused',reason:'record_changed'};
@@ -134,9 +139,9 @@ async function packetProgress(env,key){
  const {results,heldUntil}=await object.json();
  return {results,heldUntil,etag:object.etag};
 }
-function packetReport(items,results,stopped){
- const rows=items.map((item,index)=>{const {started,...done}=results[index]??{outcome:'not_executed'};return {key:item.key,effect:item.effect,...(item.tmdbId?{tmdbId:item.tmdbId}:{}),...done};});
- const count=match=>rows.filter(match).length,remaining=count(row=>row.outcome==='not_executed');
+function packetReport(items,results,stopped,later={}){
+ const rows=items.map((item,index)=>{const {started,...done}=results[index]??{outcome:'not_executed',...(later[index]?{reason:later[index]}:{})};return {key:item.key,effect:item.effect,...(item.tmdbId?{tmdbId:item.tmdbId}:{}),...done};});
+ const count=match=>rows.filter(match).length,remaining=items.filter((item,index)=>!results[index]||results[index].started).length;
  return {state:remaining?'partial':'finished',stopped,
   totals:{items:rows.length,applied:count(row=>row.outcome==='applied'),alreadyApplied:count(row=>row.outcome==='already_applied'),refused:count(row=>row.outcome==='refused'),unknown:count(row=>row.outcome==='unknown'),
    filmsAdded:count(row=>row.filmAdded),markedNotFilm:count(row=>row.effect==='not_film'&&row.outcome==='applied'),remaining},
@@ -155,8 +160,9 @@ async function packetRun(confirmation,env,stored){
   if(saved===null)return false;
   etag=saved.etag;results=next;return true;
  };
- const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
+ const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(key+JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
  let spent=0,stopped=null;
+ const later={};
  for(const [index,item] of items.entries()){
   // A finished item is never run again. An unsettled one (begun, or unknown) is looked at again, from stored proof only.
   const before=results[index];
@@ -171,19 +177,19 @@ async function packetRun(confirmation,env,stored){
   try{
    const {bucket,versions}=drReadOnly(env.BUCKET);
    const run=(await drObserve(bucket,versions,item.key,Date.now(),null,env)).index.programmeRunId;
-   done=run===stored.state?.programmeRunId?await packetItem(env,item,base+'-'+String(index).padStart(2,'0'),!!before):{stop:'generation_changed',reason:'generation_changed'};
+   done=run===stored.state?.programmeRunId?await packetItem(env,item,base+'-'+String(index).padStart(2,'0'),!!before,expired):{stop:'generation_changed',reason:'generation_changed'};
   }catch{done={stop:'unknown_outcome',reason:'storage_unavailable',unknown:true};}
   let next;
-  if(!done.stop)next={...results,[index]:done};
-  // An unknown outcome is reported as such and stops this call; the next one settles it or passes it by.
-  else if(done.unknown||before)next={...results,[index]:{outcome:'unknown',reason:done.reason,...(done.requestId?{requestId:done.requestId}:{}),...(before?{}:{started:true})}};
-  // A refusal that wrote nothing: the item is as if not begun.
-  else{next={...results};delete next[index];}
+  if(done.outcome)next={...results,[index]:done};
+  // An unknown outcome is reported as such and stops this call; the next one settles it from stored proof or passes it by.
+  else if(done.unknown)next={...results,[index]:{outcome:'unknown',reason:done.reason,...(done.requestId?{requestId:done.requestId}:{}),...(before?{}:{started:true})}};
+  // Nothing was written by this call: the item is as it was before it.
+  else{next={...results};if(before)next[index]=before;else delete next[index];if(done.later)later[index]=done.later;}
   if(!await save(next)){stopped='concurrent_run';break;}
   if(done.stop){stopped=done.stop;break;}
  }
  if(etag&&stopped!=='concurrent_run')await save(results,0);
- return Response.json(packetReport(items,results,stopped));
+ return Response.json(packetReport(items,results,stopped,later));
 }
 
 mcpAdminAction({
