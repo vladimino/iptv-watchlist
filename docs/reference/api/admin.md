@@ -14,7 +14,7 @@ The recovery writes are also published there as [`admin_preview` and `admin_exec
 
 ## What is read
 
-The live routes read the membership of the current published run and the owning D1 facts, as each section below says. No Admin read opens the run's programme document ([ADR 0273 amendment 9](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-9-no-admin-read-of-the-programme-document)): an EPG title, a programme alias or a programme name that no owning fact holds is not shown, searched or used as a name, and `tests/admin-programme-read-guard.mjs` fails if a read of that document appears. The one exception is not an Admin answer: after an owner's policy exclusion the prediction queue rebuild takes `programme.json` as its input.
+The live routes read the membership of the current published run and the owning D1 facts, as each section below says. No Admin page reads the run's programme document; the one route that still does, the [prediction recovery read](#prediction-recovery-get-apiadminprediction-recovery), is called by no page ([ADR 0273 amendment 9](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-9-no-admin-read-of-the-programme-document)): an EPG title, a programme alias or a programme name that no owning fact holds is not shown, searched or used as a name, and `tests/admin-programme-read-guard.mjs` fails if a read of that document appears. The one exception is not an Admin answer: after an owner's policy exclusion the prediction queue rebuild takes `programme.json` as its input.
 
 ## Routes
 
