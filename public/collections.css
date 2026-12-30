@@ -1,10 +1,17 @@
 /* AIR-1261: «Списки», the Collections overview. */
 .lists-page main{padding-bottom:40px}
 .lists{min-width:0}
-.lists-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin-bottom:16px}
-.lists-head h1{margin-right:auto}
-.lists-sort{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
-.lists-sort select,.lists-dialog input{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%}
+.lists-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 16px;margin-bottom:8px}
+.lists-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;margin-bottom:10px}
+.lists-count{margin:0;font-size:13px;color:var(--muted)}
+.lists-sort{margin-left:auto;min-width:0}
+.lists-sort select{font:inherit;font-size:13px;color:var(--text);background:var(--bg);border:0;border-radius:6px;padding:6px 2px;max-width:100%;cursor:pointer;text-align-last:right}
+.lists-sort select:hover{color:var(--lime)}
+.lists-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:48px 20px;border:1px dashed #465044;border-radius:12px;text-align:center}
+.lists-empty h2{font-size:20px}
+.lists-empty p{margin:0;font-size:14px;color:var(--muted)}
+.lists-toolbar[hidden],.lists-empty[hidden],.lists-button[hidden]{display:none}
+.lists-dialog input{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%}
 .lists-button{min-height:40px;padding:6px 14px;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font-size:14px}
 .lists-button:hover{color:var(--lime);border-color:var(--lime)}
 .lists-button.is-primary{background:var(--lime);color:var(--bg);border-color:var(--lime)}
@@ -56,4 +63,4 @@
 .lists-dialog-error:not(:empty){color:#ffb6a3}
 .lists-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 @media(max-width:1130px){.lists-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:760px){.lists-head h1{width:100%}.lists-button,.lists-views button,.lists-actions button,.lists-sort select{min-height:44px}.lists-page .filters[data-open=true]{margin-bottom:4px}}
+@media(max-width:760px){.lists-button,.lists-views button,.lists-actions button,.lists-sort select{min-height:44px}.lists-page .filters[data-open=true]{margin-bottom:4px}}

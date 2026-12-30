@@ -82,12 +82,14 @@ const CollectionsPage=(()=>{
  function statusText(state,body){
   const count=body.items.length,filtered=!!(state.view||state.shows||state.watchlist||state.future);
   const partial=!!state.shows&&body.sources?.programme==='incomplete';
-  let text=count?(filtered?'Найдено: '+count+'.':''):!filtered?'Списков пока нет.':partial?'Подходящие списки не найдены.':'Под выбранные фильтры не подходит ни один список.';
+  // The number of shown lists stands in the toolbar, and «no lists at all» has its own card.
+  let text=count||!filtered?'':partial?'Подходящие списки не найдены.':'Под выбранные фильтры не подходит ни один список.';
   if(partial)text+=' Программа передач прочитана не полностью, поэтому результат может быть неполным.';
   // A missing date is never counted as a future release, so the answer of that filter can be incomplete.
   if(state.future&&body.sources?.release==='read')text+=' Фильмы с неизвестной датой выхода не считаются будущими.';
   return text.trim();
  }
+ const countText=count=>count?count+' '+plural(count,'список','списка','списков'):'';
  // Said only when the saved limits could not be read and the stand-ins are in use.
  const limitsNote=limits=>limits.state==='unavailable'?'Сохранённые пороги не прочитаны: применены '+limits.nearPercent+'% и '+limits.fewCount+' фильмов.':'';
 
@@ -116,6 +118,11 @@ const CollectionsPage=(()=>{
    $('lists-filter-summary').textContent=chosen.join(', ')||'Все списки';
    FilterUI.paintReset($('lists-reset'),chosen.length);
   }
+  // With no list at all, the empty card replaces the toolbar and the header button.
+  function frame(count,none=false){
+   $('lists-count').textContent=countText(count);
+   $('lists-empty').hidden=!none;$('lists-toolbar').hidden=none;$('lists-create').hidden=none;
+  }
   async function load(){
    const run=++sequence;
    grid.setAttribute('aria-busy','true');
@@ -126,12 +133,13 @@ const CollectionsPage=(()=>{
    if(run!==sequence)return;
    grid.removeAttribute('aria-busy');
    if(!response?.ok||!Array.isArray(body?.items)){
-    items=[];grid.innerHTML='';
+    items=[];grid.innerHTML='';frame(0);
     status.innerHTML=escape(failureText(response?.status,body))+' <button type="button" class="lists-button" data-retry>Повторить</button>';
     return;
    }
    items=body.items;
    grid.innerHTML=items.map(item=>card(item,limits.nearPercent)).join('');
+   frame(items.length,!items.length&&!(state.view||state.shows||state.watchlist||state.future));
    status.textContent=[statusText(state,body),limitsNote(limits)].filter(Boolean).join(' ');
   }
   function change(patch){
@@ -175,7 +183,7 @@ const CollectionsPage=(()=>{
   });
   $('lists-cancel').addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{pending=null;});
-  $('lists-create').addEventListener('click',()=>{const id='collection:'+win.crypto.randomUUID();ask({title:'Новый список',name:'',confirm:'Создать',command:name=>({action:'create',id,name})});});
+  for(const button of ['lists-create','lists-create-first'])$(button).addEventListener('click',()=>{const id='collection:'+win.crypto.randomUUID();ask({title:'Новый список',name:'',confirm:'Создать',command:name=>({action:'create',id,name})});});
   grid.addEventListener('click',event=>{
    const button=event.target.closest('[data-rename],[data-delete]'),id=button?.closest('[data-id]')?.dataset.id,item=items.find(entry=>entry.id===id);
    if(!item)return;
@@ -194,6 +202,6 @@ const CollectionsPage=(()=>{
   });
   paint();load();
  }
- return {parse,serialize,apiQuery,tone,card,failureText,statusText,mount};
+ return {parse,serialize,apiQuery,tone,card,failureText,statusText,countText,mount};
 })();
 if(typeof document!=='undefined'&&document.getElementById('lists-grid'))CollectionsPage.mount(document,window);

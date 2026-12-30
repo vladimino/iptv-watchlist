@@ -44,10 +44,11 @@ assert.match(Page.failureText(503,undefined),/недоступны/);
 const shows=Page.parse('shows=soon'),partly=items=>({items,sources:{programme:'incomplete',release:'read',watchlist:true}});
 assert.match(Page.statusText(shows,partly([])),/может быть неполным/);
 assert.doesNotMatch(Page.statusText(shows,partly([])),/не подходит ни один/);
-assert.match(Page.statusText(shows,partly([item])),/^Найдено: 1\..*может быть неполным/);
+assert.match(Page.statusText(shows,partly([item])),/^Программа передач прочитана не полностью/);
 assert.equal(Page.statusText(shows,{items:[],sources:{programme:'complete'}}),'Под выбранные фильтры не подходит ни один список.');
 assert.equal(Page.statusText(Page.parse(''),partly([item])),'','without a programme filter nothing depends on the programme');
-assert.equal(Page.statusText(Page.parse(''),partly([])),'Списков пока нет.');
+assert.equal(Page.statusText(Page.parse(''),partly([])),'','no lists at all is said by the empty card');
+assert.deepEqual([0,1,3,5,11,21,22,112].map(Page.countText),['','1 список','3 списка','5 списков','11 списков','21 список','22 списка','112 списков']);
 
 // ---- a dialog closed while its command is on the way still reads the list again ----
 for(const ok of [true,false]){
@@ -66,6 +67,8 @@ for(const ok of [true,false]){
  answer({ok,status:ok?200:503,json:async()=>({})});
  await submitted;
  assert.deepEqual(calls,['GET','POST','GET']);
+ // No list at all: the empty card stands in for the toolbar and the header button.
+ assert.deepEqual(['lists-empty','lists-toolbar','lists-create'].map(id=>doc.getElementById(id).hidden),[false,true,true]);
 }
 
 // ---- the limits are the owner's stored setting: none on the public page, no standing explanation, no browser copy ----
