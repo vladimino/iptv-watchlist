@@ -77,98 +77,14 @@ env.PREDICTION_VERSION_OBJECTS='off';
  records.delete(first.r2Key);etags.delete(first.r2Key);
 }
 
-// The submit path end to end on batch runner v2 (the only runner since ADR 0167), D1 mode: first with a stale 'off' binding, then without any binding.
-// D1 holds the pointers; R2 holds the immutable version objects and the bundle mirror read below. Puts are recorded and one key can be made to fail.
-const profile={ratingScale:'Letterboxd half-star steps',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Consistent rules',scifiAdventurePreferences:'Plot driven ideas',actionPreferences:'Readable action',anchorFilms:[{title:'Example',rating:4.5,reason:'Clever'}],hardSkips:['Cruelty for spectacle'],calibration:'Use full scale, be conservative'};
-const prediction={predictedRating:4,probability4Plus:.72,confidence:'medium',matchSignals:['Strong puzzle'],mainRisk:'Pace may lag',moodLabels:['напряжённый','расследование']};
-const {flowWorld,sql}=await import('./prediction-d1-flow-lib.mjs');
-const w=await flowWorld({films:3});
-const v2Text=key=>w.records.has(key)?JSON.stringify(w.records.get(key)):undefined;
-const v2Read=key=>w.records.has(key)?structuredClone(w.records.get(key)):null;
-const v2Keys=id=>[...w.records.keys()].filter(key=>key.startsWith('enrichment/films/'+id+'/predictions/versions/')).sort();
-const v2Puts=[];
-{const put=w.env.BUCKET.put.bind(w.env.BUCKET);w.env.BUCKET.put=async(key,value,options={})=>{v2Puts.push({key,onlyIf:options.onlyIf||null});return put(key,value,options);};}
-const v2Api=async(route,method='POST',body)=>{const r=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/'+route,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),w.env);return {status:r.status,data:await r.json()};};
-// The flow world publishes a minimal profile version 1; version 2 is the full test profile over it (a global change of the fields that differ).
-const publish=async(version,body)=>{const from=(await v2Api('profile','GET')).data;const ask=changedFields=>v2Api('profile','PUT',{version,schemaVersion:1,profile:body,changeImpact:{impactSchemaVersion:1,from:{version:from.version,profileHash:from.profileHash},scope:'global',changedFields,selectors:[]}});let r=await ask([]);if(r.data.code==='changed_fields_mismatch')r=await ask(r.data.changedFields);assert.equal(r.status,200,JSON.stringify(r.data));};
-await publish(2,profile);
-async function startRun(){assert.equal((await v2Api('queue/reconcile','POST',{})).status,200);const started=await v2Api('batch/start','POST',{scope:'watchlist_all',mode:'queued',trigger:'manual'});assert.equal(started.status,200,JSON.stringify(started.data).slice(0,300));return started.data;}
-async function submit(run,filmId,extra={}){const result=await v2Api('batch/submit','POST',{runId:run.runId,epoch:run.lease.epoch,items:[{filmId,fingerprint:w.fingerprint,prediction:{...prediction,...extra}}]});assert.equal(result.status,200,JSON.stringify(result.data).slice(0,300));return result.data.results[0];}
-const stop=run=>v2Api('complete','POST',{runId:run.runId,reason:'model_error'});
-const [f0,f1,f2]=['tmdb_1','tmdb_2','tmdb_3'];
-
-// A stale 'off' binding changes nothing: the version object is written and the bundle current points at it.
-w.env.PREDICTION_VERSION_OBJECTS='off';
-let run=await startRun();
-assert.equal((await submit(run,f0)).status,'created');
-assert.equal(v2Keys(f0).length,1);
-assert.equal(v2Read('enrichment/films/'+f0+'/predictions.json').current.r2Key,v2Keys(f0)[0]);
-assert.equal(ctx.testApi.predictionVersionLinked(v2Read('enrichment/films/'+f0+'/predictions.json').current,f0),true);
-assert.equal((await stop(run)).status,200);
-delete w.env.PREDICTION_VERSION_OBJECTS;
-
-// No binding: a version object is written first, the bundle current points at it.
-run=await startRun();
-assert.equal((await submit(run,f1)).status,'created');
-const bundle1=v2Read('enrichment/films/'+f1+'/predictions.json');
-assert.equal(v2Keys(f1).length,1);
-assert.equal(bundle1.current.r2Key,v2Keys(f1)[0]);
-// Byte-hash invariant end to end: the pointer checksum is the SHA-256 of the exact stored bytes, the key names it, and the bundle record derives those same bytes.
-assert.equal(sha256(v2Text(bundle1.current.r2Key)),bundle1.current.contentSha256);
-assert.equal(bundle1.current.r2Key.endsWith('/'+bundle1.current.contentSha256+'.json'),true);
-assert.equal(sha256(ctx.testApi.predictionVersionText(bundle1.current)),bundle1.current.contentSha256);
-assert.equal(ctx.testApi.predictionVersionLinked(bundle1.current,f1),true);
-assert.equal(v2Text(bundle1.current.r2Key),JSON.stringify(ctx.testApi.predictionVersionBody(bundle1.current)));
-assert.equal(bundle1.current.predictedRating,4);
-assert.deepEqual(bundle1.history,[]);
-const versionPut=v2Puts.findIndex(item=>item.key===bundle1.current.r2Key),bundlePut=v2Puts.map(item=>item.key).lastIndexOf('enrichment/films/'+f1+'/predictions.json');
-assert.equal(versionPut>=0&&versionPut<bundlePut,true,'the version object is written before the bundle');
-assert.equal(v2Puts[versionPut].onlyIf?.etagDoesNotMatch,'*','the version write is conditional on absence');
-// The identical submit again is a replay of the committed film and writes no second object.
-{const again=await submit(run,f1);assert.equal(again.replayed,true,JSON.stringify(again));assert.equal(v2Keys(f1).length,1);}
-assert.equal((await v2Api('view','GET')).status,200);
-assert.equal((await stop(run)).status,200);
-
-// Recalculation after a profile change: the replaced record keeps its pointer in history, the new current has its own object.
-await publish(3,{...profile,pace:'Slower is fine'});
-run=await startRun();
-assert.equal((await submit(run,f1,{predictedRating:3.5})).status,'recalculated');
-const bundle2=v2Read('enrichment/films/'+f1+'/predictions.json');
-assert.equal(v2Keys(f1).length,2);
-assert.equal(bundle2.history.length,1);
-assert.equal(bundle2.history[0].r2Key,bundle1.current.r2Key);
-assert.equal(bundle2.history[0].contentSha256,bundle1.current.contentSha256);
-assert.equal(typeof bundle2.history[0].replacedAt,'string');
-assert.notEqual(bundle2.current.r2Key,bundle1.current.r2Key);
-assert.equal(sha256(v2Text(bundle2.current.r2Key)),bundle2.current.contentSha256);
-// The history body excludes replacedAt and the pointer, so it hashes to the stored object exactly.
-assert.equal(sha256(ctx.testApi.predictionVersionText(bundle2.history[0])),bundle2.history[0].contentSha256);
-// Lineage of every new record: the run that produced it, its trigger and the fingerprint's full identity, also inside the
-// immutable object; the replaced record keeps the run it came from.
-assert.equal(bundle2.current.runId,run.runId);assert.equal(bundle2.current.trigger,'manual');assert.equal(bundle2.current.fingerprintPromptVersion,1);
-assert.equal(bundle2.current.fingerprintHash,v2Read('enrichment/films/'+f1+'/fingerprint.json').fingerprintHash);
-assert.equal(bundle2.current.tasteProfileVersion,3);assert.equal(bundle2.history[0].tasteProfileVersion,2);
-assert.notEqual(bundle2.history[0].runId,run.runId);assert.equal(typeof bundle2.history[0].runId,'string');
-assert.equal(JSON.parse(v2Text(bundle2.current.r2Key)).runId,run.runId);
-assert.equal(JSON.parse(v2Text(bundle2.current.r2Key)).replacedAt,undefined);
-
-// Partial commit: the authoritative D1 commit of the pointer fails after the version object exists. No pointer names it, the object stays
-// unreferenced, and the next successful submit writes a new version and points at that one.
-w.hooks.write=statements=>{if(statements.some(item=>/prediction_pointer/i.test(item.text)&&!/^\s*SELECT/i.test(item.text)))throw new Error('Simulated storage failure');};
-const failed=await v2Api('batch/submit','POST',{runId:run.runId,epoch:run.lease.epoch,items:[{filmId:f2,fingerprint:w.fingerprint,prediction}]});
-assert.notEqual(failed.data?.results?.[0]?.status,'created','the film is not committed: '+JSON.stringify(failed.data).slice(0,300));
-assert.equal(v2Keys(f2).length,1,'the version object was written first');
-const orphan=v2Keys(f2)[0];
-w.hooks.write=null;
-assert.ok(!sql(w.file,"SELECT film_id FROM prediction_pointer").some(row=>row.film_id===f2),'no D1 pointer names the object');
-await stop(run);
-run=await startRun();
-assert.equal((await submit(run,f2)).status,'created');
-const bundle3=v2Read('enrichment/films/'+f2+'/predictions.json');
-assert.equal(v2Keys(f2).length,2);
-assert.notEqual(bundle3.current.r2Key,orphan);
-assert.equal(w.records.has(orphan),true,'nothing deletes the unreferenced object');
-await stop(run);
+// Records as the retired submit path stored them (the writer of the fixture): the materialization plan below still reads such bundles.
+const f1='tmdb_2',stored=async record=>{const pointer=await ctx.testApi.writePredictionVersion(env,f1,record);return {...record,...pointer};};
+const bundle1={current:await stored({filmId:f1,predictedRating:4,generatedAt:'2026-10-26T09:00:00.000Z',tasteProfileVersion:2,runId:'run-a'})};
+const bundle2={current:await stored({filmId:f1,predictedRating:3.5,generatedAt:'2026-10-26T10:00:00.000Z',tasteProfileVersion:3,runId:'run-b'}),history:[{...bundle1.current,replacedAt:'2026-10-26T10:00:00.000Z'}]};
+assert.equal(sha256(ctx.testApi.predictionVersionText(bundle2.history[0])),bundle2.history[0].contentSha256,'the history body excludes replacedAt and the pointer');
+const orphanRecord=await stored({filmId:f1,predictedRating:2,generatedAt:'2026-10-26T08:00:00.000Z',runId:'run-c'}),orphan=orphanRecord.r2Key;
+records.set('enrichment/films/'+f1+'/predictions.json',JSON.stringify(bundle2));
+const v2Text=key=>records.get(key);
 
 // Materialization plan over a mixed bundle: linked records stay, unlinked ones get exact bytes, malformed pointers are reported.
 {
