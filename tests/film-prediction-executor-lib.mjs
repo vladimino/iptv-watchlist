@@ -294,7 +294,29 @@ async function replayCases({env,run,sql,copy,count}){
   const quota=await run({replay:items(5),model:'gemma'});
   assert.deepEqual([quota.status,quota.reason,quota.results.map(row=>row.failed)],['stopped','quota',Array(5).fill('quota')]);
 
+  // AIR-1282 (E2): `format:'json'` takes any JSON object and returns it with the model's text
+  const facts={humor:{value:'irony',source:1}},text='Here: '+JSON.stringify(facts),choice=(content,finish_reason='stop')=>({choices:[{message:{content},finish_reason}],usage:{prompt_tokens:1000,completion_tokens:500}});
+  const bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+  env.AI.run=async(model,input)=>{calls.push({model,input});return choice(text);};calls.length=0;writes.length=0;
+  assert.deepEqual((await run({replay:items(1),model:'gemma',format:'json'})).results,[{key:'film:0#B',answer:facts,raw:text}]);
+  assert.deepEqual([calls.length,calls[0].input.max_completion_tokens],[1,1800]);
+  assert.ok(writes.length&&writes.every(statement=>/prediction_spend/.test(statement)));
+  await run({replay:items(1),model:'gemma',format:'json',maxTokens:4000});
+  assert.equal(calls[1].input.max_completion_tokens,4000);
+  // unreadable and cut-off answers keep their text
+  env.AI.run=async(model,input)=>input.messages[1].content==='user-0'?choice('no json'):choice('{"humor":','length');
+  assert.deepEqual((await run({replay:items(2),model:'gemma',format:'json'})).results,[{key:'film:0#B',failed:'answer_unreadable',raw:'no json'},{key:'film:1#B',failed:'answer_unreadable',raw:'{"humor":',finish:'truncated'}]);
+  // the largest answers of a full instance stay within 1 MiB
+  env.AI.run=async()=>choice(JSON.stringify({a:'ю'.repeat(9000)})+'ю"\n'.repeat(12000));
+  const large=await run({replay:items(20),model:'gemma',format:'json'});
+  assert.ok(large.results.every(row=>row.answer&&row.rawClipped&&bytes(row.raw)<=20000&&bytes(row.answer)<=20000));
+  assert.ok(bytes(large)<1048576);
+  env.AI.run=async()=>choice(JSON.stringify({a:'ю'.repeat(15000)}));
+  assert.ok((await run({replay:items(2),model:'gemma',format:'json'})).results.every(row=>row.failed==='answer_too_large'&&!('answer' in row)&&row.rawClipped));
+
   env.AI.run=async()=>{calls.push(1);return {response:JSON.stringify(answer)};};calls.length=0;
+  for(const extra of [{format:'text'},{maxTokens:2000},{format:'json',maxTokens:4001},{format:'json',maxTokens:0},{format:'json',maxTokens:'2000'}])
+   assert.equal((await run({replay:items(1),model:'gemma',...extra})).reason,'invalid_replay_run',JSON.stringify(extra));
   for(const payload of [{replay:items(21),model:'gemma'},{replay:[],model:'gemma'},{replay:items(1),model:'@cf/zai-org/glm-5.3'},{replay:items(1),model:'toString'},{replay:[{key:'a',system:'s'}],model:'gemma'},{replay:[...items(1),...items(1)],model:'gemma'},{replay:items(1),model:'gemma',filmIds:['film:1']},{replay:items(1),model:'gemma',task:'collections'}])
    assert.equal((await run(payload)).reason,'invalid_replay_run',JSON.stringify(Object.keys(payload)));
   env.PREDICTION_EXECUTOR='on';

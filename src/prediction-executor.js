@@ -100,7 +100,7 @@ async function reserve(env,now,service,usd,patient,serial){return serial(async()
 });}
 
 // One model call, asked at most twice for a readable JSON object. `alive` refuses before any paid attempt of a run that must stop.
-async function ask(env,now,alive,messages,usable,maxTokens,patient,serial,model=EXECUTOR_MODEL){
+async function ask(env,now,alive,messages,usable,maxTokens,patient,serial,model=EXECUTOR_MODEL,observe=null){
  const extra=COMPARE_MODELS[model];
  for(const temperature of extra?[0]:[0,0.3]){
   await alive();
@@ -113,6 +113,7 @@ async function ask(env,now,alive,messages,usable,maxTokens,patient,serial,model=
   const cost=priceOf(model,output?.usage??output?.result?.usage);
   // not repeated and never fatal: the answer is already paid, and the estimate stays as the charge
   if(cost.known)await serial(()=>adjustSpend(env,{service:'model',usd:cost.usd-estimate,now:at})).catch(()=>{});
+  observe?.(output);
   const answer=parseAnswer(readReply(output).raw);
   if(answer&&usable(answer))return answer;
  }
@@ -289,6 +290,20 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
 export const REPLAY_MODELS=Object.freeze({gemma:EXECUTOR_MODEL,'deepseek-v4.1-flash-1214':'@cf/deepseek-ai/deepseek-v4.1-flash-1214'});
 // The instance event is also limited to 1 MiB, which long prompts reach before this count.
 export const MAX_REPLAY_ITEMS=20;
+// `format:'json'` (AIR-1282, E2) returns whatever JSON object the model answers, with its text. Its completion budget may be raised to that
+// of the arm extraction. The text and the object of one item take at most this much each as JSON, so the output of MAX_REPLAY_ITEMS stays
+// below the 1 MiB of a Workflow value.
+export const MAX_REPLAY_TOKENS=ARM_FACTS_TOKENS,REPLAY_FIELD_MAX_BYTES=20000;
+const jsonBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+// The text as the model gave it, also from a reply `readReply` refuses (a cut-off answer), clipped to the field size.
+function replyText(output){
+ const {raw,failure}=readReply(output);
+ const content=raw??(output?.choices??output?.result?.choices)?.[0]?.message?.content??'';
+ let text=typeof content==='string'?content:JSON.stringify(content),size=jsonBytes(text);
+ const clipped=size>REPLAY_FIELD_MAX_BYTES;
+ for(;size>REPLAY_FIELD_MAX_BYTES;size=jsonBytes(text))text=text.slice(0,Math.floor(text.length*Math.min(0.95,REPLAY_FIELD_MAX_BYTES/size)));
+ return {raw:text,...(clipped?{rawClipped:true}:{}),...(failure?{finish:failure}:{})};
+}
 const replayItems=items=>Array.isArray(items)&&items.length>=1&&items.length<=MAX_REPLAY_ITEMS
  &&items.every(item=>/^[A-Za-z0-9._:#-]{1,100}$/.test(typeof item?.key==='string'?item.key:'')&&[item.system,item.user].every(text=>typeof text==='string'&&text))
  &&new Set(items.map(item=>item.key)).size===items.length;
@@ -298,8 +313,9 @@ async function replayRun(env,payload,step,{now,patient}){
  if(mode==='off')return {status:'off'};
  const refuse=reason=>({status:'blocked',mode,reason,results:[]});
  if(mode!=='shadow')return refuse('replay_is_shadow_only');
- const {replay:items,model:name,...rest}=payload;
- if(Object.keys(rest).length||!Object.hasOwn(REPLAY_MODELS,name)||!replayItems(items))return refuse('invalid_replay_run');
+ const {replay:items,model:name,format,maxTokens,...rest}=payload,json=format==='json';
+ const budgetOk=maxTokens===undefined||json&&Number.isInteger(maxTokens)&&maxTokens>=1&&maxTokens<=MAX_REPLAY_TOKENS;
+ if(Object.keys(rest).length||format!==undefined&&!json||!budgetOk||!Object.hasOwn(REPLAY_MODELS,name)||!replayItems(items))return refuse('invalid_replay_run');
  const held=await step.do('pause',STEP,()=>patient(()=>backgroundHeld(env,'predictions')));
  if(held)return {status:'paused',reason:heldReason(held)};
  const money=await step.do('spend',STEP,()=>patient(()=>spendState(env,now())));
@@ -313,9 +329,16 @@ async function replayRun(env,payload,step,{now,patient}){
  // one step an item, never repeated: a paid call is not paid twice
  const compute=(item,index)=>step.do('replay-'+index,COMPARE_STEP,async()=>{
   const {key}=item;
+  // of the last paid answer
+  let reply={};
   try{
    const messages=[{role:'system',content:item.system},{role:'user',content:item.user}];
-   const answer=await ask(env,now,alive,messages,candidate=>Number.isFinite(Number(candidate.predictedRating)),COMPARE_MODELS[model]?.maxTokens??1800,patient,serial,model);
+   const usable=json?()=>true:candidate=>Number.isFinite(Number(candidate.predictedRating));
+   const answer=await ask(env,now,alive,messages,usable,maxTokens??COMPARE_MODELS[model]?.maxTokens??1800,patient,serial,model,json?output=>{reply=replyText(output);}:null);
+   if(json){
+    if(!answer)return {key,failed:'answer_unreadable',...reply};
+    return jsonBytes(answer)>REPLAY_FIELD_MAX_BYTES?{key,failed:'answer_too_large',...reply}:{key,answer,...reply};
+   }
    // the same shaping as a computed prediction; its confidence is derived from research, which a replay does not have
    const confidence=['low','medium','high'].includes(answer?.confidence)?answer.confidence:null;
    const shaped=buildPrediction(answer,{facts:{},sources:{web:[]},confidence,model,metadata:{}});
@@ -323,7 +346,7 @@ async function replayRun(env,payload,step,{now,patient}){
    const {predictedRating,probability4Plus}=shaped.prediction;
    return {key,predictedRating,probability4Plus,confidence};
   }catch(error){
-   if(error?.name==='SourceStop')return {key,failed:error.reason,...(error.reason==='model_unavailable'?{}:{stop:error.reason})};
+   if(error?.name==='SourceStop')return {key,failed:error.reason,...reply,...(error.reason==='model_unavailable'?{}:{stop:error.reason})};
    console.warn(JSON.stringify({event:'prediction_executor_replay_failed',index,name:String(error?.name||'Error')}));
    return {key,failed:'unexpected',...(STORAGE_FAULT.test(String(error?.message)+' '+String(error?.cause?.message))?{stop:'runner_aborted'}:{})};
   }
