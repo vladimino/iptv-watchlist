@@ -1877,21 +1877,22 @@ function filmWrongMatch(film){
 }
 // AIR-1273: why the Film is a «rare guest», from the stored facts only. Counts are of KNOWN airing days, never a claim that it was not broadcast; a cut count is «не меньше».
 function rarityDay(day){const at=Date.parse(`${day}T12:00:00Z`);return Number.isFinite(at)?new Intl.DateTimeFormat('ru',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'}).format(new Date(at)).replace(/\s*г\.$/,''):String(day);}
+// «Редкий гость» on the Film page: the tag sits beside the «Показы» heading, the figures below it.
 function filmRarityNote(film){
  if(!isRare(film))return '';
  const {window:span,lastAiringDay,episode}=film.rarity,facts=[];
+ // The year is named only when it differs from that of the latest known day.
+ const day=value=>{const text=rarityDay(value),year=String(value).slice(0,4);return lastAiringDay&&lastAiringDay.startsWith(year)?text.replace(` ${year}`,''):text;};
  if(span){
   const count=span.airingDays;
-  facts.push(count>0?`Известных дней показа за последние ${span.days} дней: ${span.airingDaysExact?'':'не меньше '}${count}.`:`За последние ${span.days} дней известных дней показа нет.`);
-  if(span.firstAiringDay&&span.firstAiringDay!==lastAiringDay)facts.push(`Первый из них: ${rarityDay(span.firstAiringDay)}.`);
+  facts.push([`За ${span.days} дней`,`${span.airingDaysExact?'':'не меньше '}${count} <small>${pluralRu(count,'день','дня','дней')} показа</small>`]);
  }
- if(lastAiringDay)facts.push(`Последний известный день показа: ${rarityDay(lastAiringDay)}.`);
- if(episode?.firstKnown)facts.push('Нынешнее появление в программе: первое известное.');
- else if(episode?.previousAiringDay)facts.push(`До нынешнего появления фильм показывали ${rarityDay(episode.previousAiringDay)}.`);
- return `<div class="film-rarity"><p class="film-rarity-title">${rareCometSVG()}<strong>Редкий гость</strong></p><p>${escapeHTML(facts.join(' '))}</p></div>`;
+ if(episode?.firstKnown)facts.push(['Прошлый раз','<small>не было: первое известное появление</small>']);
+ else if(episode?.previousAiringDay)facts.push(['Прошлый раз',escapeHTML(day(episode.previousAiringDay))]);
+ return facts.length?`<dl class="film-rarity-facts">${facts.map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`:'';
 }
 function filmAvailability(film){
- const read=film?.read?.availability,section=body=>`<section class="film-section film-availability" aria-label="Показы"><div class="film-shows-head"><h2>Показы</h2>${filmWrongMatch(film)}</div>${filmRarityNote(film)}${body}</section>`;
+ const read=film?.read?.availability,section=body=>`<section class="film-section film-availability" aria-label="Показы"><div class="film-shows-head"><div class="film-shows-title"><h2>Показы</h2>${rareMark(film)}</div>${filmWrongMatch(film)}</div>${filmRarityNote(film)}${body}</section>`;
  if(film?.showsUnknown)return section(`<p class="film-missing">${read?.state==='unavailable'?'Показы сейчас прочитать не удалось':'Показы неизвестны: неполное расписание не значит, что показов нет'}</p>`);
  const cut=read?.state==='partial'?`<p class="film-hint">${read.reason==='shows_limit'?'Показана только часть показов':'Список показов может быть неполным'}</p>`:'';
  const now=viewingClock(),shows=availableShows(film,now),avail=filmAvail(film,now,shows);
