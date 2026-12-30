@@ -24,13 +24,14 @@ Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), ta
 | Tool | Reads | Arguments | Page |
 | --- | --- | --- | --- |
 | `programme_search` | the «Программа» window read (`guideProgrammeSearch`, `src/guide-route.js`) and the guide card facts | `date`, `after`, `before` (`HH:MM`), `q`, `channels` (ids or names), `nextPerFilm`, `watched`, `watchlist`, `favouritesOnly`, `limit`, `cursor` | default 20, max 24 shows; `total`, `nextCursor` |
-| `watchlist_get` | the Film search reader with `watchlist=true`, and the guide card facts | `q`, `genre`, `yearMin`, `yearMax`, `runtimeMax`, `watched`, `rated`, `available`, `sort`, `limit`, `cursor` | default 20, max 24 Films; `nextCursor`; `partialPage` when the reader spent its work bound |
-| `finds_search` | `catalogAvailableRoute`, the Finds route (`genres` are AND, `channels` and `countries` are OR) | `q`, `channels`, `genres`, `countries`, `actorIds`, `directorIds`, `period`, `minPrediction`, `minProbability`, `yearFrom`, `yearTo`, `runtimeMax`, `lastChance`, `anticipated`, `started`, `limit`, `cursor` | default 20, max 20 Films; `truncated`; 5 shows per Film with `showsTotal` |
+| `watchlist_get` | the Film search reader with `watchlist=true`, and the guide card facts | `q`, `genre`, `yearMin`, `yearMax`, `runtimeMax`, `watched`, `rated`, `available`, `rare`, `sort`, `limit`, `cursor` | default 20, max 24 Films; `nextCursor`; `partialPage` when the reader spent its work bound |
+| `finds_search` | `catalogAvailableRoute`, the Finds route (`genres` are AND, `channels` and `countries` are OR) | `q`, `channels`, `genres`, `countries`, `actorIds`, `directorIds`, `period`, `minPrediction`, `minProbability`, `yearFrom`, `yearTo`, `runtimeMax`, `lastChance`, `anticipated`, `started`, `rare`, `limit`, `cursor` | default 20, max 20 Films; `truncated`; 5 shows per Film with `showsTotal` |
 | `events_search` | the D1 Event feed (`readEventFeed`) | `type`, `q`, `limit`, `cursor` | default and max 20 Events; 20 Films per Event with `filmsTotal`/`filmsTruncated`; `details` above 2000 characters are omitted and flagged |
 
 - **Time range.** Shows that start in `[from, to)`. `date` is today by default. Without `before` the range ends at 06:00 of the next day; `before` at or before `after` means the next day; without `after` today starts now. A wall time skipped in spring moves forward; a repeated autumn time is the first occurrence for `from`, the second for `to`. The window reaches 72 hours back and 7 days ahead and is echoed as `window`.
 - **Title text** in `programme_search` and `events_search` goes through the Film search reader (canonical, original and alternative titles). More matches than 10 reader requests of 50 are refused as `query_too_broad`, never cut. `events_search` with `q` finds Events whose references carry a canonical `film_id`; older references without one are not matched.
 - **Channels and cursors.** Both searches take channel ids or names. A cursor holds a digest of its filters, so any returned cursor is accepted with the same arguments.
+- **Airing rarity (AIR-1272).** Film facts of `programme_search`, `watchlist_get` and `finds_search` carry the [`rarity` object](catalog.md#airing-rarity-air-1272) of the site, absent while the projection gives no answer; `rare: true` of `watchlist_get` and `finds_search` is the site filter and is refused (`filter_unavailable`, `rarity_unavailable`) while it cannot answer.
 - **Film ids in `watchlist_get`.** `q` may name a Film (`tmdb:<n>`, `film:<id>`, `lid:<code>`); it then takes no other filter.
 - **Finds.** The route cuts the D1 page in SQL (80 Films for this tool) before its title and filter rules, and has no database cursor: the tool pages inside that page, `truncated: true` says that the cut was reached, and a cursor from another published run is `stale_cursor`.
 
@@ -146,7 +147,7 @@ AIR-1086, module `src/mcp-tools/films.js`. All are read only and call the site's
 | Tool | Reader (body contract) | Arguments and page limit |
 | --- | --- | --- |
 | `film_search` | `GET /api/catalog/search` ([`film-search/1`](catalog.md)) | `q`, `sort`, `direction`, `watchlist`, `watched`, `rated`, `ratingMin`, `yearMin`/`yearMax`, `runtimeMin`/`runtimeMax`, `genre`, `countries`, `available`, `soon`, `cursor`; `limit` 1-50, default 25 |
-| `film_get` | Typed Film read with sections ([film page sections](catalog.md#film-page-sections-air-649)) | `filmId`, optional `sections` (default `watchlist`, `availability`, `personal`) |
+| `film_get` | Typed Film read with sections ([film page sections](catalog.md#film-page-sections-air-649)) | `filmId`, optional `sections` (default `watchlist`, `availability`, `personal`; also `predictions`, `rarity`) |
 | `film_history` | `GET /api/enrichment/history` ([film history](film-history.md)) | `filmId`, `cursor`; `limit` 1-100, default 50 |
 | `film_prediction` | The `predictions` section of the same Film read | `filmId` |
 | `person_search` | `GET /api/catalog/persons` (`person-catalog/1`); answers the typed 503 while the Person index is closed | `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `direction`, `cursor`; `limit` 1-50 |

@@ -534,7 +534,6 @@ writeAtomic('dist/server/index.js',[
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  // AIR-1270 (ADR 0322): the shared Airing Rarity rules and their maintenance step.
- scopedImports('src/airing-rarity.js','AiringRarity','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
  scopedImports('src/airing-rarity-maintenance.js','AiringRarityMaintenance','const {database}=FilmPersonAuthority;\n'+
   'const {rarityTablesPresent,RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_MIN_COVERED_DAYS,RARITY_WINDOW_DAYS,RARITY_REFILL_AFTER_MS,RARITY_REDIRECT_HOPS,RARITY_MARKED_SQL,addDays,coveredRarityDays,dayStartMs,parseDays,windowFirstDay}=AiringRarity;\n'+
   'const {madridDayKey}=OrchestrationPolicy;'),

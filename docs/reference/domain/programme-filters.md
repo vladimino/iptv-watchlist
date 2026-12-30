@@ -74,6 +74,10 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 - «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
 
+## «Редкие гости» (server filter)
+
+`rare=1` of `GET /api/catalog/available` and `GET /api/catalog/search` keeps Films whose [airing rarity](../api/catalog.md#airing-rarity-air-1272) is `rare`, in the statement that selects the page, before its limit, and combines with every other filter by AND. It changes no availability, prediction floor, Watchlist membership or watched exclusion. It is refused, never empty, while the projection is not reliable. The pages have no control for it yet, and saved presets do not store it.
+
 ## «Сценарии» on the pages (AIR-1106)
 
 `public/scenarios.js` (`Scenarios.mount(root, {page, getQuery, apply, isCurrent})`) is the one block of the main page, «Фильмы», «Программа» and «Люди»: list, save, rename, update, delete, confirmations and the «current» mark. All views share one read of the document and one `ETag`, so a write on one page is not a conflict on the next; a `412` reads the list again and replays nothing. At the limit the block says that the 30 scenarios are counted over all pages, however few the page lists.
