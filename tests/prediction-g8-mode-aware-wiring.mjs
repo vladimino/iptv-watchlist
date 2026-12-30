@@ -95,9 +95,9 @@ const persistBasis=(w,filmId,owner,basis,role='generated_with')=>{
 function plantPrediction(w,filmId,basis){
  const vid=H('v-'+filmId),hash=H('fp-'+filmId),bound='bound-'+filmId,cur='gen-'+filmId;
  w.sql(`INSERT INTO film_prediction_fingerprint VALUES (${q(filmId)},${q(hash)},'{}',${q(H('c-'+filmId))},${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(filmId)},${q(bound)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(filmId)},${q(cur)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(filmId)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},1,'{}',${q(H('payload'))},${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(filmId)},${q(bound)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(filmId)},${q(cur)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(filmId)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},2,'{}',${q(H('payload'))},${q(AT)})`);
  w.sql(`INSERT INTO film_prediction_pointer VALUES (${q(filmId)},'present',${q(vid)},${q(cur)},NULL,${q(AT)})`);
  persistBasis(w,filmId,{versionId:vid},basis);
  persistBasis(w,filmId,{generationEventId:cur},basis);
@@ -129,7 +129,7 @@ function plannerOf(w,{holder=false}={}){
  });
 }
 
-const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1};
+const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1};
 
 // ---- 1. actual legacy, canonical and rollback reads of one dual-written merged group ----------------------------------------------------------------
 {
@@ -231,9 +231,9 @@ const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVe
  const legacy=await w.read(id);
  const vid=H('v-'+id),hash=H('fp-'+id),bound='bound-'+id,cur='gen-'+id;
  w.sql(`INSERT INTO film_prediction_fingerprint VALUES (${q(id)},${q(hash)},'{}',${q(H('c-'+id))},${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(cur)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},1,'{}',${q(H('payload'))},${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(cur)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},2,'{}',${q(H('payload'))},${q(AT)})`);
  w.sql(`INSERT INTO film_prediction_pointer VALUES (${q(id)},'present',${q(vid)},${q(cur)},NULL,${q(AT)})`);
  persistBasis(w,id,{versionId:vid},legacy.basis);
  persistBasis(w,id,{generationEventId:cur},{...legacy.basis,credits_signature:'actor:person:missing/103'});
@@ -348,7 +348,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
  const contracts=Object.fromEntries(['fingerprintIssues','predictionIssues','assessmentIssues','pickPrediction','deriveFingerprintSource','callerFailureIssues','callerFailureClaim','assessPredictionConfidence'].map(name=>[name,(...args)=>plain(vm.runInContext(name,vmContext)(...args))]));
  const PROFILE={hash:H('profile'),version:3};
- const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1};
+ const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1};
  const INVOCATION={task:'prediction-batch',argumentHash:H('arguments'),parts:{index:1,total:1},readiness:'ready'};
  const LEASE={runId:'run1',epoch:1,token:'tok'};
  let tick=0;
@@ -360,7 +360,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  const real=await w.read(id);
  assert.equal(real.state,'ready');
  assert.equal(started.manifest.films[0].basis.credits_signature,real.basis.credits_signature);
- const fingerprintOf=label=>({fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution:{pace:'medium',tone:'dark',structure:'linear',scale:'intimate'},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
+ const fingerprintOf=label=>({fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution:{pace:'medium',tone:'dark',structure:'linear',scale:'intimate'},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
  const EXECUTION=plain(vm.runInContext('EXECUTION',vmContext));
  const execution=Object.fromEntries(Object.entries(EXECUTION).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
  const fp={...fingerprintOf('p3'),execution};
@@ -384,7 +384,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
  const contracts=Object.fromEntries(['fingerprintIssues','predictionIssues','assessmentIssues','pickPrediction','deriveFingerprintSource','callerFailureIssues','callerFailureClaim','assessPredictionConfidence'].map(name=>[name,(...args)=>plain(vm.runInContext(name,vmContext)(...args))]));
  const PROFILE={hash:H('profile'),version:3};
- const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1};
+ const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1};
  const INVOCATION={task:'prediction-batch',argumentHash:H('arguments'),parts:{index:1,total:1},readiness:'ready'};
  const LEASE={runId:'run1',epoch:1,token:'tok'};
  let tick=0;
@@ -399,7 +399,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  const pointer=(await repository.readCurrent([id]))[id];
  const pin=await runner.pinProblem({filmId:id,inputDigest:afterMerge.modelInputDigest,basis:started.manifest.films[0].basis,expected:Repo.expectedFromOutcome(pointer)},afterMerge,pointer);
  assert.equal(pin,null,'P6 pinProblem: merge with the live digest is not stale');
- const fingerprintOf=label=>({fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution:{pace:'medium',tone:'dark',structure:'linear',scale:'intimate'},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
+ const fingerprintOf=label=>({fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution:{pace:'medium',tone:'dark',structure:'linear',scale:'intimate'},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
  const EXECUTION=plain(vm.runInContext('EXECUTION',vmContext));
  const execution=Object.fromEntries(Object.entries(EXECUTION).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
  const fp={...fingerprintOf('p3'),execution};
@@ -470,8 +470,8 @@ for(const holder of [false,true]){
  const rec=await w.read(id);
  const vid=H('v-'+id),hash=H('fp-'+id),bound='bound-'+id;
  w.sql(`INSERT INTO film_prediction_fingerprint VALUES (${q(id)},${q(hash)},'{}',${q(H('c-'+id))},${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},1,'{}',${q(H('payload'))},${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},2,'{}',${q(H('payload'))},${q(AT)})`);
  w.sql(`INSERT INTO film_prediction_pointer VALUES (${q(id)},'present',${q(vid)},NULL,NULL,${q(AT)})`);
  const written=await Baseline.observeBaseline(w.env,{filmId:id,versionId:vid,record:rec,pointerRead:vid,observedAt:AT});
  assert.equal(written.written,true,JSON.stringify(written));
@@ -494,8 +494,8 @@ for(const holder of [false,true]){
  const rec=await w.read(id);
  const vid=H('v-'+id),hash=H('fp-'+id),bound='bound-'+id;
  w.sql(`INSERT INTO film_prediction_fingerprint VALUES (${q(id)},${q(hash)},'{}',${q(H('c-'+id))},${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},1,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
- w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},1,'{}',${q(H('payload'))},${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,produced,invalidated_at,created_at) VALUES (${q(id)},${q(bound)},${q(hash)},2,1,'recorded','legacy_import','unknown',NULL,${q(AT)})`);
+ w.sql(`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(id)},${q(vid)},3.5,0.45,'medium',1,${q(H('profile'))},1,NULL,NULL,${q(bound)},${q(hash)},2,'{}',${q(H('payload'))},${q(AT)})`);
  w.sql(`INSERT INTO film_prediction_pointer VALUES (${q(id)},'present',${q(vid)},NULL,NULL,${q(AT)})`);
  const written=await Baseline.observeBaseline(w.env,{filmId:id,versionId:vid,record:rec,pointerRead:vid,observedAt:AT});
  assert.equal(written.written,true,JSON.stringify(written));

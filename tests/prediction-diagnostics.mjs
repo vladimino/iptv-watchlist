@@ -14,8 +14,8 @@ const IDS=['film-zz-1','film-zz-2','film-zz-3','film-zz-4','film-zz-5'];
 const queue=(extra={})=>({schemaVersion:3,profileVersion:3,profileHash:'hash-zz',programmeRunId:'run-zz',refreshedAt:'2026-10-24T08:00:00.000Z',hotPending:[],coldPending:[],pending:[],priorityCount:0,retries:{},...extra});
 const snap=(over={})=>({queue:queue(),queueStatus:'recorded',profile:PROFILE,profileStatus:'recorded',index:{},indexStatus:'recorded',programme:{runId:'run-zz',films:[]},programmeStatus:'recorded',catalog:{},catalogStatus:'recorded',publishedGeneration:{programmeRunId:'run-zz',phase:'published'},publishedGenerationStatus:'recorded',films:{},...over});
 const retry=(at,extra={})=>({kind:'validation_error',scope:'item',attempts:2,failedAt:NOW-1000,retryAt:at,lastRunId:'run-zz-retry',...extra});
-const fingerprint={fingerprintSchemaVersion:1,fingerprintHash:'fp-zz',plotMechanics:['CANARY-PLOT'.repeat(4000)]};
-const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:1,predictionPromptVersion:1,mainRisk:'CANARY-RISK'};
+const fingerprint={fingerprintSchemaVersion:2,fingerprintHash:'fp-zz',plotMechanics:['CANARY-PLOT'.repeat(4000)]};
+const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,predictionPromptVersion:1,mainRisk:'CANARY-RISK'};
 const calls=(name,...args)=>context[name](...args);
 
 const deferred=Object.fromEntries(IDS.map(id=>[id,retry(NOW+3600000,id==='film-zz-2'?{kind:'Error: Bearer CANARY-TOKEN\nstack'}:{})]));

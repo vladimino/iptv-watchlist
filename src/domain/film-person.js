@@ -2,7 +2,7 @@
 // Pure observations and transition guards. This file is not in the Worker bundle.
 const DOMAIN_CONTRACT_VERSION=1;
 // Prefixed so this file can load beside enrichment.js, which owns the same numbers under the unprefixed names.
-const DOMAIN_FINGERPRINT_SCHEMA_VERSION=1;
+const DOMAIN_FINGERPRINT_SCHEMA_VERSION=2;
 const DOMAIN_PREDICTION_PROMPT_VERSION=1;
 const METADATA_FRESH_MS=30*86400000;
 const HOT_PAST_MS=72*3600000;

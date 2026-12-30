@@ -35,7 +35,7 @@ const H=label=>sha256Hex('p6:'+label);
 const NOW=Date.parse('2026-12-10T10:00:00.000Z');
 const iso=ms=>new Date(ms).toISOString();
 const PROFILE={hash:H('profile'),version:3};
-const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1};
+const CONTEXT={now:NOW,profileHash:PROFILE.hash,profileVersion:PROFILE.version,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1};
 const basisOf=label=>({basis_version:BASIS_VERSION,year_state:'present',year_digest:H(label+':year'),year_digest_source:'field_row',runtime_state:'present',runtime_digest:H(label+':runtime'),runtime_digest_source:'field_row',
  synopsis_state:'present',synopsis_digest:H(label+':synopsis'),synopsis_digest_source:'field_row',genres_state:'missing',genres_digest:null,genres_digest_source:null,original_title_state:'present',original_title:'Original '+label,
  credits_state:'present',credits_signature:'director:p1|actor:p2',credits_people_version:1});
@@ -82,7 +82,7 @@ function world({films=6,planner=null}={}){
  w.runner=w.build();
  return w;
 }
-const fingerprintOf=label=>({fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
+const fingerprintOf=label=>({fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle '+label],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']});
 const predictionOf=(rating=3.5)=>({predictedRating:rating,probability4Plus:0.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']});
 const assessmentOf=basis=>({assessmentVersion:1,ratingBasis:'Rating basis '+basis,probability4PlusBasis:'Probability basis '+basis,tasteSignals:[],risks:[],uncertainties:[],research:{status:'not_attempted'},sources:[],conflicts:[],model:{status:'unavailable'}});
 const submitOf=(manifest,filmId,{rating=3.5,label=filmId,assessment='ok'}={})=>({filmId,inputDigest:manifest.films.find(f=>f.filmId===filmId).inputDigest,prediction:predictionOf(rating),fingerprint:fingerprintOf(label),assessment:assessmentOf(assessment)});
@@ -449,10 +449,10 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  // a version that merely carries the run id, with no recorded intent, is never accepted by reconcile
  const w5=world();
  const {manifest:m5}=await started(w5,{ids:['film:1']});
- const fp=Repo.fingerprintIdentityOf({kind:'fixture',content:'synthetic',fingerprintSchemaVersion:1});
- const payload={filmId:'film:1',predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:iso(NOW+3)};
+ const fp=Repo.fingerprintIdentityOf({kind:'fixture',content:'synthetic',fingerprintSchemaVersion:2});
+ const payload={filmId:'film:1',predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:fp.fingerprintHash,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'run1',trigger:'manual',generatedAt:iso(NOW+3)};
  const synthetic=await w5.repository.commitVersion({filmId:'film:1',expected:{state:'absent'},version:{versionId:Repo.versionIdOf(payload),payloadJson:JSON.stringify(payload),predictedRating:3,probability4Plus:0.3,confidence:'low',profileVersion:3,profileHash:PROFILE.hash,predictionPromptVersion:1,runId:'run1',generatedAt:iso(NOW+3)},
-  generation:{runId:'run1',inputDigest:'late',discriminator:0,...fp,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:iso(NOW+3)},basis:basisOf('late'),generationBasis:basisOf('late'),fence:{control:{},lease:LEASE}});
+  generation:{runId:'run1',inputDigest:'late',discriminator:0,...fp,schemaVersion:2,promptVersion:1,produced:'generated',generatedAt:iso(NOW+3)},basis:basisOf('late'),generationBasis:basisOf('late'),fence:{control:{},lease:LEASE}});
  assert.equal(synthetic.ok,true,JSON.stringify(synthetic));
  const doneSynthetic=await w5.runner.complete({runId:'run1',lease:LEASE});
  assert.equal(doneSynthetic.ok,true,JSON.stringify(doneSynthetic));
@@ -675,8 +675,8 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
 // The Film genres are the P3 facet stand-in of this test. No production provider is implemented here.
 {
  const spec=JSON.parse(fs.readFileSync('tests/fixtures/fingerprint-compatibility/cases.json','utf8')),profileSpec=JSON.parse(fs.readFileSync('tests/fixtures/profile-compatibility/cases.json','utf8'));
- const OPTIONS={vocabulary:{mechanics:plain(legacy('MECHANICS')),execution:plain(legacy('EXECUTION')),general:plain(legacy('GENERAL_EXECUTION')),domains:profileSpec.vocabulary.genreDomains},digest:sha256Hex};
- const REGISTRY=[...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
+ const OPTIONS={vocabulary:{...plain(legacy('FINGERPRINT_SCHEMA_BASE')),domains:profileSpec.vocabulary.genreDomains},digest:sha256Hex};
+ const REGISTRY=[...plain(legacy('FINGERPRINT_TRANSITIONS')),...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
  const rule=vm.runInContext('predictionTransitionCompatibility',vmContext);
  const registryIssue=vm.runInContext('fingerprintRegistryIssue',vmContext)(REGISTRY,OPTIONS);
  assert.equal(registryIssue,null,'the approved registry of the specification is valid');
@@ -822,7 +822,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const identity=Repo.fingerprintIdentityOf(body);
  const pointer=(await w.repository.readCurrent(['film:1']))['film:1'];
  const recorded=await w.repository.recordGeneration({filmId:'film:1',expected:Run.expectedFromOutcome?Run.expectedFromOutcome(pointer):{state:'present',versionId:pointer.versionId,currentGenerationId:pointer.currentGenerationId??null},
-  generation:{runId:'run1',inputDigest:H('partial-input'),discriminator:1,...identity,schemaVersion:1,promptVersion:1,produced:'partial',producedFields:['execution'],generatedAt:iso(NOW+20),evidence:separate},basis:basisOf('partial'),fence:{control:{},lease:LEASE}});
+  generation:{runId:'run1',inputDigest:H('partial-input'),discriminator:1,...identity,schemaVersion:2,promptVersion:1,produced:'partial',producedFields:['execution'],generatedAt:iso(NOW+20),evidence:separate},basis:basisOf('partial'),fence:{control:{},lease:LEASE}});
  assert.equal(recorded.ok,true,JSON.stringify(recorded));
  const film=await w.repository.readFilm('film:1');
  const current=await w.repository.readGeneration('film:1',recorded.generationEventId);
@@ -872,10 +872,10 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const extra=60;
  sql(w.file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:extra},(_,i)=>`('film:9${i}',1,'Other ${i}','${iso(NOW)}')`).join(','));
  for(let i=0;i<extra;i++){
-  const body=fingerprintOf('o'+i),identity=Repo.fingerprintIdentityOf(body),payload={filmId:'film:9'+i,predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'old'+i,trigger:'manual',generatedAt:iso(NOW+i)};
+  const body=fingerprintOf('o'+i),identity=Repo.fingerprintIdentityOf(body),payload={filmId:'film:9'+i,predictedRating:3,probability4Plus:0.3,confidence:'low',tasteProfileVersion:3,tasteProfileHash:PROFILE.hash,fingerprintHash:identity.fingerprintHash,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,runId:'old'+i,trigger:'manual',generatedAt:iso(NOW+i)};
   leaseRow(w.file,{runId:'old'+i,epoch:1,token:'x'});
   const out=await w.repository.commitVersion({filmId:'film:9'+i,expected:{state:'absent'},version:{versionId:Repo.versionIdOf(payload),payloadJson:JSON.stringify(payload),predictedRating:3,probability4Plus:0.3,confidence:'low',profileVersion:3,profileHash:PROFILE.hash,predictionPromptVersion:1,runId:'old'+i,generatedAt:iso(NOW+i)},
-   generation:{runId:'old'+i,inputDigest:H('o'+i),discriminator:0,...identity,schemaVersion:1,promptVersion:1,produced:'generated',generatedAt:iso(NOW+i)},basis:basisOf('o'+i),generationBasis:basisOf('o'+i),fence:{control:{},lease:{runId:'old'+i,epoch:1,token:'x'}}});
+   generation:{runId:'old'+i,inputDigest:H('o'+i),discriminator:0,...identity,schemaVersion:2,promptVersion:1,produced:'generated',generatedAt:iso(NOW+i)},basis:basisOf('o'+i),generationBasis:basisOf('o'+i),fence:{control:{},lease:{runId:'old'+i,epoch:1,token:'x'}}});
   if(!out.ok)throw new Error(JSON.stringify(out));
  }
  leaseRow(w.file);

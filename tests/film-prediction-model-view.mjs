@@ -22,13 +22,13 @@ const metadataOf=i=>({id:'film:'+i,letterboxdUri:'https://letterboxd.com/film/sa
  synopsis:'Описание сюжета фильма. '.repeat(38).slice(0,900),directors:['Sample Director'],actors:['Actor One','Actor Two','Actor Three','Actor Four','Actor Five','Actor Six'],runtime:null});
 const reused=i=>i%2===0;
 const lane='cold';
-const legacyItems=Array.from({length:FILMS},(_,at)=>{const i=at+1,m=metadataOf(i);return {filmId:m.id,lane,plan:reused(i)?'prediction_only':'fingerprint_and_prediction',film:{...m,url:m.letterboxdUri,tmdbId:1000+i},state:reused(i)?{fingerprint:{...features,evidence,fingerprintHash:PRINT,fingerprintSchemaVersion:1}}:{}};});
+const legacyItems=Array.from({length:FILMS},(_,at)=>{const i=at+1,m=metadataOf(i);return {filmId:m.id,lane,plan:reused(i)?'prediction_only':'fingerprint_and_prediction',film:{...m,url:m.letterboxdUri,tmdbId:1000+i},state:reused(i)?{fingerprint:{...features,evidence,fingerprintHash:PRINT,fingerprintSchemaVersion:2}}:{}};});
 vmContext.input={profile:{version:3,profileHash:HASH,profile,lineage:[]},items:legacyItems,runId:'run1',lease:{expiresAt:'2026-12-25T12:00:00.000Z',epoch:1}};
 const old=plain(await vm.runInContext('buildBatchManifest({},input)',vmContext)).body;
 
-const manifest={runId:'run1',manifestHash:'c'.repeat(64),lease:{epoch:1},size:FILMS,transferable:[],profile:{hash:HASH,version:3},contract:{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1},
- films:Array.from({length:FILMS},(_,at)=>{const i=at+1;return {filmId:'film:'+i,inputDigest:'d'.repeat(64),basis:{secret:'pin'},expected:{state:'absent'},fingerprintMode:reused(i)?'reuse':'generate',reuse:reused(i)?{eventId:'e'+i,hash:PRINT,schema:1,promptVersion:1}:null,modelMetadata:metadataOf(i)};})};
-const generation={state:'present',invalidated:false,row:{fingerprint_hash:PRINT,schema_version:1,evidence_json:JSON.stringify(evidence)},content:{features_json:JSON.stringify(features)}};
+const manifest={runId:'run1',manifestHash:'c'.repeat(64),lease:{epoch:1},size:FILMS,transferable:[],profile:{hash:HASH,version:3},contract:{fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1},
+ films:Array.from({length:FILMS},(_,at)=>{const i=at+1;return {filmId:'film:'+i,inputDigest:'d'.repeat(64),basis:{secret:'pin'},expected:{state:'absent'},fingerprintMode:reused(i)?'reuse':'generate',reuse:reused(i)?{eventId:'e'+i,hash:PRINT,schema:2,promptVersion:1}:null,modelMetadata:metadataOf(i)};})};
+const generation={state:'present',invalidated:false,row:{fingerprint_hash:PRINT,schema_version:2,evidence_json:JSON.stringify(evidence)},content:{features_json:JSON.stringify(features)}};
 const stored={state:'present',profileHash:HASH,body:JSON.stringify(profile),lineage:[]};
 const build=(o={})=>createModelView({readProfile:async()=>o.profile??stored,readGeneration:async()=>o.generation??generation,contract:o.contract??old.contract});
 const view=build();

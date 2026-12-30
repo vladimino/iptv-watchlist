@@ -44,8 +44,8 @@ for(const file of ['src/domain/prediction-confidence.js','src/enrichment.js','sr
 
 // Impact features: a copy of the full fingerprint, bound to its hash; nothing without a hash.
 const execution=Object.fromEntries(T.GENERAL_EXECUTION.map(key=>[key,T.EXECUTION[key][0]]));
-const full={fingerprintSchemaVersion:1,fingerprintHash:'f-x',plotMechanics:['heist'],execution:{...execution,pace:'unknown',horror_rule_consistency:'weak'},moodLabels:['a','b']};
-assert.deepEqual(JSON.parse(JSON.stringify(T.fingerprintImpactFacet(full))),{fingerprintHash:'f-x',fingerprintSchemaVersion:1,fingerprintPromptVersion:null,invalidatedAt:null,plotMechanics:['heist'],execution:{...execution,pace:'unknown',horror_rule_consistency:'weak'}},'unknown and genre-specific values are kept');
+const full={fingerprintSchemaVersion:2,fingerprintHash:'f-x',plotMechanics:['heist'],execution:{...execution,pace:'unknown',horror_rule_consistency:'weak'},moodLabels:['a','b']};
+assert.deepEqual(JSON.parse(JSON.stringify(T.fingerprintImpactFacet(full))),{fingerprintHash:'f-x',fingerprintSchemaVersion:2,fingerprintPromptVersion:null,invalidatedAt:null,plotMechanics:['heist'],execution:{...execution,pace:'unknown',horror_rule_consistency:'weak'}},'unknown and genre-specific values are kept');
 assert.equal(T.fingerprintImpactFacet({...full,fingerprintHash:''}),null);assert.equal(T.fingerprintImpactFacet(null),null);
 
 // A programme of four watchlist films, all airing now.
@@ -55,7 +55,7 @@ write('programme.json',{runId:'programme-1',updatedAt:new Date().toISOString(),w
 write('epg/discovered-films.json',{}); // an existing, empty catalog: an absent catalog object makes the footer coverage unknown (AIR-389)
 const profile={ratingScale:'Letterboxd half-star steps',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Rules matter',scifiAdventurePreferences:'Concept driven',actionPreferences:'Readable action',anchorFilms:[],hardSkips:['Gross-out'],calibration:'Be calibrated'};
 assert.equal((await api('enrichment/profile','PUT',{version:1,schemaVersion:1,profile})).status,200);
-const fingerprint={fingerprintSchemaVersion:1,plotMechanics:['investigation'],execution,moodLabels:['напряжённый','расследование'],strengths:['Good mystery'],risks:[],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
+const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['investigation'],execution,moodLabels:['напряжённый','расследование'],strengths:['Good mystery'],risks:[],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const prediction={predictedRating:4,probability4Plus:.72,confidence:'medium',matchSignals:['Strong puzzle'],mainRisk:'Pace may lag',moodLabels:['напряжённый','расследование']};
 for(const id of ['film000','film001','film002'])assert.equal(await ctx.T.seedFilm(env,id,fingerprint,prediction),'created');
 const index=read('enrichment/view-index.json');
