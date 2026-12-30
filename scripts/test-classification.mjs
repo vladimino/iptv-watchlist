@@ -18,6 +18,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1277: the offline resolver replay over a synthetic pinned dataset; false positives, regressions and coverage gaps hold a rule."
  },
+ "airing-rarity-read-api.mjs": {
+  "suite": "core",
+  "note": "AIR-1272: the rarity reader, the Finds filter before LIMIT, query plans, and unchanged route answers until the projection is ready."
+ },
  "country-filter.mjs": {
   "suite": "core"
  },

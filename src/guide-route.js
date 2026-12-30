@@ -92,7 +92,8 @@ function wireCard(card){
   personal:{state:personal.state,rating:personal.rating.state==='rated'?personal.rating.value:null,ratingState:personal.rating.state,watched:personal.watched},
   watchlist:{state:watchlist.state,member:watchlist.state==='unavailable'?null:watchlist.state==='present'},
   // `present` means the control applies (`id` is what POST /api/started takes); whether the mark is on is read from GET /api/started.
-  started:{state:started.id?'present':started.state,id:started.id}};
+  started:{state:started.id?'present':started.state,id:started.id},
+  ...(card.rarity?{rarity:card.rarity}:{})};
 }
 
 // AIR-1087: the channels a caller names by id or catalog name, over the rows of one window read. -> {ids, names (as stored on the rows)} or {unknown}.

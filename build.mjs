@@ -127,6 +127,10 @@ writeAtomic('dist/server/index.js',[
  scoped('src/owner-settings.js','OwnerSettings'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
 // ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
+ // AIR-1272 / ADR 0322: the shared rarity rules and the one rarity reader of the API and MCP answers.
+ scopedImports('src/airing-rarity.js','AiringRarity','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
+ scopedImports('src/airing-rarity-read.js','AiringRarityRead','const {database}=FilmPersonAuthority;\n'+
+  'const {RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_WINDOW_DAYS,parseDays,rareFilterSql,readFilmRarity,readRarityReliability,windowFirstDay}=AiringRarity;'),
  scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;',{extra:['notRemoved','removalAware']}),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
@@ -485,6 +489,7 @@ writeAtomic('dist/server/index.js',[
   'const {locatePerson}=CanonicalPersonReader;\n'+
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
  scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {rarityByFilm}=AiringRarityRead;\n'+
   'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+

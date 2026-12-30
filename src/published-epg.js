@@ -612,6 +612,8 @@ export function findsPageQuery(input={}){
  if(Array.isArray(input.showFilmIds)){sql+=' AND '+key+' IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  // Countries are OR and cut before the LIMIT: the show's Film has any selected one; a Film without stored countries matches none.
  if(input.countries?.length){sql+=' AND EXISTS (SELECT 1 FROM film_production_country c WHERE c.film_id=pe.film_id AND c.country_code IN (SELECT value FROM json_each(?)))';params.push(JSON.stringify(input.countries));}
+ // AIR-1272: a caller's condition on the Film of the show (`pe.film_id`), built by its owning domain, cut before the LIMIT.
+ if(input.filmPredicate){sql+=' AND '+input.filmPredicate.sql;params.push(...input.filmPredicate.params);}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  for(const needles of genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id="+key+" AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(needles));}
  if(actorNeedles)sql+=findsAdmissionJsonEach(key,'actors',params,actorNeedles);

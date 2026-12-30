@@ -1,4 +1,4 @@
-// AIR-649 (ADR 0243 decision 5, states of ADR 0216): the opt-in domain sections of the typed Film read, `GET /api/catalog/film-id/<segment>?sections=watchlist,availability,personal,predictions`.
+// AIR-649 (ADR 0243 decision 5, states of ADR 0216): the opt-in domain sections of the typed Film read, `GET /api/catalog/film-id/<segment>?sections=watchlist,availability,personal,predictions,rarity`.
 //
 // One Film is one keyed read. The segment is already resolved to the surviving `film.id` (src/film-aggregate-resolver.js); everything the sections need is then ONE D1 batch, that is one transaction and one
 // round trip: the identity fence of that resolution, and per requested domain its own statement with its authority marker inside. So no section needs a before/after read of its own: the markers, the rows and
@@ -22,7 +22,7 @@ import {filmOverlayStatement,filmOverlayOf} from './prediction-recovery-intent.j
 import {filmViewStatements,viewFactsOfRows} from './film-prediction-repository.js';
 import {viewEntryOf} from './prediction-view-reader.js';
 
-export const FILM_PAGE_SECTIONS=Object.freeze(['watchlist','availability','personal','predictions']);
+export const FILM_PAGE_SECTIONS=Object.freeze(['watchlist','availability','personal','predictions','rarity']);
 // The measured maximum: identity, watchlist, availability, personal and three prediction statements on either route. It counts statements of the one batch, whatever the redirect chain cost the resolver before.
 export const FILM_PAGE_STATEMENTS=7;
 // The most showings the availability section serves.
@@ -46,6 +46,7 @@ const refused={
  availability:reason=>({state:'unavailable',coverage:null,programmeRunId:null,generation:null,shows:null,lifecycle:null,reason}),
  personal:reason=>({state:'unavailable',watched:{state:'unknown'},rating:{state:'unknown'},coverage:{state:'unavailable',reason},reason}),
  predictions:(reason,route='unknown')=>({state:'unavailable',route,prediction:null,fingerprint:null,freshness:{state:'unknown',reason},reason}),
+ rarity:reason=>({state:'unavailable',status:'unknown',reason}),
 };
 
 // The rows of the reader in the page's layout and under the page's rules. `incomplete` coverage is `partial`: the known showings stay, and an empty list then proves nothing.
@@ -125,6 +126,8 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
   watchlist:()=>[filmMembershipStatement(filmId)],
   availability:()=>[[shows.sql,shows.params]],
   personal:()=>[personalFilmStatement(filmId)],
+  // AIR-1272: its own keyed reads after the batch (src/airing-rarity-read.js), so the batch and its statement budget are unchanged.
+  rarity:()=>[],
   predictions:()=>routeProblem?[]:[filmPredictionHeadStatement(),...(scope.legacy?[filmPredictionRowsStatement(keys),filmOverlayStatement(keys,now)]:filmViewStatements(filmId))],
  };
  const statements=[[fence.sql,fence.params]],at={};
@@ -137,6 +140,7 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
  if(!identity.ok)return {ok:false,reason:identity.reason};
  const resolved=metadata?.state==='resolved',runtime=resolved?metadata.runtime:null,genres=resolved&&Array.isArray(metadata.genres)?metadata.genres:null;
  const read={
+  rarity:async()=>present.rarity?present.rarity(env,filmId,{nowMs:now}):refused.rarity('rarity_unloaded'),
   watchlist:([rows])=>filmMembershipSection(rows[0]),
   availability:([rows])=>availabilitySection(rows[0],shows,resolution,set,{runtime,now,present}),
   personal:([rows])=>personalFilmSection(filmId,rows[0]),
@@ -154,7 +158,7 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
   let section;
   try{section=await read[name](answers.slice(from,from+count));}
   catch(error){section=refused[name](codeOf(error,name+'_malformed'));}
-  if(section.state==='unavailable')logRefused(name,section.reason);
+  if(section.state==='unavailable'&&name!=='rarity')logRefused(name,section.reason);
   sections[name]=section;
  }
  return {ok:true,sections};

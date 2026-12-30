@@ -18,6 +18,7 @@ import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {listAnticipated} from './film-anticipation.js';
+import {rarityByFilm} from './airing-rarity-read.js';
 import {readCountriesByFilm,readPersonCharacters} from './film-tmdb-detail.js';
 import {compareFilmSearchText,genreKey,genresOf as genreNamesOf,startedFilmsStatement} from './film-search-reader.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
@@ -533,6 +534,9 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
  }
  const after=await orNull(canonicalReaderMode(env));
  if(after?.mode!=='d1'||after.generation!==marker.generation)return failed();
+ // AIR-1272: one keyed read for the page of cards; a card carries `rarity` only while the projection answers.
+ const rarity=await rarityByFilm(env,[...cards.keys()]);
+ if(rarity)for(const [filmId,card] of cards)cards.set(filmId,{...card,rarity:rarity.get(filmId)});
  return {ok:true,films:Object.fromEntries(requested.map(id=>{
   const redirect=redirects.get(id);
   if(redirect.state==='cycle')return [id,unavailable('redirect_cycle')];
