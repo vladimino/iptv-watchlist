@@ -44,7 +44,7 @@ export async function readTmdbMovie(env,tmdbId,fetchImpl=fetch){
  if(!tmdbId||!env.TMDB_API_READ_ACCESS_TOKEN)return {known:false};
  const {status,body}=await getJson(fetchImpl,'https://api.themoviedb.org/3/movie/'+tmdbId+'?append_to_response=external_ids,keywords',{Authorization:'Bearer '+env.TMDB_API_READ_ACCESS_TOKEN,Accept:'application/json'});
  if(!body)return {known:false,status};
- return {known:true,titles:[body.title,body.original_title].filter(Boolean),wikidataId:body.external_ids?.wikidata_id||null,language:body.original_language||null,countries:Array.isArray(body.origin_country)?body.origin_country:[],collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null,
+ return {known:true,titles:[body.title,body.original_title].filter(Boolean),wikidataId:body.external_ids?.wikidata_id||null,imdbId:body.external_ids?.imdb_id||null,language:body.original_language||null,countries:Array.isArray(body.origin_country)?body.origin_country:[],collectionId:Number.isInteger(body.belongs_to_collection?.id)?body.belongs_to_collection.id:null,
   ...(body.keywords?.keywords?.some?.(keyword=>BLACK_AND_WHITE.test(String(keyword?.name??'').trim()))?{blackAndWhite:true}:{})};
 }
 

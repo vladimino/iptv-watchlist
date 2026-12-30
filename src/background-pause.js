@@ -5,6 +5,8 @@ export const BACKGROUND_PAUSE_PROCESSES=Object.freeze(['epg','discovery','letter
 export const BACKGROUND_PAUSE_ALL='all';
 export const BACKGROUND_PARK_MS=15*60000;
 export const BACKGROUND_PARK_LIMIT=400;
+// AIR-1306: a single overloaded read must not hold an hourly step for a whole hour, so the read is repeated before it counts as failed.
+export const BACKGROUND_PAUSE_RETRY_MS=Object.freeze([300,1500]);
 const tableAbsent=error=>/no such table: (?:main\.)?background_pause/i.test(String(error?.cause?.message||error?.message||error));
 // -> null (not held) | 'all' | 'process' | 'unreadable'. `process` may be a name without its own row ('enrichment', 'housekeeping'): then only `all` holds it.
 // ADR 0307: the owner's own run passes a pause that was set BEFORE the press: `ownerAt` (the press itself) or `instanceId` (a Workflow instance with a stored permit).
@@ -12,7 +14,7 @@ const tableAbsent=error=>/no such table: (?:main\.)?background_pause/i.test(Stri
 export async function backgroundHeld(env,process,{ownerAt=null,instanceId=null}={}){
  if(typeof env?.DB?.prepare!=='function')return null;
  try{
-  const rows=(await env.DB.prepare('SELECT process,paused,changed_at FROM background_pause WHERE process IN (?,?)').bind(BACKGROUND_PAUSE_ALL,process).all()).results||[];
+  const rows=await pauseRows(env,process);
   let paused=rows.filter(row=>Number(row.paused)===1);
   const at=paused.length?ownerAt||(instanceId?await permitAt(env,process,instanceId):null):null;
   if(at)paused=paused.filter(row=>!(Date.parse(row.changed_at)<=Date.parse(at)));
@@ -21,6 +23,15 @@ export async function backgroundHeld(env,process,{ownerAt=null,instanceId=null}=
   if(tableAbsent(error))return null;
   try{console.warn(JSON.stringify({event:'background_pause_unreadable',process,...(typeof readRefusalCauseClass==='function'?{class:readRefusalCauseClass({cause:error})}:{})}));}catch{/* a log line never changes the decision */}
   return 'unreadable';
+ }
+}
+async function pauseRows(env,process){
+ for(let attempt=0;;attempt++){
+  try{return (await env.DB.prepare('SELECT process,paused,changed_at FROM background_pause WHERE process IN (?,?)').bind(BACKGROUND_PAUSE_ALL,process).all()).results||[];}
+  catch(error){
+   if(tableAbsent(error)||attempt>=BACKGROUND_PAUSE_RETRY_MS.length)throw error;
+   await new Promise(resolve=>setTimeout(resolve,BACKGROUND_PAUSE_RETRY_MS[attempt]));
+  }
  }
 }
 // ---- the permit of the owner's run: one `projection_run` row per permitted instance, `started_at` = the press (no migration) ----

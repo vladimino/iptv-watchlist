@@ -9,7 +9,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -200,20 +200,24 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  // What every arm sends alike is returned once a Film (the Workflow output is limited): a final user message is its prefix followed by the arm's own part.
  const inputPrefix={extraction:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nМАТЕРИАЛЫ:\n',
   prediction:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'};
- // one extraction over numbered materials: every search excerpt, then the text of each read publication under its own number
- const extract=async(rows,pages=[])=>{
+ // a page or review text is returned only as its length and digest
+ const unstored=text=>'[текст не сохраняется: '+text.length+' знаков, sha256 '+sha256Hex(text)+']';
+ // one extraction over numbered materials: every search excerpt, then the text of each read publication (arm D) or viewer review (arm E) under its own number
+ const extract=async(rows,pages=[],reviews=[])=>{
   const materialOf=record=>[...rows.map((row,index)=>'['+(index+1)+'] '+row.title+' (выдержка поиска): '+row.text),
    ...pages.map((one,index)=>{const excerpt=rows.findIndex(row=>row.url===one.candidate);
-    return '['+(rows.length+index+1)+'] '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?'[текст не сохраняется: '+one.text.length+' знаков, sha256 '+sha256Hex(one.text)+']':one.text);})].join('\n');
+    return '['+(rows.length+index+1)+'] '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?unstored(one.text):one.text);}),
+   ...reviews.map((one,index)=>'['+(rows.length+index+1)+'] (отзыв зрителя'+(one.access==='full'?'':', прочитан частично')+'): '+(record?unstored(one.text):one.text))].join('\n');
   const answer=await ask(env,now,alive,[{role:'system',content:ARM_FACTS_SYSTEM},{role:'user',content:inputPrefix.extraction+(materialOf(false)||'(нет)')}],usableFacts,ARM_FACTS_TOKENS,patient,serial);
-  const count=rows.length+pages.length;
-  const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:[...rows.map(row=>row.url),...pages.map(one=>one.candidate)],webChars:[...rows,...pages].reduce((total,one)=>total+one.text.length,0)};
+  const count=rows.length+pages.length+reviews.length;
+  const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:[...rows.map(row=>row.url),...pages.map(one=>one.candidate),...reviews.map(one=>one.url)],webChars:[...rows,...pages,...reviews].reduce((total,one)=>total+one.text.length,0)};
   const listed=[...(sources.wiki?[{n:'wiki',url:sources.wiki,kind:'wikipedia',access:wiki.partial?'partial':'full',chars:wiki.text.length}]:[]),
    ...rows.map((row,index)=>({n:index+1,url:row.url,kind:'search',access:'snippet',chars:row.text.length,query:row.query})),
-   ...pages.map((one,index)=>({n:rows.length+index+1,url:one.candidate,kind:'publication',access:one.access,chars:one.text.length}))];
+   ...pages.map((one,index)=>({n:rows.length+index+1,url:one.candidate,kind:'publication',access:one.access,chars:one.text.length})),
+   ...reviews.map((one,index)=>({n:rows.length+index+1,url:one.url,kind:'viewer_review',access:one.access,chars:one.text.length}))];
   const input=materialOf(true)||'(нет)';
   if(!answer)return {failed:'facts_unreadable',sources:listed,input:{extraction:input}};
-  const limit=count+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length);
+  const limit=count+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length,reviews.length?'viewer_review':'publication');
   return {facts,aspects,reviewed:hasReviewObservations(aspects,rows,raw,tmdb.titles),observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
  };
  const predict=async found=>{
@@ -234,12 +238,19 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  };
  const wanted=ARMS.filter(arm=>arms.includes(arm)),out={},same=other=>({sameAs:other,rating:out[other].rating,p4:out[other].p4});
  if(wanted.includes('A'))out.A=await predict(await extract(await search(generalQuery(raw))));
- if(wanted.some(arm=>arm!=='A')){
+ // the retrieval of arm B, read once for arms B-E
+ let searchedBase=null;
+ const reviewSearch=async()=>{
+  if(searchedBase)return searchedBase;
   let first=addRelevant([],await search(targetedQuery(raw),{limit:TARGETED_LIMIT,maxChars:TARGETED_LIMIT*2000}));
   // the general query is arm A's: one call serves both
   const fallback=first.filter(row=>reviewPage(row,raw,tmdb.titles)).length<MIN_RELEVANT;
   if(fallback)first=addRelevant(first,await search(generalQuery(raw)));
   const b=await extract(first);
+  return searchedBase={first,fallback,b};
+ };
+ if(wanted.some(arm=>'BCD'.includes(arm))){
+  const {first,fallback,b}=await reviewSearch();
   if(wanted.includes('B'))out.B=await predict(b);
   if(wanted.includes('C')||wanted.includes('D')){
    // the general query is added only when an applicable aspect has no confirmed observation and it was not asked for B already
@@ -252,6 +263,23 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
     out.D=unchanged?same(out.C.sameAs??'C'):await predict(pages.length?await extract(rows,pages):c);
    }
   }
+ }
+ // Arm E: the Kinopoisk request limit is spared, so it is asked only when the search left no review observation. Whatever happens there, the arm
+ // goes on with what the search found.
+ if(wanted.includes('E')){
+  const {first,b}=await reviewSearch();
+  let found=b,kinopoisk;
+  if(b.failed||b.reviewed)kinopoisk={fired:false,reason:b.failed?'facts_unreadable':'search_has_review_evidence'};
+  else{
+   await alive();
+   const read=await readKinopoiskReviews(env,tmdb,fetchImpl);
+   kinopoisk={fired:true,reason:'no_review_evidence',outcome:read.failed??(read.reviews.length?'used':'no_reviews'),...(read.status===undefined?{}:{status:read.status}),...(read.id?{id:read.id,reviews:read.reviews.length}:{})};
+   if(read.reviews?.length){
+    const again=await extract(first,[],read.reviews);
+    if(again.failed)kinopoisk.outcome='facts_unreadable';else found=again;
+   }
+  }
+  out.E={...(found===b&&out.B?same('B'):await predict(found)),kinopoisk};
  }
  return {filmId:film.filmId,title:raw.title??null,color:tmdb.blackAndWhite?'чёрно-белый':null,queries:[...searched.keys()],systems:{extraction:ARM_FACTS_SYSTEM,prediction:ARM_PREDICT_SYSTEM},inputPrefix,arms:out};
 }
