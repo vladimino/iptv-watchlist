@@ -157,17 +157,53 @@ const EXECUTION_TRAITS=['plot_engine','pace','stakes','decision_logic','protagon
 const numberField={type:'number'},stringField={type:'string'};
 const OUTCOME_FIELDS={
  filmId:stringField,watchedDate:{type:'date'},watchedMonth:stringField,watchedYear:numberField,actualRating:numberField,predictedRating:numberField,probability4Plus:numberField,error:numberField,absError:numberField,
- genre:stringField,profileVersion:numberField,confidence:stringField,mood:stringField,plotMechanic:stringField,...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,stringField])),
+ genre:stringField,profileVersion:numberField,confidence:stringField,sourceBasis:stringField,mood:stringField,plotMechanic:stringField,...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,stringField])),
 };
 function traitsOf(features){
- const traits={mood:[...canonicalMoodFacet(features).moodIds],plotMechanic:Array.isArray(features?.plotMechanics)?features.plotMechanics:[]};
+ // Only a stored value of the closed vocabulary; the legacy index (`prediction_fingerprint.features_json`) stores none.
+ const traits={sourceBasis:SOURCE_BASIS.includes(features?.sourceBasis)?features.sourceBasis:null,mood:[...canonicalMoodFacet(features).moodIds],plotMechanic:Array.isArray(features?.plotMechanics)?features.plotMechanics:[]};
  for(const name of EXECUTION_TRAITS){const value=features?.execution?.[name];traits['execution.'+name]=typeof value==='string'&&value!=='unknown'?value:null;}
  return traits;
 }
-const NO_TRAITS=()=>({mood:[],plotMechanic:[],...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,null]))});
+const NO_TRAITS=()=>({sourceBasis:null,mood:[],plotMechanic:[],...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,null]))});
 const storageKey=claim=>claim.scheme==='tmdb'?(/^[1-9]\d{0,11}$/.test(claim.value)?'tmdb_'+claim.value:null):claim.value;
 const grouping=(rows,key)=>{const out=new Map();for(const row of rows){if(!out.has(row[key]))out.set(row[key],[]);out.get(row[key]).push(row);}return out;};
 const stageOpen=row=>!!row&&row.state==='open'&&row.flip!=null&&Number(row.generation)===Number(row.flip);
+
+// The `film_id` prediction route (ADR 0245): every stored version by canonical `film.id` (current and lineage) and the fingerprint content each version is bound to. A merge moves ownership by
+// `film_redirect` without rewriting rows, so the versions of the retired ids are the survivor's too. A version without a known generation time (imported, unknown provenance) is never "before".
+const FILM_VERSIONS_SQL='SELECT v.film_id AS filmId,v.predicted_rating AS predictedRating,v.probability_4plus AS probability4Plus,v.confidence,v.profile_version AS profileVersion,v.generated_at AS generatedAt,'
+ +'v.bound_fingerprint_hash AS fingerprintHash FROM json_each(?) j CROSS JOIN film_prediction_version v ON v.film_id=j.value';
+const FILM_FEATURES_SQL="SELECT f.film_id AS filmId,f.fingerprint_hash AS fingerprintHash,f.features_json AS features FROM json_each(?) j CROSS JOIN film_prediction_fingerprint f ON f.film_id=json_extract(j.value,'$[0]') AND f.fingerprint_hash=json_extract(j.value,'$[1]')";
+const contentKey=item=>item.filmId+' '+item.fingerprintHash;
+
+// -> {versions: Map(film id -> versions), featuresOf(picked versions) -> Map(version -> features text), still()} or {refused}.
+async function relationalHistory(run,scope,filmIds){
+ const survivor=new Map((await run(REDIRECTS_TO_SQL,[JSON.stringify(filmIds)])).map(row=>[row.from_id,row.to_film_id]));
+ const rows=await run(FILM_VERSIONS_SQL,[JSON.stringify([...filmIds,...survivor.keys()])]);
+ return {versions:grouping(rows.map(row=>({...row,film:survivor.get(row.filmId)??row.filmId})),'film'),
+  // The content of exactly the version's own binding, whatever the pointer now designates.
+  featuresOf:async picked=>{
+   const pairs=new Map(picked.map(({version})=>[contentKey(version),[version.filmId,version.fingerprintHash]]));
+   const stored=new Map((await run(FILM_FEATURES_SQL,[JSON.stringify([...pairs.values()])])).map(row=>[contentKey(row),row.features]));
+   return new Map(picked.map(({version})=>[version,stored.get(contentKey(version))]));
+  },
+  still:()=>scope.still().then(()=>true,()=>false)};
+}
+
+// The legacy route: versions under the Film's trusted storage ids; traits only when the current fingerprint has the hash the version was made from.
+async function legacyHistory(run,filmIds){
+ const [headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
+ if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
+ const keys=new Map();
+ for(const claim of await run(CLAIMS_SQL,[JSON.stringify(filmIds)])){const key=storageKey(claim);if(key)keys.set(claim.film_id,[...(keys.get(claim.film_id)||[]),key]);}
+ const storageIds=[...new Set([...keys.values()].flat())];
+ const stored=grouping(await run(...PredictionD1.predictionVersionsStatement(storageIds)),'storageId');
+ const fingerprints=new Map((await run(...PredictionD1.predictionFingerprintsStatement(storageIds))).map(row=>[row.storageId,row]));
+ return {versions:new Map(filmIds.map(id=>[id,(keys.get(id)||[]).flatMap(key=>stored.get(key)||[])])),
+  featuresOf:async picked=>new Map(picked.map(({filmId,version})=>[version,(keys.get(filmId)||[]).map(key=>fingerprints.get(key)).find(item=>item&&version.fingerprintHash&&item.fingerprintHash===version.fingerprintHash)?.features])),
+  still:async()=>true};
+}
 
 async function loadPredictionOutcomes(env,run){
  const gate=await FilmPersonAuthority.readAuthority(env);
@@ -175,27 +211,22 @@ async function loadPredictionOutcomes(env,run){
  const authorities=await PersonFilmFacts.readFactAuthorities(env);
  const diaryStage=(await run(STAGE_B_SQL))[0];
  if(!authorities.personal.ok||!stageOpen(diaryStage))return {refused:'personal_unavailable'};
- // Version history is read by the legacy storage ids. The `film_id` route keeps it in the relational tables, which this reader does not read (ADR 0245): it refuses there.
- if(await viewPredictionSelect(env))return {refused:'prediction_history_unavailable'};
- const [headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
- if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
 
  const viewings=grouping(await run(VIEWINGS_SQL()),'film_id');
  const rated=(await run(RATINGS_SQL())).map(row=>row.film_id);
  const ids=JSON.stringify([...viewings.keys()]);
- const keys=new Map();
- for(const claim of await run(CLAIMS_SQL,[ids])){const key=storageKey(claim);if(key)keys.set(claim.film_id,[...(keys.get(claim.film_id)||[]),key]);}
- const storageIds=[...new Set([...keys.values()].flat())];
- const versions=grouping(await run(...PredictionD1.predictionVersionsStatement(storageIds)),'storageId');
- const fingerprints=new Map((await run(...PredictionD1.predictionFingerprintsStatement(storageIds))).map(row=>[row.storageId,row]));
+ // One route observation: the history of one authority only, closed by `still`.
+ const scope=await viewPredictionSelect(env);
+ const history=scope?await relationalHistory(run,scope,[...viewings.keys()]):await legacyHistory(run,[...viewings.keys()]);
+ if(history.refused)return history;
+ const {versions}=history;
  const genres=new Map((await run(GENRES_SQL,[ids])).map(row=>[row.film_id,genreNames(row.genres_json)]));
  // Earliest kept version of a viewed Film, out of the rows already read.
  const since=[...versions.values()].flat().reduce((min,item)=>Number.isFinite(Date.parse(item.generatedAt))&&(min===null||item.generatedAt<min)?item.generatedAt:min,null);
  const diary=(await run(DIARY_SQL))[0]??null;
- if(!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return {refused:'facts_moved'};
 
  const excluded={rewatchViewings:0,undatedViewings:0,undatedRatings:0,noRatingAtEntry:0,noPrediction:0,noPredictionBeforeWatch:0};
- const rows=[],coverage={firstViewings:0,rewatchUnknown:0,withTraits:0};
+ const picked=[],rows=[],coverage={firstViewings:0,rewatchUnknown:0,withTraits:0};
  const datedFilms=new Set();
  for(const [filmId,list] of viewings){
   const dated=list.filter(item=>item.watched_date);
@@ -214,16 +245,19 @@ async function loadPredictionOutcomes(env,run){
   const entered=new Set(day.map(item=>item.rating_at_entry));
   const actual=entered.size===1?day[0].rating_at_entry:null;
   if(actual===null){excluded.noRatingAtEntry++;continue;}
-  const all=(keys.get(filmId)||[]).flatMap(key=>versions.get(key)||[]).filter(item=>typeof item.predictedRating==='number'&&Number.isFinite(Date.parse(item.generatedAt)));
+  const all=(versions.get(filmId)||[]).filter(item=>typeof item.predictedRating==='number'&&Number.isFinite(Date.parse(item.generatedAt)));
   if(!all.length){excluded.noPrediction++;continue;}
   const dayStart=OrchestrationPolicy.madridInstant(date,0,0);
   let version=null;
   for(const item of all){const at=Date.parse(item.generatedAt);if(at<dayStart&&(!version||at>Date.parse(version.generatedAt)))version=item;}
   if(!version){excluded.noPredictionBeforeWatch++;continue;}
-  // Traits describe the version only when the current fingerprint is the one it was made from.
-  const fingerprint=(keys.get(filmId)||[]).map(key=>fingerprints.get(key)).find(item=>item&&version.fingerprintHash&&item.fingerprintHash===version.fingerprintHash);
+  picked.push({filmId,date,day,actual,version});
+ }
+ const stored=await history.featuresOf(picked);
+ if(!await history.still()||!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return {refused:'facts_moved'};
+ for(const {filmId,date,day,actual,version} of picked){
   let features=null;
-  try{features=fingerprint?JSON.parse(fingerprint.features):null;}catch{features=null;}
+  try{features=stored.get(version)?JSON.parse(stored.get(version)):null;}catch{features=null;}
   if(features)coverage.withTraits++;
   if(day.some(item=>item.rewatch==='unknown'))coverage.rewatchUnknown++;
   const error=Number(actual)-version.predictedRating;
@@ -374,9 +408,16 @@ async function addEpisodes(env,run){
  return {films,unresolved,since:events.length?madridDay(Date.parse(events[0].at)):null};
 }
 
-// The current prediction of each Film under one of its own trusted ids; the same authority as the served route and as prediction_outcomes.
+// The current prediction of each Film from the authority of the served route. At `film_id` it is the version the Film's own pointer names (a `conflict` pointer names none: unknown).
+const FILM_CURRENT_SQL="SELECT p.film_id AS filmId,v.predicted_rating AS predictedRating,v.probability_4plus AS probability4Plus,v.confidence,v.profile_version AS profileVersion FROM json_each(?) j CROSS JOIN film_prediction_pointer p ON p.film_id=j.value AND p.state='present' CROSS JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id";
 async function currentPredictions(env,run,ids){
- if(await viewPredictionSelect(env))return null;
+ const scope=await viewPredictionSelect(env);
+ if(scope){
+  const stored=new Map((await run(FILM_CURRENT_SQL,[JSON.stringify(ids)])).map(row=>[row.filmId,row]));
+  // A route that moved during the read refuses the call.
+  await scope.still();
+  return new Map(ids.map(id=>[id,stored.get(id)??null]));
+ }
  const [headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
  if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return null;
  const keys=new Map();
@@ -648,7 +689,7 @@ const fieldNames=[...new Set(Object.values(DATASETS).flatMap(dataset=>Object.key
 const fieldName={type:'string',enum:fieldNames};
 mcpPublish('/mcp/site',{tools:[{
  definition:{name:'analytics_query',title:'Analytics query',
-  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset films: one row per watched film with its current rating; dataset viewings: one row per viewing with the rating of that Diary entry. Both have releaseYear, decade, runtime, runtimeBucket, genre, genreCombination, director and actor (all credited cast); director and actor groups carry `names`. Country is not stored. avg ignores unrated rows: ask countKnown_rating for the number behind it. stddev is the sample deviation, null below two values. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. The actual rating is the rating of the Diary entry; a viewing without one is excluded (noRatingAtEntry). Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes; mae, bias, exactMatchRate and calibration exist only for prediction_outcomes. Dataset watchlist: one row per film now on the Watchlist, with the film facts of films plus rating, viewing (first: no watched mark; rewatch), anticipated, addedDate and daysOnList (from the Events: the day the sync observed the add, not the day it was made on Letterboxd; a sync Event keeps at most 100 adds and 100 removals; unknown when no add is recorded), predictedRating, probability4Plus, confidence, profileVersion, aired, lastAiredDate, daysSinceAired. Airing facts cover only the retained airing history: aired=no is not "never shown", and while the history is not available they are unknown (see coverage.airing). Dataset watchlist_adds: one row per recorded add, removed films included, with daysToWatch (to the first dated viewing on or after the add), watchedAfterAdd, viewing, stillListed, removedDate. Dataset airings: the TV programme that has been on air, one row per broadcast slot (channel and start), with date, week (its Monday), month, weekday (mon..sun), hour (all Europe/Madrid), channelId, channel, basis, attached, filmId, repeat (the film had an earlier retained slot), filmSeen (new: first retained slot inside the window; known: before it), watchlist, watched, rating, find (a Find of the Finds page by current facts), predictedRating, probability4Plus, confidence, profileVersion. It always reads a date window: filters on date (eq, gt, gte, lt, lte, lastDays) set it, default the last 7 days, at most 31 days; the answer states it in `window`. Unique films: countDistinct filmId; repeat share: group by repeat; channels without films: group or filter by channelId and read coverage.channels. The history is short (dataSince) and is not proof of broadcast; unattached slots are unknown, never zero. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
+  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset films: one row per watched film with its current rating; dataset viewings: one row per viewing with the rating of that Diary entry. Both have releaseYear, decade, runtime, runtimeBucket, genre, genreCombination, director and actor (all credited cast); director and actor groups carry `names`. Country is not stored. avg ignores unrated rows: ask countKnown_rating for the number behind it. stddev is the sample deviation, null below two values. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. The actual rating is the rating of the Diary entry; a viewing without one is excluded (noRatingAtEntry). Fingerprint fields (mood, plotMechanic, execution.*, sourceBasis: metadata, model_knowledge, web_research or mixed) come from the fingerprint bound to that prediction version; where the history is still the legacy one they are unknown unless the current fingerprint is the one it used, and sourceBasis is unknown. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes; mae, bias, exactMatchRate and calibration exist only for prediction_outcomes. Dataset watchlist: one row per film now on the Watchlist, with the film facts of films plus rating, viewing (first: no watched mark; rewatch), anticipated, addedDate and daysOnList (from the Events: the day the sync observed the add, not the day it was made on Letterboxd; a sync Event keeps at most 100 adds and 100 removals; unknown when no add is recorded), predictedRating, probability4Plus, confidence, profileVersion, aired, lastAiredDate, daysSinceAired. Airing facts cover only the retained airing history: aired=no is not "never shown", and while the history is not available they are unknown (see coverage.airing). Dataset watchlist_adds: one row per recorded add, removed films included, with daysToWatch (to the first dated viewing on or after the add), watchedAfterAdd, viewing, stillListed, removedDate. Dataset airings: the TV programme that has been on air, one row per broadcast slot (channel and start), with date, week (its Monday), month, weekday (mon..sun), hour (all Europe/Madrid), channelId, channel, basis, attached, filmId, repeat (the film had an earlier retained slot), filmSeen (new: first retained slot inside the window; known: before it), watchlist, watched, rating, find (a Find of the Finds page by current facts), predictedRating, probability4Plus, confidence, profileVersion. It always reads a date window: filters on date (eq, gt, gte, lt, lte, lastDays) set it, default the last 7 days, at most 31 days; the answer states it in `window`. Unique films: countDistinct filmId; repeat share: group by repeat; channels without films: group or filter by channelId and read coverage.channels. The history is short (dataSince) and is not proof of broadcast; unattached slots are unknown, never zero. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
   inputSchema:{type:'object',properties:{
    dataset:{type:'string',enum:Object.keys(DATASETS)},
    filters:items({field:fieldName,op:{type:'string',enum:['eq','ne','in',...COMPARE,'lastDays']},value:{}},['field','op','value'],FILTERS_MAX),

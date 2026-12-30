@@ -1,5 +1,5 @@
 // AIR-1127 (ADR 0293): analytics_query of /mcp/site through the REAL built Worker, over the full migration chain (sqlite D1 stand-in that throws on any write).
-// Dataset prediction_outcomes: the before-the-day rule in Madrid time, exclusions, unknown apart from zero, the engine's grouping and metrics, parity with the accuracy math. Synthetic data only.
+// Dataset prediction_outcomes on both prediction routes: the before-the-day rule in Madrid time, exclusions, unknown apart from zero, the engine's grouping and metrics, parity with the accuracy math. Synthetic data only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
@@ -89,6 +89,8 @@ const traits=await query({groupBy:['execution.pace','plotMechanic']});
 assert.deepEqual(traits.groups.map(group=>[group.key,group.n]),[[{'execution.pace':'fast',plotMechanic:'heist'},1]]);
 assert.deepEqual(traits.unknown.groupBy,{'execution.pace':1,plotMechanic:1});
 assert.deepEqual((await query({groupBy:['execution.stakes']})).unknown.groupBy,{'execution.stakes':2});
+// The legacy index stores no sourceBasis: unknown, never guessed.
+assert.deepEqual((await query({groupBy:['sourceBasis']})).unknown.groupBy,{sourceBasis:2});
 
 const versions=await query({groupBy:['profileVersion'],metrics:[{op:'bias'}],sort:[{by:'bias',dir:'desc'}]});
 assert.deepEqual(versions.groups,[{key:{profileVersion:7},n:1,metrics:{bias:1}},{key:{profileVersion:8},n:1,metrics:{bias:-1}}]);
@@ -135,13 +137,66 @@ close(many.mae,site.MAE);close(many.bias,site.bias);close(many.exactMatchRate,si
 assert.deepEqual(many.calibration.bins.map(bin=>bin.count),site.calibration.bins.map(bin=>bin.count));
 
 // Closed contract.
-for(const args of [{},{dataset:'series'},{filters:[{field:'sourceBasis',op:'eq',value:'mixed'}]},{filters:[{field:'genre',op:'gt',value:'a'}]},{filters:[{field:'watchedDate',op:'eq',value:'2026-02-30'}]},{filters:[{field:'actualRating',op:'gte',value:4},{field:'actualRating',op:'lte',value:3}]},{filters:[{field:'watchedDate',op:'gt',value:'2026-03-10'},{field:'watchedDate',op:'lt',value:'2026-03-10'}]},{filters:[{field:'genre',op:'eq',value:'a',sql:'1'}]},{groupBy:['genre','confidence','mood']},{metrics:[{op:'avg',field:'genre'}]},{metrics:[{op:'mae',field:'genre'}]},{sort:[{by:'mae'}]},{having:[{metric:'x',op:'gt',value:1}]},{limit:201},{sql:'SELECT 1'}])
+for(const args of [{},{dataset:'series'},{filters:[{field:'sourceRefs',op:'eq',value:'x'}]},{filters:[{field:'genre',op:'gt',value:'a'}]},{filters:[{field:'watchedDate',op:'eq',value:'2026-02-30'}]},{filters:[{field:'actualRating',op:'gte',value:4},{field:'actualRating',op:'lte',value:3}]},{filters:[{field:'watchedDate',op:'gt',value:'2026-03-10'},{field:'watchedDate',op:'lt',value:'2026-03-10'}]},{filters:[{field:'genre',op:'eq',value:'a',sql:'1'}]},{groupBy:['genre','confidence','mood']},{metrics:[{op:'avg',field:'genre'}]},{metrics:[{op:'mae',field:'genre'}]},{sort:[{by:'mae'}]},{having:[{metric:'x',op:'gt',value:1}]},{limit:201},{sql:'SELECT 1'}])
  assert.equal((await call('analytics_query',{...(Object.keys(args).length?{dataset:'prediction_outcomes'}:{}),...args})).isError,true,JSON.stringify(args));
-// The `film_id` prediction route keeps history in the relational tables: the dataset refuses there.
-const routed=L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),planner:null,context:null,recovery:null}});
+// ---- the `film_id` prediction route (ADR 0245): history and current predictions from the relational tables, by film.id ----
+let tokens=null;
+const routed=L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:tokens?tokens():'t1'}),planner:null,context:null,recovery:null}});
 routed.world.AbortSignal=AbortSignal;routed.world.fetch=bundle.world.fetch;
-const elsewhere=await (await routed.worker.fetch(new Request(HOST+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'analytics_query',arguments:{dataset:'prediction_outcomes'}}})}),env,{waitUntil(){}})).json();
-assert.equal(elsewhere.result.structuredContent.error,'prediction_history_unavailable');
+const relCall=async args=>(await (await routed.worker.fetch(new Request(HOST+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'analytics_query',arguments:args}})}),env,{waitUntil(){}})).json()).result;
+const rel=async(args={},dataset='prediction_outcomes')=>{const result=await relCall({dataset,...args});assert.ok(!result.isError,result.content[0].text.slice(0,400));return result.structuredContent;};
+const hex=label=>L.sha256('a1166:'+label),stamp=at=>at===null?'NULL':q(at);
+// One stored version with the fingerprint content and the generation it is bound to; `basis` undefined stores none.
+const stored=(owner,label,rating,at,{basis,pace='slow',origin='legacy_import',invalidated=null}={})=>{
+ const features=JSON.stringify({plotMechanics:['m-'+label],execution:{pace},...(basis===undefined?{}:{sourceBasis:basis})}),hash=hex('fp:'+owner+label),event='gen-'+label;
+ sqlite(file,`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q(owner)},${q(hash)},${q(features)},${q(L.sha256(features))},${q(AT)});`
+  +`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q(owner)},${q(event)},${q(hash)},2,1,${q(origin)},${q(at===null?'unknown':'generated')},${stamp(at)},${stamp(invalidated)},${q(AT)});`
+  +`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(owner)},${q(hex('v:'+owner+label))},${rating},0.6,'high',7,${q(hex('profile'))},1,${stamp(at)},${q(event)},${q(hash)},2,'{}',${q(hex('p'))},${q(AT)});`);
+ return {version:hex('v:'+owner+label),event};
+};
+const points=(owner,{version,event})=>sqlite(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q(owner)},'present',${q(version)},${q(event)},${q(AT)});`);
+sqlite(file,'DELETE FROM personal_viewing;'+viewing(1,day,4.5)+viewing(2,day,4)+viewing(3,day,4)+viewing(4,day,4)+viewing(5,day,3)+viewing(6,day,3));
+// A legacy pointer of the same Film must not be read on this route.
+sqlite(file,`INSERT INTO prediction_pointer (film_id,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_1',0.5,'x','${'c'.repeat(64)}',${q(AT)},${q(version(0.5,0.1,'2026-03-05T00:00:00.000Z'))});`);
+// F1: an older version, the last one before the day, one after it and one of unknown time.
+stored(F(1),'old',3,'2026-03-01T00:00:00.000Z',{basis:'web_research'});
+stored(F(1),'before',3.5,'2026-03-09T22:30:00.000Z',{basis:'model_knowledge',pace:'fast',origin:'legacy_import'});
+points(F(1),stored(F(1),'after',5,'2026-03-20T00:00:00.000Z',{basis:'mixed'}));
+stored(F(1),'undated',1,null,{basis:'metadata'});
+// F2: only a same-day version. F3: only a version of unknown time. F4: a conflict pointer and an invalidated generation. F5: the version of a retired id belongs to the survivor. F6: no basis stored.
+points(F(2),stored(F(2),'sameday',4,'2026-03-09T23:30:00.000Z',{basis:'mixed'}));
+stored(F(3),'undated',4,null,{basis:'mixed'});
+stored(F(4),'conflict',4,'2026-03-01T00:00:00.000Z',{basis:'metadata',invalidated:'2026-03-02T00:00:00.000Z'});
+sqlite(file,`INSERT INTO film_prediction_pointer (film_id,state,reason,updated_at) VALUES (${q(F(4))},'conflict','material_disagreement',${q(AT)});`);
+sqlite(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:8',${q(F(5))},${q(AT)});`);
+stored('film:tmdb:8','retired',2,'2026-03-01T00:00:00.000Z',{basis:'web_research'});
+points(F(6),stored(F(6),'nobasis',3,'2026-03-01T00:00:00.000Z',{basis:undefined}));
+
+const outcomes=await rel({groupBy:['filmId','sourceBasis'],metrics:[{op:'max',field:'predictedRating'}]});
+assert.deepEqual(outcomes.groups.map(group=>[group.key.filmId,group.key.sourceBasis,group.metrics.max_predictedRating]).sort(),[[F(1),'model_knowledge',3.5],[F(4),'metadata',4],[F(5),'web_research',2]]);
+assert.deepEqual(outcomes.unknown.groupBy,{sourceBasis:1});
+assert.deepEqual([outcomes.total.n,outcomes.exclusions.noPredictionBeforeWatch,outcomes.exclusions.noPrediction,outcomes.coverage.withTraits],[4,1,1,4]);
+// The traits are those of the version's own binding.
+assert.deepEqual((await rel({filters:[{field:'sourceBasis',op:'eq',value:'model_knowledge'}],groupBy:['execution.pace','plotMechanic']})).groups.map(group=>group.key),[{'execution.pace':'fast',plotMechanic:'m-before'}]);
+const mixed=await rel({filters:[{field:'sourceBasis',op:'eq',value:'mixed'}]});
+assert.deepEqual([mixed.total.n,mixed.unknown.filters],[0,{sourceBasis:1}]);
+
+// A removed Film leaves the dataset.
+sqlite(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-2','film:tmdb:4','remove',NULL,'site','2026-01-04T00:00:00.000Z')");
+assert.equal((await rel()).total.n,3);
+
+// Current predictions of the watchlist dataset: the version the pointer names; a conflict pointer names none.
+sqlite(file,[1,4,6].map(n=>`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F(n))},${q(AT)});`).join(''));
+sqlite(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) SELECT 'rs-2','film:tmdb:4','restore',seq,'site','2026-01-05T00:00:00.000Z' FROM film_catalog_removal_decision WHERE request_id='rm-2'");
+const list=await rel({groupBy:['filmId','predictedRating']},'watchlist');
+assert.deepEqual(list.groups.map(group=>[group.key.filmId,group.key.predictedRating]).sort(),[[F(1),5],[F(6),3]]);
+assert.deepEqual([list.unknown.groupBy,list.coverage.predictions],[{predictedRating:1},{state:'ok',withPrediction:2}]);
+
+// A route that moves during the read refuses: two authorities are never mixed.
+let observed=0;tokens=()=>'t'+observed++;
+assert.equal((await relCall({dataset:'prediction_outcomes'})).structuredContent.error,'facts_moved');
+assert.equal((await relCall({dataset:'watchlist',groupBy:['predictedRating']})).isError,true);
+tokens=null;
 sqlite(file,"UPDATE personal_stage SET state='closed' WHERE stage='B';");
 assert.equal((await call('analytics_query',{dataset:'prediction_outcomes'})).structuredContent.error,'personal_unavailable');
-console.log('mcp-site-analytics: analytics_query prediction_outcomes on /mcp/site: before-the-day rule, exclusions, unknown, engine metrics and accuracy parity, no write');
+console.log('mcp-site-analytics: analytics_query prediction_outcomes on /mcp/site: before-the-day rule, exclusions, unknown, engine metrics and accuracy parity, relational history at film_id, no write');
