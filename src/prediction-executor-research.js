@@ -37,7 +37,7 @@ const decoded=url=>{try{return decodeURIComponent(url);}catch{return url;}};
 const NOT_A_REVIEW_HOST=/(^|\.)(wikipedia|wikiwand|wikimedia|amazon|ebay|ozon|wildberries|aliexpress|walmart|bestbuy)\.[a-z.]+$|^(market\.yandex|play\.google|itunes\.apple)\./;
 const NOT_A_REVIEW_PAGE=/ (interviews?|интервью|shop|store|product|купить) /;
 // A page about this Film: its title (any stored one) as a phrase in the result title or URL, its year or a director's surname somewhere in the
-// result, no other year in the result title, and not an encyclopedia, a shop or an interview. `row` carries the unfiltered result title as `name`.
+// result, no other year in the result title, and not an encyclopedia, a database, a social network, a shop or an interview. `row` carries the unfiltered result title as `name`.
 export function relevantPage(row,metadata,titles=[]){
  let url;
  try{url=new URL(row.url);}catch{return false;}
@@ -46,7 +46,8 @@ export function relevantPage(row,metadata,titles=[]){
  if(!names.some(name=>head.includes(name)||path.includes(name)))return false;
  // the Film's own title may hold a year or a word such as "interview"
  const [restHead,restPath]=[head,path].map(value=>names.reduce((rest,name)=>rest.replaceAll(name,' '),value));
- if(NOT_A_REVIEW_HOST.test(url.hostname.toLowerCase())||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
+ // a database or aggregator entry retells the plot: it is no review
+ if(NOT_A_PUBLICATION.test(url.hostname.toLowerCase())||NOT_A_REVIEW_HOST.test(url.hostname.toLowerCase())||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
  const year=String(metadata.year??''),years=restHead.match(/(?<= )(?:19|20)\d\d(?= )/g)??[];
  if(year&&years.length&&!years.includes(year))return false;
  const surnames=[metadata.directors??[]].flat().flatMap(one=>String(one?.name??one).split(',')).map(one=>phrase(one).trim().split(' ').at(-1)).filter(Boolean);
@@ -114,8 +115,8 @@ const PUBLIC_OPINION=[
  /\bAwards?\b|\bOscars?\b|[Gg]olden [Gg]lobe|\bBAFTA\b|[Pp]alme d|\b(?:won|nominated|received|earned)\b[^.!?]{0,60}\b(?:awards?|prizes?|nominations?|Saturns?|Emmys?)\b|award[\s-]winning/,
  /(?:положительн|отрицательн|смешанн|восторженн|негативн|разгромн)[а-яё]*\s+(?:отзыв|реценз|оценк)|(?:отзыв|реценз)[а-яё]*[^.!?]{0,30}(?:положительн|отрицательн|смешанн|восторженн|негативн)|(?:тепло|прохладно|восторженно|холодно) (?:принят|встреч|приня|встрет)|шедевр|культов|классик(?:ой|а|ой) жанра|(?:считается|признан[аоы]?)[^.!?]{0,40}(?:лучш|худш|классик)|лучш[а-яё]* в (?:его |её |ее )?карьере|одн(?:им|ой|ого) из (?:лучших|худших)[^.!?]{0,30}(?:фильм|картин|лент|триллер|комеди)|наша оценка|оценк[ау] [«"]?\d/i,
  // bare verdicts: a familiar plot is no flaw, and an advice to watch is not an observation
- /\bderivative\b|\bunoriginal\b|\bseen (?:it|this|all this|it all)(?: all)? (?:before\b(?!\s+[a-z])|(?:a hundred|a thousand|100|many) times)|\b(?:offers?|brings?|adds?) nothing new\b|\bmust[\s-](?:see|watch)\b|\bworth (?:watching|seeing|a watch)\b|\bnot to be missed\b/i,
- /вторичн(?:ый|ая|ое|ые|о)(?![а-яё])(?!\s+(?:рын|сырь|жиль))|(?:мы|всё это|все это)[^.!?]{0,20}уже (?:видели|было)|(?:не предлагает|не привносит) ничего нового|обязательн[а-яё]* к просмотру|(?<!не )стоит посмотреть|смотреть обязательно/i,
+ /\bderivative\b|\bunoriginal\b|\bseen (?:it|this|that|all this|it all)(?: all)? (?:before\b(?!\s+[a-z])|(?:a hundred|a thousand|100|many) times)|\b(?:offers?|brings?|adds?) nothing new\b|\bmust[\s-](?:see|watch)\b|\bworth (?:watching|seeing|a watch)\b|\bnot to be missed\b|\bpredictable\b|\bnothing (?:we|you|audiences) (?:haven['’]?t|have not) (?:already )?seen\b/i,
+ /вторичн(?:ый|ая|ое|ые|о)(?![а-яё])(?!\s+(?:рын|сырь|жиль))|(?:мы|всё это|все это)[^.!?]{0,20}уже (?:видели|было)|(?:не предлагает|не привносит) ничего нового|обязательн[а-яё]* к просмотру|(?<!не )стоит посмотреть|смотреть обязательно|вторич(?:ен|на)(?![а-яё])|вторичност|(?<![а-яё])предсказуем/i,
  /оскар|номинац|номинирован|лауреат|преми[юяий](?![а-яё])|кинопреми|удостоен[^.!?]{0,40}(?:наград|приз)|получил[^.!?]{0,40}(?:наград|приз[ыа]?(?![а-яё])|«сатурн»)/i];
 export const hasPublicOpinion=text=>PUBLIC_OPINION.some(pattern=>pattern.test(String(text??'')));
 // A sentence may end inside a quotation, so closing quotes stay with it.
@@ -138,8 +139,9 @@ export function cleanAspects(answer,wiki,count,excerpts=count){
   return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?'publication':'snippet'}];
  }));
 }
-// Whether anything about execution came from search material or a read page; the encyclopedia alone tells the plot.
-export const hasReviewObservations=aspects=>Object.values(aspects).some(one=>one.basis==='snippet'||one.basis==='publication');
+// Whether anything about execution came from a read page or from the excerpt of a relevant page; the encyclopedia and databases tell the plot.
+// A plot-only excerpt of a real review site still counts: nothing here reads what the excerpt says.
+export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='snippet'&&relevantPage(rows[one.source-1],metadata,titles));
 // A search excerpt is not a read review: the three bases are counted apart.
 export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));

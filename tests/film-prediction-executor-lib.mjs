@@ -57,6 +57,7 @@ async function armCases({env,run,prompts,predicted,count}){
   assert.deepEqual(queries,asked4,'each query once, shared by the arms');
   assert.deepEqual([queries.length,limits],[2,[5,10]],'two paid calls: arm A\'s serves as the addition of arm C');
   assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/ \d{4} фильм рецензия$/);
+  assert.ok([arms.B,arms.C,arms.D].every(arm=>!arm.sources.some(source=>source.url.includes('imdb.com'))),'a database page is no review');
   assert.ok(arms.C.sources.some(source=>source.query===queries[0])&&!arms.B.sources.some(source=>source.query===queries[0]),'a missing aspect adds the general query to arm C only');
   assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
   assert.deepEqual(cleanAspects({competence:['seen',3]},true,3,2).competence.basis,'publication');
@@ -101,9 +102,10 @@ async function armCases({env,run,prompts,predicted,count}){
    facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
    return {...out,response:JSON.stringify(facts)};
   };
-  for(const [source,low] of [[1,false],['wiki',true]]){
+  // source 2 of arm A is the database page: its retelling is no review
+  for(const [name,source,low] of [['B',1,false],['B','wiki',true],['A',1,false],['A',2,true]]){
    env.AI.run=observedFrom(source);inputs.length=0;
-   const arm=(await run({filmIds:[predicted],arms:['B']})).results[0].arms.B;
+   const arm=(await run({filmIds:[predicted],arms:[name]})).results[0].arms[name];
    assert.deepEqual([arm.prediction.confidence==='low',arm.fingerprint.confidence==='low',JSON.parse(arm.input.prediction).reviewObservations],[low,low,low?'нет':undefined],String(source));
    assert.match(inputs.at(-1)[0].content,/reviewObservations «нет».*не повышает/s);
   }
@@ -155,14 +157,15 @@ function relevanceCases(){
  for(const one of [row('https://a.org/x','Noahs Ark (2014)'),row('https://a.org/x','A review','Noah 2014'),row('https://a.org/noah','Noah review','no year, no director'),
   row('https://a.org/x','Noah (1998) review','2014'),row('https://en.wikipedia.org/wiki/Noah','Noah 2014'),row('https://www.ozon.ru/noah','Noah 2014'),row('https://a.org/shop/noah','Noah 2014'),
   row('https://a.org/x','Noah interview, 2014'),row('https://a.org/x','Интервью: «Ной» 2014')])assert.ok(!relevantPage(one,film),one.url+' '+one.name);
+ for(const host of ['www.imdb.com','www.kinopoisk.ru','www.rottentomatoes.com','www.themoviedb.org','letterboxd.com','www.reddit.com'])assert.ok(!relevantPage(row('https://'+host+'/noah','Noah (2014)'),film),host);
  assert.ok(relevantPage(row('https://a.org/x','The Interview (2014) review'),{original:'The Interview',year:2014}));
  assert.ok(relevantPage(row('https://a.org/x','Blade Runner 2049 review','Released in 2017'),{original:'Blade Runner 2049',year:2017}));
 }
 
 // A critic's description of how the Film is made stays; a bare verdict leaves.
 function verdictCases(){
- for(const sentence of ['Critics noted that the villain has no clear motive.','Writing in The Guardian, the critic said the ending lets the daughter make the choice.','Reviewers praised the restrained performance of the lead.','The trader hides a loss in derivatives.'])assert.equal(withoutPublicOpinion(sentence),sentence);
- for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
+ for(const sentence of ['Critics noted that the villain has no clear motive.','Writing in The Guardian, the critic said the ending lets the daughter make the choice.','Reviewers praised the restrained performance of the lead.','The trader hides a loss in derivatives.','The weather is unpredictable.','Он ведёт себя непредсказуемо.'])assert.equal(withoutPublicOpinion(sentence),sentence);
+ for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Сюжет вторичен.','Картина грешит вторичностью.','Финал предсказуем.','The ending is predictable.','We have seen this before.','You have seen that before.','There is nothing we haven\'t seen.','Nothing we have not seen.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
 }
 
 function filterCases(){

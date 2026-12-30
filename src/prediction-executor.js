@@ -214,11 +214,11 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
   const input=materialOf(true)||'(нет)';
   if(!answer)return {failed:'facts_unreadable',sources:listed,input:{extraction:input}};
   const limit=count+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length);
-  return {facts,aspects,observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
+  return {facts,aspects,reviewed:hasReviewObservations(aspects,rows,raw,tmdb.titles),observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
  };
  const predict=async found=>{
   if(found.failed)return found;
-  const {facts,aspects,read,limit,...rest}=found,fingerprint=buildFingerprint(facts,read,metadata,limit),reviewed=hasReviewObservations(aspects);
+  const {facts,aspects,read,limit,reviewed,...rest}=found,fingerprint=buildFingerprint(facts,read,metadata,limit);
   // no review was seen: the code, whatever the model says, marks the prediction as low confidence
   if(!reviewed)fingerprint.confidence='low';
   const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,aspects:Object.fromEntries(Object.entries(aspects).filter(([,one])=>one.text).map(([key,one])=>[key,one.text])),execution:fingerprint.execution,plotMechanics:fingerprint.plotMechanics,...(reviewed?{}:{reviewObservations:'нет'}),...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
