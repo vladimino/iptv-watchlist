@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,hasPublicOpinion,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ASPECTS,executionQuery,generalQuery,hasPublicOpinion,missingQuery,originWords,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -51,8 +51,8 @@ async function armCases({env,run,prompts,predicted,count}){
   assert.deepEqual(Object.keys(arms),['A','B','C','D']);
   assert.deepEqual(queries,asked4,'each query once, shared by the arms');
   assert.equal(queries.length,3);
-  assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/film review character decisions/);
-  assert.match(queries[2],/film review .*action sequences/);assert.doesNotMatch(queries[2],/humor|villain/,'only what is missing, never what does not apply');
+  assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/English language.* film review character decisions/);assert.doesNotMatch(queries[0],/language/);
+  assert.match(queries[2],/English language.* film review .*action sequences/);assert.doesNotMatch(queries[2],/humor|villain/,'only what is missing, never what does not apply');
   assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
   assert.deepEqual(Object.values(arms).map(arm=>[arm.rating,arm.p4]),Array(4).fill([4,.6]));
   const access=arm=>Object.fromEntries(arm.sources.map(source=>[source.url,source.access]));
@@ -104,6 +104,11 @@ async function pageCases(){
  const same=await readPublications(['https://a.one.org/','https://b.one.org/','https://two.org/','https://three.org/'],via(url=>page(url.includes('three')?'Another reading of the same film entirely, with its own words and scenes. '.repeat(10):text)));
  assert.deepEqual(same.map(one=>one.candidate),['https://a.one.org/','https://three.org/'],'one per site and a reprint is not independent');
  assert.deepEqual(rankCandidates(['https://a.com/','https://b.fr/','https://en.wikipedia.org/x'],{language:'fr',countries:['FR']}),['https://b.fr/','https://a.com/']);
+ const film={original:'Amélie',year:2001},origin={language:'fr',countries:['FR','DE']};
+ assert.deepEqual(originWords(film,origin),['French language','France','Germany','2000s']);
+ for(const query of [executionQuery(film,origin),missingQuery(film,origin,['humor'])])assert.match(query,/^Amélie 2001 French language France Germany 2000s film review /);
+ assert.equal(generalQuery(film),'Amélie 2001 film plot ending review','arm A is the current query');
+ assert.deepEqual(originWords({},{language:'xx',countries:['XC']}),[],'an unknown fact adds no word');
  assert.deepEqual(withoutPublicOpinion({a:'He escapes. Metascore 80.',b:['Получил премию зрителей.','Они бегут.']}),{a:'He escapes.',b:['Они бегут.']});
 }
 

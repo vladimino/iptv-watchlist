@@ -1,0 +1,48 @@
+# ADR 0329: A named shadow run may read third-party author publications
+
+**Status:** Proposed  
+**Original decision date:** unknown (not decided)  
+**Recorded at:** 2026-12-30  
+**Approval source:** not documented  
+**Related work:** [AIR-1282](https://trello.com/c/dof8QdSQ), [PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591)  
+**Supersedes:** None (would amend [ADR 0318](0318-the-worker-computes-predictions-on-workers-ai.md) decisions 2 and 5 for this run only)  
+**Superseded by:** None
+
+## Context
+
+[ADR 0318](0318-the-worker-computes-predictions-on-workers-ai.md) takes sources from Cloudflare Web Search and stores no raw search or review text. The owner's research directive for experiment E3a has an arm that reads up to three independent author publications per Film and asks for the facts, sources and model input of every arm as evidence. Reading a page is a new outbound request from the Worker to a host named by a search result, and puts that page's text into a model call.
+
+## Decision
+
+Only a named `shadow` run whose research arm is `D` may fetch publication pages:
+
+- https on the default port of a public host name, without credentials; every redirect is checked; time, size, request and text caps apply;
+- the page text is untrusted data, used by one extraction call, and is neither stored nor returned; the access (`full`, `partial`, `snippet`), length and digest are recorded;
+- the result of a research arm does return the search excerpts, the Wikipedia article and the facts it sent to the model, so they stay in the Workflow instance output for as long as the platform keeps it. Nothing is written to D1 or R2 but the spend.
+
+`on` runs, ordinary `shadow` runs and arms `A`–`C` fetch no publication. Not decided: whether a computing run may ever read publications.
+
+## Alternatives considered
+
+- **Search excerpts only (arms `A`–`C`).** No new outbound host; the directive's arm `D` cannot be measured.
+
+## Consequences
+
+- The Worker's trust boundary includes arbitrary public pages. Host names are checked, their DNS answers are not.
+- A page may refuse, truncate or hide text behind a paywall; `full` is a heuristic.
+- Excerpts in the Workflow output are a bounded exception to "raw search text is not stored".
+
+## Recovery and migration boundary
+
+Reverting the code removes the path; no stored data depends on it. A run still needs the owner's approval of its price and of the `shadow` variable. This ADR authorises no operation.
+
+## Evidence
+
+- **Original decision:** not documented
+- **Implementation:** [PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591)
+- **Dated verification:** not recorded; offline tests only
+- **Uncertainty:** whether the publications improve research or prediction (that is what E3a measures)
+
+## Follow-ups
+
+None yet.

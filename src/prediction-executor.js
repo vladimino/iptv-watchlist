@@ -229,11 +229,11 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  const wanted=ARMS.filter(arm=>arms.includes(arm)),out={},same=other=>({sameAs:other,rating:out[other].rating,p4:out[other].p4});
  if(wanted.includes('A'))out.A=await predict(await extract(await search(generalQuery(raw))));
  if(wanted.some(arm=>arm!=='A')){
-  const first=await search(executionQuery(raw)),b=await extract(first);
+  const first=await search(executionQuery(raw,tmdb)),b=await extract(first);
   if(wanted.includes('B'))out.B=await predict(b);
   if(wanted.includes('C')||wanted.includes('D')){
    // the second query is asked only when an applicable aspect has no confirmed observation
-   const gap=!b.failed&&b.missing.length?missingQuery(raw,b.missing):null,rows=gap?merge(first,await search(gap)):first;
+   const gap=!b.failed&&b.missing.length?missingQuery(raw,tmdb,b.missing):null,rows=gap?merge(first,await search(gap)):first;
    const c=gap?await extract(rows):b;
    if(wanted.includes('C'))out.C=!gap&&out.B?same('B'):await predict(c);
    if(wanted.includes('D')){
