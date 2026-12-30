@@ -8,6 +8,7 @@ import {file,sqlite,T} from './support/admin-canonical-fixture.mjs';
 import {rows} from './support/person-owner-fixture.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 
 const RUN='33333333-3333-4333-8333-333333333333';
 sqlite(file,`UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', published_programme_run_id='${RUN}' WHERE id=1;
@@ -35,6 +36,8 @@ await Authority.replaceLedger(writerEnv,{programmeRunId:RUN,items});
 await Authority.routeWrite(writerEnv,'epg/discovery-resolution.json',Object.fromEntries(items.map(row=>[row.key,{status:'needs_verification',attempts:1,evidenceKey:Authority.evidenceKey(row),terminalReason:'awaiting_confirmation',retryAt:null}])));
 await Authority.replaceCatalog(writerEnv,{tmdb_1:{id:'tmdb_1',tmdbId:'1',canonicalIdentity:'tmdb:1',title:'Другой',year:2001}});
 await Authority.releaseLease(writerEnv,first);
+// Production state: both Discovery evidence writers are on, so every owner write below passes the ADR 0227 commit-time fence.
+await identityFenceOn(env);
 
 const movie=id=>({id,title:'Фильм '+id,original_title:'Film '+id,release_date:'2001-05-05',runtime:95,overview:'О фильме.',genres:[{id:18,name:'драма'}],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}});
 const realFetch=globalThis.fetch;

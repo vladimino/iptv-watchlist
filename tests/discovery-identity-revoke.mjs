@@ -9,6 +9,7 @@ import {observationDecisionView} from '../src/domain/discovery-observation-index
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-identity-revoke-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch {} });
@@ -31,6 +32,8 @@ const item = key => ({key, title: 'T ' + key, normalizedTitle: 't ' + key, year:
 await Authority.replaceLedger(env, {programmeRunId: RUN, items: [item('obs-1'), item('obs-2'), item('obs-3'), item('obs-other')]});
 const base = key => ({status: 'needs_verification', attempts: 1, evidenceKey: Authority.evidenceKey(item(key)), terminalReason: 'awaiting_confirmation', retryAt: null, scoring: {status: 'accepted', acceptedTmdbId: '41'}});
 await Authority.routeWrite(env, 'epg/discovery-resolution.json', {'obs-1': base('obs-1'), 'obs-2': base('obs-2'), 'obs-3': base('obs-3'), 'obs-other': {...base('obs-other'), status: 'verified', tmdbId: '7', filmId: 'tmdb_7', identitySource: 'tmdb_detail'}});
+// Production state: both Discovery evidence writers are on, so every owner write below passes the ADR 0227 commit-time fence.
+await identityFenceOn(env);
 const otherBefore = JSON.stringify(db.sql("SELECT * FROM discovery_decision WHERE observation_key='obs-other'"));
 db.sql("UPDATE published_epg_authority SET programme_run_id='run-b' WHERE id=1");
 const renewed = await Authority.renewLease(env, lease, {programmeRunId: RUN});
@@ -42,7 +45,7 @@ const idem = () => 'req-' + String(++sequence).padStart(14, '0');
 // One owner action through the real writer, exactly as the route performs it.
 async function act(key, kind, command, build, expectedHash, extra = {}) {
   const requestId = extra.requestId || idem();
-  const saved = await Authority.putIntent(env, {idempotencyKey: requestId, kind, observationKey: key, command, expectedHash, expiresAt: Date.now() + 600000, issued: {capability: 'x'}});
+  const saved = await Authority.putIntent(env, {idempotencyKey: requestId, kind, observationKey: key, command, expectedHash, expiresAt: Date.now() + 600000, issued: {capability: 'x', confirmedAt: '2026-11-19T09:59:00.000Z'}});
   assert.equal(saved.saved, true);
   const previous = await read(key);
   const next = build(previous, requestId);
@@ -69,7 +72,7 @@ async function doRevoke(key, originalId, extra = {}) {
   assert.equal(command.ok, true);
   const stored = {effect: 'revoke', revokes: command.revokes, basis: command.basis};
   const requestId = extra.requestId || idem();
-  const saved = await Authority.putIntent(env, {idempotencyKey: requestId, kind: 'identity_revoke', observationKey: key, command: stored, expectedHash: evidence.decisionHash, expiresAt: Date.now() + 600000, issued: {capability: 'discovery_identity_revoke'}});
+  const saved = await Authority.putIntent(env, {idempotencyKey: requestId, kind: 'identity_revoke', observationKey: key, command: stored, expectedHash: evidence.decisionHash, expiresAt: Date.now() + 600000, issued: {capability: 'discovery_identity_revoke', confirmedAt: '2026-11-19T10:59:00.000Z'}});
   assert.equal(saved.saved, true);
   const next = Identity.appliedRevokeDecision(evidence.current, stored, {at: '2026-11-19T11:00:00.000Z', requestId, identityBasis: 'b'.repeat(64)});
   const result = await Authority.ownerDecision(env, {idempotencyKey: requestId, key, expectedHash: extra.expectedHash || evidence.decisionHash, next: extra.next || next, lease: extra.lease === undefined ? lease : extra.lease, writer: 'discovery_identity_revoke', receipt: {state: 'applied', capability: 'discovery_identity_revoke', effect: 'revoke'}});
@@ -120,10 +123,10 @@ const again = await evidenceOf('obs-1', a1.requestId);
 assert.equal(again.provenance.ok, false);
 assert.match(again.provenance.reason, /old_action_not_effective/);
 // The fence outlives the resolver's carry of the marker.
-assert.equal(Identity.appliedIdentityDecision(after, {effect: 'reject', tmdbId: '99', basis: 'b'}, {at: 'x', requestId: 'r', programmeRunId: RUN}).revokedOwnerAssign.tmdbId, '41');
+assert.equal(Identity.appliedIdentityDecision(after, {effect: 'reject', tmdbId: '99', basis: 'b'}, {at: '2026-11-19T12:00:00.000Z', requestId: 'r', programmeRunId: RUN}).revokedOwnerAssign.tmdbId, '41');
 // Only an owner assign of the same id removes the fence.
-assert.equal(Identity.appliedIdentityDecision(after, {effect: 'assign', tmdbId: '41', basis: 'again'}, {at: 'x', requestId: 'r2', programmeRunId: RUN}).revokedOwnerAssign, undefined);
-assert.equal(Identity.appliedIdentityDecision(after, {effect: 'assign', tmdbId: '42', basis: 'other'}, {at: 'x', requestId: 'r3', programmeRunId: RUN}).revokedOwnerAssign.tmdbId, '41');
+assert.equal(Identity.appliedIdentityDecision(after, {effect: 'assign', tmdbId: '41', basis: 'again'}, {at: '2026-11-19T12:00:00.000Z', requestId: 'r2', programmeRunId: RUN}).revokedOwnerAssign, undefined);
+assert.equal(Identity.appliedIdentityDecision(after, {effect: 'assign', tmdbId: '42', basis: 'other'}, {at: '2026-11-19T12:00:00.000Z', requestId: 'r3', programmeRunId: RUN}).revokedOwnerAssign.tmdbId, '41');
 
 // --- reject -> revoke: only the rejection this action introduced ------------------------------------------------------
 {
@@ -210,21 +213,21 @@ assert.equal((await Authority.ownerDecision(env, {idempotencyKey: 'req-bad-comma
 // --- supersede is enforced, not descriptive ---------------------------------------------------------------------------
 const currentHash = await hash(await read('obs-3'));
 const sup = {effect: 'assign', tmdbId: '56', basis: 'better id'};
-const okSupersede = await act('obs-3', 'identity_assign', {...sup, supersedes: {requestId: w1.requestId, decisionHash: currentHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, sup, {at: 'x', requestId, programmeRunId: RUN}), currentHash);
+const okSupersede = await act('obs-3', 'identity_assign', {...sup, supersedes: {requestId: w1.requestId, decisionHash: currentHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, sup, {at: '2026-11-19T12:00:00.000Z', requestId, programmeRunId: RUN}), currentHash);
 assert.equal(okSupersede.result.outcome, 'written', 'a supersede bound to the original and the exact hash is written');
-const staleSupersede = await act('obs-1', 'identity_assign', {effect: 'assign', tmdbId: '57', basis: 'b', supersedes: {requestId: w1.requestId, decisionHash: await hash(await read('obs-1'))}}, p => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '57', basis: 'b'}, {at: 'x', requestId: 'r', programmeRunId: RUN}), await hash(await read('obs-1')));
+const staleSupersede = await act('obs-1', 'identity_assign', {effect: 'assign', tmdbId: '57', basis: 'b', supersedes: {requestId: w1.requestId, decisionHash: await hash(await read('obs-1'))}}, p => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '57', basis: 'b'}, {at: '2026-11-19T12:00:00.000Z', requestId: 'r', programmeRunId: RUN}), await hash(await read('obs-1')));
 assert.equal(staleSupersede.result.outcome, 'conflict', 'a supersede of an action on another observation is refused');
-const hashLie = await act('obs-1', 'identity_assign', {effect: 'assign', tmdbId: '58', basis: 'b', supersedes: {requestId: a1.requestId, decisionHash: staleHash}}, p => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '58', basis: 'b'}, {at: 'x', requestId: 'r', programmeRunId: RUN}), await hash(await read('obs-1')));
+const hashLie = await act('obs-1', 'identity_assign', {effect: 'assign', tmdbId: '58', basis: 'b', supersedes: {requestId: a1.requestId, decisionHash: staleHash}}, p => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '58', basis: 'b'}, {at: '2026-11-19T12:00:00.000Z', requestId: 'r', programmeRunId: RUN}), await hash(await read('obs-1')));
 assert.equal(hashLie.result.outcome, 'conflict', 'a supersede that names another hash than the one it writes over is refused');
 assert.equal((await read('obs-1')).tmdbId, null, 'nothing was written by the refused supersedes');
 // The original must be the LIVE assertion, not just a historical request id (ADR 0178, section 3). w1 was superseded above: naming it
 // again with the exact current hash is refused by the writer although its intent row exists, belongs to the observation and has a receipt.
 {
   const liveHash = await hash(await read('obs-3'));
-  const notLive = await act('obs-3', 'identity_assign', {effect: 'assign', tmdbId: '57', basis: 'b', supersedes: {requestId: w1.requestId, decisionHash: liveHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '57', basis: 'b'}, {at: 'x', requestId, programmeRunId: RUN}), liveHash);
+  const notLive = await act('obs-3', 'identity_assign', {effect: 'assign', tmdbId: '57', basis: 'b', supersedes: {requestId: w1.requestId, decisionHash: liveHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '57', basis: 'b'}, {at: '2026-11-19T12:00:00.000Z', requestId, programmeRunId: RUN}), liveHash);
   assert.equal(notLive.result.outcome, 'conflict', 'a superseded original is not the live action');
   assert.equal((await read('obs-3')).tmdbId, '56', 'nothing was written');
-  const liveOriginal = await act('obs-3', 'identity_assign', {effect: 'assign', tmdbId: '58', basis: 'b', supersedes: {requestId: okSupersede.requestId, decisionHash: liveHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '58', basis: 'b'}, {at: 'x', requestId, programmeRunId: RUN}), liveHash);
+  const liveOriginal = await act('obs-3', 'identity_assign', {effect: 'assign', tmdbId: '58', basis: 'b', supersedes: {requestId: okSupersede.requestId, decisionHash: liveHash}}, (p, requestId) => Identity.appliedIdentityDecision(p, {effect: 'assign', tmdbId: '58', basis: 'b'}, {at: '2026-11-19T12:00:00.000Z', requestId, programmeRunId: RUN}), liveHash);
   assert.equal(liveOriginal.result.outcome, 'written', 'the live original can be superseded');
 }
 // The old action is no longer effective after the supersede.
