@@ -79,7 +79,6 @@
  "lid-tmdb-attach-d1.mjs": 17,
  "letterboxd-admission-callers.mjs": 17,
  "receipt-operation-key.mjs": 17,
- "prediction-queue-budget.mjs": 16,
  "discovery-bounded-drain.mjs": 16,
  "prediction-model-input.mjs": 16,
  "prediction-queue-discovery-independence.mjs": 16,

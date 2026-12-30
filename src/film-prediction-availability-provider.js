@@ -80,6 +80,9 @@ export function availabilityProviders({programmeRunId,nowMs,carryRunId=null,with
   sql:`SELECT g.film_id AS film_id, ${facts('g.last_ms','g.first_ms',withStarts?'g.earliest_ms':'NULL')} FROM (${onePassPerFilm}) g WHERE g.last_ms IS NOT NULL`,binds:[],
   keyed:{sql:`SELECT y.id AS film_id, ${facts(ofFilm('MAX(e.start_ms)'),ofFilm('MIN(e.start_ms)'),earliest('y.id'))} FROM film y WHERE ${current} AND ${ofFilm('MIN(e.start_ms)')} IS NOT NULL`,binds:[]},
  };
+ // The Hot Films alone, for the census counts: the same grouping and validity over the rows of the window only, so the rest of the publication is not walked.
+ const windowGroups=`(SELECT s.canonical_film_id AS canonical_film_id, s.source_tmdb AS source_tmdb, s.source_lid AS source_lid FROM ${byRun} WHERE ${counted('s')} AND ${inWindow('s')} AND s.canonical_film_id IS NOT NULL GROUP BY 1,2,3)`;
+ hot.members={sql:`SELECT DISTINCT CAST(${groupSurvivor} AS TEXT) AS film_id FROM ${windowGroups} g0 WHERE ${groupSurvivor} IS NOT NULL AND ${validFor('g0',groupSurvivor)}`,binds:[]};
  if(!withStarts)return {hot};
  const outside=value=>`${value} NOT BETWEEN ${clock.fromMs} AND ${clock.toMs-1}`;
  const start={

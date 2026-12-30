@@ -48,7 +48,7 @@ function world({timing=true,logger='capture'}={}){
  const w=world();const cls=key=>{w.ctx.k=key;return w.call('stepKeyClass(k)');};
  assert.equal(cls('enrichment/profile/current.json'),'profile');assert.equal(cls('enrichment/runner-lease.json'),'lease');assert.equal(cls('enrichment/writer-lease.json'),'lease');
  assert.equal(cls('enrichment/runs/abc.json'),'run');assert.equal(cls('enrichment/latest-run.json'),'run_latest');assert.equal(cls('enrichment/sources/abc.json'),'source');
- assert.equal(cls('enrichment/view-index.json'),'view_index');assert.equal(cls('enrichment/prediction-queue.json'),'queue');assert.equal(cls('programme.json'),'programme');
+ assert.equal(cls('enrichment/view-index.json'),'view_index');assert.equal(cls('enrichment/prediction-queue.json'),'other','the frozen queue document has no class of its own (AIR-892)');assert.equal(cls('programme.json'),'programme');
  assert.equal(cls('enrichment/films/tmdb_1/fingerprint.json'),'film_state');assert.equal(cls('enrichment/films/tmdb_1/predictions.json'),'film_state');assert.equal(cls('enrichment/films/tmdb_1/versions/x.json'),'film_other');
  assert.equal(cls('something/else.json'),'other');assert.equal(cls(undefined),'other');
  const sql=text=>{w.ctx.q=text;return w.call('stepSqlClass(q)');};

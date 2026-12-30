@@ -85,7 +85,6 @@ export const WEIGHTS={
  'canonical-discovery-admission-producer-mutation.mjs':18,
  'canonical-epg-person-producer-mutation.mjs':18,
  'canonical-receipts-mutation.mjs':18,
- 'prediction-queue-budget.mjs':18,
  'run-tests-runner.mjs':18,
  'canonical-receipted-writers-mutation.mjs':15,
  'discovery-chunk-budget.mjs':14,

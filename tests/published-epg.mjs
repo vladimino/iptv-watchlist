@@ -170,16 +170,16 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  const required={PREDICTION_DB_REQUIRED:'on'};
  // ADR 0162: the migration's r2 marker is refused, not read as the R2 objects.
  await assert.rejects(readPredictionAuthority(chain,required),error=>error.code==='prediction_domain_unavailable');
- await assert.rejects(routeRead({DB:chain,...required},'enrichment/prediction-queue.json'),error=>error.code==='prediction_domain_unavailable');
+ await assert.rejects(routeRead({DB:chain,...required},'enrichment/profile/current.json'),error=>error.code==='prediction_domain_unavailable');
  await assert.rejects(currentGeneration({DB:chain}),error=>error.code==='published_epg_unavailable','the migration marker (r2) is refused');
  chain.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
- const routed=await routeRead({DB:chain,...required},'enrichment/prediction-queue.json');
+ const routed=await routeRead({DB:chain,...required},'enrichment/profile/current.json');
  assert.equal(routed.handled,true);
  assert.equal(routed.value,null);
  await assert.rejects(currentGeneration({DB:chain}),error=>error.code==='published_epg_unavailable','published EPG is refused while its own marker is r2');
  chain.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
  assert.equal((await currentGeneration({DB:chain})).authority,'d1');
- assert.equal((await routeRead({DB:chain,...required},'enrichment/prediction-queue.json')).handled,true);
+ assert.equal((await routeRead({DB:chain,...required},'enrichment/profile/current.json')).handled,true);
 }
 
 {
