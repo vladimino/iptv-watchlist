@@ -529,14 +529,32 @@ export async function epgPublicationWindow(env,nowMs){
 // pending_since, consumes no failure and sets no cooldown: the 72 h fallback never counts a local failure. The Film resumes by itself when the retry is due.
 // `nextTick` (Watchlist first-core): retry_at is now, so the next C1 tick can fetch again inside the ten-minute Sync ceiling. Ordinary Films keep the ladder.
 export const DEFER_MINUTES=Object.freeze([1,5,15,60]);
-export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false,priorStreak=0}){
- const row=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
+export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false,priorStreak=0,memo={}}){
+ // `memo` keeps the streak of the first successful read, so a retry after a write whose answer was lost does not count the same failure twice.
+ const row=memo.row??=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
  const streak=Math.max(Number(row?.streak??0),priorStreak)+1;
  const delayMin=nextTick?0:DEFER_MINUTES[Math.min(streak-1,DEFER_MINUTES.length-1)];
  const retryAt=new Date(Date.parse(now)+delayMin*60000).toISOString();
  const guard=await repairGuard(null,leaseId,generation,now);
  await database(env).prepare(`UPDATE catalog_enrichment_state SET transport_streak=?,retry_at=?,updated_at=? WHERE film_id=? AND ((part<>'film' AND status IN ('due','deferred_repair')) OR (part='film' AND reason='check_anchors')) AND ${guard.sql}`).bind(streak,retryAt,now,filmId,...guard.params).run();
  return retryAt;
+}
+// AIR-1290: the storage that failed the Film usually refuses the deferral too, and an unwritten backoff lets the next instance pick the same Film again. The write is retried after growing waits under the same lease and control guards.
+// Engineering default. Bounded: an outage longer than these waits still leaves the Film undeferred, and that is logged. -> boolean
+export const DEFER_RETRY_MS=Object.freeze([2000,8000,20000]);
+async function deferFilmDurably(env,{clock,sleep,tick,...args}){
+ const memo={};
+ for(let attempt=0;;attempt++){
+  try{await deferFilm(env,{...args,now:clock(),memo});return true;}
+  catch(error){
+   if(attempt>=DEFER_RETRY_MS.length){
+    console.warn(JSON.stringify({event:'catalog_enrichment_defer_failed',filmId:args.filmId,class:filmFailure(error).class,attempts:attempt+1,tick}));
+    return false;
+   }
+  }
+  await sleep(DEFER_RETRY_MS[attempt]);
+  try{await renewLease(env,{leaseId:args.leaseId,now:clock()});}catch{/* the write guard still requires a live lease */}
+ }
 }
 // Rows held back by an owner lock on the metadata or by an identity disagreement are not due work for anyone but the owner: they are deferred DURABLY for an hour (guarded by the lease and the control generation) so they leave the head
 // of the index. They carry `reason = 'owner_blocked'`, which keeps them out of the due-time wake: nothing is waiting for the clock, only for the owner. The release of the lock or the anchor change reopens them at once (the reopening effect clears the retry time and the reason). At most DEFER_BLOCKED_LIMIT Films per pick, so the cleanup itself is bounded.
@@ -809,7 +827,8 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     const failure=filmFailure(error,progress.stage);
     logFilmFailure(pick.filmId,failure,{tick:tickId});
     counts.errors++;skip.add(pick.filmId);counts.lastError=((failure.code||failure.name||'error')+'@'+failure.stage).slice(0,80);
-    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore,priorStreak:progress.streak??0});counts.deferred++;}catch{/* the in-run skip still holds */}
+    // a write that stays refused leaves only the in-run skip
+    if(await deferFilmDurably(env,{filmId:pick.filmId,leaseId,generation,clock,sleep:paceSleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms))),tick:tickId,nextTick:firstCore,priorStreak:progress.streak??0}))counts.deferred++;
     if(counts.errors>=3)return finish('error_backoff');
     continue;
    }
