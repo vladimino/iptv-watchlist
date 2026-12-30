@@ -24,8 +24,14 @@ const collectionIdOf=value=>{if(typeof value!=='string'||!/^collection:./.test(v
 const filmIdOf=value=>{if(typeof value!=='string'||!value.startsWith('film:')||value.length>300)throw fail('collection_invalid','film');return value;};
 
 // Runs the statements as one batch; the answer is the number of rows each statement changed.
+// A referenced Film or collection that moved between the read and the batch (a merge, a delete) fails its foreign key: the batch is rolled back whole and the caller repeats it.
 async function write(db,statements){
- const out=await db.batch(statements.flatMap(([sql,params])=>[db.prepare(sql).bind(...params),db.prepare('SELECT changes() AS n').bind()]));
+ let out;
+ try{out=await db.batch(statements.flatMap(([sql,params])=>[db.prepare(sql).bind(...params),db.prepare('SELECT changes() AS n').bind()]));}
+ catch(error){
+  if(/FOREIGN KEY constraint failed/i.test(String(error?.message)+' '+String(error?.cause?.message)))throw fail('collection_write_conflict');
+  throw error;
+ }
  return statements.map((_,index)=>Number(out[index*2+1].results?.[0]?.n)||0);
 }
 async function requireCollection(db,id){
@@ -146,8 +152,9 @@ export async function readActiveMembers(env,collectionIds){
 export async function readExclusions(env,{collectionId}={}){
  const db=handle(env);
  if(collectionId!==undefined)await requireCollection(db,collectionId);
- const local=collectionId===undefined?[]:await many(db,'SELECT film_id,origin,excluded_at FROM collection_exclusion WHERE collection_id=? ORDER BY film_id LIMIT ?',[collectionId,MEMBERSHIP_ROW_MAX]);
- const global=await many(db,'SELECT film_id,origin,excluded_at FROM collection_global_exclusion ORDER BY film_id LIMIT ?',[MEMBERSHIP_ROW_MAX]);
+ const local=collectionId===undefined?[]:await many(db,'SELECT film_id,origin,excluded_at FROM collection_exclusion WHERE collection_id=? ORDER BY film_id LIMIT ?',[collectionId,MEMBERSHIP_ROW_MAX+1]);
+ const global=await many(db,'SELECT film_id,origin,excluded_at FROM collection_global_exclusion ORDER BY film_id LIMIT ?',[MEMBERSHIP_ROW_MAX+1]);
+ if(local.length>MEMBERSHIP_ROW_MAX||global.length>MEMBERSHIP_ROW_MAX)throw fail('collections_too_large','exclusions');
  const of=row=>({filmId:row.film_id,origin:row.origin,excludedAt:row.excluded_at});
  return {local:local.map(of),global:global.map(of)};
 }
@@ -170,6 +177,18 @@ const itemShape=row=>({itemKey:row.item_key,outcome:row.outcome,filmId:row.film_
 const importRow=(db,key)=>one(db,'SELECT * FROM collection_import WHERE import_key=?',[key]);
 const itemRow=(db,key,item)=>one(db,'SELECT * FROM collection_import_item WHERE import_key=? AND item_key=?',[key,item]);
 
+// D1 takes at most 2,000,000 bytes in one bound value: the items travel in several statements of the one batch.
+const ITEM_JSON_BYTES=500000;
+function itemChunks(list){
+ const out=[];let part=[],size=2;
+ for(const item of list){
+  const bytes=new TextEncoder().encode(JSON.stringify(item)).byteLength+1;
+  if(part.length&&size+bytes>ITEM_JSON_BYTES){out.push(JSON.stringify(part));part=[];size=2;}
+  part.push(item);size+=bytes;
+ }
+ out.push(JSON.stringify(part));
+ return out;
+}
 // Idempotent by key: the same content answers the stored import (whatever its state), a different content is refused. Items are stored before anything is resolved.
 export async function openImport(env,{importKey,collectionId,sourceKey,items,at}){
  const db=handle(env),key=text(importKey,200,'importKey'),list=itemsOf(items),now=stamp(at);
@@ -180,7 +199,7 @@ export async function openImport(env,{importKey,collectionId,sourceKey,items,at}
  try{
   [changed]=await write(db,[
    ['INSERT INTO collection_import (import_key,collection_id,source_key,content_digest,started_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(import_key) DO NOTHING',[key,collectionId,sourceKey,digest,now,now]],
-   ["INSERT INTO collection_import_item (import_key,item_key,supplied_film_id,tmdb_id,external_scheme,external_value,title,year) SELECT ?,json_extract(value,'$.itemKey'),json_extract(value,'$.filmId'),json_extract(value,'$.tmdbId'),json_extract(value,'$.externalScheme'),json_extract(value,'$.externalValue'),json_extract(value,'$.title'),json_extract(value,'$.year') FROM json_each(?) WHERE EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open' AND content_digest=?) ON CONFLICT(import_key,item_key) DO NOTHING",[key,JSON.stringify(list),key,digest]],
+   ...itemChunks(list).map(json=>["INSERT INTO collection_import_item (import_key,item_key,supplied_film_id,tmdb_id,external_scheme,external_value,title,year) SELECT ?,json_extract(value,'$.itemKey'),json_extract(value,'$.filmId'),json_extract(value,'$.tmdbId'),json_extract(value,'$.externalScheme'),json_extract(value,'$.externalValue'),json_extract(value,'$.title'),json_extract(value,'$.year') FROM json_each(?) WHERE EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open' AND content_digest=?) ON CONFLICT(import_key,item_key) DO NOTHING",[key,json,key,digest]]),
   ]);
  }catch(error){
   if(/constraint failed|cannot store/i.test(String(error?.message)))throw fail('collection_invalid','items');
@@ -253,4 +272,21 @@ export async function readImport(env,{importKey,outcome,after='',limit=100}){
   ?await many(db,'SELECT * FROM collection_import_item WHERE import_key=? AND item_key>? ORDER BY item_key LIMIT ?',[importKey,after,size])
   :await many(db,'SELECT * FROM collection_import_item WHERE import_key=? AND outcome=? AND item_key>? ORDER BY item_key LIMIT ?',[importKey,outcome,after,size]);
  return {import:importShape(row),counts:Object.fromEntries(counts.map(item=>[item.outcome,Number(item.n)])),items:items.map(itemShape),next:items.length===size?items.at(-1).item_key:null};
+}
+
+// ---- source and import reads ----
+// The sources that recommended something into a collection, with the number of distinct Films each recommended.
+export async function readSources(env,{collectionId}){
+ const db=handle(env);
+ await requireCollection(db,collectionId);
+ const rows=await many(db,'SELECT s.source_key,s.name,s.url,COUNT(*) AS n FROM collection_recommendation r JOIN collection_source s ON s.source_key=r.source_key WHERE r.collection_id=? GROUP BY r.source_key ORDER BY r.source_key LIMIT ?',[collectionId,IMPORT_PAGE_MAX+1]);
+ if(rows.length>IMPORT_PAGE_MAX)throw fail('collections_too_large','sources');
+ return rows.map(row=>({sourceKey:row.source_key,name:row.name,url:row.url,films:Number(row.n)}));
+}
+// The newest imports of a collection. `more` says that older ones exist.
+export async function readImportList(env,{collectionId}){
+ const db=handle(env);
+ await requireCollection(db,collectionId);
+ const rows=await many(db,'SELECT * FROM collection_import WHERE collection_id=? ORDER BY started_at DESC,import_key LIMIT ?',[collectionId,IMPORT_PAGE_MAX+1]);
+ return {items:rows.slice(0,IMPORT_PAGE_MAX).map(importShape),more:rows.length>IMPORT_PAGE_MAX};
 }

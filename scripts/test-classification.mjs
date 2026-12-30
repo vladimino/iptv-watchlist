@@ -85,6 +85,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-860 / ADR 0248 decision 14. Numbered 0121: refusals, populated predecessor over the real chain, only the five objects dropped, D1 engine."
  },
+ "collections-api.mjs": {
+  "suite": "core",
+  "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds."
+ },
  "collections.mjs": {
   "suite": "core",
   "note": "AIR-1259, ADR 0321. Collections writer and read model: idempotency, exclusions and restore, imports, merge, progress and filters, query plans, no write on read."
