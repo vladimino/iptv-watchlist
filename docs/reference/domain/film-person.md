@@ -187,9 +187,10 @@ A movie id that TMDB removed as a duplicate is a different case ([ADR 0305](../.
 | --- | --- | --- |
 | Film history (`src/film-history-aggregate.js`, marker open) | also reads the legacy rating log and the storage-keyed prediction bundles under `tmdb_<id>` | one indexed statement, only for a Film with a former id |
 | Personal consumer route (`resolveConsumerItems`) | adds `tmdb:<id>` to the Film's listing-evidence source keys, so a reference stating it beside the Film's Letterboxd id agrees | at most one indexed statement per request, only when an addressed Film has a former id |
+| Letterboxd Diary feed ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md) amendment) | a movie item under an id no `tmdb` claim names is recorded for the Film that replaced it with a trusted movie successor; never a retired id or a TV successor | one statement, only for an unclaimed id |
 | Film page read and `/film/<segment>` document, and the catalog reader | a bare `tmdb_<id>` no `tmdb` claim names opens the one Film that replaced it with a trusted movie successor (ADR 0305 decision 6), on the Admin Film detail too; never a TV successor (ADR 0327) | one indexed statement and one round trip, only for an absent movie id |
 
-A bare former id is otherwise not an identity: the Letterboxd Diary feed still names a Film by its trusted `tmdb` claim only ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)).
+A bare former id is otherwise not an identity.
 
 The owner may also choose the successor of a Film stopped as not found (ADR 0305, amendment of 2026-12-26; `src/film-tmdb-replace.js`): the same batch, `tmdb_dead` row and unchanged `film.id`, with provenance source `owner_tmdb_choice`. A Letterboxd claim or a rated admission record does not block it (the record moves to the new id in the same batch), and a Letterboxd page still naming a `tmdb_dead` id of the Film agrees with the Film.
 

@@ -159,12 +159,20 @@ function context(){
 
  assert.deepEqual([await filmOfId(env,'tmdb_10'),await filmOfId(env,'LidB'),await filmOfId(env,'none'),await lidsOfFilm(env,'film:both')],['film:both','film:both',null,['LidB']]);
 
- // AIR-1302: a movie item under a replaced or retired movie id saves no viewing (the feed names a movie by a trusted claim only, ADR 0275).
- film('film:moved',[['tmdb','91'],['tmdb_dead','90',0]]);film('film:tvnow',[['tmdb_tv','9'],['tmdb','92',0],['letterboxd','LidTv']]);
+ // AIR-1302 (ADR 0275 amendment): a movie item under a replaced movie id (ADR 0305) is the successor Film's viewing, under the successor's claim. A retired id (ADR 0057), a TV successor
+ // and a contested former id save nothing, and none of them makes a second Film.
+ film('film:moved',[['tmdb','91'],['tmdb_dead','90',0],['letterboxd','LidMoved']]);film('film:tvnow',[['tmdb_tv','9'],['tmdb','92',0],['letterboxd','LidTv']]);
+ film('film:becametv',[['tmdb_tv','193'],['tmdb_dead','93',0]]);
+ film('film:two-a',[['tmdb','95'],['tmdb_dead','94',0]]);film('film:two-b',[['tmdb','96'],['tmdb_dead','94',0]]);
+ film('film:held',[['tmdb','98'],['tmdb_dead','97',0]]);film('film:other',[['tmdb','98',0]]);
+ film('film:movedgone',[['tmdb','99'],['tmdb_dead','89',0]]);
+ run(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,origin,recorded_at) VALUES ('rm89','film:movedgone','remove','site','"+AT+"')");
  run(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r92','film:tvnow','retire','LidTv','92','9','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request','{}','${AT}')`);
- const total=count();
- assert.deepEqual(await resolveFeedFilms(env,[item('90'),item('92'),item(null,'tv')]),[null,null,null]);
- assert.equal(count(),total,'and no second Film is made of either id');
+ const total=count(),before90=asked.length;
+ assert.deepEqual(await resolveFeedFilms(env,[item('90'),item('89')]),[{filmId:'film:moved',lid:'LidMoved',tmdb:'91'},{filmId:'film:movedgone',lid:null,tmdb:'99'}],'the successor Film, a removed one too (ADR 0311)');
+ assert.equal(asked.length,before90,'a followed id asks TMDB nothing');
+ assert.deepEqual(await resolveFeedFilms(env,[item('92'),item('93'),item('94'),item('97'),item(null,'tv')]),[null,null,null,null,null]);
+ assert.equal(count(),total,'and no second Film is made of any of these ids');
 
  // AIR-1302 (ADR 0275 amendment): a TV item is the viewing of the one live Film that holds its TV id as a trusted `tmdb_tv` claim; anything else is not stored and admits nothing.
  film('film:tvlid',[['tmdb_tv','700'],['letterboxd','LidS']]);film('film:tvbare',[['tmdb_tv','701']]);

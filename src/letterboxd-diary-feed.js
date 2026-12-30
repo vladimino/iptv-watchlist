@@ -2,6 +2,7 @@
 // canonical Film admission from the verified TMDB movie. No Letterboxd page is read, and nothing is guessed from a title or a slug. An item that cannot be resolved or admitted now
 // answers no Film: the run counts it, and it is tried again while it stays in the feed.
 import {database,many,one} from './film-person-authority.js';
+import {replacedMovieSuccessor} from './film-former-ids.js';
 import {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
@@ -62,17 +63,30 @@ async function slugTied(db,slug,entries){
   ||await one(db,'SELECT 1 AS hit FROM film_metadata WHERE url=?',['https://letterboxd.com/film/'+slug+'/']));
 }
 
+async function claimedFilm(db,tmdb,claims){
+ if(claims.length!==1||!trusted(claims[0]))return null;
+ const filmId=await filmOf(db,claims[0].film_id);
+ return filmId?answer(db,filmId,tmdb):null;
+}
+
+// AIR-1302 (ADR 0275 amendment): an id one Film alone left for a successor movie (ADR 0305) names that Film, under the successor's claim. Asked only for an id with no `tmdb` claim,
+// so a retired id (ADR 0057, it keeps an untrusted claim) is not followed; a TV successor and an id two Films left are not either.
+async function replacedFilm(db,tmdb){
+ const successor=await replacedMovieSuccessor((sql,params)=>many(db,sql,params),tmdb);
+ return successor?claimedFilm(db,successor,await claimsOf(db,successor)):null;
+}
+
 async function resolveOne(env,db,tmdb,tied,remaining){
  let claims=await claimsOf(db,tmdb);
  if(!claims.length){
+  const moved=await replacedFilm(db,tmdb);
+  if(moved)return moved;
   if(await tied()||remaining()<ADMIT_MARGIN_MS)return null;
   // A refusal, a closed admission marker, an unavailable or cooled-down TMDB and a lost race all leave the item for a later read.
   try{await admit(env,tmdb);}catch(error){console.warn(JSON.stringify({event:'diary_feed_admission_failed',code:String(error?.code||error?.name||'error').slice(0,60)}));return null;}
   claims=await claimsOf(db,tmdb);
  }
- if(claims.length!==1||!trusted(claims[0]))return null;
- const filmId=await filmOf(db,claims[0].film_id);
- return filmId?answer(db,filmId,tmdb):null;
+ return claimedFilm(db,tmdb,claims);
 }
 
 // AIR-1302 (ADR 0275 amendment): a TV item names the one live Film that holds its TV id. Any other claim row of the id, whatever its trust, contests it, and a merged-away Film takes nothing. A removed Film takes its facts like any other (ADR 0311).
