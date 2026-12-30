@@ -1,6 +1,10 @@
 // ADR 0331: the `8 * * * *` cron hands its firing to the placed `fetch` handler of the same Worker; nothing outside the binding can start it.
 import assert from 'node:assert/strict';
-import worker from '../dist/server/index.js';
+import {pathToFileURL} from 'node:url';
+import {workerBundle} from './worker-bundle.mjs';
+
+// The run's own built Worker: a shard need not have a `dist` of its own.
+const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
 
 const run=async(cron,env)=>{const pending=[];await worker.scheduled({cron,scheduledTime:Date.parse('2026-12-30T17:08:00Z')},env,{waitUntil:p=>pending.push(p)});for(let i=0;i<pending.length;i++)await pending[i].catch(()=>{});};
 // An env that records every binding the code asks for.
