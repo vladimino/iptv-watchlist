@@ -97,7 +97,7 @@ Page limits are the routes' own (25 for queues and limb, 100 for channels; see [
 
 `limb_read` ([`src/mcp-tools/limb.js`](../../../src/mcp-tools/limb.js)) runs the [«Лимб» reads](admin.md) in process: `view` `stuck` (`after?`), `candidates` (`key`, `q?`), `not_film` (`after?`), `answers` (`after?`; 500 rows a page). The selection, cursor, candidates, `decisionHash` and errors are the page's. It writes nothing; only `candidates` calls TMDB, for the one key asked. An answer above 512 KiB is refused whole. A `stuck` window may be empty with `next` set: follow `next` until it is `null`. The cursor walks the active generation; after a new publication, read again from the start.
 
-Writes go through `admin_preview` and `admin_execute`, one record per confirmation:
+Writes go through `admin_preview` and `admin_execute`. The single actions take one record per confirmation:
 
 | Action | Confirm arguments beyond the preview ones |
 |---|---|
@@ -106,7 +106,13 @@ Writes go through `admin_preview` and `admin_execute`, one record per confirmati
 | `discovery_identity_revoke` | `pin`, `requestId`, `basis` |
 | `discovery_added_film_remove` | `requestId` of the revoked assign (the Film is removed only when that answer added it) |
 
-For several records the client shows the owner the exact list, runs only approved entries, repeats the same call after a lost reply and stops on an unknown outcome or an EPG pause.
+For several records use `discovery_answer_packet` (AIR-1289, [ADR 0326](../../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [`src/mcp-tools/discovery-packet.js`](../../../src/mcp-tools/discovery-packet.js)):
+
+1. `admin_preview` with `items`: up to 50 of `{key, effect: assign|reject|not_film, tmdbId?, basis?, manualChoice?, addFilm?}`, one per record. Each row answers `eligible`, `reason`, `expectedDecisionHash` and `filmInCatalog`, with totals. Nothing is written. `reject` of an id the record does not propose is refused only at run (`not_on_decision`). `basis` is at most 200 characters; with very long keys a full list can exceed the request size limit, then send fewer.
+2. `admin_execute` step `confirm` with the eligible items, each with `expectedDecisionHash` and, for assign and reject, `basis`. One ineligible or changed item refuses the whole confirmation. It lasts one hour.
+3. `admin_execute` step `run`. It answers items until the call budget (7,500 D1 queries by item weight, or 45 seconds) and returns `state` `partial` or `finished`, `totals`, and per item `outcome` (`applied`, `already_applied`, `refused`, `unknown`, `not_executed`), `reason`, `requestId` and `readback`. Repeat the same call until `finished`. `stopped` names why a run ended early: `call_budget`, `lease_held`, `not_authoritative`, `generation_changed`, `unknown_outcome`, `concurrent_run`, `confirmation_expired`.
+
+Progress is stored beside the confirmation under `admin/actions/mcp/v1/`. A refusal is final only when it is about the record. A busy writer or a closed authority stops the run; any other refusal (an unread source, a lost race) leaves that item `not_executed` with its `reason` and the run goes on; both are tried again by the next call. A finished item is never executed again, also after its answer was undone. An item begun without a stored result is settled from its receipt; without one, an assign or reject is executed while the confirmation lasts, and a «Не фильм» stays `unknown`. After expiry nothing is executed: only receipts are reported. One run holds the packet for up to two minutes after its last save; another call answers `concurrent_run`. Each applied identity item has its own `requestId` for `discovery_identity_revoke`.
 
 ### Favourite channels on `/mcp/site`
 
