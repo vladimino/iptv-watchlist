@@ -1430,7 +1430,7 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 | `repair_run`, `repair_epoch` | the history repair protocol of the ADR; every step or fill write requires `repair_run IS NULL` and the epoch read before computing |
 | `strict_from_day`, `early_covered_days` | the coverage boundary and the JSON array of covered days before it; set together |
 
-## Person source gender (migration 0123, not applied)
+## Person source gender (migration 0123)
 
 [`migrations/0123_person_gender_source.sql`](../../../migrations/0123_person_gender_source.sql) (AIR-1291) follows a complete version 122 and adds one STRICT table, no row ([apply runbook](../../runbooks/person-gender-schema-apply.md)).
 
