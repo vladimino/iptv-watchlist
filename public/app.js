@@ -856,11 +856,12 @@ const EVENT_TYPE_FILTERS=[
  {id:'discovery',label:'Находки',types:['discovery']},
  {id:'ratings',label:'Оценки',types:['ratings']},
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
+ {id:'collection',label:'Списки',types:['collection']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'canonical_producer',label:'Каталог',types:['canonical_producer']},
  {id:'catalog_enrichment',label:'Метаданные',types:['catalog_enrichment']},
 ];
-const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
+const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment','collection']);
 function eventTypeFrom(search){
  let params;try{params=new URLSearchParams(String(search||''));}catch{return 'all';}
  for(const value of params.getAll('type')){const found=EVENT_TYPE_FILTERS.find(item=>item.id===value);if(found)return found.id;}
@@ -929,7 +930,7 @@ function eventPresentationStatus(event){
    const code=event.warning&&typeof event.warning==='object'?event.warning.code:null;
    return code==='channel_policy_degraded'||code==='channel_registration_failed'?'warning':'success';
   }
-  case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':case 'taste_profile':return 'success';
+  case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':case 'taste_profile':case 'collection':return 'success';
   // AIR-741: a Letterboxd Sync watchlist event carries `outcome` and `status`. A confirmed error, interruption or warning is never a success
   // because the type is watchlist. The slot writer stores `interrupted` as status `error`; that pair is an interruption, not a conflict.
   // Any other disagreement takes the worse class and never success. A payload with neither field is the legacy commit.
@@ -4519,7 +4520,30 @@ function markCard(event){
  if(event.type==='anticipated'||event.type==='unanticipated')return {title:`${event.type==='anticipated'?'Буду ждать':'Больше не жду'} ${eventFilmHTML(event.film,event.filmId)}`};
  return {title:`${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»:'} ${eventFilmHTML(event.film,event.film?.filmId)}`};
 }
+// ADR 0321 (AIR-1265): the one card of the «Списки» category. The film link is plain HTML; `eventFilmText` words it for a toast.
+function collectionHeadline(event,film){
+ const name=escapeHTML(typeof event.name==='string'?event.name:''),list=name?`«${name}»`:'',percent=event.total?` · ${event.watched} из ${event.total}`:'';
+ const byList=event.cause==='composition'?'изменён состав':'просмотр';
+ switch(event.kind){
+  case 'created':return {title:`Создан список ${list}`};
+  case 'renamed':return {title:`Список переименован в ${list}`,lines:[event.previousName?`Раньше: «${escapeHTML(event.previousName)}»`:'']};
+  case 'deleted':return {title:`Удалён список ${list}`};
+  case 'added':return {title:`Добавлен в ${list}: ${film}`};
+  case 'excluded':return {title:`Убран из ${list}: ${film}`};
+  case 'restored':return {title:`Возвращён в ${list}: ${film}`};
+  case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
+  case 'restored_global':return {title:`Возвращён во все списки: ${film}`};
+  case 'imported':{const c=event.counts||{};return {title:`Импорт в ${list}`,lines:[[c.added?`добавлено ${eventCount(c.added)}`:'',c.sourceAdded?`источник добавлен ${eventCount(c.sourceAdded)}`:'',c.unresolved?`не распознано ${eventCount(c.unresolved)}`:''].filter(Boolean).join(', ')],notes:event.source?[`Источник: ${escapeHTML(event.source)}`]:[]};}
+  case 'progress_half':return {title:`${list}: просмотрена половина`,lines:[`Просмотр${percent}`]};
+  case 'progress_three_quarters':return {title:`${list}: просмотрено 75%`,lines:[`Просмотр${percent}`]};
+  case 'completed':return {title:`Список ${list} пройден`,lines:[`Причина: ${byList}${percent}`]};
+  case 'reopened':return {title:`Список ${list} снова открыт`,lines:[`Причина: ${byList}${percent}`]};
+  default:return {title:`Список ${list}`};
+ }
+}
+function collectionCard(event){return collectionHeadline(event,event.filmId||event.film?eventFilmHTML(event.film,event.filmId):'');}
 const EVENT_ICONS={
+ list:'<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
  play:'<path d="M7 5l12 7-12 7z"/>',bell:'<path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/>',bookmark:'<path d="M6 4h12v16l-6-4-6 4z"/>',tv:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',spark:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',sliders:'<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',layers:'<path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/>',info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.01"/>',image:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>'};
 const EVENT_KINDS={
  started:['Просмотр','play','#dcf68c',markCard],unstarted:['Просмотр','play','#dcf68c',markCard],
@@ -4528,7 +4552,7 @@ const EVENT_KINDS={
  discovery:['Находки','search','#8fd8c4',discoveryCard],ratings:['Оценки','star','#f2d06b',ratingsCard],
  enrichment:['Прогнозы','spark','#f0a9c8',predictionCard],taste_profile:['Модель вкуса','sliders','#d9b99b',tasteCard],
  catalog_posters:['Постеры','image','#e8a98c',postersCard],canonical_producer:['Каталог','layers','#b9c7a8',canonicalProducerCard],
- catalog_enrichment:['Метаданные','info','#a9cfd6',catalogEnrichmentCard]};
+ catalog_enrichment:['Метаданные','info','#a9cfd6',catalogEnrichmentCard],collection:['Списки','list','#9fb6f0',collectionCard]};
 function eventDetailsHTML({rows=[],notes=[],extra=''}){
  const table=rows.length?`<dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`:'',text=notes.filter(Boolean).map(note=>`<p class="event-note">${note}</p>`).join('');
  return table||text||extra?`<details class="event-details"><summary>Подробности</summary>${table}${text}${extra}</details>`:'';
@@ -4580,13 +4604,14 @@ function renderActivity(){
  syncActivityTail();
 }
 // AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request in an ordinary refresh); `toastSeen` outlives loadedEvents resets.
-const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',anticipated:'Подписался на уведомления про',unanticipated:'Отменил подписку на уведомления про',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
+const EVENT_TOAST_TITLES={collection:'Списки',epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',anticipated:'Подписался на уведомления про',unanticipated:'Отменил подписку на уведомления про',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
 const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4,TOAST_GAP_MAX_PAGES=5;
 const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new Map();let toastBaselined=false,toastGen=0;
 // One short line from fields the journal already shows; never a counter that the record does not carry.
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
+  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||'';return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
   case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),named=f.titleLabel==='original_title'&&t?t+', исходное название':'',label=status||named||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
   case 'watchlist':{
    const status=eventPresentationStatus(event);

@@ -1,9 +1,10 @@
-// ADR 0321 (AIR-1259): the ONE writer of the Collections domain and its composition reads. The later API and MCP call these; nothing here calls TMDB, admits a Film or publishes an Event.
+// ADR 0321 (AIR-1259): the ONE writer of the Collections domain and its composition reads. The later API and MCP call these; nothing here calls TMDB or admits a Film. An owner action and a finished import publish their Event with the change (src/collection-events.js).
 // Composition is derived: active members = recommendations and manual additions, minus local exclusions, global exclusions and removed Films. No membership row and no counter is stored.
 // Rules: never INSERT OR REPLACE (it bypasses the guard triggers and cascades); import item changes are conditioned on the import being `open`; a read function writes nothing.
 import {database,many,one} from './film-person-authority.js';
 import {notRemoved} from './film-removal-sql.js';
 import {sha256Hex} from './sha256-sync.js';
+import {collectionEventId,collectionEventInput,publishChange,readEventFilm} from './collection-events.js';
 
 // Engineering bounds: a request past one is refused, never truncated.
 export const MEMBERSHIP_ROW_MAX=20000;
@@ -34,6 +35,19 @@ async function write(db,statements){
  }
  return statements.map((_,index)=>Number(out[index*2+1].results?.[0]?.n)||0);
 }
+// One statement and, when `news` answers an Event, that Event in the same batch. -> rows changed.
+async function announced(env,db,statement,news){
+ if(news){
+  let out;
+  try{out=await publishChange(env,db,statement,collectionEventInput(news));}
+  catch(error){
+   if(/FOREIGN KEY constraint failed/i.test(String(error?.message)+' '+String(error?.cause?.message)))throw fail('collection_write_conflict');
+   throw error;
+  }
+  if(out!==null)return out;
+ }
+ return (await write(db,[statement]))[0];
+}
 async function requireCollection(db,id){
  const row=await one(db,'SELECT id,name,created_at,updated_at FROM collection WHERE id=?',[collectionIdOf(id)]);
  if(!row)throw fail('collection_unknown',id);
@@ -51,21 +65,22 @@ const shape=row=>({id:row.id,name:row.name,createdAt:row.created_at,updatedAt:ro
 // ---- collections ----
 export async function createCollection(env,{id='collection:'+crypto.randomUUID(),name,at}={}){
  const db=handle(env),key=collectionIdOf(id),title=text(name,200,'name'),now=stamp(at);
- const [changed]=await write(db,[['INSERT INTO collection (id,name,created_at,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',[key,title,now,now]]]);
+ const changed=await announced(env,db,['INSERT INTO collection (id,name,created_at,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',[key,title,now,now]],{kind:'created',at:now,collectionId:key,name:title});
  const row=await requireCollection(db,key);
  if(!changed&&row.name!==title)throw fail('collection_conflict',key);
  return {changed:changed>0,collection:shape(row)};
 }
 export async function renameCollection(env,{id,name,at}){
  const db=handle(env),title=text(name,200,'name'),now=stamp(at);
- await requireCollection(db,id);
- const [changed]=await write(db,[['UPDATE collection SET name=?,updated_at=? WHERE id=? AND name<>?',[title,now,id,title]]]);
+ const before=await requireCollection(db,id);
+ const changed=await announced(env,db,['UPDATE collection SET name=?,updated_at=? WHERE id=? AND name<>?',[title,now,id,title]],{kind:'renamed',at:now,collectionId:id,name:title,previousName:before.name});
  return {changed:changed>0,collection:shape(await requireCollection(db,id))};
 }
 // The foreign keys cascade to what the collection owns (recommendations, additions, local exclusions, imports, baseline) and to nothing else.
 export async function deleteCollection(env,{id}){
  const db=handle(env);
- const [changed]=await write(db,[['DELETE FROM collection WHERE id=?',[collectionIdOf(id)]]]);
+ const before=await one(db,'SELECT name FROM collection WHERE id=?',[collectionIdOf(id)]);
+ const changed=await announced(env,db,['DELETE FROM collection WHERE id=?',[id]],before&&{kind:'deleted',collectionId:id,name:before.name});
  return {changed:changed>0};
 }
 export async function getCollection(env,id){return shape(await requireCollection(handle(env),id));}
@@ -94,17 +109,19 @@ const VISIBILITY_SQL='SELECT CASE WHEN NOT ('+notRemoved('f.id')+") THEN 'hidden
  +" ELSE 'not_member' END AS visibility FROM film f WHERE f.id=?";
 const visibility=async(db,collectionId,filmId)=>(await one(db,VISIBILITY_SQL,[collectionId,collectionId,collectionId,filmId]))?.visibility??'not_member';
 
-async function change(env,{collectionId,filmId},statement){
+// `newsWhen` are the visibilities before the write in which it is news: an addition that stays excluded or a removal of a non-member is not.
+async function change(env,{collectionId,filmId},statement,{kind,newsWhen}={}){
  const db=handle(env);
- await requireCollection(db,collectionId);
+ const collection=await requireCollection(db,collectionId);
  const film=await survivorOf(db,filmId);
- const [changed]=await write(db,[statement(film)]);
+ const news=kind&&(!newsWhen||newsWhen.includes(await visibility(db,collectionId,film)));
+ const changed=await announced(env,db,statement(film),news&&{kind,collectionId,name:collection.name,film:await readEventFilm(db,film)});
  return {changed:changed>0,filmId:film,visibility:await visibility(db,collectionId,film)};
 }
 // An addition never lifts an exclusion: restore is its own owner action.
 export async function addManual(env,{collectionId,filmId,origin,at}){
  const by=originOf(origin),now=stamp(at);
- return change(env,{collectionId,filmId},film=>['INSERT INTO collection_manual_addition (collection_id,film_id,origin,added_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]]);
+ return change(env,{collectionId,filmId},film=>['INSERT INTO collection_manual_addition (collection_id,film_id,origin,added_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]],{kind:'added',newsWhen:['not_member','active']});
 }
 export async function addRecommendation(env,{collectionId,filmId,sourceKey,at}){
  const source=text(sourceKey,200,'sourceKey'),now=stamp(at);
@@ -114,20 +131,20 @@ export async function addRecommendation(env,{collectionId,filmId,sourceKey,at}){
 // The owner's removal from one collection. Provenance is kept.
 export async function excludeLocal(env,{collectionId,filmId,origin,at}){
  const by=originOf(origin),now=stamp(at);
- return change(env,{collectionId,filmId},film=>['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]]);
+ return change(env,{collectionId,filmId},film=>['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]],{kind:'excluded',newsWhen:['active']});
 }
 export async function restoreLocal(env,{collectionId,filmId}){
- return change(env,{collectionId,filmId},film=>['DELETE FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]]);
+ return change(env,{collectionId,filmId},film=>['DELETE FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]],{kind:'restored'});
 }
 export async function excludeGlobal(env,{filmId,origin,at}){
  const db=handle(env),by=originOf(origin),now=stamp(at),film=await survivorOf(db,filmId);
- const [changed]=await write(db,[['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) VALUES (?,?,?) ON CONFLICT(film_id) DO NOTHING',[film,by,now]]]);
+ const changed=await announced(env,db,['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) VALUES (?,?,?) ON CONFLICT(film_id) DO NOTHING',[film,by,now]],{kind:'excluded_global',at:now,film:await readEventFilm(db,film)});
  return {changed:changed>0,filmId:film};
 }
 // Every earlier membership returns by derivation, except where a local exclusion exists.
 export async function restoreGlobal(env,{filmId}){
  const db=handle(env),film=await survivorOf(db,filmId);
- const [changed]=await write(db,[['DELETE FROM collection_global_exclusion WHERE film_id=?',[film]]]);
+ const changed=await announced(env,db,['DELETE FROM collection_global_exclusion WHERE film_id=?',[film]],{kind:'restored_global',film:await readEventFilm(db,film)});
  return {changed:changed>0,filmId:film};
 }
 
@@ -270,13 +287,31 @@ export async function settleImportItem(env,{importKey,itemKey,filmId,at}){
  await write(db,[[SETTLE_SQL,[importKey,film,importKey,itemKey]],[RECOMMEND_ITEM_SQL,[now,importKey,itemKey,film]],touch(importKey,now)]);
  return itemShape(await itemRow(db,importKey,itemKey));
 }
+// One Event per import that added a Film or a source to one. The counts are those at the moment the import ends.
+async function importNews(db,importKey,state,now){
+ const parent=await one(db,'SELECT i.collection_id,i.state,i.started_at,c.name,s.name AS source FROM collection_import i JOIN collection c ON c.id=i.collection_id JOIN collection_source s ON s.source_key=i.source_key WHERE i.import_key=?',[importKey]);
+ if(parent?.state!=='open')return null;
+ const rows=await many(db,'SELECT outcome,COUNT(*) AS n,COALESCE(SUM(source_is_new),0) AS fresh FROM collection_import_item WHERE import_key=? GROUP BY outcome',[importKey]);
+ const of=outcome=>Number(rows.find(row=>row.outcome===outcome)?.n)||0;
+ const counts={added:of('added'),sourceAdded:Number(rows.find(row=>row.outcome==='already_member')?.fresh)||0,excluded:of('excluded_local')+of('excluded_global'),
+  hidden:of('hidden_removed'),unresolved:of('unresolved'),refused:of('refused'),pending:of('pending')};
+ if((state==='processed'&&counts.pending)||!(counts.added||counts.sourceAdded))return null;
+ return {kind:'imported',id:collectionEventId('import',importKey,parent.started_at),at:now,collectionId:parent.collection_id,name:parent.name,source:parent.source,counts};
+}
 // `processed` needs every item ended; `closed` ends an open import as it is. Both are final.
 export async function finishImport(env,{importKey,state,at}){
  const db=handle(env),now=stamp(at);
  if(!['processed','closed'].includes(state))throw fail('collection_invalid','state');
  const pending=state==='processed'?" AND NOT EXISTS (SELECT 1 FROM collection_import_item i WHERE i.import_key=collection_import.import_key AND i.outcome='pending')":'';
- const [changed]=await write(db,[["UPDATE collection_import SET state=?,updated_at=? WHERE import_key=? AND state='open'"+pending,[state,now,importKey]]]);
- const row=await importRow(db,importKey);
+ // With nothing to announce the closing UPDATE must still find nothing added: an item settled in between sends this call round again, so its Event is not lost.
+ const quiet=" AND NOT EXISTS (SELECT 1 FROM collection_import_item i WHERE i.import_key=collection_import.import_key AND (i.outcome='added' OR (i.outcome='already_member' AND i.source_is_new=1)))";
+ let changed,row;
+ for(let attempt=0;attempt<3;attempt++){
+  const news=await importNews(db,importKey,state,now);
+  changed=await announced(env,db,["UPDATE collection_import SET state=?,updated_at=? WHERE import_key=? AND state='open'"+pending+(news?'':quiet),[state,now,importKey]],news);
+  row=await importRow(db,importKey);
+  if(changed>0||row?.state!=='open')break;
+ }
  if(!row)throw fail('collection_import_unknown',importKey);
  if(row.state!==state)throw fail(row.state==='open'?'collection_import_pending':'collection_import_closed',importKey);
  return {changed:changed>0,import:importShape(row)};

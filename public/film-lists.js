@@ -171,6 +171,8 @@ const FilmLists=(()=>{
   const stored=data&&(target==='global'?data.globallyExcluded:data.globallyExcluded?null:data.collections.find(item=>item.id===target)?.state==='active');
   if(!ok||data&&stored!==null&&stored!==on)errors.set(target,on);
   else if(data)showSaved();
+  // A saved change reads the Events journal, so its collection Event (and any milestone) toasts, as the bell's does.
+  if(ok&&typeof loadEvents==='function')loadEvents();
   changed();
   if(selection.key)readSelection(selection.key);
  }

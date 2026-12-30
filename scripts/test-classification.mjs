@@ -121,6 +121,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1263. Film page lists popup and section (autosave, «Сохранено» after success only, restore and retry, global exclusion) and the main page filter selection."
  },
+ "collections-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1265, ADR 0321 decision 8. Collection Events and the milestone evaluator on the real schema: silent fill, 50/75 once, completion and reopening by cause, import as one change, CAS, tick, no write on read."
+ },
  "collection-page.mjs": {
   "suite": "core",
   "note": "AIR-1262. The collection page: its filters over the real schema, unread facts refused, shared scenarios, the page module and its document."
@@ -643,6 +647,9 @@ export const FILES={
   "suite": "core"
  },
  "alias-identity-reader-retirement.mjs": {
+  "suite": "core"
+ },
+ "retired-tv-claim-readers.mjs": {
   "suite": "core"
  },
  "ratings-link-lid-claim-retirement.mjs": {

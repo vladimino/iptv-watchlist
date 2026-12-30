@@ -30,7 +30,8 @@ const fetch=async(url,init)=>{
  const chosen=new URL(url,'https://iptv.local').searchParams.getAll('collection');
  return answer(200,{collections:[{id:'collection:a',name:'A <b>'},{id:'collection:b',name:'B'}],ids:chosen.includes('collection:a')?['tmdb_1','film:x']:[]});
 };
-const context={fetch,document,URL,URLSearchParams,console,setTimeout:()=>0,clearTimeout(){}};
+let journalReads=0;
+const context={loadEvents:()=>journalReads++,fetch,document,URL,URLSearchParams,console,setTimeout:()=>0,clearTimeout(){}};
 vm.createContext(context);
 vm.runInContext(source+';globalThis.FilmLists=FilmLists;',context);
 const lists=context.FilmLists,settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
@@ -62,6 +63,7 @@ assert.equal(toast(),false);
 await lists.save('collection:a',true);await settle();
 assert.deepEqual(posts.map(post=>post.action),['add'],'an addition records the owner\'s own provenance');
 assert.ok(toast()&&checked('a'));
+assert.equal(journalReads,1,'a saved change reads the Events journal');
 assert.match(lists.section('film:x'),/href="\/collections\/collection%3Aa">A &lt;b&gt;</);
 // Unchecking is a local exclusion; checking a recommended one again only restores it.
 posts.length=0;
@@ -71,7 +73,7 @@ assert.deepEqual(posts.map(post=>post.action),['exclude','restore']);
 // A refused write: no «Сохранено», the box returns to the stored state, «Повторить» saves.
 server.fail=true;posts.length=0;
 await lists.save('collection:a',true);await settle();
-assert.equal(toast(),false);assert.equal(checked('a'),false);
+assert.equal(toast(),false);assert.equal(checked('a'),false);assert.equal(journalReads,3,'a refused write reads no journal');
 assert.match(dialog.innerHTML,/Не удалось сохранить\. <button[^>]*data-film-lists="retry" data-collection="collection:a"/);
 handlers.click({target:{closest:()=>({dataset:{filmLists:'retry',collection:'collection:a'}})}});await settle();
 assert.ok(toast()&&checked('a'));assert.doesNotMatch(dialog.innerHTML,/Не удалось сохранить/);
