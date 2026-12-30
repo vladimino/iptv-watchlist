@@ -14,8 +14,8 @@ export const REPAIR_AFTER_FAILURES=6;
 export const NOT_FOUND_STOP_AFTER=20;
 export const NOT_FOUND_STOPPED='not_found_stopped';
 export const notFoundStopped=row=>row?.status==='needs_attention'&&row.reason===NOT_FOUND_STOPPED;
-// A credits chunk with its persisted expected set is completed from D1 without its source, so a `not found` never stops it (a pending name link still needs the sources).
-export const resumableChunk=row=>row?.part==='credits'&&row.reason!=='name_link_pending'&&Array.isArray(row.expected?.items)&&row.expected.items.every(item=>item.length>2);
+// A credits chunk with its persisted expected set is completed from D1 without its source, so a `not found` never stops it (a pending name link or removal still needs the sources).
+export const resumableChunk=row=>row?.part==='credits'&&row.reason!=='name_link_pending'&&!row.expected?.prune&&Array.isArray(row.expected?.items)&&row.expected.items.every(item=>item.length>2);
 // Only CONSECUTIVE `not found` answers count towards the stop: `film.notFoundFrom` is the shared failure count at which the current run of them began (absent: from zero), so the backoff keeps its own count.
 function notFoundRun(row){
  const failures=row.failures||0;

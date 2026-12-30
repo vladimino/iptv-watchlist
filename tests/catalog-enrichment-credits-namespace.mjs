@@ -82,7 +82,8 @@ const tmdbWritten=(file,id)=>rows(file,`SELECT COUNT(*) AS n FROM film_person_cr
  assert.ok(tm&&['complete','complete_with_gaps'].includes(tm.status)&&tm.reason!=='credits_other_namespace','TMDB is the chosen source: '+JSON.stringify({credits,runs}));
  assert.deepEqual([lb.status,lb.reason],['not_applicable','other_credit_source'],'the other source is not a freeze: '+JSON.stringify(credits));
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:actor/%'")[0].n,lbBefore,'Letterboxd extras are preserved');
- assert.ok(tmdbWritten(w.file,'film:lid:abc')>=3,'TMDB expected pairs are upserted');
+ // ADR 0323 (AIR-1287): the two stored TMDB pairs the answer does not list are removed; the two listed ones are written
+ assert.equal(tmdbWritten(w.file,'film:lid:abc'),2,'TMDB expected pairs are upserted, unlisted TMDB pairs are removed');
  assert.ok(state(w.file,'film:lid:abc').filter(row=>row.part!=='credits'&&row.part!=='film').every(row=>['complete','not_applicable','complete_with_gaps'].includes(row.status)),'core and localization are served normally');
  const last=runs.at(-1);
  assert.equal(last.requests,0,'the settled Film is not fetched again: '+JSON.stringify(runs));
@@ -152,7 +153,7 @@ const tmdbWritten=(file,id)=>rows(file,`SELECT COUNT(*) AS n FROM film_person_cr
  assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:720' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n>=1);
 }
 
-// ---- F. stored Letterboxd credits, TMDB-only anchor: TMDB is primary and adds its cast (add-only); the mirror case (stored TMDB credits, Letterboxd-only anchor) still writes nothing and is not fetched forever ----
+// ---- F. stored Letterboxd credits, TMDB-only anchor: TMDB is primary and adds its cast; the mirror case (stored TMDB credits, Letterboxd-only anchor) still writes nothing and is not fetched forever ----
 {
  const w=world(0);flagOn(w.file);
  addFilm(w.file,'film:tmdb:730',{tmdb:'730',lb:2});
