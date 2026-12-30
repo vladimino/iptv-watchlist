@@ -413,10 +413,11 @@ const LetterboxdRatings=(()=>{
    for(const key of ['films','written','unchanged','older','skipped','conflicts'])facts[key]+=result[key];
    // AIR-489 / ADR 0166: the facts above are durable; only now is the source of a still unbridged id checked (bounded, never fatal, never before the facts).
    let identityLabels=new Map();
+   // AIR-1302: a TV viewing already names its Film by the TV claim, so its source page is not checked for a movie id.
    if(typeof LetterboxdDiaryIdentity!=='undefined'){
     try{
      const slugs=new Map(rows.filter(row=>row.lid&&row.slug).map(row=>[row.lid,row.slug]));
-     const found=await LetterboxdDiaryIdentity.resolve(env,evidence.filter(item=>item.lid).map(item=>({lid:item.lid,slug:slugs.get(item.lid)||null})),{clock,remaining});
+     const found=await LetterboxdDiaryIdentity.resolve(env,evidence.filter(item=>item.lid&&!item.tv).map(item=>({lid:item.lid,slug:slugs.get(item.lid)||null})),{clock,remaining});
      identityLabels=found.labels;identityCounts=addCounts(identityCounts,found.counts);
     }catch{}
    }

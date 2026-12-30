@@ -100,6 +100,17 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.deepEqual(seen.filter(text => /FROM film_person_credit WHERE/.test(text)), [], 'no uncapped credit read');
 }
 
+// AIR-1302 / ADR 0305 decision 6: Admin opens a replaced movie id on the Film that replaced it, although it injects its own identity read.
+{
+  const replacedFile = path.join(root, 'replaced.sqlite');
+  fs.copyFileSync(file, replacedFile);
+  sqlite(replacedFile, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:n1','tmdb_dead','5149',0,0);");
+  const url = new URL('https://example.test/api/admin/film-id/tmdb_5149');
+  const response = await vm.runInContext('adminReadRoute', context)(new Request(url), {DB: d1Standin(replacedFile), BUCKET: env.BUCKET}, url);
+  const body = await response.json();
+  assert.deepEqual([response.status, body.verdict.verdict, body.verdict.filmId, body.review?.state], [200, 'found', 'film:n1', 'member']);
+}
+
 // ---- detail by film.id --------------------------------------------------------------------------------------------------------------------------------------------------------
 {
   const outsider = await get('/api/admin/film-id/' + encodeURIComponent('film:n1'));

@@ -38,7 +38,7 @@ function context(){
  ctx.LetterboxdDiaryFeed=stubDiaryFeed;
  for(const file of ['src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
  const D=vm.runInContext('LetterboxdDiary',ctx),env={LETTERBOXD_USERNAME:USER,EPG_XML_URL:'https://epg.test/guide.xml',BUCKET:bucket};
- return {D,env,requests,records,
+ return {D,env,requests,records,useFeed:feed=>{ctx.LetterboxdDiaryFeed=feed;},
   async sync(items,options){served=Array.isArray(items)?feedXml(items):items;return D.syncHistory(env,options);},
   entries:()=>records.get(HISTORY)?.entries||{}};
 }
@@ -53,11 +53,12 @@ function context(){
  assert.equal(parsed.recognized,true);assert.equal(parsed.items,8);
  assert.deepEqual(plain(parsed.rows.map(r=>[r.viewingId,r.review,r.watchedDate,r.ratingAtEntry,r.rewatch,r.mediaType,r.tmdb])),[
   ['11',false,'2026-10-02',3.5,true,'movie',tmdbOf('A')],['12',true,'2026-10-29',null,false,'movie',tmdbOf('B')],['13',false,'2026-10-29',null,'unknown','tv',null],[null,false,'2026-10-29',null,'unknown','movie',tmdbOf('D')]]);
+ assert.deepEqual(plain(parsed.rows.map(r=>r.tvId)),[null,null,'77',null],'a TV item states its TV id and no movie id');
  assert.deepEqual([parsed.rows[0].title,parsed.rows[0].year,parsed.rows[0].slug],['Tom & Jerry',2020,'a']);
  for(const bad of ['',feedXml([feedItem({lid:'A',viewing:'1'})]).slice(0,-20),'<html></html>'])assert.equal(D.parseFeed(bad).recognized,false,'an incomplete or other document is not a feed');
 }
 
-// Decisions 1, 2, 4 and 8: one request for the feed, viewing-id keys, Films by id; TV and unresolvable items are counted, not stored, and retried.
+// Decisions 1, 2, 4 and 8: one request for the feed, viewing-id keys, Films by id; a TV id no Film holds and an unresolvable item are counted, not stored, and retried.
 {
  const t=context();
  const items=[feedItem({lid:'A',viewing:'11',stars:4}),feedItem({lid:'T',viewing:'12',tvId:'5'}),feedItem({viewing:'13',tmdb:'999999999',slug:'unknown'}),feedItem({lid:'N',viewing:null})];
@@ -158,12 +159,38 @@ function context(){
 
  assert.deepEqual([await filmOfId(env,'tmdb_10'),await filmOfId(env,'LidB'),await filmOfId(env,'none'),await lidsOfFilm(env,'film:both')],['film:both','film:both',null,['LidB']]);
 
- // AIR-1302, current contract pending an owner decision: the feed names a Film by a trusted claim only (ADR 0275), so an item under a replaced or retired movie id, or a TV item, saves no viewing.
+ // AIR-1302: a movie item under a replaced or retired movie id saves no viewing (the feed names a movie by a trusted claim only, ADR 0275).
  film('film:moved',[['tmdb','91'],['tmdb_dead','90',0]]);film('film:tvnow',[['tmdb_tv','9'],['tmdb','92',0],['letterboxd','LidTv']]);
  run(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r92','film:tvnow','retire','LidTv','92','9','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request','{}','${AT}')`);
  const total=count();
  assert.deepEqual(await resolveFeedFilms(env,[item('90'),item('92'),item(null,'tv')]),[null,null,null]);
  assert.equal(count(),total,'and no second Film is made of either id');
+
+ // AIR-1302 (ADR 0275 amendment): a TV item is the viewing of the one live Film that holds its TV id as a trusted `tmdb_tv` claim; anything else is not stored and admits nothing.
+ film('film:tvlid',[['tmdb_tv','700'],['letterboxd','LidS']]);film('film:tvbare',[['tmdb_tv','701']]);
+ film('film:tvfirst',[['tmdb_tv','702']]);film('film:tvrival',[['tmdb_tv','702',0]]);film('film:tvclash',[['tmdb_tv','703',1,1]]);film('film:tvdoubt',[['tmdb_tv','704',0]]);
+ film('film:tvmerged',[['tmdb_tv','705']]);film('film:tvgone',[['tmdb_tv','706'],['letterboxd','LidGone']]);
+ run(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tvmerged','film:tvlid','"+AT+"')");
+ run(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,origin,recorded_at) VALUES ('rm706','film:tvgone','remove','site','"+AT+"')");
+ const show=(tvId,viewingId='8'+tvId)=>({tvId,tmdb:null,mediaType:'tv',viewingId,slug:'show-'+tvId}),films=count(),calls=asked.length;
+ assert.deepEqual(await resolveFeedFilms(env,['700','701','702','703','704','705','706','707','10',null].map(id=>show(id))),
+  [{filmId:'film:tvlid',lid:'LidS',tmdb:null},{filmId:'film:tvbare',lid:null,tmdb:null},null,null,null,null,null,null,null,null],
+  'contested, conflicting, untrusted, redirected, removed, unknown, a movie id of the same number and no id all name no Film');
+ assert.deepEqual([count(),asked.length],[films,calls],'a TV id never admits a Film and asks TMDB nothing');
+ // A stored viewing id names its Film, as for a movie; a removed Film still takes nothing.
+ const storedTv={'viewing:1':{viewingId:'1',filmId:'film:tvbare',identity:null,aliases:[]},'viewing:2':{viewingId:'2',filmId:'film:tvgone',identity:null,aliases:[]}};
+ assert.deepEqual(await resolveFeedFilms(env,[show('999','1'),show('700','2')],{entries:storedTv}),[{filmId:'film:tvbare',lid:null,tmdb:null},null]);
+
+ // The whole read: stored once under the Film, the same on every later read, and an unknown series is counted.
+ const t=context();t.env.DB=env.DB;t.useFeed({resolveFeedFilms,survivingFilms,filmOfId,lidsOfFilm});
+ const feedItems=[feedItem({lid:null,slug:'show-lid',tvId:'700',viewing:'801',date:'2026-10-04',stars:4}),feedItem({lid:null,slug:'show-bare',tvId:'701',viewing:'802',date:'2026-10-05'}),feedItem({lid:null,slug:'show-none',tvId:'707',viewing:'803'})];
+ let proved=null;
+ let result=await t.sync(feedItems,{afterPage:async({rows})=>{proved=plain(t.D.ratingEvidence(null,null,{rows}).map(e=>[e.ref,e.rating,e.tv===true]));}});
+ assert.deepEqual([result.lastOutcome,result.counts.added,result.counts.tv,result.counts.unresolved,result.counts.conflicts],['recent_window',2,1,0,0]);
+ assert.deepEqual(plain(Object.values(t.entries()).map(e=>[e.key,e.filmId,e.identity?.value??null,e.ratingAtEntry]).sort()),[['viewing:801','film:tvlid','LidS',4],['viewing:802','film:tvbare',null,null]]);
+ assert.deepEqual(proved,[['LidS',4,true]],'a Film with a Letterboxd id proves the rating as a movie does; one without is stored as a viewing only');
+ result=await t.sync(feedItems);
+ assert.deepEqual([result.counts.added,result.counts.unchanged,result.counts.tv,Object.keys(t.entries()).length],[0,2,1,2]);
 
  // A redirected stored film id is the survivor's in the merge rule.
  run(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old-id','film:both','"+AT+"')");
@@ -253,4 +280,4 @@ function context(){
 }
 
 assert.equal(lidOfTmdb(tmdbOf('A')),'A');
-console.log('Letterboxd diary feed (ADR 0275): fields, one feed request, TV and unresolved counted, merge rule, gap, identity and admission, lid-less storage passed');
+console.log('Letterboxd diary feed (ADR 0275): fields, one feed request, TV series stored under their Film, unresolved counted, merge rule, gap, identity and admission, lid-less storage passed');

@@ -180,6 +180,7 @@ async function adminCanonicalDetail(env,segment){
   const budget=FilmAggregateResolver.createStatementBudget();
   if(budget.reserve(FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS)){
    deps.budget=budget;
+   deps.followReplaced=true;
    deps.identity=async input=>{witness=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget});return witness;};
   }
  }

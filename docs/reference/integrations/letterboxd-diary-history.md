@@ -14,7 +14,8 @@ The routine source is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd
 - **Stored history first:** an entry `viewing:<id>` of the item's viewing id names the Film, whatever movie id the item states now.
 - **No duplicate Film:** a movie no Film claims by TMDB id is **not** admitted (counted `unresolved`) when an item with that movie id has a stored viewing, or its slug is tied to a stored entry, a `letterboxd_slug` claim, a lid-only admission (`film_lid_admission`) or a Film's Letterboxd permalink (`film_metadata.url`). Nothing is tied by title. **Limit:** a Film known only by a lid with none of these slug records cannot be tied from stored data, and the movie would be admitted again.
 - **Film:** `tmdb:movieId` is resolved to `film.id` through the trusted, non-conflicting `tmdb` claim (`src/letterboxd-diary-feed.js`). A movie no Film claims is admitted through canonical Film admission from the verified TMDB movie (proof kind `letterboxd_diary_tmdb`, claim source `letterboxd_diary`; documentaries, concerts and adult titles are not admitted). The entry's `lid` is the Film's one trusted Letterboxd id, or none. No Letterboxd film page is read and nothing is guessed from a title or slug.
-- **Not stored:** a TV item (`counts.tv`), and a movie that cannot be resolved or admitted now (`counts.unresolved`). Each is tried again while it stays in the feed. An item under a movie id its Film has left (replaced, ADR 0305, or retired, ADR 0057) has no trusted claim and is counted `unresolved` too; the archive import still attributes it by the Letterboxd id.
+- **TV items** ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md#amendment-2026-12-30-a-tv-item-is-a-viewing-of-the-film-that-holds-its-tv-id), amendment of 2026-12-30): an item with `tmdb:tvId` is a viewing of the one Film that holds that id as a trusted, non-conflicting `tmdb_tv` claim, when no other claim row of the id exists and the Film is neither merged away nor removed. A stored entry of the viewing id names the Film first, unless it is removed. It is stored, keyed and merged as a movie viewing. A TV item admits no Film and asks TMDB nothing. A Film with a Letterboxd id gets the [rating facts](#rating-facts) as usual; **one without gets the viewing only**. Its Letterboxd page is not checked for a movie id.
+- **Not stored:** a TV item that names no Film this way or has no viewing id (`counts.tv`), and a movie that cannot be resolved or admitted now (`counts.unresolved`). Each is tried again while it stays in the feed. An item under a movie id its Film has left (replaced, ADR 0305, or retired, ADR 0057) has no trusted claim and is counted `unresolved` too; the archive import still attributes it by the Letterboxd id.
 - **Window and gaps:** the feed holds the latest entries (10 observed), without paging. When the history is not empty, no viewing id of the feed is already stored and no item of it falls on a Film and date of a `day:` entry (a day the [archive import](letterboxd-export.md#import-job) or the old page reader stored), the read still succeeds, and the run and its ratings Event record `feed_gap {lastStoredDate, feedOldestDate, feedNewestDate}`, written to the run record before the history. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
 
 ## Records — `letterboxd/diary/history.json`
@@ -60,7 +61,7 @@ Every entry written from the feed also names its Film (`filmId`); in D1 that is 
 
 **Run order, one feed read:**
 1. Read the feed, unless `beforePage` returns false: then `partial` / `step_budget`, and `next` asks the caller to try again. (Stop reasons keep the `_page_1` suffix their readers match.)
-2. Resolve each movie item to its Film (admitting unknown movies while the step has time).
+2. Resolve each item to its Film (admitting unknown movies while the step has time; a TV item admits nothing).
 3. Record a `feed_gap`, then commit the history, the facts and the cursor. `onPage` returning false ends `lease_lost`.
 4. A read is `recent_window` / `recent_window_only`. `lastSuccessAt` moves only then.
 
@@ -92,7 +93,7 @@ The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings
 
 ## Rating facts
 
-After the history commit, the films of the read become facts, by Film: keyed by lid, or `tmdb_<n>` when the Film has none. `LetterboxdDiary.ratingEvidence` reads the items of this read only. An item refused by the merge rule proves nothing, and then the same Film's older days prove nothing either.
+After the history commit, the films of the read become facts, by Film: keyed by lid, or `tmdb_<n>` when the Film has none (a TV viewing of a Film without a lid proves no fact). `LetterboxdDiary.ratingEvidence` reads the items of this read only. An item refused by the merge rule proves nothing, and then the same Film's older days prove nothing either.
 
 | Evidence | Condition | Fact |
 | --- | --- | --- |

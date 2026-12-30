@@ -813,6 +813,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/letterboxd-diary-feed.js','LetterboxdDiaryFeed','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;\n'+
+  'const {removedFilmIds}=FilmRemoval;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  // ADR 0321 (AIR-1260): the Collections writer, read model, bounded import and the one command layer of /api/collections and the collection_* tools.
  scoped('src/domain/collections.js','CollectionsDomain'),

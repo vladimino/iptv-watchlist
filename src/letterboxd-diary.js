@@ -30,7 +30,7 @@ const LetterboxdDiary=(()=>{
    const movie=field('tmdb:movieId'),tv=field('tmdb:tvId'),stars=Number(field('letterboxd:memberRating')),rewatch=field('letterboxd:rewatch'),year=Number(field('letterboxd:filmYear'));
    let slug=null;try{const link=new URL(field('link'));if(link.origin==='https://letterboxd.com')slug=link.pathname.match(/^\/[A-Za-z0-9_-]+\/film\/([a-z0-9][a-z0-9-]*)\/(?:\d+\/)?$/i)?.[1].toLowerCase()??null;}catch{}
    rows.push({lid:null,slug,watchedDate,ratingAtEntry:stars>=0.5&&stars<=5&&stars*2%1===0?stars:null,rewatch:rewatch==='Yes'?true:rewatch==='No'?false:'unknown',viewingId:guid?guid[2]:null,review:guid?.[1]==='review',
-    mediaType:tv!==null?'tv':'movie',tmdb:tv===null&&/^[1-9]\d{0,11}$/.test(movie||'')?movie:null,title:field('letterboxd:filmTitle')||null,year:Number.isInteger(year)&&year>=1888&&year<=2100?year:null});
+    mediaType:tv!==null?'tv':'movie',tvId:/^[1-9]\d{0,11}$/.test(tv||'')?tv:null,tmdb:tv===null&&/^[1-9]\d{0,11}$/.test(movie||'')?movie:null,title:field('letterboxd:filmTitle')||null,year:Number.isInteger(year)&&year>=1888&&year<=2100?year:null});
   }
   return {recognized:true,items,rows};
  }
@@ -197,7 +197,7 @@ const LetterboxdDiary=(()=>{
   for(const [ref,list] of byRef){
    const latest=list.reduce((max,row)=>row.watchedDate>max?row.watchedDate:max,'');
    const day=list.filter(row=>row.watchedDate===latest).sort((a,b)=>id(a)<id(b)?1:id(a)>id(b)?-1:0),chosen=day.find(row=>row.ratingAtEntry!=null)||null,first=list[0];
-   out.push({ref,lid:first.lid||null,filmId:first.filmId||null,tmdb:first.tmdb||null,title:first.title||null,year:first.year??null,watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
+   out.push({ref,lid:first.lid||null,filmId:first.filmId||null,tmdb:first.tmdb||null,title:first.title||null,year:first.year??null,...(list.some(row=>row.mediaType==='tv')?{tv:true}:{}),watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
   }
   return out.sort((a,b)=>a.ref<b.ref?-1:a.ref>b.ref?1:0);
  }
@@ -338,7 +338,7 @@ const LetterboxdDiary=(()=>{
    if(!outcome&&parsed&&(!parsed.recognized||!parsed.items))fail('failed','unrecognized_page_'+page);
    if(!outcome&&parsed){
     counts.pages++;counts.rows=parsed.rows.length;
-    // ADR 0275 decision 4: the Film is named by the TMDB id (admitted when unknown). A TV item, an item without a viewing id or a movie that cannot be resolved or admitted is counted and not stored.
+    // ADR 0275 decision 4: the Film is named by the TMDB movie id (admitted when unknown) or TV id (never admitted). An item without a Film or a viewing id is counted and not stored: a TV item as `tv`, a movie as `unresolved`.
     let films=[];
     let stored={},survivors=new Map();
     try{
@@ -352,7 +352,7 @@ const LetterboxdDiary=(()=>{
      const resolved=[];
      parsed.rows.forEach((row,i)=>{
       const film=films[i];
-      if(row.mediaType==='tv')counts.tv++;
+      if(row.mediaType==='tv'&&!(film?.filmId&&row.viewingId))counts.tv++;
       else if(!film?.filmId||!row.viewingId){
        counts.unresolved++;
        // The viewing id names an item; without one, the Film's slug and the day, numbered so that a second identical item is another.
