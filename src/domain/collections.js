@@ -52,3 +52,31 @@ export const COLLECTION_SORTS={name:item=>item.name??null,progress:item=>item.pr
 export const MEMBER_SORTS={title:item=>item.title,year:item=>item.year,sources:item=>item.sources.length,added:item=>item.addedAt};
 export const sortCollections=(list,sort,direction)=>sorted(list,COLLECTION_SORTS[sort],direction);
 export const sortMembers=(list,sort,direction)=>sorted(list.map(member=>({...member,name:member.title,id:member.filmId})),MEMBER_SORTS[sort],direction).map(({name,id,...member})=>member);
+
+// ADR 0321 decision 8: the change since the baseline, as a viewing step (baseline members, current marks) and then a composition step (to the current members).
+// `baseline.members` is Map(filmId -> watched), `watched` the Set of Films watched now, `imported` the Films an import of this collection added.
+export function milestonePlan({baseline,current,watched,imported,importOpen,hasProcessedImport}){
+ const events=[];
+ let {halfEmitted,threeQuartersEmitted,completionOutstanding,importProcessed}=baseline;
+ const tally=films=>({total:films.length,watched:films.filter(film=>watched.has(film)).length});
+ const complete=state=>state.total>0&&state.watched===state.total;
+ const transition=(from,to,cause,silent)=>{
+  if(!complete(from)&&complete(to)&&!silent){events.push({kind:'completed',cause,...to});completionOutstanding=true;}
+  if(complete(from)&&!complete(to)&&completionOutstanding){events.push({kind:'reopened',cause,...to});completionOutstanding=false;}
+ };
+ const held=[...baseline.members.keys()];
+ const old={total:held.length,watched:held.filter(film=>baseline.members.get(film)).length},viewed=tally(held);
+ if(!halfEmitted&&old.watched*2<old.total&&viewed.watched*2>=viewed.total&&viewed.total){events.push({kind:'progress_half',cause:'viewing',...viewed});halfEmitted=true;}
+ if(!threeQuartersEmitted&&old.watched*4<old.total*3&&viewed.watched*4>=viewed.total*3&&viewed.total){events.push({kind:'progress_three_quarters',cause:'viewing',...viewed});threeQuartersEmitted=true;}
+ transition(old,viewed,'viewing',false);
+ // While an import is open only the viewing step runs.
+ const films=importOpen?held:current;
+ if(!importOpen){
+  const silent=!held.length||(!importProcessed&&films.some(film=>!baseline.members.has(film)&&imported.has(film)));
+  transition(viewed,tally(films),'composition',silent);
+  importProcessed=importProcessed||hasProcessedImport;
+ }
+ const members=new Map(films.map(film=>[film,watched.has(film)]));
+ const changed=events.length>0||importProcessed!==baseline.importProcessed||members.size!==baseline.members.size||films.some(film=>baseline.members.get(film)!==members.get(film));
+ return {events,members,halfEmitted,threeQuartersEmitted,completionOutstanding,importProcessed,changed};
+}
