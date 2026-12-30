@@ -74,6 +74,8 @@ Contracts: [admin read model](../reference/domain/admin-read-contract.md), [rout
 
 The programme page, the film screen and the expanded events screen share one status footer in the document flow. The same footer is mounted on the admin sections (`/admin`, `/admin/films`, `/admin/people`, `/admin/letterboxd`, `/admin/limb` and `/admin/settings`) and is filled only by `GET /api/enrichment/footer/status`. The block of `public/app.js` and `public/status-footer.js` that reads and paints it is kept byte-identical (a test compares the two copies, and the two copies of the markup), so the pages cannot drift apart. «Показать детали» stays the disclosure; «Админка» stays the link after it.
 
+**First read on the programme page.** The footer numbers are not urgent: the first request waits until the view and Finds reads have finished and then 8 s more; with a programme on screen, scrolling near the footer after those reads starts it sooner. A live refresh or retry does not read it before that, and «загрузка…» stays until then. The admin pages and the later refreshes are unchanged.
+
 **Compact footer (AIR-1152).** Always visible: «Моя коллекция» (всего фильмов, просмотрено, оценено, в watchlist), «Покрытие прогнозами» (the number of films without a current prediction, the share over the whole base and over the viewing window (each with a thin fill bar and its «N из M» line, both left out when the share is unknown), and the taste model version) and one status line — «Всё работает» with the next planned start, or what is broken and «остальное работает · N из 8». «Показать детали» and «Админка» follow. When the numbers come from the stored summary ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md)), one line under the two blocks gives their Madrid time, «устарели» when stale and «прогнозы по прошлой версии модели вкуса» for a previous profile version.
 
 | Behind «Показать детали» | Content |
@@ -137,7 +139,7 @@ A Person page has one way back, «К списку»: it opens `/people` with the
 
 #### Remembered filters (AIR-1204)
 
-`public/filter-memory.js` keeps the filter state of a page in `localStorage`, one query string per page: `iptv.filters.main` (programme filters, shortlist tab, period and sort), `.films` (catalog filters and `csort`), `.people` (filters, `sort`, `dir`), `.lists` (the [«Списки» overview](../reference/api/collections.md#overview-page-списки): filters, limits and sorting) and `.person` (one state shared by every Person page, its order included). The free-text search (`q`, `searchIn`) is never stored there.
+`public/filter-memory.js` keeps the filter state of a page in `localStorage`, one query string per page: `iptv.filters.main` (programme filters, shortlist tab, period and sort), `.films` (catalog filters and `csort`), `.people` (filters, `sort`, `dir`), `.lists` (the [«Списки» overview](../reference/api/collections.md#overview-page-списки): filters and sorting; its two limits are [owner settings](../reference/api/collections.md#limits), not browser state) and `.person` (one state shared by every Person page, its order included). The free-text search (`q`, `searchIn`) is never stored there.
 
 - **Given back** when the page is opened by an address that names none of its parameters (load, header navigation, «На главную» to a bare home): the address is rewritten in place (`replaceState`, no history entry) with the stored values. An address that names any of them, the search included, is taken as it is. Back and Forward never apply the memory: the history entry is the authority.
 - **Saved** only on the owner's own action on that page (a control, a saved scenario, «Сбросить»), never by opening a link. «Сбросить» leaves the page with nothing but what it does not reset (on `/films`, `/people` and a Person page the order).
@@ -190,7 +192,7 @@ A card shows the poster, the title with the Letterboxd mark, original title and 
 
 ## Admin section «Списки» (ADR 0321, AIR-1264)
 
-`/admin/collections` is a static page over `/api/collections`: exclusions (searched by Film title, filtered by collection), sources and imports, and unsettled import items. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is an existing Collections command ([contract](../reference/api/collections.md#admin-section-списки)). Progress and membership stay derived. The current state of an unsettled item is computed on read and never stored.
+`/admin/collections` is a static page over `/api/collections`: exclusions (searched by Film title, filtered by collection), sources and imports, and unsettled import items. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is an existing Collections command ([contract](../reference/api/collections.md#admin-section-списки)). Progress and membership stay derived. The current state of an unsettled item is computed on read and never stored. The form «Пороги обзора» on the same page reads and writes the two [overview limits](../reference/api/collections.md#limits) through the Admin settings values route, not through `/api/collections`.
 
 ## Loading long lists by scrolling
 
@@ -369,6 +371,10 @@ flowchart LR
 ## «Особо жду» ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
 A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film ([anticipated API](../reference/api/anticipated.md)). The browser reads `GET /api/anticipated` and matches cards by the returned typed ids; an unknown state is shown as disabled, never as off. The main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) only narrows the programme cards, shortlist and Finds, with their counters; it adds no Films, and the Finds route cuts its page to the subscribed shows before the page limit ([contract](../reference/domain/programme-filters.md#особо-жду)). A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page. The `film_anticipation` table and its apply gate are in the [schema contract](../reference/data/d1-schema.md).
+
+## «Списки» on the Film page and the main page (AIR-1263)
+
+`public/film-lists.js` holds the browser state of the [Collections](../reference/domain/collections.md) on the programme page and stores nothing. The Film page has a list-plus icon action beside the other actions, which opens a popup of checkboxes with autosave ([behaviour](../reference/api/collections.md#film-page-and-main-page)), and the section «Входит в списки» (`GET /api/collections/film`). The main page has the OR filter «Списки» ([contract](../reference/domain/programme-filters.md#списки-main-page-only)): programme cards are matched against `GET /api/collections/selection`, and the Finds are cut in the page statement before its limit. Both are read again after a write and on return to a visible tab. «Программа», `/films` and Person pages have no collection filter. The flowchart above does not draw this.
 
 ## Notification Center, stage 1 ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), AIR-1073)
 

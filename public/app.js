@@ -37,8 +37,8 @@ function moodIdsFromUrl(value){const key=normalizeMood(value).replace(/ё/g,"е"
 let mechanics=[],moods=[];
 function defaultSearchScopes(){return {titles:true,people:false,plot:false};}
 const SEARCH_SCOPE_IDS=['titles','people','plot'];
-const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, myRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, rareOnly: false, includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), countries:new Set(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
-const APP_QUERY_KEYS = ['shortlist','view','period','q','searchIn','sort','genre','country','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','rare','director','actor','prediction','chance','rating'];
+const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, myRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, rareOnly: false, lists:new Set(), includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), countries:new Set(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
+const APP_QUERY_KEYS = ['shortlist','view','period','q','searchIn','sort','genre','country','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','rare','collection','director','actor','prediction','chance','rating'];
 let urlReady=false,urlRestoring=false,viewClock=null,programmeRefreshError=false;
 function nowMs(){return viewClock??Date.now();}
 function finiteTime(value){const n=typeof value==='number'?value:Date.parse(value);return Number.isFinite(n)?n:null;}
@@ -113,7 +113,7 @@ function syncSearchControls(){
  });
 }
 function readUrlState(url){
- const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,myRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,rareOnly:false,includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),countries:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
+ const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,myRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,rareOnly:false,lists:new Set(),includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),countries:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
  defaults.shortlistMode=normalizeShortlistMode(p.get('shortlist'));
  if(p.get('view')==='watchlist')defaults.includeUnscheduled=true;
  defaults.period=normalizePeriod(p.get('period'))||'all';
@@ -138,6 +138,7 @@ function readUrlState(url){
  if(p.get('lastChance')==='1')defaults.lastChanceOnly=true;
  if(p.get('anticipated')==='1')defaults.anticipatedOnly=true;
  if(p.get('rare')==='1')defaults.rareOnly=true;
+ defaults.lists=new Set(p.getAll('collection').filter(id=>/^collection:[^\p{Cc}]{1,190}$/u.test(id)));
  for(const [key,param] of [['directors','director'],['actors','actor']]){const id=p.get(param);if(id&&id.length<=200&&!/[\s#&?]/.test(id))defaults[key]=id;}
  const prediction=Number(p.get('prediction')),chance=Number(p.get('chance'));
  if([3.5,4,4.5].includes(prediction))defaults.minPrediction=prediction;
@@ -169,6 +170,7 @@ function urlForState(current){
  if(state.lastChanceOnly)add('lastChance',1);
  if(state.anticipatedOnly)add('anticipated',1);
  if(state.rareOnly)add('rare',1);
+ for(const id of [...(state.lists||[])].sort())add('collection',id);
  if(state.directors)add('director',state.directors);
  if(state.actors)add('actor',state.actors);
  if(state.minPrediction!==null)add('prediction',state.minPrediction);
@@ -180,7 +182,7 @@ function filterStateKey(snapshot=state){
  const execution={};
  for(const dimension of EXECUTION_FILTERS)execution[dimension.id]=[...(snapshot.execution?.[dimension.id]||[])].sort();
  const scopes=activeSearchScopes(snapshot.searchScopes);
- return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,myRating:snapshot.myRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,rareOnly:!!snapshot.rareOnly,includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),countries:[...(snapshot.countries||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
+ return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,myRating:snapshot.myRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,rareOnly:!!snapshot.rareOnly,lists:[...(snapshot.lists||[])].sort(),includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),countries:[...(snapshot.countries||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
 }
 function eventsRequested(href=window.location.href){const url=new URL(href);if(url.searchParams.get('screen')==='events')return true;const path=url.pathname.replace(/\/+$/,'')||'/';return path==='/events';}
 const FILM_ID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -696,7 +698,7 @@ function renderFilmShell(){
 function applyFilmScreen(id){
  const next=id||null;
  const previous=filmScreen;
- if(previous&&String(previous)!==String(next||'')){filmActionHint('','');closeFilmCompare();if(filmCompareIds.length)filmCompareById.set(String(previous),[...filmCompareIds]);else filmCompareById.delete(String(previous));}
+ if(previous&&String(previous)!==String(next||'')){filmActionHint('','');closeFilmCompare();if(typeof FilmLists!=='undefined')FilmLists.close();if(filmCompareIds.length)filmCompareById.set(String(previous),[...filmCompareIds]);else filmCompareById.delete(String(previous));}
  if(next&&String(next)!==String(filmCompareFilm||'')){filmCompareFilm=next;filmCompareIds=[...(filmCompareById.get(String(next))||[])];const input=$('#film-compare-input');if(input)input.value='';}
  if(next&&!filmScreen){movieScrollY=window.scrollY||0;filmFiltersAtOpen=filterStateKey(state);}
  if(!next)filmFiltersAtOpen=null;
@@ -1404,11 +1406,12 @@ function buildFacetCatalog(){
  };
 }
 // The sidebar pickers (`ccountries` is the one of «Фильмы», drawn in that page's own sidebar): a collapsed group shows its selected chips, an open one every option (a long list first shows FACET_LIMIT of them).
-const FACET_KINDS=['genres','countries','mechanics','moods','channels','execution','ccountries'];
+const FACET_KINDS=['genres','countries','mechanics','moods','channels','execution','ccountries','lists'];
 const FACET_LIMIT=8,FACET_SEARCH_MIN=12;
 let facetCatalog={genres:[],countries:[],mechanics:[],moods:[],channels:[],execution:[]};
 // «Фильмы» keeps its selection and options in catalog-search.js; its options carry no counts, as its other filters.
 function facetItems(kind){
+ if(kind==='lists')return typeof FilmLists!=='undefined'?FilmLists.options(state.lists):[];
  if(kind!=='ccountries')return facetCatalog[kind]||[];
  const listed=catalogSearch?.countryOptions()||[],selected=[...facetSelected(kind)];
  return [...selected.filter(code=>!listed.includes(code)),...listed].map(value=>({value,label:countryName(value)}));
@@ -1452,7 +1455,7 @@ function renderFacet(kind){
  const after=buttons();
  (after.find(node=>facetKey(node)===key)||after[Math.max(0,Math.min(index,after.length-1))]||$('#facet-trigger-'+kind))?.focus();
 }
-function syncFacetPicker(kind){const node=$('#summary-'+kind),count=facetSelectedCount(kind);if(node)node.textContent=count?String(count):'';renderFacet(kind);}
+function syncFacetPicker(kind){if(kind==='lists'){const group=$('#facet-group-lists');if(group)group.hidden=!facetItems(kind).length;}const node=$('#summary-'+kind),count=facetSelectedCount(kind);if(node)node.textContent=count?String(count):'';renderFacet(kind);}
 function syncFacetPickers(){
  facetCatalog=buildFacetCatalog();
  for(const kind of FACET_KINDS)syncFacetPicker(kind);
@@ -1487,6 +1490,20 @@ function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matc
 // The list changed (first read, a bell, a return to the tab): repaint only when the filter is on; the Finds page is cut by the list on the server, so it is read again.
 function onAnticipatedList(){if(!state.anticipatedOnly||!report)return;renderPreservingScroll();if(catalogFilterKey!==null)loadCatalog();}
 function anticipatedState(){return typeof anticipatedStatus==='function'?anticipatedStatus():'unavailable';}
+// AIR-1263: the collections filter (OR) of the main page. A card carries programme ids, so the match goes through the typed ids of the selection (public/film-lists.js).
+// While the selection is loading or unavailable nothing matches and the page says why.
+function inSelectedLists(film,selected){return !selected?.size||typeof FilmLists!=='undefined'&&FilmLists.matches(selected,anticipationIds(film));}
+function listsGapState(){return state.lists?.size?typeof FilmLists!=='undefined'?FilmLists.status(state.lists):'unavailable':null;}
+// Memberships changed (first read, a checkbox, a return to the tab): the grid follows, and the Finds page, cut on the server, is read again.
+function onFilmListsChange(){
+ if(filmScreen)paintFilmLists();
+ if(!report)return;
+ renderPreservingScroll();
+ // A Finds read already in flight was cut with the old memberships: it is read once more when it ends.
+ if(state.lists?.size&&catalogFilterKey!==null){findsListsStale=true;loadCatalog();}
+}
+// The «Входит в списки» section and the header button of the open Film page.
+function paintFilmLists(){const film=currentFilm();if(!film||typeof FilmLists==='undefined')return;setFilmHtml('film-screen-actions',filmActions(film));setFilmHtml('film-screen-lists',FilmLists.section(filmPermalinkId(film)));}
 // AIR-1273 (ADR 0322): «Редкий гость». The server decides; a card without `rarity` (the projection gives no answer) or with `unknown` is neither rare nor «not rare» and gets no mark.
 function isRare(film){return film?.rarity?.status==='rare';}
 function rarityAvailable(){return (films||[]).some(film=>!!film.rarity)||(findsSource.films||[]).some(film=>!!film.rarity);}
@@ -1497,7 +1514,7 @@ function rarityGap(){return state.rareOnly&&!!report&&!(films||[]).some(film=>!!
 function rareMark(film){return isRare(film)?rareTag():'';}
 // Genres, mechanics and moods are AND: the film has every selected value (ADR 0065 amendment).
 function hasAll(have,wanted){for(const value of wanted)if(!have.has(value))return false;return true;}
-function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && (!state.rareOnly||isRare(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size||hasAll(findsGenreKeys(film.genres),findsGenreKeys(state.genres))) && hasAnyCountry(film.countries,state.countries) && hasAll(facets.mechanics,state.mechanics) && hasAll(facets.moods,state.moods) && matchesChannels(film) && matchesExecution(film); }
+function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && (!state.rareOnly||isRare(film)) && inSelectedLists(film,state.lists) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size||hasAll(findsGenreKeys(film.genres),findsGenreKeys(state.genres))) && hasAnyCountry(film.countries,state.countries) && hasAll(facets.mechanics,state.mechanics) && hasAll(facets.moods,state.moods) && matchesChannels(film) && matchesExecution(film); }
 // The lifecycle of a film at the viewing clock over its shows inside the product windows and the loaded programme (`findsWindowShows` and the envelope: none in the black zone),
 // restricted to the SELECTED channels when there are any (as the Finds do): a recording on another channel is not an archive for a viewer who chose this channel, and a
 // repeat on the chosen channel is the only show there. `archive` holds the ready recordings, `ahead` the show on air and the shows that start inside the next 24 hours; the
@@ -1578,7 +1595,7 @@ const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticip
 function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
 function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;}
 async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set([...data.ids,...(Array.isArray(data.aliases)?data.aliases:[])].map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
-function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}`;}
+function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}${typeof FilmLists!=='undefined'?FilmLists.button(filmPermalinkId(film)):''}`;}
 function refreshFilmStarted(id){if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
 // A failed press on a Film page icon: a floating hint beside that icon, read out politely, gone by itself. It moves nothing.
 const ACTION_HINT_MS=5000;
@@ -2128,7 +2145,7 @@ function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentF
 function fillFilmPage(film){
  const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions'),links=$('#film-screen-compare-link');
  if(!film){
-  for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');
+  for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards','film-screen-lists'])setFilmHtml(id,'');
   renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
   const none=$('#film-screen-other');if(none)none.textContent='';
   if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';fillFilmCountries(null);return;
@@ -2142,6 +2159,7 @@ function fillFilmPage(film){
  fillFilmCountries(film);
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;
  setFilmHtml('film-screen-actions',filmActions(film));
+ if(typeof FilmLists!=='undefined'){FilmLists.ensure(filmPermalinkId(film));setFilmHtml('film-screen-lists',FilmLists.section(filmPermalinkId(film)));}
  setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));
  if($('#film-compare')?.open)renderFilmCompare();
  setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();
@@ -2376,7 +2394,7 @@ function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node
 const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CACHE=8,SIMILAR_LIMIT=8,SIMILAR_WATCHLIST_CAP=4;
 // The owner's floor and card count of this block (set on «Настройки»), named by the catalog answer when changed. «Похожие» keeps the built-in floor.
 function findsRules(){return findsSource.finds||{minRating:FINDS_MIN_RATING,minProbability:FINDS_MIN_PROBABILITY,cards:FINDS_LIMIT};}
-let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false;
+let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false,findsListsStale=false;
 // One identity GET per selected actor or director. The cache keeps a few answers for this programme generation.
 // A generation change drops them. An in-flight answer for another generation or another selection is not shown.
 let findsPeople={generation:undefined,reader:undefined,cache:new Map(),inflight:new Set()};
@@ -2629,9 +2647,9 @@ function catalogPageStrong(prediction){
 function findsContext(){
  const validYear=Number.isInteger(state.from)&&Number.isInteger(state.to)&&state.from>=1900&&state.to<=MAX_YEAR&&state.from<=state.to,validRuntime=state.maxRuntime===null||(Number.isInteger(state.maxRuntime)&&state.maxRuntime>0);
  const person=!!(state.directors||state.actors);
- return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),countries:new Set(state.countries),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,rareOnly:state.rareOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
+ return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),countries:new Set(state.countries),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,rareOnly:state.rareOnly,lists:new Set(state.lists),lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
 }
-function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.countries.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.myRating!=null||context.lastChanceOnly||context.anticipatedOnly||context.rareOnly||context.viewing!=='any'||context.startedOnly||context.person);}
+function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.countries.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.myRating!=null||context.lastChanceOnly||context.anticipatedOnly||context.rareOnly||context.lists?.size>0||context.viewing!=='any'||context.startedOnly||context.person);}
 // Genres are matched by canonical key, not by label: the watchlist carries the Letterboxd labels mapped by GENRE_MAP («Криминал»,
 // «Фантастика», «Исторический»), the catalog carries the TMDB ru-RU names («криминал», «фантастика», «история»). FINDS_GENRE_KEYS is a
 // copy of PROFILE_GENRE_ALIASES in src/domain/prediction-compatibility.js (a test keeps them equal); a name outside it matches only the
@@ -2665,6 +2683,7 @@ function findsMatchesContext(film,context,now,scope){
  if(context.person&&!findsPersonHit(film,context))return false;
  if(context.anticipatedOnly&&!isAnticipated(film))return false;
  if(context.rareOnly&&!isRare(film))return false;
+ if(!inSelectedLists(film,context.lists))return false;
  const p=film.prediction,facets=findsFacets(film),year=Number(film.year),runtime=Number(film.runtime);
  if(context.minPrediction!==null&&!(p.predictedRating>=context.minPrediction))return false;
  if(context.minProbability!==null&&!(p.probability4Plus>=context.minProbability))return false;
@@ -3065,7 +3084,8 @@ function renderFinds(now=nowMs()){
  const anticipatedPartial=context.anticipatedOnly&&anticipatedState()==='ready'&&findsSource.error&&findsSource.ready;
  // The same for «Редкие гости» (ADR 0322 §4): a failed rare=1 read is never an empty or a complete list.
  const rarePartial=context.rareOnly&&findsSource.error&&findsSource.ready;
- const status=catalogUnavailable?'<p class="finds-person-status" role="alert">Каталог сейчас недоступен. Это не пустой список.</p>':anticipatedPartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по фильтру «Особо жду». Список может быть неполным.</p>':rarePartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по фильтру «Редкие гости». Список может быть неполным.</p>':!shown?'':person.reason==='checking'?'<p class="finds-person-status" role="status">Проверяем фильмы этого человека…</p>':person.reason==='error'?'<p class="finds-person-status" role="alert">Не удалось проверить фильмы этого человека. Список watchlist не изменён.</p>':person.reason==='refused'?'<p class="finds-person-status" role="status">Связь этого человека с каталогом не подтверждена. Список watchlist не изменён.</p>':person.ready&&list.length===0?'<p class="finds-person-status" role="status">В «Находках» нет подходящих фильмов этого человека. Список watchlist не изменён.</p>':'';
+ const listsPartial=context.lists?.size>0&&findsSource.error&&findsSource.ready;
+ const status=catalogUnavailable?'<p class="finds-person-status" role="alert">Каталог сейчас недоступен. Это не пустой список.</p>':anticipatedPartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по фильтру «Особо жду». Список может быть неполным.</p>':rarePartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по фильтру «Редкие гости». Список может быть неполным.</p>':listsPartial?'<p class="finds-person-status" role="alert">Не удалось обновить «Находки» по спискам. Список может быть неполным.</p>':!shown?'':person.reason==='checking'?'<p class="finds-person-status" role="status">Проверяем фильмы этого человека…</p>':person.reason==='error'?'<p class="finds-person-status" role="alert">Не удалось проверить фильмы этого человека. Список watchlist не изменён.</p>':person.reason==='refused'?'<p class="finds-person-status" role="status">Связь этого человека с каталогом не подтверждена. Список watchlist не изменён.</p>':person.ready&&list.length===0?'<p class="finds-person-status" role="status">В «Находках» нет подходящих фильмов этого человека. Список watchlist не изменён.</p>':'';
  if(typeof node.setAttribute==='function')node.setAttribute('aria-busy',pending?'true':'false');
  node.hidden=list.length===0&&!status;
  const title=$('#finds-title');if(title)title.textContent=findsTitle(scope);
@@ -3100,7 +3120,7 @@ let catalogFilterKey=null,enrichmentFilterKey=null;
 function loadCatalog(){return heavyTurn('catalog',signal=>loadCatalogNow(signal));}
 async function loadCatalogNow(signal){
  if(findsLoading)return 'busy';
- findsLoading=true;
+ findsLoading=true;findsListsStale=false;
  const wanted=filterStateKey(state);
  try{
   const response=await fetchUserRead(catalogAvailableUrl(),{signal});
@@ -3118,7 +3138,7 @@ async function loadCatalogNow(signal){
   catalogFilterKey=wanted;
   renderFinds();
   return false;
- }finally{findsLoading=false;}
+ }finally{findsLoading=false;if(findsListsStale)loadCatalog();}
 }
 
 function render(){
@@ -3136,7 +3156,7 @@ function render(){
   for(const [selector,on] of [['#include-unscheduled',state.includeUnscheduled],['#started-only',state.startedOnly],['#last-chance-only',state.lastChanceOnly],['#anticipated-only',state.anticipatedOnly],['#rare-only',state.rareOnly]])$(selector).setAttribute('aria-checked',String(!!on));
   // AIR-1273: offered only while the answers carry rarity; a filter already on (an address, a preset) stays reachable so it can be turned off.
   const rareSwitch=$('#rare-only');if(rareSwitch)rareSwitch.hidden=!state.rareOnly&&!rarityAvailable();
-  const selectedFilters=[state.includeUnscheduled,state.startedOnly,state.lastChanceOnly,state.anticipatedOnly,state.rareOnly,state.viewing!=='any',state.minPrediction!==null,state.minProbability!==null,state.myRating!==null,state.directors,state.actors,state.genres.size,state.countries.size,state.mechanics.size,state.moods.size,state.channels.size,executionActive(),state.from!==1900||state.to!==MAX_YEAR,state.maxRuntime!==null].filter(Boolean).length;
+  const selectedFilters=[state.includeUnscheduled,state.startedOnly,state.lastChanceOnly,state.anticipatedOnly,state.rareOnly,state.lists?.size,state.viewing!=='any',state.minPrediction!==null,state.minProbability!==null,state.myRating!==null,state.directors,state.actors,state.genres.size,state.countries.size,state.mechanics.size,state.moods.size,state.channels.size,executionActive(),state.from!==1900||state.to!==MAX_YEAR,state.maxRuntime!==null].filter(Boolean).length;
   $('#filter-summary').textContent = selectedFilters ? `выбрано: ${selectedFilters}` : 'Все фильмы';
   // «Сбросить» also clears the search, the period and the order, so it stays usable while the address still carries any of them.
   if(typeof FilterUI!=='undefined')FilterUI.paintReset($('#reset'),selectedFilters,!selectedFilters&&!APP_QUERY_KEYS.some(key=>urlForState(window.location.href).searchParams.has(key)));
@@ -3147,7 +3167,8 @@ function render(){
   // AIR-1051: with «Особо жду» on and the list not read, the counters and the result are unknown, not zero.
   const anticipatedGap=state.anticipatedOnly&&anticipatedState()!=='ready'?anticipatedState():null;
   const rareGap=rarityGap();
-  for(const p of ['all','archive','soon'])$(`#count-${p}`).textContent=anticipatedGap||rareGap?'—':filtered.filter(f=>countedScope(f,p)).length;
+  const listsGap=listsGapState();
+  for(const p of ['all','archive','soon'])$(`#count-${p}`).textContent=anticipatedGap||rareGap||listsGap?'—':filtered.filter(f=>countedScope(f,p)).length;
   document.querySelectorAll('[data-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.period===state.period)));
   const visible=valid?visibleFilms():[];
   $('#movies').innerHTML=visible.map(card).join('');
@@ -3162,11 +3183,11 @@ function render(){
   const ratingsPending=!ratingsLoaded&&!enrichmentUnavailable&&(state.myRating!==null||state.viewing!=='any'||state.minPrediction!==null||state.minProbability!==null);
   // AIR-586: before a first programme was read, a failed read is not an empty programme: the count and the empty state say it did not load.
   const programmeMissing=!programmeReady&&programmeRefreshError;
-  const emptyTitle=$('#empty h2');if(emptyTitle)emptyTitle.textContent=programmeMissing?'Программа не загрузилась':anticipatedGap?(anticipatedGap==='loading'?'Загружаем список «Особо жду»…':'Не удалось прочитать список «Особо жду»'):rareGap?'Фильтр «Редкие гости» сейчас недоступен':ratingsPending?'Загружаем оценки и прогнозы…':'Таких фильмов не найдено';
-  const emptyCopy=$('#empty p');if(emptyCopy)emptyCopy.textContent=programmeMissing?'Повторим автоматически. Это не пустая программа.':anticipatedGap?(anticipatedGap==='loading'?'Фильтр применится, как только список загрузится.':'Фильтр не применён к программе. Это не пустой список: обнови страницу или выключи фильтр.'):rareGap?'Это не пустой список: выключи фильтр, чтобы увидеть программу.':ratingsPending?'Фильтр по оценкам применится, как только они загрузятся.':enrichmentUnavailable&&!ratingsLoaded?'Прогнозы сейчас недоступны. Это не пустая коллекция.':blackZone()&&state.lastChanceOnly?'Последний шанс сейчас не к чему применить: доступных показов нет.':state.anticipatedOnly?'«Особо жду» отбирает только фильмы, которые уже есть на главной странице. Остальные отмеченные фильмы открываются на своей странице.':'Измени название, выбери другой жанр или расширь диапазон лет.';
+  const emptyTitle=$('#empty h2');if(emptyTitle)emptyTitle.textContent=programmeMissing?'Программа не загрузилась':anticipatedGap?(anticipatedGap==='loading'?'Загружаем список «Особо жду»…':'Не удалось прочитать список «Особо жду»'):rareGap?'Фильтр «Редкие гости» сейчас недоступен':listsGap?(listsGap==='loading'?'Загружаем списки…':'Не удалось прочитать списки'):ratingsPending?'Загружаем оценки и прогнозы…':'Таких фильмов не найдено';
+  const emptyCopy=$('#empty p');if(emptyCopy)emptyCopy.textContent=programmeMissing?'Повторим автоматически. Это не пустая программа.':anticipatedGap?(anticipatedGap==='loading'?'Фильтр применится, как только список загрузится.':'Фильтр не применён к программе. Это не пустой список: обнови страницу или выключи фильтр.'):rareGap?'Это не пустой список: выключи фильтр, чтобы увидеть программу.':listsGap?(listsGap==='loading'?'Фильтр применится, как только списки загрузятся.':'Фильтр по спискам не применён. Это не пустой список: обнови страницу или сними выбор списков.'):ratingsPending?'Фильтр по оценкам применится, как только они загрузятся.':enrichmentUnavailable&&!ratingsLoaded?'Прогнозы сейчас недоступны. Это не пустая коллекция.':blackZone()&&state.lastChanceOnly?'Последний шанс сейчас не к чему применить: доступных показов нет.':state.anticipatedOnly?'«Особо жду» отбирает только фильмы, которые уже есть на главной странице. Остальные отмеченные фильмы открываются на своей странице.':'Измени название, выбери другой жанр или расширь диапазон лет.';
   updateProgrammeStatus();
   const shows=visible.reduce((n,f)=>n+periodShows(f).length,0);
-  $('#result-count').textContent=programmeMissing?'Программа временно недоступна':anticipatedGap?(anticipatedGap==='loading'?'Загружаем «Особо жду»…':'Список «Особо жду» недоступен'):rareGap?'Фильтр «Редкие гости» недоступен':valid?`${visible.length} ${filmWord(visible.length)} · ${shows} ${showWord(shows)}`:!validYear?'Проверь диапазон лет':'Проверь длительность';
+  $('#result-count').textContent=programmeMissing?'Программа временно недоступна':anticipatedGap?(anticipatedGap==='loading'?'Загружаем «Особо жду»…':'Список «Особо жду» недоступен'):rareGap?'Фильтр «Редкие гости» недоступен':listsGap?(listsGap==='loading'?'Загружаем списки…':'Фильтр по спискам недоступен'):valid?`${visible.length} ${filmWord(visible.length)} · ${shows} ${showWord(shows)}`:!validYear?'Проверь диапазон лет':'Проверь длительность';
   const sortBox=$('#sort');if(sortBox)sortBox.value=state.sort;
  syncSearchControls();
   syncUrl();
@@ -3177,7 +3198,7 @@ function render(){
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],countries:[...state.countries],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;state.rareOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.countries.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();for(const kind of [...openFacets])setFacetOpen(kind,false);state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';render();rememberMain(true);}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;state.rareOnly=false;state.lists.clear();for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.countries.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();for(const kind of [...openFacets])setFacetOpen(kind,false);state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';render();rememberMain(true);}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3583,7 +3604,7 @@ async function loadHeavyReads({quiet=true}={}){
  done.push(await loadProgramme({quiet}));
  done.push(await loadEnrichment({quiet}));
  done.push(await loadCatalog());
- done.push(await loadFooterTurn({quiet}));
+ done.push(footerDue?await loadFooterTurn({quiet}):true);
  return done;
 }
 async function runLiveRefresh(followUp=false){
@@ -3647,6 +3668,7 @@ async function init(){
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
+ if(typeof FilmLists!=='undefined'){FilmLists.onChange(onFilmListsChange);FilmLists.start();}
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');
@@ -3677,7 +3699,20 @@ function loadPageBackground(){
  loadPresets();
  loadEvents();
  // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
- loadEnrichment();loadCatalog();loadFooterTurn();
+ footerDue=false;
+ Promise.allSettled([loadEnrichment(),loadCatalog()]).then(loadFooterLater);
+}
+// The footer numbers are not urgent and sit below the fold: the first read waits until the main blocks have loaded and the database has had a pause, or until the footer is scrolled near. «загрузка…» stays meanwhile.
+const FOOTER_FIRST_DELAY_MS=8000;
+// Meanwhile a live refresh or a retry does not read the footer either.
+let footerDue=true;
+function loadFooterLater(){
+ let started=false,observer=null,timer=null;
+ const start=()=>{if(started)return;started=true;footerDue=true;if(timer!==null)clearTimeout(timer);observer?.disconnect();loadFooterTurn();};
+ timer=setTimeout(start,FOOTER_FIRST_DELAY_MS);
+ // without a programme the page is short and the footer is in view at once: only the timer then
+ const footer=programmeReady&&typeof IntersectionObserver==='function'?document.querySelector?.('.status-footer'):null;
+ if(footer){observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))start();},{rootMargin:'200px'});observer.observe(footer);}
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
 function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen&&!(typeof collectionScreen!=='undefined'&&collectionScreen))runDeferredLoads();});}

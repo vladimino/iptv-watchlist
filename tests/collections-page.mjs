@@ -15,10 +15,11 @@ assert.equal(Page.tone({state:'unavailable',total:3},5),'unknown');
 
 // ---- state, address and API query ----
 assert.equal(Page.serialize(Page.parse('')),'');
-assert.equal(Page.serialize(Page.parse('view=x&shows=y&nearPercent=0&fewCount=abc&sort=year&watchlist=2')),'','an unreadable value is dropped');
+assert.equal(Page.serialize(Page.parse('view=x&shows=y&nearPercent=40&fewCount=9&sort=year&watchlist=2')),'','an unreadable value is dropped');
 assert.equal(Page.apiQuery(Page.parse('')),'sort=name&direction=asc');
-assert.equal(Page.apiQuery(Page.parse('view=near&nearPercent=7&shows=soon&watchlist=1&future=1&sort=progress-desc')),'remainingPercentBelow=7&programme=soon&watchlist=true&release=unreleased&sort=progress&direction=desc');
+assert.equal(Page.apiQuery(Page.parse('view=near&nearPercent=40&shows=soon&watchlist=1&future=1&sort=progress-desc'),{nearPercent:7,fewCount:3}),'remainingPercentBelow=7&programme=soon&watchlist=true&release=unreleased&sort=progress&direction=desc');
 assert.equal(Page.apiQuery(Page.parse('view=few')),'remainingCountBelow=5&sort=name&direction=asc');
+assert.equal(Page.apiQuery(Page.parse('view=few'),{nearPercent:7,fewCount:3}),'remainingCountBelow=3&sort=name&direction=asc');
 assert.equal(Page.apiQuery(Page.parse('view=half')),'overHalf=true&sort=name&direction=asc');
 assert.equal(Page.apiQuery(Page.parse('view=done')),'completed=true&sort=name&direction=asc');
 
@@ -43,17 +44,18 @@ assert.match(Page.failureText(503,undefined),/недоступны/);
 const shows=Page.parse('shows=soon'),partly=items=>({items,sources:{programme:'incomplete',release:'read',watchlist:true}});
 assert.match(Page.statusText(shows,partly([])),/может быть неполным/);
 assert.doesNotMatch(Page.statusText(shows,partly([])),/не подходит ни один/);
-assert.match(Page.statusText(shows,partly([item])),/^Найдено: 1\..*может быть неполным/);
+assert.match(Page.statusText(shows,partly([item])),/^Программа передач прочитана не полностью/);
 assert.equal(Page.statusText(shows,{items:[],sources:{programme:'complete'}}),'Под выбранные фильтры не подходит ни один список.');
 assert.equal(Page.statusText(Page.parse(''),partly([item])),'','without a programme filter nothing depends on the programme');
-assert.equal(Page.statusText(Page.parse(''),partly([])),'Списков пока нет.');
+assert.equal(Page.statusText(Page.parse(''),partly([])),'','no lists at all is said by the empty card');
+assert.deepEqual([0,1,3,5,11,21,22,112].map(Page.countText),['','1 список','3 списка','5 списков','11 списков','21 список','22 списка','112 списков']);
 
 // ---- a dialog closed while its command is on the way still reads the list again ----
 for(const ok of [true,false]){
  const nodes=new Map(),node=()=>{const handlers={};return {handlers,value:'',textContent:'',innerHTML:'',hidden:false,disabled:false,dataset:{},addEventListener(type,run){handlers[type]=run;},setAttribute(){},removeAttribute(){},getAttribute:()=>null,focus(){},showModal(){},close(){handlers.close?.();}};};
  const doc={getElementById:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},querySelectorAll:()=>[]};
  const calls=[];let answer;
- const win={location:{search:''},history:{replaceState(){}},crypto:{randomUUID:()=>'x'},fetch:(url,options)=>{calls.push(options?.method||'GET');return options?.method==='POST'?new Promise(done=>{answer=done;}):Promise.resolve({ok:true,json:async()=>({items:[]})});}};
+ const win={location:{search:''},history:{replaceState(){}},crypto:{randomUUID:()=>'x'},fetch:(url,options)=>{if(url.endsWith('/limits'))return Promise.resolve({ok:true,json:async()=>({nearPercent:5,fewCount:5,state:'default'})});calls.push(options?.method||'GET');return options?.method==='POST'?new Promise(done=>{answer=done;}):Promise.resolve({ok:true,json:async()=>({items:[]})});}};
  const Mounted=new Function('FilterMemory','ReturnHome','FilterUI',fs.readFileSync('public/collections.js','utf8')+';return CollectionsPage;')({recall:()=>'',save(){}},{keep:href=>href},{paintSwitch(){},paintReset(){}});
  Mounted.mount(doc,win);
  const settle=()=>new Promise(done=>setImmediate(done));
@@ -65,7 +67,14 @@ for(const ok of [true,false]){
  answer({ok,status:ok?200:503,json:async()=>({})});
  await submitted;
  assert.deepEqual(calls,['GET','POST','GET']);
+ // No list at all: the empty card stands in for the toolbar and the header button.
+ assert.deepEqual(['lists-empty','lists-toolbar','lists-create'].map(id=>doc.getElementById(id).hidden),[false,true,true]);
 }
+
+// ---- the limits are the owner's stored setting: none on the public page, no standing explanation, no browser copy ----
+const overview=fs.readFileSync('public/collections.html','utf8');
+assert.doesNotMatch(overview,/near-percent|few-count|остаток меньше|непросмотренного/);
+assert.doesNotMatch(fs.readFileSync('public/filter-memory.js','utf8'),/nearPercent|fewCount/);
 
 // ---- the served page, its assets and the navigation entry ----
 execFileSync(process.execPath,['build.mjs'],{stdio:'pipe'});

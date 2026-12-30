@@ -99,6 +99,10 @@
         <fieldset class="person-filter"><legend>Режиссёр</legend><div class="person-combo" data-person="directors"><div class="person-input"><input id="directors-input" type="text" role="combobox" aria-label="Режиссёр" aria-autocomplete="list" aria-expanded="false" aria-controls="directors-options" autocomplete="off" placeholder="Начни вводить имя"><button type="button" class="person-clear" aria-label="Сбросить: Режиссёр">×</button><button type="button" class="person-toggle" aria-label="Показать список: Режиссёр">⌄</button></div><ul id="directors-options" class="person-options" role="listbox" aria-label="Режиссёр" hidden></ul></div></fieldset>
         <fieldset class="person-filter"><legend>Актёр</legend><div class="person-combo" data-person="actors"><div class="person-input"><input id="actors-input" type="text" role="combobox" aria-label="Актёр" aria-autocomplete="list" aria-expanded="false" aria-controls="actors-options" autocomplete="off" placeholder="Начни вводить имя"><button type="button" class="person-clear" aria-label="Сбросить: Актёр">×</button><button type="button" class="person-toggle" aria-label="Показать список: Актёр">⌄</button></div><ul id="actors-options" class="person-options" role="listbox" aria-label="Актёр" hidden></ul></div></fieldset>
         <div class="facet-pickers">
+          <section class="facet-group" id="facet-group-lists" hidden>
+            <button type="button" class="facet-trigger f-pick" id="facet-trigger-lists" data-facet="lists" aria-expanded="false" aria-controls="facet-panel-lists"><span>Списки</span><span class="facet-summary" id="summary-lists"></span></button>
+            <div class="facet-panel" id="facet-panel-lists"><input id="facet-search-lists" class="facet-search" type="search" placeholder="Найти" aria-label="Найти список" autocomplete="off" hidden><div class="facet-body" id="facet-body-lists" role="group" aria-label="Списки"></div></div>
+          </section>
           <section class="facet-group" id="facet-group-genres">
             <button type="button" class="facet-trigger f-pick" id="facet-trigger-genres" data-facet="genres" aria-expanded="false" aria-controls="facet-panel-genres"><span>Жанры</span><span class="facet-summary" id="summary-genres"></span></button>
             <div class="facet-panel" id="facet-panel-genres"><input id="facet-search-genres" class="facet-search" type="search" placeholder="Найти" aria-label="Найти жанр" autocomplete="off" hidden><div class="facet-body" id="facet-body-genres" role="group" aria-label="Жанры"></div></div>
@@ -183,6 +187,8 @@
         </div>
         <div id="film-screen-availability"></div>
         <div id="film-screen-credits"></div>
+        <div id="film-screen-lists"></div>
+        <dialog id="film-lists-dialog" class="film-compare film-lists-dialog" aria-labelledby="film-lists-title"></dialog>
         <div class="film-links">
           <div id="film-screen-history"></div>
           <button type="button" id="film-screen-compare-link" class="film-link" data-compare-launch aria-haspopup="dialog" hidden>Сравнить с другими фильмами</button>
@@ -251,6 +257,7 @@
   <script src="/filters.js"></script>
   <script src="/scenarios.js"></script>
   <script src="/anticipated.js"></script>
+  <script src="/film-lists.js"></script>
   <script src="/filter-memory.js"></script>
   <script src="/scroll-tail.js"></script>
   <script src="/film-availability.js"></script>

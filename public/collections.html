@@ -24,22 +24,20 @@
           <button type="button" data-view="few" aria-pressed="false">Осталось мало</button>
           <button type="button" data-view="done" aria-pressed="false">Завершены</button>
         </div>
-        <div class="lists-limits">
-          <label>Почти завершены: остаток меньше, %<input id="near-percent" type="number" min="1" max="50" step="1" inputmode="numeric"></label>
-          <label>Осталось мало: остаток меньше, фильмов<input id="few-count" type="number" min="1" max="999" step="1" inputmode="numeric"></label>
-        </div>
         <div class="lists-shows" role="group" aria-label="Показы"><span class="f-label">Показы</span><div class="f-seg"><button type="button" data-shows="" aria-pressed="true">Все</button><button type="button" data-shows="archive" aria-pressed="false">Есть в архиве</button><button type="button" data-shows="soon" aria-pressed="false">Скоро</button></div></div>
         <div class="f-switches" role="group" aria-label="Фильмы списка">
           <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-watchlist"><span>Только Watchlist</span><i aria-hidden="true"></i></button>
           <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-future"><span>Будущие релизы</span><i aria-hidden="true"></i></button>
         </div>
-        <p class="lists-note">Показы, Watchlist и будущие релизы отбирают списки, где всё это верно для одного непросмотренного фильма.</p>
       </aside>
       <section class="lists" aria-labelledby="lists-title">
         <div class="lists-head">
           <h1 id="lists-title">Списки</h1>
-          <button type="button" class="lists-button" id="lists-create">Новый список</button>
-          <label class="lists-sort"><span>Сортировка</span><select id="lists-sort">
+          <button type="button" class="lists-button is-primary" id="lists-create"><span aria-hidden="true">＋ </span>Новый список</button>
+        </div>
+        <div class="lists-toolbar" id="lists-toolbar">
+          <p class="lists-count" id="lists-count"></p>
+          <label class="lists-sort"><span class="visually-hidden">Сортировка</span><select id="lists-sort">
             <option value="name">По названию</option>
             <option value="progress-desc">Прогресс: сначала больший</option>
             <option value="progress">Прогресс: сначала меньший</option>
@@ -49,6 +47,11 @@
         </div>
         <p class="lists-status" id="lists-status" role="status">Загружаем…</p>
         <ul class="lists-grid" id="lists-grid"></ul>
+        <div class="lists-empty" id="lists-empty" hidden>
+          <h2>Списков пока нет</h2>
+          <p>Собери первый и следи, сколько в нём уже посмотрено.</p>
+          <button type="button" class="lists-button is-primary" id="lists-create-first"><span aria-hidden="true">＋ </span>Новый список</button>
+        </div>
       </section>
     </div>
     <dialog class="lists-dialog" id="lists-dialog" aria-labelledby="lists-dialog-title">

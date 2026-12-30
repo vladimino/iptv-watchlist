@@ -62,6 +62,7 @@ The hourly Worker tick runs `sweepCollections`: up to two pages of 50 collection
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
 - Overview progress conditions: `completed`, `overHalf` (strictly more than half), `remainingPercentBelow`, `remainingCountBelow`; an empty collection matches neither remainder condition. Sorts: `name`, `progress`, `remaining` (unwatched count).
+- The Film page reads one Film's standing (`readFilmMemberships`), the main page filter the members of the chosen collections (`readSelection`, `selectedFilmIds`).
 - Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. The forecast comes from the Person page's prediction reader and never stands for the owner's rating; started marks and «Особо жду» come from their owners and are refused when unread.
 
 ## Bounds and reads
