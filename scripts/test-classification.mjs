@@ -3086,6 +3086,9 @@ export const FILES={
  "film-prediction-held-recovery-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-submit-contract-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-task-ownership-lib.mjs": {
    "suite": "core"
   },
