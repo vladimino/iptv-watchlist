@@ -140,44 +140,12 @@ async function observe(fn){
  assert.equal(relational(),before,'no relational read under the legacy route');
 }
 
-// A2. the OLD queue and index hold work for tmdb_1: pending in the hot lane with a retry record. The legacy branch reports it; the addressed branch must neither read nor reinterpret it
-const pendingLegacy=await (async()=>{
- const key=vm.runInContext('predictionQueueKey',w.ctx),q=structuredClone(await vm.runInContext('loadJSON',w.ctx)(w.env,key));
- q.hotPending=[...(q.hotPending||[]),'tmdb_1'];
- q.retries={...(q.retries||{}),tmdb_1:{attempts:2,kind:'validation_error',scope:'item',failedAt:'2026-12-10T09:00:00.000Z',retryAt:'2099-01-01T00:00:00.000Z',lastRunId:'r0'}};
- await PredictionD1.saveMutable(w.env,key,q);
+// A2. the OLD queue document of the retired runner holds work for tmdb_1: pending in the hot lane with a retry record. Neither branch reads it (AIR-892).
+{
+ w.records.set('enrichment/prediction-queue.json',{schemaVersion:3,pending:['tmdb_1'],hotPending:['tmdb_1'],coldPending:[],retries:{tmdb_1:{attempts:2,kind:'validation_error',scope:'item',failedAt:'2026-12-10T09:00:00.000Z',retryAt:'2099-01-01T00:00:00.000Z',lastRunId:'r0'}}});
  route={route:'legacy',token:'m1'};
  const out=plain(await diag('tmdb_1'));
- assert.equal(out.lane,'hot','the old queue holds tmdb_1');assert.equal(out.retry.classification,'validation_error');assert.equal(out.index,'agreed');
- assert.equal(out.identity.pointer.queue,'tmdb_1');
- return out;
-})();
-void pendingLegacy;
-
-// H. AIR-918 third review: the legacy RECOVERY overlay is a second authority of currency; under film_id the diagnostic never consults it. A NON-EMPTY active old intent denies the old prediction version under the legacy
-// tokens; the relational diagnostic neither reads that intent nor asserts currency it could not prove (compatibility only, current/stale unknown), and a pure "not current" would stay final.
-{
- route={route:'legacy',token:'m1'};
- const none=await diag('tmdb_1');
- const old=sql(w.file,"SELECT json_extract(display_json,'$.generatedAt')||'|'||json_extract(display_json,'$.fingerprintHash')||'|'||ifnull(json_extract(display_json,'$.tasteProfileHash'),'') AS t FROM prediction_pointer WHERE film_id='tmdb_1'")[0].t;
- const cohort='pr_'+'a'.repeat(24);
- sql(w.file,`INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('${cohort}','owner-key-0000000h','${'1'.repeat(64)}','${'2'.repeat(64)}','prediction_only',1,'active','2026-12-10T10:00:00.000Z','2999-01-01T00:00:00.000Z')`);
- sql(w.file,`INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,mode,prediction_token,state,created_at,expires_at) VALUES ('${cohort}','tmdb_1','film:tmdb:1','1','prediction_only','${old}','active','2026-12-10T10:00:00.000Z','2999-01-01T00:00:00.000Z')`);
- sql(w.file,"UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1");
- assert.equal(intents(w).filter(i=>i.state==='active').length,1,'a non-empty active old intent');
- route={route:'legacy',token:'m1'};
- const legacy=await observe(()=>diag('tmdb_1'));
- assert.ok(legacy.recovery.length>0,'the legacy composition reads the recovery overlay');
- assert.notDeepEqual(legacy.out.prediction,none.prediction,'the active old intent changes the legacy verdict: '+JSON.stringify(legacy.out.prediction));
- route={route:'film_id',token:'m1'};
- const rel=await observe(()=>diag('tmdb_1'));
- assert.deepEqual(rel.recovery.filter(text=>/prediction_recovery_/.test(text)),[],'no recovery token, key or marker is consulted for a new-authority currency assertion');
- assert.deepEqual([rel.d1,rel.r2],[[],[]]);
- assert.equal(rel.out.prediction.current,null);assert.equal(rel.out.prediction.stale,'unknown');assert.equal(rel.out.prediction.cause,'recovery_unread');assert.equal(rel.out.prediction.currency,'compatibility_only');assert.equal(rel.out.prediction.compatible,true);
- // the intent is closed again so no later section depends on it
- sql(w.file,"UPDATE prediction_recovery_intent SET state='cancelled',closed_at='2026-12-10T10:00:01.000Z' WHERE state='active'");
- sql(w.file,"UPDATE prediction_recovery_cohort SET state='cancelled',cancelled_at='2026-12-10T10:00:01.000Z'");
- sql(w.file,"UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1");
+ assert.equal(out.lane,'unknown');assert.equal(out.cause,'no_queue_document');assert.equal(out.retry.classification,'unknown');assert.equal(out.identity.pointer.queue,'unknown');
 }
 
 // B. film_id: two spellings of ONE Film are one canonical Film, one prediction, no holder voting; no Ratings requirement
@@ -263,7 +231,7 @@ void pendingLegacy;
  // an unchanged pin answers from the old authority (the route is read twice, nothing relational)
  reads=0;routeScript=()=>{reads++;return {route:'legacy',token:'m1'};};
  const steady=await observe(()=>diag('tmdb_1'));routeScript=null;
- assert.equal(reads,2);assert.equal(steady.relational,0);assert.equal(steady.out.lane,'hot','the old queue answers under a steady legacy pin');
+ assert.equal(reads,2);assert.equal(steady.relational,0);assert.deepEqual([steady.out.cause,steady.out.fingerprint.presence],['no_queue_document','recorded'],'the old records answer under a steady legacy pin; the old queue never does');
  // an unreadable route
  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>{throw new Error('down');}})});
  w.ctx.PredictionFilmState={readerFor:()=>broken};

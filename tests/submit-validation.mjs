@@ -1,5 +1,5 @@
 // AIR-152: submit schema rejections name the field and the violation from a closed vocabulary, the same contract GET /api/enrichment/schema publishes for
-// preflight. The submit itself is proven on the film.id route; the pure validators, the runner contract and the film diagnostics here need no runner. Retry and lease semantics are unchanged; no payload text, title or secret leaves the request.
+// preflight. The submit itself is proven on the film.id route; the pure validators and the runner contract here need no runner. Retry and lease semantics are unchanged; no payload text, title or secret leaves the request.
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 const records=new Map(),etags=new Map();let revision=0,failKey='';const logs=[];
@@ -61,17 +61,4 @@ assert.deepEqual(runner.itemFailures.validation.issueCodes,schema.contract.issue
 assert.match(schema.contract.reportedVia,/^POST \/api\/enrichment\/batch\/submit .*prediction_batch_submit.*results\[\]\.validation/);assert.ok(!/\/api\/enrichment\/submit\b/.test(JSON.stringify(schema)),'schema names no retired v5 submit route');
 assert.equal(runner.itemFailures.retryable,true);assert.ok(!JSON.stringify(runner).includes('/api/enrichment/next')&&!JSON.stringify(runner).includes('/api/enrichment/submit"'),'no retired v5 route is advertised');
 
-// 5. Film diagnostics return the stored summary and drop anything outside the vocabulary (a stored queue with seeded retry records; no run is needed).
-boot(['tmdb_11','tmdb_12','tmdb_13']);
-const queueRecord={retries:{}};records.set('enrichment/prediction-queue.json',queueRecord);const retries=queueRecord.retries;const second={runId:'run-diagnostics'};
-retries['tmdb_11']={kind:'parse_error',scope:'item',attempts:1,failedAt:Date.now()-1000,retryAt:Date.now()+3600000,lastRunId:second.runId,validation:{stage:'caller_reported',reportedBy:'caller',issues:[]}};
-retries['tmdb_12']={kind:'parse_error',scope:'item',attempts:1,failedAt:Date.now()-1000,retryAt:Date.now()+3600000,lastRunId:second.runId,validation:{stage:'fingerprint_schema',reportedBy:'worker',issues:[{path:'fingerprint.execution.payoff',code:'invalid_enum'},{path:'fingerprint.strengths TITLE-CANARY',code:'too_long'},{path:'fingerprint.moodLabels',code:'Bearer secret'},'text']}};
-retries['tmdb_13']={kind:'parse_error',scope:'item',attempts:1,failedAt:Date.now()-1000,retryAt:Date.now()+3600000,lastRunId:second.runId,validation:{stage:'TITLE-CANARY',reportedBy:'model',issues:'not a list'}};
-const snapshot=await call('loadPredictionDiagnosticSnapshot')(env,'tmdb_12');
-const diagnostic=plain(call('predictionFilmDiagnostic')(snapshot,'tmdb_12',Date.now()));
-assert.deepEqual(diagnostic.retry.validation,{stage:'fingerprint_schema',reportedBy:'worker',issues:[{path:'fingerprint.execution.payoff',code:'invalid_enum'}]});
-const tampered=plain(call('predictionFilmDiagnostic')(await call('loadPredictionDiagnosticSnapshot')(env,'tmdb_13'),'tmdb_13',Date.now()));
-assert.deepEqual(tampered.retry.validation,{stage:'unknown',reportedBy:null,issues:[]});
-assert.equal(call('predictionFilmDiagnostic')(await call('loadPredictionDiagnosticSnapshot')(env,'tmdb_11'),'tmdb_11',Date.now()).retry.validation.stage,'caller_reported');
-assert.doesNotMatch(JSON.stringify([diagnostic,tampered]),secret);
-console.log('Submit validation: contract-driven preflight parity, the runner contract and the film diagnostics vocabulary passed (the submit itself: tests/film-prediction-submit-contract-lib.mjs)');
+console.log('Submit validation: contract-driven preflight parity, and the runner contract passed (the submit itself: tests/film-prediction-submit-contract-lib.mjs)');

@@ -16,5 +16,10 @@ for(const retired of ['refreshPredictionQueue(','mutatePredictionQueue(','await 
  assert.equal(hits(retired),0,'retired writer of the queue document is back: '+retired);
 console.log('prediction queue writers: the retired paths have zero hits in the built bundle');
 
-// AIR-892, readers: the legacy-only pending-page loader of the queue document is gone.
-assert.equal(hits('loadPredictionQueueSnapshotLegacy'),0,'retired reader of the queue document is back');
+// AIR-892, readers and store: the Worker cannot reach the frozen queue document at all. It names neither the R2 key nor a statement on its D1 table (the table
+// stays in the schema list only), so no route, tool or cron run can read or write it.
+assert.equal(hits('prediction-queue.json'),0,'the key of the queue document is back');
+assert.doesNotMatch(bundle,/\b(FROM|INTO|UPDATE|JOIN)\s+prediction_queue\b/i,'a statement on the queue table is back');
+for(const retired of ['function openQueue(','PredictionD1.writeQueue','saveQueueDocument','loadQueue(','decodeQueueDocument','loadPredictionQueueSnapshotLegacy'])
+ assert.equal(hits(retired),0,'retired access to the queue document is back: '+retired);
+console.log('prediction queue document: zero hits in the built bundle');

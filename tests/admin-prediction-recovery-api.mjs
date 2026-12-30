@@ -64,7 +64,7 @@ const constant=name=>vm.runInContext(name,context);
 const RUN='run-31',QUEUE='enrichment/prediction-queue.json',PROFILE='enrichment/profile/current.json',INDEX='enrichment/view-index.json';
 const POINTER='epg/published-generation.json',PROGRAMME=`epg/generations/${RUN}/programme.json`,CATALOG=`epg/generations/${RUN}/discovered-films.json`;
 const LEASE='enrichment/runner-lease.json',LATEST='enrichment/latest-run.json',FINGERPRINT='enrichment/films/w1/fingerprint.json',PREDICTIONS='enrichment/films/w1/predictions.json';
-const READ_SET=[CATALOG,PROGRAMME,FINGERPRINT,PREDICTIONS,LATEST,QUEUE,PROFILE,LEASE,INDEX,POINTER].sort();
+const READ_SET=[CATALOG,PROGRAMME,FINGERPRINT,PREDICTIONS,LATEST,PROFILE,LEASE,INDEX,POINTER].sort();
 const CANARY=['CANARY-PROFILE-TEXT','CANARY-RISK','CANARY-PLOT','CANARY-TOKEN','CANARY-ISSUE'];
 function seed(){
  records.clear();etags.clear();failing=new Set();bumpOnRead=null;
@@ -85,7 +85,6 @@ async function call(query,method='GET'){
  assert.equal(response.headers.get('Cache-Control'),'no-store');
  return {status:response.status,body:JSON.parse(text),text};
 }
-const queue=over=>({...records.get(QUEUE),...over});
 
 // Input checks before any read.
 seed();
@@ -96,7 +95,8 @@ for(const [query,status,code] of [['?film=w1','POST',405],['',null,400],['?film=
  assert.deepEqual(gets,[],query+' read nothing');
 }
 
-// Ready in the hot lane, a recent queue check: wait for the scheduled run; the exact read set; no write of any kind.
+// AIR-892: without the computed reader this route has no queue facts. The stored queue document of the retired runner still exists and is never read; the
+// verdict says so instead of repeating its frozen lane. The exact read set; no write of any kind. The queued verdicts are covered on the computed route.
 seed();
 const ready=await call('?film=w1');
 assert.equal(ready.status,200);
@@ -107,16 +107,13 @@ assert.match(ready.body.pin,/^R1\.[0-9a-f]{32}$/);
 assert.deepEqual(ready.body.sources,READ_SET.filter(key=>key!=='epg/discovered-films.json').sort((a,b)=>a.localeCompare(b,'en')));
 const a=ready.body.assessment;
 assert.equal(a.filmId,'w1');
-assert.equal(a.status,'wait');
-assert.equal(a.cause,'queued_ready');
-assert.equal(a.nextExpected.kind,'scheduled_run');
-assert.deepEqual(a.targetedAction,{available:false,capability:null,reason:'ordinary_schedule'});
-assert.deepEqual(a.writer,{exists:false,decision:'no_go'});
+assert.equal(a.status,'unknown');
+assert.equal(a.cause,'queue_unavailable');
+assert.deepEqual(a.missingPrerequisites,['prediction_queue']);
 assert.equal(a.facts.prediction.current,false);
-assert.equal(a.facts.queue.lane,'hot');
-assert.equal(a.evidence.completeness,'complete');
-assert.deepEqual(a.missingPrerequisites,[]);
-assert.equal(ready.body.snapshot.queue.lastActivityAt,at(-H));
+assert.equal(a.facts.queue.lane,'unknown');
+assert.equal(ready.body.snapshot.queue.status,'not_recorded');
+assert.equal(ready.body.snapshot.queue.lastActivityAt,null);
 assert.equal(ready.body.snapshot.profile.version,4);
 assert.equal(ready.body.snapshot.runnerLease,'not_recorded');
 
@@ -124,7 +121,7 @@ assert.equal(ready.body.snapshot.runnerLease,'not_recorded');
 const again=await call('?film=w1');
 assert.equal(again.body.pin,ready.body.pin,'identical reads, identical pin');
 assert.equal((await call('?film=w1&pin='+ready.body.pin)).status,200);
-for(const [key,change] of [[QUEUE,()=>set(QUEUE,queue({lastCheckAt:at(-30*M)}))],[PROFILE,()=>set(PROFILE,{...records.get(PROFILE)})],[LEASE,()=>set(LEASE,{runId:'run-x',expiresAt:clockNow-M,heartbeatAt:at(-20*M)})],[PREDICTIONS,()=>drop(PREDICTIONS)]]){
+for(const [key,change] of [[PROFILE,()=>set(PROFILE,{...records.get(PROFILE)})],[LEASE,()=>set(LEASE,{runId:'run-x',expiresAt:clockNow-M,heartbeatAt:at(-20*M)})],[PREDICTIONS,()=>drop(PREDICTIONS)]]){
  seed();
  const before=(await call('?film=w1')).body.pin;
  change();
@@ -146,41 +143,19 @@ const clean=(await call('?film=w1')).body.pin;
 assert.equal((await call('?film=w1&pin='+torn)).status,409,'a torn read is never confirmed');
 assert.equal((await call('?film=w1&pin='+clean)).status,200);
 
-// Backoff, a due retry under repeated failures, sanitized retry details.
-seed();
-set(QUEUE,queue({retries:{w1:{attempts:2,retryAt:clockNow+3*H,kind:'Error: Bearer CANARY-TOKEN\nstack',scope:'item',failedAt:at(-2*H),lastRunId:'run-30',validation:{stage:'prediction_schema',issues:[{path:'mainRisk',code:'required',message:'CANARY-ISSUE'}]}}}}));
-const backoff=(await call('?film=w1')).body.assessment;
-assert.equal(backoff.cause,'retry_backoff');
-assert.equal(backoff.nextExpected.at,at(3*H));
-assert.equal(backoff.targetedAction.reason,'backoff_respected');
-assert.equal(backoff.facts.retry.attempts,2);
-set(QUEUE,queue({retries:{w1:{attempts:6,retryAt:clockNow-H,kind:'validation_error',scope:'item',failedAt:at(-7*H),lastRunId:'run-29'}}}));
-const repeated=(await call('?film=w1')).body.assessment;
-assert.equal(repeated.status,'investigate');
-assert.equal(repeated.cause,'repeated_failures');
-assert.equal(repeated.targetedAction.reason,'caller_contract');
-
-// Five infrastructure failures are not the caller's contract.
-set(QUEUE,queue({retries:{w1:{attempts:5,retryAt:clockNow-H,kind:'storage_error',scope:'item',failedAt:at(-6*H),lastRunId:'run-28'}}}));
-const infra=(await call('?film=w1')).body.assessment;
-assert.equal(infra.cause,'repeated_failures');
-assert.equal(infra.targetedAction.reason,'system_failure');
-set(QUEUE,queue({retries:{w1:{attempts:5,retryAt:clockNow-H,kind:'quota exhausted',scope:'item',failedAt:at(-6*H),lastRunId:'run-28'}}}));
-assert.equal((await call('?film=w1')).body.assessment.targetedAction.reason,'system_failure','the stored text is classified as quota');
-
 // A recorded lease without an expiry, or with no owner: unknown run state, partial evidence, not "no run".
 seed();
 set(LEASE,{runId:'run-32',heartbeatAt:at(-M)});
 set(LATEST,{runId:'run-32',status:'running',selectedIds:['w1'],results:{}});
 let unknownLease=(await call('?film=w1')).body.assessment;
 assert.deepEqual(unknownLease.runner,{live:null,runId:null,leaseExpiresAt:null,filmSelected:null});
-assert.equal(unknownLease.cause,'queued_ready');
+assert.equal(unknownLease.cause,'queue_unavailable');
 assert.ok(unknownLease.evidence.missing.includes('runner_lease'));
 set(LEASE,{expiresAt:clockNow+10*M});
 unknownLease=(await call('?film=w1')).body.assessment;
 assert.equal(unknownLease.runner.live,true);
 assert.equal(unknownLease.runner.filmSelected,null,'an ownerless live lease does not decide the film');
-assert.equal(unknownLease.cause,'run_active');
+assert.equal(unknownLease.cause,'queue_unavailable');
 set(LEASE,{runId:'run-32',expiresAt:clockNow+10*M});
 set(LATEST,{runId:'run-32',status:'running',selectedIds:'w1'});
 unknownLease=(await call('?film=w1')).body.assessment;
@@ -192,40 +167,19 @@ seed();
 set(LEASE,{runId:'run-32',expiresAt:clockNow+10*M,heartbeatAt:at(-M)});
 set(LATEST,{runId:'run-32',status:'running',selectedIds:['w1','w2'],results:{w2:{status:'added'}}});
 const flight=(await call('?film=w1')).body;
-assert.equal(flight.assessment.cause,'in_flight');
+assert.equal(flight.assessment.cause,'queue_unavailable');
 assert.deepEqual(flight.assessment.runner,{live:true,runId:'run-32',leaseExpiresAt:at(10*M),filmSelected:true});
 assert.equal(flight.snapshot.runnerLease,'recorded');
 set(LATEST,{runId:'run-32',status:'running',selectedIds:['w1','w2'],results:{w1:{status:'added'}}});
-assert.equal((await call('?film=w1')).body.assessment.cause,'run_active');
+assert.equal((await call('?film=w1')).body.assessment.cause,'queue_unavailable');
 clockNow+=11*M;
-assert.equal((await call('?film=w1')).body.assessment.cause,'queued_ready','an expired lease is no run');
+assert.equal((await call('?film=w1')).body.assessment.cause,'queue_unavailable','an expired lease is no run');
 clockNow=Date.parse(NOW);
 
-// Not in the programme, not in the catalog, not queued: an identity prerequisite, not a prediction problem.
-seed();drop('enrichment/films/w9/fingerprint.json');
-const outside=(await call('?film=w9')).body.assessment;
-assert.equal(outside.cause,'not_in_catalog');
-assert.deepEqual(outside.missingPrerequisites,['catalog_membership']);
-// Without a catalog object anywhere, absence is not a fact.
-drop(CATALOG);
-const blind=(await call('?film=w9')).body.assessment;
-assert.notEqual(blind.cause,'not_in_catalog');
-assert.equal(blind.status,'blocked','a missing catalog is a disagreeing snapshot');
-
-// No queue, an unreadable queue, no profile, a queue of another programme.
-seed();drop(QUEUE);
-let verdict=(await call('?film=w1')).body.assessment;
-assert.equal(verdict.status,'unknown');assert.equal(verdict.cause,'queue_unavailable');
-seed();failing.add(QUEUE);
-verdict=(await call('?film=w1')).body.assessment;
-assert.equal(verdict.cause,'queue_unavailable');
+// No profile.
 seed();drop(PROFILE);
-verdict=(await call('?film=w1')).body.assessment;
-assert.equal(verdict.status,'blocked');assert.equal(verdict.cause,'profile_missing');assert.deepEqual(verdict.missingPrerequisites,['taste_profile']);
-seed();set(QUEUE,queue({programmeRunId:'run-30'}));
-verdict=(await call('?film=w1')).body;
-assert.equal(verdict.assessment.cause,'snapshot_partial');
-assert.ok(verdict.snapshot.reasons.includes('queue_programme_differs'));
+let verdict=(await call('?film=w1')).body.assessment;
+assert.equal(verdict.status,'unknown');assert.equal(verdict.cause,'queue_unavailable');assert.ok(verdict.missingPrerequisites.includes('taste_profile'),verdict.missingPrerequisites.join());
 // The film files unreadable: unknown, never a guess.
 seed();failing.add(PREDICTIONS);
 verdict=(await call('?film=w1')).body.assessment;
@@ -233,8 +187,8 @@ assert.equal(verdict.status,'unknown');assert.equal(verdict.cause,'film_unreadab
 // An unreadable lease or run is partial evidence, not a run state.
 seed();failing.add(LEASE);failing.add(LATEST);
 verdict=(await call('?film=w1')).body;
-assert.equal(verdict.assessment.cause,'queued_ready');
-assert.deepEqual(verdict.assessment.evidence.missing,['runner_lease','latest_run']);
+assert.equal(verdict.assessment.cause,'queue_unavailable');
+assert.deepEqual(verdict.assessment.evidence.missing,['runner_lease','latest_run','queue_activity']);
 assert.equal(verdict.snapshot.runnerLease,'unavailable');
 // Storage that fails as a whole.
 seed();failing.add('*');
@@ -242,7 +196,7 @@ const down=await call('?film=w1');
 assert.equal(down.status,200);
 assert.equal(down.body.assessment.status,'unknown','an unreadable store is unknown, never a verdict');
 assert.equal(down.body.assessment.cause,'film_unreadable');
-assert.equal(down.body.snapshot.queue.status,'unavailable');
+assert.equal(down.body.snapshot.queue.status,'not_recorded');
 failing=new Set();
 assert.equal((await call('?film=w1&pin='+down.body.pin)).status,409,'a failed read never confirms a later successful one');
 

@@ -119,7 +119,7 @@ seed(5);let programmeReads=0;bucket.get=async key=>{const object=await originalG
 const changed=await (await call('/api/enrichment/discovery/resolve',{limit:1})).json();bucket.get=originalGet;
 assert.equal(changed.stage,'programme_changed');assert.equal(changed.discovery.nextAction,'stop');assert.equal(changed.discovery.reason,'programme_changed');
 assert.equal(continuation().reason,'programme_changed');assert.equal(records.get('epg/discovery-status.json').programmeRunId,'run-1');
-assert.equal(records.has(vm.runInContext('predictionQueueKey',context)),false);
+assert.equal(records.has('enrichment/prediction-queue.json'),false);
 
 // wait without a stored timestamp must call nextCatchUpAt(), not the shadowed null.
 for(const source of ["{stage:'error',reason:'discovery_failed',remainingChunks:4}","{stage:'paused',reason:'chunk_budget',remainingChunks:0}"]){

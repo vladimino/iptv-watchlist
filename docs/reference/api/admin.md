@@ -365,7 +365,6 @@ The handler gives the loader a bucket wrapper that has only `get`, so no code pa
 
 | Key | Use |
 | --- | --- |
-| `enrichment/prediction-queue.json` | lane (`hot`, `cold`, none), `retries[film]` (`attempts`, `retryAt`, classification, validation summary), `programmeRunId`, `refreshedAt`, `lastCheckAt`, `lastBatch.finishedAt` |
 | `enrichment/profile/current.json` | the profile version and hash a prediction is judged against; the profile text is never returned |
 | The D1-derived view index | whether the index agrees with the film's own objects |
 | `epg/published-generation.json`, the generation's `programme.json` and `discovered-films.json` | programme and catalog membership of the film; the generation copy of the catalog falls back to the root `epg/discovered-films.json` as every reader does |
@@ -373,6 +372,8 @@ The handler gives the loader a bucket wrapper that has only `get`, so no code pa
 | `enrichment/runner-lease.json`, `enrichment/latest-run.json` | whether a run is live (lease not expired) and whether that run selected the film and has no result for it yet |
 
 A read that throws is `unavailable` for that source, a missing object is `not_recorded`; neither is treated as empty or healthy.
+
+The stored prediction queue is not read (AIR-892). Lane, eligibility and retry facts come from the computed reader at the `film_id` route; without it the queue is `not_recorded` and the assessment is `queue_unavailable`.
 
 ### Parameters and pin
 
