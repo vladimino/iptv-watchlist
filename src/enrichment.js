@@ -3229,6 +3229,7 @@ async function filmSubmitDryRun(env,body){
  });
  return json({status:'dry_run',dryRun:true,runId:body.runId,manifestHash:manifest.manifestHash,profile:{version:manifest.profile.version,hash:manifest.profile.hash},results,...scheduledRunFields()});
 }
+const profileMoved=(pinned,live)=>live?.profileHash!==pinned?.hash||live?.version!==pinned?.version;
 async function filmBatchWrite(env,body,requestId,kind){
  if(!isObject(body)||!isText(body.runId,100)||!Number.isInteger(body.epoch)||body.epoch<1)return json({error:'Invalid runId or epoch'},400);
  if(kind==='submit'&&body.dryRun===true)return filmSubmitDryRun(env,body);
@@ -3238,6 +3239,9 @@ async function filmBatchWrite(env,body,requestId,kind){
  if(manifestContractChanged(manifest.contract)&&(await runner.readRun(body.runId))?.status==='running')return contractChangedResponse();
  return filmGated(env,{runId:body.runId,epoch:body.epoch,requestId},async lease=>{
   const items=(Array.isArray(body.items)?body.items:[]).map(item=>filmSubmitted(item,manifest));
+  // ADR 0325: a run pinned to a Taste Profile that is no longer active holds and commits nothing and records no failure. The live profile is compared, not the observation: a publication between the
+  // start's profile read and its first observation leaves the observation unmoved.
+  if(profileMoved(manifest.profile,await loadJSON(env,profileKey))&&(await runner.readRun(body.runId))?.status==='running')return json({status:'blocked',error:'Profile changed; start a new run',reason:'profile_changed',code:'profile_changed',runId:body.runId,epoch:body.epoch,...scheduledRunFields()},409);
   const out=kind==='hold'?await runner.hold({runId:body.runId,lease,items}):await runner.submit({runId:body.runId,lease,...(body.useHeld===true?{useHeld:true}:{items})});
   if(!out.ok&&!out.results)return filmRefusalAnswer(out,{runId:body.runId,epoch:body.epoch});
   // held Films the start took over (`manifest.drain`) were never asked of the Task: they are not its pending work
