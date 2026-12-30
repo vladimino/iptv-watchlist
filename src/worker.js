@@ -553,22 +553,6 @@ function findsTitleSuppressor({keys,rule,catalog,metadata,watchlist,programme}){
   return owners?.size===1&&owners.has(tmdbId)&&!linked.has(tmdbId)&&(!relaxed||aliasFar(key,tmdbId,film.year));
  };
 }
-// ADR 0142 decisions 11 and 13 (Finds and coverage left this index for the by-`film.id` read, AIR-1155; the Prediction queue still uses it): under an authoritative D1 published run it takes the showings of a Film EXCLUSIVELY from the completed programme read (member
-// `films` and non-member `catalogFilms`, matched by TMDB id). An absent Film is zero showings; the shows of the admission payload are never a second source, even for the pinned
-// run. Outside D1 (R2 authority) the record's own shows stay as before.
-function completedShowsByTmdb(programme){
- const out=new Map();
- for(const entry of [...(programme?.films||[]),...(programme?.catalogFilms||[])]){
-  if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;
-  const key=String(entry.tmdbId);out.set(key,[...(out.get(key)||[]),...entry.shows]);
- }
- return out;
-}
-function withCompletedShows(film,completed,programmeRunId,completedOnly){
- if(!completedOnly||!film||typeof film!=='object')return film;
- const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
- return {...film,shows,showsProgrammeRunId:programmeRunId};
-}
 function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,showsByTmdb=null,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),collectCandidates=null,personalExcluded=null,query=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
@@ -578,7 +562,8 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
  // AIR-1155: under the D1 published run the showings are the by-`film.id` read of the pinned run (`AvailabilityReader.readShowsByTmdb`), never the completed programme's storage keys.
  const completed=completedOnly&&programme?.runId===programmeRunId&&showsByTmdb?showsByTmdb:new Map();
  for(const record of Object.values(catalog||{})){
-  const film=withCompletedShows(record,completed,programmeRunId,completedOnly);
+  // ADR 0142: under the D1 published run a film's showings are exclusively that read (an absent film has none); the admission payload's own shows are never a second source.
+  const film=completedOnly&&record&&typeof record==='object'?{...record,shows:record.tmdbId==null?[]:dedupeShows(completed.get(String(record.tmdbId))||[]),showsProgrammeRunId:programmeRunId}:record;
   if(!film||!film.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
   if(typeof policyExcludedPresentedFilm==='function'&&policyExcludedPresentedFilm(film))continue;
   const id=String(film.id),identity=film.canonicalIdentity;
@@ -2284,11 +2269,6 @@ async function epgMayWriteWatchlistRoot(env,run){
  if(run?.watchlistSnapshot)return false;
  if(typeof PublishedEpg==='undefined'||typeof PublishedEpg.watchlistRootOwned!=='function')return true;
  return !(await PublishedEpg.watchlistRootOwned(env));
-}
-async function watchlistQueueMembership(env,source){
- const legacy={updatedAt:source?.updatedAt??null,films:Array.isArray(source?.films)?source.films:[]};
- const doc=await composeWatchlistRead(env,legacy,source,null);
- return doc===legacy?null:{films:doc.films};
 }
 // ADR 0244: the Film behind each Watchlist Letterboxd id, set-wise from canonical D1. No entry = no proven Film; `{blocked:true}` = a conflicting claim; a retired movie id is not an identity (`tmdbId:null`).
 // A held or unreadable marker throws; only the explicit local stand-in answers nothing.
