@@ -99,12 +99,15 @@ const PersonPage=(()=>{
   return href?`<a class="credit-link" data-person-link href="${esc(href)}">${esc(name)}</a>`:esc(name);
  }
  const creditsHTML=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.map((name,index)=>directorHTML(name,film.directorIds?.[index])).join(', '):'',esc(Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):'')].filter(Boolean).join(' · ');
+ // ADR 0322: in the filmography and on /films the tag is only for a rare Film with a current or upcoming show (the programme mark of the answer).
+ const rareHTML=film=>film?.rarity?.status==='rare'&&(film.programme==='archive'||film.programme==='soon')&&typeof rareTag==='function'?rareTag():'';
  function filmHTML(film){
   const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster),watched=watchedMark(film.watched);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
   const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', '),characters=PersonCard.characterLine(film);
   const programme={archive:'В архиве',soon:'Скоро'}[film.programme],note=noteText(film.watched,film.rating),prediction=predictionText(film.prediction);
   const tags=[programme?`<span class="catalog-tag person-film-now is-${film.programme}" title="В текущей программе">${programme}</span>`:'',
+   rareHTML(film),
    film.watchlist===true?'<span class="catalog-tag person-film-listed">Watchlist</span>':film.watchlist===false?'':`<span class="person-film-note">Watchlist: ${NO_DATA}</span>`,
    note?`<span class="person-film-note">${esc(note)}</span>`:''].join('');
   return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-seen">Просмотрен</span>':''}</span>`
@@ -444,5 +447,5 @@ const PersonPage=(()=>{
   model=null;
  }
  // `badgeHTML`, `creditsHTML` and `letterboxdHTML` are also the /films card's (AIR-1035): one wording of one fact.
- return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsHTML,letterboxdHTML};
+ return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsHTML,letterboxdHTML,rareHTML};
 })();

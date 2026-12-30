@@ -33,7 +33,7 @@
 //    capability. No credits and no history. A matched term that is not among the Film's CURRENT names is returned as `matchedStale: true` and counted in `indexLag`, never dropped.
 //  - FAIL CLOSED. An absent or partial schema is 503 `film_search_schema_absent` / `film_search_schema_incomplete`; a held or unreadable authority is 503; a failing statement is
 //    503 `film_search_unavailable`. There is no fallback to another search path.
-//  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available` and `soon` and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityWindow` of the
+//  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available`, `soon` and `showing` (either of the two states) and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityWindow` of the
 //    availability reader). The Main and Admin Film search routes inject it; without it the facet is `unavailable`, and either way a basic request issues the same statements with or without the injection. The domain reads its whole
 //    window once per request and owns the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
 //  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through film-anticipation.js, which owns the one active-subscription predicate. The active list is read once, first:
@@ -186,7 +186,7 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
  if(source.rating_min!=null&&source.rating_min!=='')filters.ratingMin=ratingOf(source.rating_min);
  if(source.rating_max!=null&&source.rating_max!=='')filters.ratingMax=ratingOf(source.rating_max);
  // Present only when used, so the query digest of every other request is unchanged.
- if(availability)for(const param of ['available','soon'])if(source[param]!=null&&source[param]!=='')filters[param]=bool(source[param],'invalid_'+param);
+ if(availability)for(const param of ['available','soon','showing'])if(source[param]!=null&&source[param]!=='')filters[param]=bool(source[param],'invalid_'+param);
  const refused=[];
  if(unavailableSort)refused.push({kind:'sort',facet:sort,capability:'unavailable'});
  for(const [param,facet] of Object.entries(UNAVAILABLE_FILTER_PARAMS))if(!Object.hasOwn(filters,param)&&source[param]!=null&&source[param]!=='')refused.push({kind:'filter',facet,capability:'unavailable'});
@@ -450,7 +450,7 @@ async function openArchive(ctx){
 // ---- narrowing a programme filter (AIR-856) ------------------------------------------------------------------------------------
 // Under a programme filter the other filters are SQL facts of a few Films, so they cut the candidates BEFORE they are driven.
 // It only removes Films that `passesFilters` would refuse; every Film that stays is still verified as before. A basic search never comes here.
-const positiveProgramme=f=>f.archive===true||f.available===true||f.soon===true;
+const positiveProgramme=f=>f.archive===true||f.available===true||f.soon===true||f.showing===true;
 const narrowable=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null||f.countries!=null||f.watchlist===true||f.anticipated===true||f.started===true||f.rare===true||personalSource(f)!==null;
 // The ids of `ids` that pass the filters answered by stored facts, in one round trip.
 async function narrowIds(ctx,ids){
@@ -474,7 +474,7 @@ async function narrowIds(ctx,ids){
 async function openMembers(ctx){
  const {filters}=ctx.request;
  if(!positiveProgramme(filters))return;
- const window=ctx.availability&&(filters.available===true||filters.soon===true);
+ const window=ctx.availability&&(filters.available===true||filters.soon===true||filters.showing===true);
  let ids=window?availabilityMembers(ctx):[...ctx.archive];
  if(window&&filters.archive===true)ids=ids.filter(id=>ctx.archive.has(id));
  ctx.members={kind:filters.archive===true?'archive':'availability',ids:await narrowIds(ctx,ids)};
@@ -573,7 +573,7 @@ export function genresOf(json){
 // One genre has several stored names (TMDB ru-RU, the Letterboxd mapping and English); the groups follow PROFILE_GENRE_ALIASES of src/domain/prediction-compatibility.js.
 const GENRE_SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
 export const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
-const passesAvailability=(filters,state)=>(filters.available==null||(state==='available')===filters.available)&&(filters.soon==null||(state==='soon')===filters.soon);
+const passesAvailability=(filters,state)=>(filters.available==null||(state==='available')===filters.available)&&(filters.soon==null||(state==='soon')===filters.soon)&&(filters.showing==null||(state!=='unavailable')===filters.showing);
 function passesFilters(ctx,filmId,probed){
  const filters=ctx.request.filters,{anticipated,started,archive}=ctx;
  if(ctx.availability&&!passesAvailability(filters,ctx.availability.of(filmId).availability.state))return false;
@@ -982,7 +982,7 @@ export async function searchFilms(env,input,deps={}){
  if(request.sort==='recent'&&!(await personalUpdatedPresent(ctx.db)))ctx.request=request={...request,sort:'alphabetical'};
  ctx.capabilities=deps.availability?WITH_AVAILABILITY:{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS,facets:FACETS};
  // An identity lookup has no order and no filter to apply.
- const usesAvailability=Boolean(deps.availability)&&request.mode!=='identity'&&(request.sort==='availability'||Object.hasOwn(request.filters,'available')||Object.hasOwn(request.filters,'soon'));
+ const usesAvailability=Boolean(deps.availability)&&request.mode!=='identity'&&(request.sort==='availability'||['available','soon','showing'].some(param=>Object.hasOwn(request.filters,param)));
  const cursorSort=request.sort==='relevance'||request.sort==='recent'||(request.sort==='availability'&&usesAvailability)?request.sort:'alphabetical';
  const started=ctx.now();
  const digest=queryDigest(request);
@@ -1004,7 +1004,7 @@ export async function searchFilms(env,input,deps={}){
  const refuseAvailability=error=>{
   if(error?.code!=='availability_unavailable')throw error;
   const facet={capability:'unavailable',reason:error.reason};
-  return refusal([...(request.sort==='availability'?[{kind:'sort',facet:'availability',...facet}]:[]),...(['available','soon'].some(param=>Object.hasOwn(request.filters,param))?[{kind:'filter',facet:'availability',...facet}]:[])],{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS});
+  return refusal([...(request.sort==='availability'?[{kind:'sort',facet:'availability',...facet}]:[]),...(['available','soon','showing'].some(param=>Object.hasOwn(request.filters,param))?[{kind:'filter',facet:'availability',...facet}]:[])],{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS});
  };
  // An identity lookup applies no filter.
  if(personalFilters(request.filters)&&request.mode!=='identity'){
