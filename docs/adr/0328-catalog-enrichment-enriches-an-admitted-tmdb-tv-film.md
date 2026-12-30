@@ -48,7 +48,7 @@ Letterboxd stays the only credit source of a TV Film. TMDB aggregate credits rem
 
 ### 4. Letterboxd agreement
 
-A TV anchor is agreed only when the page proves the same TV id by the page rule of ADR 0262 decision 2. A movie id or another TV id on the page is the existing identity disagreement.
+A TV anchor is agreed only when the page proves the same TV id by the page rule of ADR 0262 decision 2. A movie id or another TV id on the page is the existing identity disagreement, except a movie id retired from this same Film (ADR 0057, or `tmdb_dead` under ADR 0327): that is history, not a disagreement.
 
 ### 5. Settled TV Films enter by computation
 
@@ -76,7 +76,8 @@ Acceptance authorizes implementation and, with its ordinary deployment, the natu
 ## Evidence
 
 - **Original decision:** [card comment](https://trello.com/c/6AaszetE#comment-6b34f3d1e43d10a9a6f27eb5).
-- **Implementation:** not started. Current code: [`catalog-enrichment-plan.js`](../../src/catalog-enrichment-plan.js), [`catalog-enrichment-sources.js`](../../src/catalog-enrichment-sources.js), [`catalog-enrichment-producer.js`](../../src/catalog-enrichment-producer.js).
+- **Number and the §4 retired-id exception:** [card comment](https://trello.com/c/6AaszetE#comment-6b3507980590c90d80544592), 2026-12-30 (drafted as 0327, which ADR 0327 of AIR-620 took first).
+- **Implementation:** AIR-1299. Code: [`catalog-enrichment-plan.js`](../../src/catalog-enrichment-plan.js), [`catalog-enrichment-sources.js`](../../src/catalog-enrichment-sources.js), [`catalog-enrichment-producer.js`](../../src/catalog-enrichment-producer.js).
 - **Dated verification:** the counts in Context, 2026-12-30.
 - **Uncertainty:** TMDB TV response shapes need recorded fixtures; Wikidata P4983 coverage of the 14 Films is not measured.
 
