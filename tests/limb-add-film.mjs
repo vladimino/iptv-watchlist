@@ -304,4 +304,31 @@ assert.equal((await call('/api/admin/limb/answers')).body.answers.find(a=>a.key=
  await go('discovery_not_film',mark);
  assert.equal((await tool('admin_preview',{action:'discovery_not_film',key:steppe})).body.notFilm,false);
 }
+// ADR 0311 amendment 2: a record whose title, year and length agree with a removed Film leaves the queue (the page and `limb_read` read the same handler), and comes back with the film.
+{
+ const steppe='степь|2001',film=filmOf('500');
+ assert.equal(removed('500'),1);
+ const owner={headers:{'Cf-Access-Jwt-Assertion':adminJwt}};
+ const listed=async()=>(await call('/api/admin/limb/stuck',owner)).body.rows.map(row=>row.key);
+ assert.ok((await listed()).includes(steppe),'another title stays');
+ const writes=()=>count('SELECT COUNT(*) AS n FROM discovery_decision')+count('SELECT COUNT(*) AS n FROM discovery_intent');
+ const before=writes();
+ sqlite(file,`INSERT OR REPLACE INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('${film}',1,2001,95,'[]','{}','${T}')`);
+ sqlite(file,`INSERT INTO film_alias (film_id,kind,value) VALUES ('${film}','title','СТЕПЬ')`);
+ assert.ok(!(await listed()).includes(steppe));
+ assert.equal(writes(),before,'derived at read, nothing is written');
+ // Any one of the three that disagrees keeps the record in the queue.
+ for(const [column,other,own] of [['year',1990,2001],['runtime',140,95]]){
+  sqlite(file,`UPDATE film_metadata SET ${column}=${other} WHERE film_id='${film}'`);
+  assert.ok((await listed()).includes(steppe),column);
+  sqlite(file,`UPDATE film_metadata SET ${column}=${own} WHERE film_id='${film}'`);
+ }
+ assert.ok(!(await listed()).includes(steppe));
+ // The owner's own search says the film is removed, not that the catalogue lacks it.
+ const found=await call('/api/admin/limb/candidates?key='+encodeURIComponent(steppe)+'&q='+encodeURIComponent('https://www.themoviedb.org/movie/500'),owner);
+ assert.deepEqual([found.body.candidates[0].refusal,found.body.candidates[0].removedFilmId],['film_removed',film],JSON.stringify(found.body));
+ const restored=await call('/api/admin/films/'+encodeURIComponent(film)+'/removal',{method:'POST',headers:headers('film_removal'),body:JSON.stringify({action:'restore'})});
+ assert.equal(restored.body.result,'restored',JSON.stringify(restored.body));
+ assert.ok((await listed()).includes(steppe),'restoring brings the record back');
+}
 console.log('limb-add-film: ok');

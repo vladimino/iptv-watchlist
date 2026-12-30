@@ -19,6 +19,29 @@ export async function removedFilmIds(env,ids){
  }
 }
 
+// ADR 0311 amendment 2: what the «Лимб» queue compares an unresolved record with. One statement driven by the removal view, so it grows with the removed Films only.
+export const REMOVED_MATCH_SQL="SELECT f.original_title AS originalTitle,m.year AS year,m.runtime AS runtime,"
+ +"(SELECT d.value FROM film_dimension d WHERE d.film_id=rm.film_id AND d.dimension='localization') AS title,"
+ +"(SELECT json_group_array(a.value) FROM film_alias a WHERE a.film_id=rm.film_id) AS aliases"
+ +" FROM film_removed rm CROSS JOIN film f ON f.id=rm.film_id LEFT JOIN film_metadata m ON m.film_id=f.id";
+// TMDB movie ids held by a removed Film; `tmdb_dead` is the id a Film held before TMDB removed it.
+export const REMOVED_MOVIE_IDS_SQL="SELECT e.value AS tmdbId,rm.film_id AS filmId FROM film_removed rm CROSS JOIN film_external_id e ON e.film_id=rm.film_id AND e.scheme IN ('tmdb','tmdb_dead') WHERE e.value IN (SELECT value FROM json_each(?))";
+async function removalRows(env,sql,params){
+ const db=database(env);
+ if(!db)return [];
+ try{return await many(db,sql,params);}
+ catch(error){
+  if(ABSENT.test(String(error?.message)+' '+String(error?.cause?.message)))return [];
+  throw error;
+ }
+}
+export const removedFilmFacts=async env=>(await removalRows(env,REMOVED_MATCH_SQL,[])).map(row=>({titles:[row.title,row.originalTitle,...JSON.parse(row.aliases||'[]')].filter(Boolean),year:row.year??null,runtime:row.runtime??null}));
+// -> Map of TMDB movie id to the removed `film.id`, for those of `ids` that are removed.
+export async function removedMovieIds(env,ids){
+ if(!ids.length)return new Map();
+ return new Map((await removalRows(env,REMOVED_MOVIE_IDS_SQL,[JSON.stringify(ids)])).map(row=>[String(row.tmdbId),row.filmId]));
+}
+
 // Every way an Event names a removed Film: its `film.id`, the ids merged into it and its trusted claims. One statement driven by the removal view, so it reads nothing while no Film is removed.
 export const REMOVED_REFERENCES_SQL="SELECT rm.film_id AS filmId,e.scheme AS scheme,e.value AS value FROM film_removed rm LEFT JOIN film_external_id e ON e.film_id=rm.film_id AND e.trusted=1 AND e.conflicting=0"
  +" UNION ALL SELECT r.from_id,NULL,NULL FROM film_removed rm CROSS JOIN film_redirect r ON r.to_film_id=rm.film_id";
