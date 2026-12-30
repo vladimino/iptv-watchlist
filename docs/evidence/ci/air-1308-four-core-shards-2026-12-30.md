@@ -1,6 +1,6 @@
 # AIR-1308: four core shards and refitted weights
 
-30 Dec 2026 (UTC). [AIR-1308](https://trello.com/c/JvbuWy6i). The owner chose four shards after the AIR-985 evidence ([PR #2607](https://github.com/vladimino/iptv-watchlist/pull/2607)). Built on `origin/main` `be9f64b8`. No test is added to or taken out of the core selection by the split, and no threshold changes. **The times below are modelled; no four-shard run exists yet.**
+30 Dec 2026 (UTC). [AIR-1308](https://trello.com/c/JvbuWy6i). The owner chose four shards after the [AIR-985 evidence](air-985-shard-runner-capacity-2026-12-30.md). Built on `origin/main` `be9f64b8`. No test is added to or taken out of the core selection by the split, and no threshold changes. **The times below are modelled; no four-shard run exists yet.**
 
 ## Change
 
@@ -32,4 +32,5 @@ Source: the 40 newest complete core runs (32 pull request, 8 push), created 30 D
 
 - Until the owner adds `Test shard 4 of 4` to the required checks, a failing fourth shard stops the deploy but not a merge.
 - Once it is required, an open pull request whose last run predates this change needs a new run, because that run has no fourth check.
+- **Rollback once the check is required:** the owner first removes `Test shard 4 of 4` from the ruleset, then the revert merges. Otherwise every pull request is blocked, the revert included ([runbook](../../runbooks/deployment.md#removing-a-required-test-job)).
 - Compare 20 core runs after the merge with this table. A mean max above about 420 s means the model does not hold.

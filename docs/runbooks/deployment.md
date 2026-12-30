@@ -132,6 +132,15 @@ The daily commit reads the active discovery ledger as bytes when the stored obje
 
 Node measurements of this path are not the isolate limit. The dated synthetic reading and its limits are in [the 3 November memory evidence](../evidence/epg-commit-memory-2026-11-03.md). A separate workerd reading of the fixed-length put is in [the 3 November R2 length evidence](../evidence/epg-r2-known-length-2026-11-03.md). Neither applies an isolate memory cap, and a green deploy does not by itself show that a live commit will stay under the limit.
 
+## Removing a required test job
+
+This applies to a revert of the fourth core shard and to any other change that removes or renames a required test job.
+
+1. The owner first removes that check, for example `Test shard 4 of 4`, from the required checks of the `main-quality-gate` ruleset.
+2. Only then merge the change that removes the job.
+
+In the opposite order no pull request can merge, the revert included: its run has no such job, so the required check never reports. If the check was never added to the ruleset, step 1 does not apply. Removing the check does not weaken the deploy, which follows `needs` in the workflow.
+
 ## Moving a pipeline to a Cloudflare executor
 
 This is the operator sequence of the shared reliability contract ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md), Accepted; [reference](../reference/orchestration-reliability.md#rollout-and-rollback)). It applies to EPG publication, Discovery and Ratings one domain at a time; Predictions stay on the hourly ChatGPT task. No step is part of deployment. This is a **high-impact L3** producer ownership transition: the Product Owner approves an explicit bounded domain-specific plan with its holdpoints. One plan can include preflight, readbacks and staged commands; it does not remove the required verified drain and fencing or authorize unrelated task changes.

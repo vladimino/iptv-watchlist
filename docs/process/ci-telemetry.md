@@ -1,6 +1,6 @@
 # CI timing and flake telemetry
 
-`scripts/ci-telemetry.mjs` is a read-only report over the recent runs of `.github/workflows/ci.yml`. It is a measurement aid, **not a required check and not a gate**: no workflow, hook, classification or weight reads it, and its triggers never block merge or deploy.
+`scripts/ci-telemetry.mjs` is a read-only report over the recent runs of `.github/workflows/ci.yml`. It is a measurement aid, **not a required check and not a gate**: no workflow or hook reads it automatically, and its triggers never block merge or deploy. Its saved bundle is the input of the manual [weight refit](#refit-the-core-shard-weights).
 
 ## One command
 
