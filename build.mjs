@@ -412,7 +412,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-search-reader.js','PersonSearchReader','const {isPersonId}=PersonIdRule;\n'+'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName}=PersonSearchNames;\n'+
   'const {database,many}=FilmPersonAuthority;\n'+
-  'const {readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
+  'const {readFemalePersons,readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
   'const {resolvePersonId,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\n'+
@@ -517,7 +517,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {database}=FilmPersonAuthority;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
-  'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
+  'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
   'const {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;\n'+
   'const {UNREAD_PORTRAIT,personPortraits}=FilmCredits;'),
  scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+
@@ -596,6 +596,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-release.js','FilmRelease','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {fetchTmdbRelease}=CatalogEnrichmentSources;\n'),
+ scopedImports('src/film-russian-recheck.js','FilmRussianRecheck','const {database,many}=FilmPersonAuthority;\n'+
+  'const {Plan}=CatalogEnrichmentPlan;\n'+
+  'const {MISSING,hour,nextShift,rankOf,scheduleRussianStatement,yearOf}=CatalogEnrichmentStore;\n'+
+  'const {releaseReady}=FilmRelease;\n'),
  scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\n'+
   'const {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\n'+
   'const {database,failed,many,one}=FilmPersonAuthority;\n'),
@@ -757,6 +761,7 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {deferRelease,dueReleaseRows,recheckRelease}=FilmRelease;\n'+
+  'const {dueRussianFilms,reopenRussian,scheduleRussianRecheck}=FilmRussianRecheck;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {readPersonFooterCounts}=PersonFooterCounts;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+

@@ -27,11 +27,12 @@ const clone=value=>structuredClone(value);
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
 assert.equal(built.status,0,built.stderr);
 const copy=path.join(root,'bundle.mjs');
-fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,readRefusalCauseClass,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,completedShowsByTmdb,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
+fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,readRefusalCauseClass,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
 const quiet=console.log;console.log=()=>{};
 const {__air586:B,default:worker}=await import(pathToFileURL(copy).href);
 console.log=quiet;
 
+const showsByTmdbOf=programme=>{const out=new Map();for(const entry of [...(programme?.films||[]),...(programme?.catalogFilms||[])]){if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;out.set(String(entry.tmdbId),[...(out.get(String(entry.tmdbId))||[]),...entry.shows]);}return out;};
 const H=3600000,RUN='run-586',NOW=Date.parse('2026-11-23T18:00:00Z');
 const show=(hours,channel='c')=>({channelId:channel,channel:channel.toUpperCase(),start:NOW+hours*H,end:NOW+hours*H+90*60000});
 const person=(kind,n)=>({id:'tmdb_'+kind+'/'+n,name:kind+' '+n,original:kind+' '+n});
@@ -94,8 +95,8 @@ const freshness={indexed:(item,film)=>!!item?.prediction&&(film?.genres||[]).inc
 }
 // 1c. Finds, completed-only (D1 published run) and record shows, with and without the title exclusion (both rule tags)
 for(const completedOnly of [true,false])for(const exclusion of [{state:'unavailable',keys:null},{state:'applied',rule:'strict_original_exact_year',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])},{state:'applied',rule:'strict_original_exact_year_v2',keys:new Set(['namesake\u00002001','unique title\u00001999','alone here\u00002005'])}]){
- const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,showsByTmdb:completedOnly?B.completedShowsByTmdb(programme):null,now:NOW,titleExclusion:exclusion,freshness});
- const projection=B.availableCatalogProjection(completedOnly?B.completedShowsByTmdb(programme):null,completedOnly);
+ const input=films=>({catalog:films,programme:clone(programme),watchlist:clone(watchlist),index:clone(index),profile:{version:1},metadata:clone(metadata),programmeRunId:RUN,pinned:true,completedOnly,showsByTmdb:completedOnly?showsByTmdbOf(programme):null,now:NOW,titleExclusion:exclusion,freshness});
+ const projection=B.availableCatalogProjection(completedOnly?showsByTmdbOf(programme):null,completedOnly);
  const kept=B.projectCatalogObject(clone(catalog),projection);
  assert.equal(Object.keys(kept).length,Object.keys(catalog).length,'every film stays for the identity bridge and the title exclusion');
  assert.ok(Object.values(kept).some(film=>!Object.hasOwn(film,'synopsis')),'a film that cannot be offered is kept as its skeleton');

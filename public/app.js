@@ -2965,13 +2965,15 @@ function similarScoreBadges(row){
  const prediction=row.prediction,chance=prediction&&Number.isFinite(prediction.probability)?Math.round(prediction.probability*100):null;
  return scoreBadgesHTML(ownRatingOf(row.film),prediction?prediction.rating:null,chance);
 }
+// ADR 0322: the tag of `/films` and the filmography (`PersonPage.rareHTML`): `rare` with a current or upcoming show, read from the lifecycle this card already shows.
+function similarRare(film,airing){const state=airing.availability?.state,programme=state==='available'?'archive':state;return typeof PersonPage==='undefined'?'':PersonPage.rareHTML({rarity:film.rarity,programme});}
 function similarCard(row,now){
  const film=row.film,catalog=row.source==='catalog',scores=similarScoreBadges(row),airing=findsAiring(film,now,null);
  const year=film.year?String(film.year):'Год не указан',runtime=Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:'';
  const original=film.original&&film.original!==film.title?`<p class="original">${escapeHTML(film.original)}</p>`:'';
  const genres=(film.genres||[]).filter(Boolean);
  const both=scores.includes('score-actual')&&scores.includes('score-predicted');
- return `<article class="film-similar-card ${catalog?'is-catalog':'is-watchlist'}${scores?both?' has-both-scores':' has-score':''}" data-similar-source="${row.source}" data-similar-id="${escapeHTML(String(film.id))}">${scores}<div class="film-head"><div class="film-similar-poster">${catalog&&catalogIsDiscoveryNew(film)?similarBadge('new'):''}${soonBadge(film,{now,shows:findsWindowShows(film,now,null)})}${similarPoster(film)}</div><div class="film-info"><h3>${similarTitle(film)}${letterboxdLink(film,{catalog})}</h3>${original}<span class="film-year">${escapeHTML(year)}${runtime}</span>${countriesLine(film)}${genres.length?`<div class="film-tags">${genres.map(escapeHTML).join(' · ')}</div>`:''}${catalog?'':similarBadge(row.badge)}</div></div><p class="film-similar-airing">${escapeHTML(airing.text)}</p><p class="film-similar-reason">${escapeHTML(row.label)}</p></article>`;
+ return `<article class="film-similar-card ${catalog?'is-catalog':'is-watchlist'}${scores?both?' has-both-scores':' has-score':''}" data-similar-source="${row.source}" data-similar-id="${escapeHTML(String(film.id))}">${scores}<div class="film-head"><div class="film-similar-poster">${catalog&&catalogIsDiscoveryNew(film)?similarBadge('new'):''}${soonBadge(film,{now,shows:findsWindowShows(film,now,null)})}${similarPoster(film)}</div><div class="film-info"><h3>${similarTitle(film)}${letterboxdLink(film,{catalog})}</h3>${original}<span class="film-year">${escapeHTML(year)}${runtime}</span>${countriesLine(film)}${genres.length?`<div class="film-tags">${genres.map(escapeHTML).join(' · ')}</div>`:''}${similarRare(film,airing)}${catalog?'':similarBadge(row.badge)}</div></div><p class="film-similar-airing">${escapeHTML(airing.text)}</p><p class="film-similar-reason">${escapeHTML(row.label)}</p></article>`;
 }
 // The last markup written into #film-similar-cards. An identical refresh keeps that DOM, so a focused title stays focused.
 let similarMarkup='';

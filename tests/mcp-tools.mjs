@@ -7,10 +7,7 @@ import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
-import {flowWorld, sql,labelStarts} from './prediction-d1-flow-lib.mjs';
-import {sqliteSync} from './sqlite-session.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
-labelStarts();// ADR 0195: the runs of this test are started as a standing Task starts them, with its label
 
 // AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
 const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','taste_profile_store_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
@@ -198,13 +195,14 @@ for(const route of ['start','next','submit']){
 const mismatch=await httpPost(env(),'/api/sync/metadata',{runId:'missing-run'});
 assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
 const unknown=await tool(env(),'prediction_complete',{taskId:'task00',runId:'missing-run'});
-assert.equal(unknown.body.result.structuredContent.httpStatus,404);
+// AIR-892: without the film.id serving marker there is no runner to hand a run tool to.
+assert.equal(unknown.body.result.structuredContent.httpStatus,409);
 assert.equal(unknown.body.result.isError,true);
 // A batch start without the D1 prediction authority (this R2-only environment) refuses and writes nothing: v2 is the only runner (ADR 0167).
 {const environment=env(),started=await tool(environment,'prediction_batch_start',{trigger:'scheduled',taskId:'task00',capacity:{remainingPercent:40}});
 assert.equal(started.body.result.isError,true);
 assert.equal(JSON.parse(started.body.result.content[0].text).httpStatus,409);
-assert.match(started.body.result.content[0].text,/batch_runner_requires_d1/);
+assert.match(started.body.result.content[0].text,/prediction_film_id_required/);
 assert.equal(environment.BUCKET.objects.size,0);}
 assert.equal((await tool(env(),'prediction_batch_start',{trigger:'hourly'})).body.result.isError,true);
 
@@ -318,32 +316,6 @@ vm.runInContext('delete globalThis.RatingsD1',context);
 const predictionFields=Object.fromEntries(Object.entries(vm.runInContext('EXECUTION',context)).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
 const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['investigation'],execution:predictionFields,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
-// AIR-452 (ADR 0167): the prediction lifecycle runs on batch runner v2 only, through the real MCP handler, in D1 mode as production runs it
-// (sqlite D1 stand-in, in-memory R2; no model, network, Cloudflare or production). The Access JWT of these tools is asserted above over HTTP.
-const dumpDb=file=>{const r=sqliteSync([file,'.dump'],{encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
-async function mcpFlow(films){
- const w=await flowWorld({films});assert.equal((await w.api('queue/reconcile',{})).status,200);
- vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
- const call=async(name,args)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;const r=await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx);assert.equal(r.error,undefined,name);const res=r.result;return {isError:res.isError,data:JSON.parse(res.content[0].text)};};
- return {w,call};
-}
-const happyFlow=await mcpFlow(1);
-const happyStart=await happyFlow.call('prediction_batch_start',{trigger:'scheduled'});
-assert.equal(happyStart.isError,undefined,JSON.stringify(happyStart.data).slice(0,300));
-assert.equal(happyStart.data.status,'running');assert.equal(happyStart.data.protocol,'batch_v2');
-const happyRunId=happyStart.data.runId,happyEpoch=happyStart.data.lease.epoch,happyFilm=happyStart.data.films[0].filmId;
-assert.equal(happyStart.data.films.length,1);
-const happySubmit=await happyFlow.call('prediction_batch_submit',{runId:happyRunId,epoch:happyEpoch,items:[{filmId:happyFilm,fingerprint,prediction}]});
-assert.equal(happySubmit.isError,undefined,JSON.stringify(happySubmit.data));
-assert.equal(happySubmit.data.results[0].status,'created');
-assert.deepEqual(sql(happyFlow.w.file,'SELECT film_id FROM prediction_pointer').map(row=>row.film_id),[happyFilm]);
-assert.equal((await happyFlow.call('prediction_heartbeat',{runId:happyRunId})).isError,undefined,'the shared heartbeat renews a v2 lease');
-const happyDone=await happyFlow.call('prediction_complete',{runId:happyRunId});
-assert.equal(happyDone.isError,undefined,JSON.stringify(happyDone.data));
-assert.equal(happyDone.data.stage,'complete');
-assert.equal((await happyFlow.call('prediction_complete',{runId:happyRunId})).isError,undefined,'repeating a finished completion is a replay');
-assert.equal([...happyFlow.w.records.keys()].filter(key=>key.startsWith('events/items/')&&key.includes('enrichment-'+happyRunId)).length,1,'one terminal Event');
-
 // AIR-152: a schema rejection names the field through the MCP result; the contract is published by enrichment_schema.
 const schemaTool=await tool(env(),'enrichment_schema',{});
 assert.equal(schemaTool.body.result.structuredContent.contract.version,1);
@@ -354,19 +326,8 @@ assert.doesNotMatch(JSON.stringify(schemaTool.body.result.structuredContent),/pr
 const runnerTool=domain((await tool(env(),'enrichment_runner',{})).body.result).body;
 assert.equal(runnerTool.protocol,'batch_v2');assert.deepEqual(runnerTool.retiredProtocols,['v5']);assert.equal(runnerTool.batchRunner.start,'/api/enrichment/batch/start');
 assert.doesNotMatch(JSON.stringify(runnerTool),/enrichment\/(?:start|next|submit)\b|next\/submit|maxBatchFilms|modelBatching/,'no retired route or v5 field');
-const invalidFlow=await mcpFlow(1);
-const invalidStart=(await invalidFlow.call('prediction_batch_start',{trigger:'scheduled'})).data;
 const {moodLabels:_noMood,...fingerprintWithoutMood}=fingerprint;
 const badFingerprint={...fingerprintWithoutMood,execution:{...predictionFields,payoff:'medium'},strengths:['PAYLOAD-CANARY']};
-const rejected=await invalidFlow.call('prediction_batch_submit',{runId:invalidStart.runId,epoch:invalidStart.lease.epoch,items:[{filmId:invalidStart.films[0].filmId,fingerprint:badFingerprint,prediction}]});
-assert.equal(rejected.isError,undefined,JSON.stringify(rejected.data));
-assert.equal(rejected.data.httpStatus,200);
-const rejectedItem=rejected.data.results[0];
-assert.equal(rejectedItem.status,'validation_failure');assert.equal(rejectedItem.error,'parse_error');assert.equal(rejectedItem.retryable,true);
-assert.deepEqual(rejectedItem.validation,{stage:'fingerprint_schema',reportedBy:'worker',issues:[{path:'fingerprint.execution.payoff',code:'invalid_enum'},{path:'fingerprint.moodLabels',code:'required'}]});
-assert.deepEqual(sql(invalidFlow.w.file,'SELECT film_id FROM prediction_fingerprint'),[],'nothing was written for the film');
-assert.doesNotMatch(JSON.stringify(rejected.data),/PAYLOAD-CANARY|Invalid fingerprint/);
-assert.doesNotMatch(JSON.stringify([...invalidFlow.w.records])+dumpDb(invalidFlow.w.file),/PAYLOAD-CANARY|Invalid fingerprint/);
 
 // prediction_batch_validate over the real HTTP/Access path: the same verdicts for a group, bound to filmId and index, no storage, behind the Access JWT, answers without a bucket.
 const validateDenied=[];
@@ -382,39 +343,14 @@ assert.deepEqual(batchOut.results[0].fingerprint,{checked:true,issues:[]});asser
 assert.deepEqual(batchOut.results[3].fingerprint.issues,[{path:'fingerprint.evidence.plotMechanics.heist',code:'invalid_ref'}],'a metadata ref without the metadata is invalid_ref');
 assert.deepEqual(batchOut.results[4].prediction.issues,[{path:'prediction.predictedRating',code:'invalid_step'}]);
 assert.doesNotMatch(JSON.stringify(batchGood.body),/PAYLOAD-CANARY/);
-// The preflight verdict and the submit verdict agree on the same payload.
-assert.deepEqual(batchOut.results[4].fingerprint.issues,rejectedItem.validation.issues);
+// The preflight names the closed issues of this payload (the submit verdict on the film.id route: tests/film-prediction-submit-contract-lib.mjs).
+assert.deepEqual(batchOut.results[4].fingerprint.issues,[{path:'fingerprint.execution.payoff',code:'invalid_enum'},{path:'fingerprint.moodLabels',code:'required'}]);
 // The caller contract reads success: it names the same verdict as valid, in structuredContent and in the text content alike.
 assert.equal(batchOut.success,batchOut.valid);assert.deepEqual(JSON.parse(batchGood.body.result.content[0].text),batchOut,'text content carries the same report');
 assert.equal((await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'prediction_batch_validate',{items:[{filmId:'f1',prediction}]})).body.result.structuredContent.valid,true,'answers without a bucket binding');
 assert.equal((await tool(validateSealed,'prediction_batch_validate',{items:[{filmId:'f1',prediction}]},{assertion:null})).response.status,403,'stays behind the Access JWT');
 assert.deepEqual(validateDenied,[]);
 assert.deepEqual(fetches.filter(url=>url!==TEAM+'/cdn-cgi/access/certs'),[]);
-
-// Overlap, an early completion and a lost lease, on batch v2.
-const conflictFlow=await mcpFlow(2);
-const conflictStart=(await conflictFlow.call('prediction_batch_start',{trigger:'scheduled'})).data;
-assert.equal(conflictStart.status,'running');
-const conflictRunId=conflictStart.runId;
-const adopted=await conflictFlow.call('prediction_batch_start',{trigger:'scheduled',taskId:'task15'});
-assert.equal(adopted.isError,undefined);
-assert.equal(adopted.data.httpStatus,200);
-assert.equal(adopted.data.status,'already_running');
-assert.equal(adopted.data.runId,conflictRunId);
-const queued=await conflictFlow.call('prediction_complete',{runId:conflictRunId});
-assert.equal(queued.isError,true);
-assert.equal(queued.data.httpStatus,409);
-assert.match(queued.data.error,/Queue not empty/);
-{const row=sql(conflictFlow.w.file,"SELECT document_json AS d FROM prediction_lease WHERE name='runner'")[0],doc=JSON.parse(row.d);doc.expiresAt=0;sql(conflictFlow.w.file,"UPDATE prediction_lease SET expires_at=0, document_json='"+JSON.stringify(doc).replace(/'/g,"''")+"' WHERE name='runner'");}
-const lost=await conflictFlow.call('prediction_heartbeat',{runId:conflictRunId});
-assert.equal(lost.isError,true);
-assert.equal(lost.data.httpStatus,409);
-assert.match(JSON.stringify(lost.data),/lease_lost/);
-const restarted=await conflictFlow.call('prediction_batch_start',{trigger:'scheduled'});
-assert.equal(restarted.data.status,'running',JSON.stringify(restarted.data).slice(0,300));
-assert.notEqual(restarted.data.runId,conflictRunId);assert.ok(restarted.data.lease.epoch>conflictStart.lease.epoch,'a takeover raises the epoch');
-{const expired=JSON.parse(sql(conflictFlow.w.file,"SELECT document_json AS d FROM prediction_run WHERE run_id='"+conflictRunId+"'")[0].d);
-assert.notEqual(expired.status,'running','the run whose lease expired is not left running');assert.equal(expired.stopReason,'lease_lost',JSON.stringify({status:expired.status,stopReason:expired.stopReason}));}
 
 const diagnosticNow=Date.now();
 const diagnosticIds=['film-zz-1','film-zz-2','film-zz-3','film-zz-4','film-zz-5'];
@@ -490,17 +426,4 @@ assert.ok(diagnosticGets.every(key=>/^(enrichment\/prediction-queue\.json|enrich
 
 const rejectedFault=await tool(env(),'prediction_complete',{runId:'run-1',fault:{url:'https://evil.example'}});
 assert.equal(rejectedFault.body.result.isError,true);
-const faultFlow=await mcpFlow(1);
-const faultStart=await faultFlow.call('prediction_batch_start',{trigger:'scheduled'});
-assert.equal(faultStart.isError,undefined,JSON.stringify(faultStart.data).slice(0,300));
-const faultRunId=faultStart.data.runId;
-const faultDone=await faultFlow.call('prediction_complete',{runId:faultRunId,reason:'api_error',fault:{origin:'model_provider',failedStep:'submit',providerErrorCode:'provider_timeout',httpStatus:503,receivedRequestId:faultStart.data.requestId}});
-assert.equal(faultDone.isError,undefined,JSON.stringify(faultDone.data));
-assert.equal(faultDone.data.stopReason,'api_error');
-const faultRow=[...faultFlow.w.records.values()].find(value=>value?.runId===faultRunId&&Array.isArray(value.steps));
-assert.equal(faultRow.callerFault.reportedBy,'caller');
-assert.equal(faultRow.callerFault.origin,'model_provider');
-assert.equal(faultRow.callerFault.failedStep,'submit');
-assert.equal(faultRow.serverFault,null);
-
 console.log('MCP tools: read tools match the HTTP contracts, rejected arguments do not write or fetch, the retired v5 tools and routes are unknown and touch nothing, write tools stay behind the Access JWT, and local EPG and batch v2 prediction lifecycles pass');

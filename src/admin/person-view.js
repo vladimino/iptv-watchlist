@@ -34,8 +34,11 @@ function adminPersonReason(reason) {
   return ADMIN_PERSON_REASON_TEXT[reason] || (reason ? 'Не получилось прочитать. Повторите позже.' : '');
 }
 // «актёр, режиссёр» as quiet text.
-function adminPersonRoles(roles) {
-  return adminEscape((roles || []).map(role => ADMIN_PERSON_ROLE_TEXT[role] || 'участник').join(', '));
+function adminPersonRole(role, gender) {
+  return role === 'actor' && gender === 'female' ? 'актриса' : ADMIN_PERSON_ROLE_TEXT[role] || 'участник';
+}
+function adminPersonRoles(roles, gender) {
+  return adminEscape((roles || []).map(role => adminPersonRole(role, gender)).join(', '));
 }
 // The one display name of a Person card or row: the canonical name, else the original-alphabet name, else the state of the name.
 function adminPersonTitle(card) {
@@ -58,7 +61,7 @@ function adminPersonHit(row, state) {
   }
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
-  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row));
+  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row), row.gender);
 }
 // A hit on a former name is never shown as a normal match (ADR 0270): one quiet line under the name.
 function adminPersonFormerName(row) {
@@ -66,8 +69,8 @@ function adminPersonFormerName(row) {
   const term = row.matched && row.matched.term;
   return `<small class="pl-former">совпало с прежним именем${term ? ' «' + adminEscape(term) + '»' : ''}</small>`;
 }
-function adminPersonRowLink(id, href, current, name, roles, former = '') {
-  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${adminPersonRoles(roles)}</span></a>`;
+function adminPersonRowLink(id, href, current, name, roles, former = '', gender) {
+  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${adminPersonRoles(roles, gender)}</span></a>`;
 }
 
 function adminPersonUnavailable(group) {
@@ -169,7 +172,7 @@ function adminPersonDetailTyped(detail) {
 // Roles and the two counts. A count that could not be read has no row.
 function adminPersonFacts(person) {
   const counters = person.counters || {};
-  const rows = [['Роли', adminPersonRoles(person.roles)], ['Фильмы', counters.films], ['Ты видел', counters.watched]]
+  const rows = [['Роли', adminPersonRoles(person.roles, person.gender)], ['Фильмы', counters.films], ['Ты видел', counters.watched]]
     .filter(([, value]) => value !== '' && value !== null && value !== undefined).map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
   return rows ? `<dl class="pc-credits">${rows}</dl>` : '';
 }

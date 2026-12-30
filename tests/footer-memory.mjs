@@ -93,9 +93,10 @@ assert.deepEqual(JSON.parse(JSON.stringify(identity)),identityOf(current),'ident
 assert.ok(Object.values(identity).every(record=>!Object.hasOwn(record,'title')&&!Object.hasOwn(record,'poster')),'no title or poster is read');
 
 // ---- 2. coverage without per-film copies equals the overlay version ----
+const showsByTmdbOf=(programme=>{const out=new Map();for(const entry of [...(programme?.films||[]),...(programme?.catalogFilms||[])]){if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;out.set(String(entry.tmdbId),[...(out.get(String(entry.tmdbId))||[]),...entry.shows]);}return out;});
 function legacyCoverage(report,catalog,index,profile,at,freshness,completedOnly){
- const groups=new Map(),completed=completedOnly?ctx.completedShowsByTmdb(report):null;
- const overlay=film=>completedOnly&&completed!=null?ctx.withCompletedShows(film,completed,report?.runId,true):film;
+ const groups=new Map(),completed=completedOnly?showsByTmdbOf(report):null;
+ const overlay=film=>completedOnly&&completed!=null?{...film,shows:completed.get(String(film.tmdbId))||[],showsProgrammeRunId:report?.runId}:film;
  for(const film of [...(report?.films||[]),...Object.values(catalog||{})].map(overlay)){
   const tmdbId=String(film?.tmdbId||'').trim();if(!tmdbId)continue;
   const identity='tmdb:'+tmdbId,group=groups.get(identity)||{ids:new Set(),films:[]};
@@ -137,7 +138,7 @@ const freshness=await ctx.predictionFreshness({},profile);
 for(const completedOnly of [false,true]){
  const at=Date.now();
  const expected=legacyCoverage(programme,catalog,index,profile,at,freshness,completedOnly);
- assert.deepEqual({...ctx.canonicalCoverageSummary(programme,catalog,index,profile,at,freshness,completedOnly,false,null,completedOnly?ctx.completedShowsByTmdb(programme):null)},expected,'coverage, completedOnly='+completedOnly);
+ assert.deepEqual({...ctx.canonicalCoverageSummary(programme,catalog,index,profile,at,freshness,completedOnly,false,null,completedOnly?showsByTmdbOf(programme):null)},expected,'coverage, completedOnly='+completedOnly);
  assert.ok(expected.windowFilmsTotal>0&&expected.cacheOffWindowTotal>0&&expected.currentPredictionsTotal>0,'the fixture reaches every coverage branch');
 }
 

@@ -72,7 +72,7 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
    :{status:'complete_with_gaps',reason:'unusable',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,'gaps'),gaps:['portrait_unusable']};
   const unitKey=`enrich:pn:${work.personId}:portrait:${work.source}`;
   const requestId=await causeDigest({unitKey,sourceVersion,refreshEpoch:work.refreshEpoch,planEpoch:work.planEpoch});
-  const effect={portrait:{status:found.status,reference:found.reference,sourceFile:found.sourceFile,license:found.license,licenseUrl:found.licenseUrl,attribution:found.attribution},proof:found.proof,sourceVersion};
+  const effect={portrait:{status:found.status,reference:found.reference,sourceFile:found.sourceFile,license:found.license,licenseUrl:found.licenseUrl,attribution:found.attribution},...(found.gender?{gender:found.gender}:{}),proof:found.proof,sourceVersion};
   const result=await deps.commit(env,{personId:work.personId,unitKey,requestId,at:now,source:work.source,part:'portrait',guards:{...guards,personRevision:person.revision},effect,outcomeStatement:outcomeStatement({work,outcome,generation,leaseId,now,personRevision:person.revision})});
   const status=checked(result);
   return {ran:true,outcome,recorded:status==='applied',status,...(status==='guarded_out'?{reason:'guarded_out'}:{})};
@@ -96,7 +96,7 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
   display:names.display,
   // every accepted original and variant is persisted with its own provenance, whether or not the display changes (an owner-protected display still receives credible aliases; Latin-only originals are kept)
   variants:names.variants,original:decision.original,conflicts:decision.conflicts,
-  proof:found.proof,sourceVersion,
+  proof:found.proof,sourceVersion,...(found.gender?{gender:found.gender}:{}),
  };
  const hasWork=Boolean(effect.display)||effect.variants.length>0||Boolean(effect.original);
  const outcome={status:decision.display?'complete':'complete_with_gaps',reason:names.display?'written':decision.display?'display_kept':'no_russian_name',sourceVersion,digest:sourceVersion,codeVersion:CODE_VERSION,recheckAt:recheckAt(now,decision.display&&rankOf(decision.display)>=70?'complete':'gaps'),gaps:decision.display?null:['no_russian_name']};
