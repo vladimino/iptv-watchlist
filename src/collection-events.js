@@ -25,11 +25,12 @@ export async function readEventFilm(db,filmId){
 }
 
 // `statement` = [sql,params] that changes exactly one row when there is something to announce.
+// An Event already stored under a deterministic id means a concurrent caller committed the change with it (the loser's body differs only in its own `at` or counts).
 // -> 1 (change and Event committed) | 0 (the statement changes nothing, nothing committed) | null (no Events here: the caller writes the change alone).
 export async function publishChange(env,db,[sql,params],input){
  try{await publishEvent(env,input,{witness:[db.prepare(sql).bind(...params)]});return 1;}
  catch(error){
-  if(error?.code==='event_witness_unmatched')return 0;
+  if(error?.code==='event_witness_unmatched'||error?.code==='event_identity_conflict')return 0;
   if(UNAVAILABLE.has(error?.code))return null;
   throw error;
  }

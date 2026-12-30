@@ -136,6 +136,33 @@ await command({action:'rename',collectionId:D,name:'Westerns'});
 await command({action:'delete',collectionId:D});
 assert.deepEqual(news(),['renamed','deleted']);
 
+// Concurrent callers of one transition: the Event id is deterministic, so the loser answers "nothing to do".
+{
+ const race=world();
+ await runCollectionCommand(race.env,{action:'create',id:C,name:'Noir'},{origin:'site'});
+ for(const [n,delay] of [0,1,2].entries()){
+  const importKey='r'+n;
+  await Store.openImport(race.env,{importKey,collectionId:C,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:'+'abc'[n]}]});
+  await Store.settleImportItem(race.env,{importKey,itemKey:'1',filmId:'film:'+'abc'[n]});
+  const out=await Promise.allSettled([Store.finishImport(race.env,{importKey,state:'processed',at:T}),
+   new Promise(done=>setTimeout(done,delay)).then(()=>Store.finishImport(race.env,{importKey,state:'processed',at:'2026-12-01T00:00:00.00'+(n+1)+'Z'}))]);
+  assert.deepEqual(out.map(item=>item.status),['fulfilled','fulfilled'],String(out.find(item=>item.reason)?.reason));
+  assert.deepEqual(out.map(item=>item.value.changed).sort(),[false,true]);
+ }
+ assert.equal(sql(race.file,"SELECT COUNT(*) AS n FROM event_record WHERE json_extract(details,'$.kind')='imported'")[0].n,3);
+ exec(race.file,['a','b','c'].map(id=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,observation_id,source_key,rev,updated_at) VALUES ('film:${id}','watched',1,'${T}','owner','${id.repeat(64)}','k',1,'${T}');`).join(''));
+ await evaluateCollection(race.env,C);
+ exec(race.file,"UPDATE personal_fact SET value=0,rev=2;");
+ await evaluateCollection(race.env,C);
+ exec(race.file,"UPDATE personal_fact SET value=1,rev=3;");
+ const both=await Promise.all([evaluateCollection(race.env,C,{now:Date.parse(T)}),evaluateCollection(race.env,C,{now:Date.parse(T)+2})]);
+ assert.deepEqual(both.map(item=>item.outcome).sort(),['evaluated','skipped'].sort(),JSON.stringify(both));
+ assert.equal(both.find(item=>item.outcome==='skipped').reason,'contended');
+ // A full last page wraps at once: the next tick evaluates again.
+ for(const id of ['collection:2','collection:3','collection:4'])await runCollectionCommand(race.env,{action:'create',id,name:id},{origin:'site'});
+ for(let tick=0;tick<2;tick++)assert.equal((await sweepCollections(race.env,{page:2,pages:2})).evaluated,4);
+}
+
 // Without Events on D1 the change is stored and nothing is evaluated.
 {
  const off=world(false);

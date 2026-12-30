@@ -100,8 +100,9 @@ export async function sweepCollections(env,{now=Date.now(),page=SWEEP_PAGE,pages
  try{
   for(let turn=0;turn<pages;turn++){
    const after=(await one(db,'SELECT after_collection_id FROM collection_evaluation_cursor WHERE id=1'))?.after_collection_id??'';
-   const ids=(await many(db,'SELECT id FROM collection WHERE id>? ORDER BY id LIMIT ?',[after,page])).map(row=>row.id);
-   const next=ids.length<page?'':ids.at(-1);
+   // One row more than the page says whether another page follows, so a full last page wraps at once.
+   const found=(await many(db,'SELECT id FROM collection WHERE id>? ORDER BY id LIMIT ?',[after,page+1])).map(row=>row.id);
+   const ids=found.slice(0,page),next=found.length>page?ids.at(-1):'';
    for(const id of ids){
     const idle=await many(db,"SELECT import_key FROM collection_import WHERE collection_id=? AND state='open' AND updated_at<?",[id,new Date(now-IMPORT_IDLE_MS).toISOString()]);
     for(const row of idle)try{await finishImport(env,{importKey:row.import_key,state:'closed',at:new Date(now).toISOString()});out.closedImports++;}catch{/* the next tick repeats it */}
