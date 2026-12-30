@@ -86,7 +86,7 @@ function settingsValuesHtml(values){
   +settingsGroup('«Находки» на главной',SETTINGS_HOME.map(number))
   +settingsGroup('Ключи и адреса',[address,['Пользователь Letterboxd',values.letterboxdUsername??'не задан'],['Токен TMDB',settingsSet(set.tmdbToken)],['Бот и чат Telegram',set.telegram?'заданы':'не заданы'],['Проверка «сайт жив»',settingsSet(set.heartbeat),'внешний сервис']])
   +settingsGroup('Расписание',[['Программа передач','с '+settingsClock(schedule.epg)],['Letterboxd',schedule.letterboxd.map(settingsClock).join(' · ')]])
-  +settingsGroup('Функции',[['Сообщения о сбоях',on(features.monitor,'включены, '+transport,'выключены')],['Импорт архива Letterboxd',on(features.archiveImport,'включён','выключен')],['Проверка русских имён',on(features.personNameCheck,'включена','выключена')],['Новые правила русских названий',localization]])
+  +settingsGroup('Функции',[['Сообщения о сбоях',on(features.monitor,'включены, '+transport,'выключены')],['Импорт архива Letterboxd',on(features.archiveImport,'включён','выключен')],['Новые правила русских названий',localization]])
   +`<details><summary>Технические</summary><ul class="set-box">${[['Ожидание нижней сводки',settingsNumber(technical.footerTimeoutMs/1000)+' с']].map(settingsRow).join('')}</ul></details>`;
 }
 if(typeof document!=='undefined')startSettings();

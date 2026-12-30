@@ -415,7 +415,6 @@
  "migration-0111-catalog-enrichment-attention-index.mjs": 5,
  "person-enrichment-monitor.mjs": 5,
  "person-enrichment-producer.mjs": 5,
- "person-name-check.mjs": 5,
  "personal-aggregate.mjs": 5,
  "personal-baseline.mjs": 5,
  "personal-reassignment.mjs": 5,

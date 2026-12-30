@@ -165,7 +165,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
     schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3, findsRating: 4, findsChance: 70, findsCards: 5},
     editable: {available: false, reason: 'schema_missing'},
-    features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
+    features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
   const open = async ({lost = false, unread = false} = {}) => {
     const nodes = {}, listeners = {}, calls = [];
@@ -219,7 +219,7 @@ const rows = view => view.panel().split('<li ').slice(1);
       schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: Object.fromEntries(Object.keys(defaults).map(key => [names[key], effective(key)])),
       editable: {available: true, items: {...Object.fromEntries(Object.keys(defaults).map(key => [key, {value: effective(key), default: defaults[key], custom: rows[key]?.value != null, revision: rows[key]?.revision ?? 0}])),
         'epg.xml_url': {custom: rows['epg.xml_url']?.value != null, revision: rows['epg.xml_url']?.revision ?? 0}}},
-      features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}});
+      features: {monitor: 'off', archiveImport: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}});
     const nodes = {}, listeners = {}, posts = [];
     let reads = 0, focused = '';
     const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, value: '', attributes: {}, setAttribute(name, value) {this.attributes[name] = value;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}, focus() {focused = selector;}};

@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30; the name-check decisions are withdrawn by amendment 5 of 2026-12-30
 
 ## Context
 
@@ -131,3 +131,11 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Accepted risk.** Two different people of one name in one Film, in different sources or without a source key, are merged wrongly; the card's «Отменить» restores both. The row limit exception of [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-8-the-duplicate-candidates-may-exceed-the-row-limit) covers the candidate read; its larger cost is not measured on production.
 - **Rejected.** A new ledger basis (needs a migration for no behaviour); recording an owner `same` decision for each pair (it would attribute to the owner a decision they did not make); role-bound matching (the owner's direction).
 
+## Amendment 5 (Accepted, AIR-1312): the name check is withdrawn
+
+**Accepted** 2026-12-30 by the Product Owner, [approval source](https://github.com/vladimino/iptv-watchlist/pull/2631#issuecomment-8237110534). The owner was asked whether to cancel «Сомнительные имена», move AIR-1118/1120 to rejected and remove the AIR-1117 code in a separate small task, and answered: «да, отменяем, переноси обе в «Отклонено» и создавай очистку. это был бы расход ИИ ресурсов без должной ценности». Where the text above differs, this section applies.
+
+- **Owner decision.** The «Сомнительные имена» feature is cancelled and its code is removed ([AIR-1312](https://trello.com/c/fCsA6RH1)).
+- **Withdrawn.** In decision 1: the "doubtful names" list, the progress "checked N of M" and the important-People limit that served them. Decision 2 (the check) and amendment 3 (its voices for names DeepSeek wrote). Decision 3 (verdicts) and, in decision 4, the verdict rows.
+- **Unchanged.** The two sections, «no Russian name», duplicate candidates and the «different people» pairs of decision 4, decisions 5 to 8 as amended, and all other name enrichment.
+- **Consequences (engineering).** The Person lane step, the `PERSON_NAME_CHECK` flag, its Workers AI calls, tests and docs are removed. The table `person_name_check` of migration 0108 stays, unused: no migration and no drop. The pilot [evidence](../evidence/film-person/air-1114-person-name-check-pilot-2026-12-24.md) is history.

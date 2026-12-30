@@ -658,16 +658,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-plan.js','PersonEnrichmentPlan','const {nextClass}=CatalogEnrichmentPlan;\n'+
   'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
- scoped('src/domain/person-name-check.js','DomainPersonNameCheck'),
- scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;\n'+
-  'const {FIRST_VOICE}=DomainPersonNameCheck;'),
- scopedImports('src/person-name-check.js','PersonNameCheck','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {controlGuard,personLeaseGuard}=CatalogEnrichmentPlan;\n'+
-  'const {nameFactOf,preferredName}=CanonicalPersonReadModel;\n'+
-  'const {declaredLanguage}=LocalizationResolution;\n'+
-  'const {retryAt}=PersonEnrichmentPlan;\n'+
-  'const {runBatch,requestFor,MAX_BATCH}=PersonEnrichmentAi;\n'+
-  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,voicesOf,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
+ scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
@@ -805,7 +796,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
-  'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
+  'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
 scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {raisedPace,timerSleep}=D1Pacing;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+

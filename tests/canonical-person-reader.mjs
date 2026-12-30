@@ -613,7 +613,7 @@ const walk = async (env, input) => {
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   // The shared credit selection derives its canonical names through the pure name policy. The catalog reader also imports S7 for the identity route.
-  const policyOnly = ['src/person-name-check.js', 'src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-search-index-writer.js', 'src/film-credits-reader.js', 'src/catalog-enrichment-episode-d1.js'];
+  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-search-index-writer.js', 'src/film-credits-reader.js', 'src/catalog-enrichment-episode-d1.js'];
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');
@@ -626,8 +626,8 @@ const walk = async (env, input) => {
   const enrichmentImporters = [];
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
-  // the Worker integration point is the Person executor (ADR 0290), itself a person-enrichment module; the name check it runs (ADR 0296, off by default) is the only other importer. The Film drain imports none of them
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-name-check.js', 'src/prediction-executor.js'], 'only the ADR 0318 prediction executor (price and reply reading) and the name check outside the Person Enrichment modules imports them');
+  // the Worker integration point is the Person executor (ADR 0290), itself a person-enrichment module. The Film drain imports none of them
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/prediction-executor.js'], 'only the ADR 0318 prediction executor (price and reply reading) outside the Person Enrichment modules imports them');
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai', 'executor']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
   assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/person-enrichment-executor.js'"), 'the lane is scoped before the executor that calls it');
   // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it
