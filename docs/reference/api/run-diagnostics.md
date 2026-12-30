@@ -14,6 +14,8 @@ The correlation id is `X-Request-Id` when it matches `^[A-Za-z0-9_-]{1,80}$`; ot
 
 ## Caller fault and external stops
 
+Runs of the `film_id` route record neither `fault` nor server steps ([ADR 0325](../../adr/0325-the-film-id-runner-keeps-only-the-profile-fence.md), Proposed).
+
 `POST /api/enrichment/complete` accepts an optional `fault` object: `origin` (`worker_http`, `transport`, `model_provider`, `orchestrator`, `unknown`), `failedStep`, `providerErrorCode`, `httpStatus`, and `receivedRequestId`. The stored record is `reportedBy: "caller"` and `attribution: "caller_reported"`. That record is written only when `reason` is an external or other systemic stop (`api_error`, `model_unavailable`, `model_error`, `external_termination`, `quota`, `storage_error`, and the other `systemicReason` results). A missing reason, or `queue_empty`, `eligible_queue_empty`, `parse_error`, or `retry_backoff`, rejects `fault` with HTTP 400. The run stays in progress and no caller fault is stored. A duplicate complete stays idempotent and does not replace an existing fault. An invalid fault on a running run also returns 400 and does not stop the run. Provider codes that contain credential-like or prompt-like text are rejected. The fault is not copied onto the Event.
 
 `receivedRequestId` sets `callerAcknowledged` only on the step whose `requestId` is exactly that value. Any other id, including one the Worker never issued, leaves every step unacknowledged. Stored `delivery` stays `unconfirmed`.

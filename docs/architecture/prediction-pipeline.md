@@ -167,6 +167,8 @@ With the marker at `d1`: every auxiliary write is one D1 batch that asserts the 
 
 `PredictionExecutorWorkflow` (binding `PREDICTION_EXECUTOR_WORKFLOW`, [`src/prediction-executor.js`](../../src/prediction-executor.js)) computes predictions on Workers AI ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)). It is delivered disabled: the variable `PREDICTION_EXECUTOR` is absent, and only `on` lets the two-minute recovery tick create an instance ([continuous work](scheduling-and-orchestration.md#worker-prediction-executor-continuous-work-adr-0318-disabled)). No route creates one. It is a client of the batch contract above and adds no write path or queue.
 
+A submit refused with `profile_changed` (the Taste Profile was published during the portion) ends the portion with that reason; the next tick starts a portion under the new profile ([ADR 0325](../adr/0325-the-film-id-runner-keeps-only-the-profile-fence.md), Proposed).
+
 ```mermaid
 flowchart LR
   I[Workflow instance] --> G{PREDICTION_EXECUTOR, pause, spend limit}

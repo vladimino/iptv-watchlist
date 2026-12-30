@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
@@ -60,7 +61,7 @@ export async function executorCase({file,profileHash}){
  await searchCases();
  provenanceCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
- await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env})=>{
+ await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env,tool})=>{
   readyFilms(copy);
   const {runPredictionExecutorWorkflow}=await import(pathToFileURL(workerBundle().index).href);
   const step={do:async(name,config,work)=>work()},waits=[];
@@ -332,6 +333,42 @@ export async function executorCase({file,profileHash}){
    assert.equal(portion.status,'done',JSON.stringify(portion));assert.ok(portion.results.length>0);
    assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true}}]);
    delete env.PREDICTION_EXECUTOR_WORKFLOW;
+
+   // ADR 0325: a run pinned to a Taste Profile that is no longer active commits nothing and holds nothing; the portion ends under its own reason, not as a storage fault
+   const published={...JSON.parse(env.BUCKET.records.get('enrichment/profile/versions/3.json')),version:4,profileHash:'9'.repeat(64)};
+   env.BUCKET.records.set('enrichment/profile/versions/4.json',JSON.stringify(published));
+   const websearch=env.AI.websearch,binding=env.DB;
+   const republication=async key=>{
+    const committed=count('film_prediction_version'),retried=failures(),out=await run({size:2,key});
+    assert.deepEqual([out.status,out.reason,out.results],['stopped','profile_changed',[]],JSON.stringify(out));
+    assert.equal(count('film_prediction_version'),committed,'nothing is committed under the old profile');
+    assert.equal(failures(),retried,'no Film takes a retry attempt');assert.ok(leaseFree());
+    assert.equal(JSON.parse(sql(copy,'SELECT document_json d FROM prediction_run WHERE latest=1')[0].d).stopReason,'profile_changed');
+   };
+   // published while the portion is computed
+   addFilms(61,62);
+   env.AI.websearch=async input=>{env.AI.websearch=websearch;await PredictionD1.saveMutable(env,'enrichment/profile/current.json',published);return websearch(input);};
+   await republication('instance-profile');
+   // published between the start's profile read and its first observation: the observation then names the new profile, so only the live comparison sees it
+   const activate=version=>sql(copy,'UPDATE prediction_profile SET active=0 WHERE active=1;UPDATE prediction_profile SET active=1 WHERE version='+version);
+   activate(3);
+   let flipped=false;
+   env.DB=new Proxy(binding,{get(target,key){
+    if(key!=='prepare')return typeof target[key]==='function'?target[key].bind(target):target[key];
+    return text=>{if(!flipped&&text.startsWith('SELECT version, profile_hash FROM (')){flipped=true;activate(4);}return target.prepare(text);};
+   }});
+   await republication('instance-profile-start');
+   env.DB=binding;assert.ok(flipped);activate(3);
+   // the hold of a Task-shaped client is refused the same way, and the run is still closable
+   addFilms(63);
+   const taken=(await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:1})).data;
+   assert.equal(taken.status,'running',JSON.stringify(taken));
+   activate(4);
+   const refused=await tool('prediction_batch_hold',{runId:taken.runId,epoch:taken.lease.epoch,taskId:'task00',items:[{filmId:taken.films[0].filmId,prediction}]});
+   assert.equal(refused.data.code,'profile_changed',refused.text);
+   assert.equal(count('prediction_batch_stage WHERE held_by_run_id=\''+taken.runId+'\''),0,'nothing is held under the old profile');
+   assert.equal((await tool('prediction_complete',{runId:taken.runId,taskId:'task00',reason:'profile_changed'})).isError,false);
+   activate(3);
 
    sql(copy,"INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES ('2000-01','model',1,1,'2000-01-01T00:00:00.000Z')");
    sql(copy,"UPDATE prediction_spend SET micro_usd=20000000 WHERE service='search'");
