@@ -445,7 +445,7 @@ flowchart LR
   c1["C1 credits unit"] --> store[("film_person_credit")]
   epgCred["EPG peopleOf film_credits"] -.->|retired| store
   epgPerson["EPG person_mutation and person_state"] --> person[("person")]
-  epgMeta["EPG film_facts metadata"] -.->|D8c AIR-818| meta[("film_metadata")]
+  epgMeta["EPG film_facts metadata"] -.->|retired D8c| meta[("film_metadata")]
   avail["EPG availability"] --> facts["film_facts remaining"]
 ```
 

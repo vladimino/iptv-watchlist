@@ -596,10 +596,10 @@ const signals=file=>rows(file,"SELECT kind,subject,part FROM enrichment_signal W
  console.log('measured: an owner batch of six locks = '+ownerProbe.seen.size+' statements');
  const tooMany=Array.from({length:12},(_,i)=>({guards:i}));void tooMany;
 }
-// the real EPG path is undeclared: its facts carry no declaration, so its first write after activation stays `unknown` and an attributed value is never replaced by it
+// the EPG path before AIR-818 (its rollback form) is undeclared: its facts carry no declaration, so its first write after activation stays `unknown` and an attributed value is never replaced by it
 {
  const {file,env}=fresh();await seed(env);setMode(file,'enforce');
- const facts=filmFactsOf({id:'tmdb:603',canonicalIdentity:'tmdb:603',original:'The Matrix',title:'The Matrix',year:1999,runtime:136,synopsis:'EPG text',poster:'/e.jpg',url:'https://e.test/m',genres:['x'],metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:1,peopleLocalizedAt:T},undefined);
+ const facts=filmFactsOf({id:'tmdb:603',canonicalIdentity:'tmdb:603',original:'The Matrix',title:'The Matrix',year:1999,runtime:136,synopsis:'EPG text',poster:'/e.jpg',url:'https://e.test/m',genres:['x'],metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:1,peopleLocalizedAt:T},undefined,{metadataRetired:false});
  assert.equal(JSON.stringify(facts).includes('declared'),false,'the EPG facts carry no declaration');
  await writeFilmFacts(env,{...facts,id:ID,at:T,requestId:req(),expectedRevision:await revisionOf(env),requireExisting:true});
  assert.equal(meta(file).synopsis,'EPG text');assert.equal(fieldRows(file).length,0,'the first EPG write after activation stays unknown');

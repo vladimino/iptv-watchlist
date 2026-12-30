@@ -562,13 +562,13 @@ if(section('13')){
  }
 }
 
-// 14. AIR-818 / ADR 0244 D8c: the retirement form of filmFactsOf offers no `metadata` and no `sync`; title and identity facts stay. The shipped default is still the old form.
+// 14. AIR-818 / ADR 0244 D8c: the retirement form of filmFactsOf offers no `metadata` and no `sync`; title and identity facts stay. It is the shipped form (owner GO 30 Dec 2026).
 if(section('14')){
  const {EPG_FILM_METADATA_RETIRED}=await import('../src/canonical-producer-required-children.js');
- assert.equal(EPG_FILM_METADATA_RETIRED,false,'flipping this constant is the owner-gated retirement, not a merge');
+ assert.equal(EPG_FILM_METADATA_RETIRED,true,'the EPG does not offer Film metadata');
  const published={id:'tmdb:603',canonicalIdentity:'tmdb:603',original:'The Matrix',year:2001,runtime:90,synopsis:'EPG text',poster:'/epg.jpg',url:'https://e.test/m',genres:['epg'],metadataAt:T2,synopsisFetchedAt:T2,peopleNamesVersion:3,peopleLocalizedAt:T2};
- assert.deepEqual(Object.keys(filmFactsOf(published,undefined)).sort(),['film','metadata','sync'],'shipped behaviour is unchanged');
- const retired=filmFactsOf(published,undefined,{metadataRetired:true});
+ assert.deepEqual(Object.keys(filmFactsOf(published,undefined,{metadataRetired:false})).sort(),['film','metadata','sync'],'the rollback form');
+ const retired=filmFactsOf(published,undefined);
  assert.deepEqual(retired,{film:{contractVersion:1,canonicalIdentity:'tmdb:603',originalTitle:'The Matrix'}});
  const {file,env}=fresh();
  await seed(env);
