@@ -118,7 +118,7 @@ export function buildModelInput(snapshot){
  const original=text(snapshot.view.originalTitle);
  const titleSource=snapshot.titleSource;
  const originalSource=FIELD_SOURCES.originalTitle.source;
- // a series' title proof names the token `tv:<id>` (ADR 0327)
+ // a series' title proof names the token `tv:<id>` (ADR 0328)
  const trustedTmdbId=snapshot.tmdb?.state==='present'?snapshot.tmdb.id:snapshot.tvToken??null;
  if(unreadable.has('originalTitle'))fields.originalTitle={state:'unknown',proof:'unknown',value:null,reason:'read_failed',source:originalSource};
  else if(original===null)fields.originalTitle={state:'missing',proof:'missing',value:null,reason:'empty',source:originalSource};

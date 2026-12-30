@@ -103,7 +103,7 @@ export function parseTmdb(json,id){
   release:releaseOf(json,'release_date'),
  };
 }
-// ADR 0327: the TV detail in the observation shape of a movie. TMDB gives no runtime of a series (an episode's is not a Film's), and its credits are evidence of the name link only, never a credit source.
+// ADR 0328: the TV detail in the observation shape of a movie. TMDB gives no runtime of a series (an episode's is not a Film's), and its credits are evidence of the name link only, never a credit source.
 export function parseTmdbTv(json,id){
  if(!plainObject(json)||String(json.id)!==String(id))return null;
  // TV translations carry `name` where a movie carries `title`; the selectors are the movie ones
@@ -317,7 +317,7 @@ export function agreement({lid,evidence,tmdbAnchor,replaced=[],tvPage=null}){
  if(evidence.shortlinkPresent){if(evidence.shortCode!==lid)reasons.push('shortlink_mismatch');}
  if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)reasons.push('canonical_mismatch');
  if(isTvAnchor(tmdbAnchor)){
-  // ADR 0327: the page proves the same TV id by the page rule of the TV admission (ADR 0262); a movie or another TV id is a disagreement
+  // ADR 0328: the page proves the same TV id by the page rule of the TV admission (ADR 0262); a movie or another TV id is a disagreement
   // a page still naming a movie id the owner retired from this Film (ADR 0057, `replaced`) shows history, not another work
   if(tvPage?.state!=='page_tv'){if(!(tvPage?.state==='page_movie'&&replaced.includes(tvPage.tmdbId)))reasons.push(tvPage?.state==='page_movie'?'tmdb_not_tv':'tmdb_missing');}
   else if(tvPage.tmdbId!==tvIdOf(tmdbAnchor))reasons.push('tmdb_differs');

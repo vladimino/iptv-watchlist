@@ -39,7 +39,7 @@ export const blank=value=>value===undefined||value===null||(typeof value==='stri
 // ---- anchors (decision 2) ----
 // rows: every `film_external_id` row of the Film in the schemes tmdb and letterboxd, each {scheme, value, trusted, conflicting, otherOwner, retired}. `otherOwner`: another Film holds that (scheme, value) as a trusted claim.
 // `retired`: an owner retirement of that TMDB movie id for this Film stands. A source has an anchor only when exactly ONE trusted, non-conflicting row of its scheme exists and it still holds its whole rule.
-// ADR 0327: a Film with no trusted TMDB movie claim and one trusted TMDB TV id has that id as its `tmdb` anchor, written as the token `tv:<id>` (a movie anchor stays bare digits, so the two can never share a request, a row or a proof).
+// ADR 0328: a Film with no trusted TMDB movie claim and one trusted TMDB TV id has that id as its `tmdb` anchor, written as the token `tv:<id>` (a movie anchor stays bare digits, so the two can never share a request, a row or a proof).
 export const TV_PREFIX='tv:';
 export const isTvAnchor=value=>String(value??'').startsWith(TV_PREFIX);
 export const tvIdOf=value=>String(value).slice(TV_PREFIX.length);
@@ -314,7 +314,7 @@ export function readRuntime(runtime){
  if(runtime===null||runtime===0)return field(null,'absent');
  return Number.isInteger(runtime)&&runtime>0?field(runtime,'verified'):unreadable();
 }
-// ADR 0327: the TV genre ids. The compound ids carry both labels; an id with no entry is a coverage gap, as for a movie.
+// ADR 0328: the TV genre ids. The compound ids carry both labels; an id with no entry is a coverage gap, as for a movie.
 export const TMDB_TV_GENRES=Object.freeze({10759:['Боевик','Приключения'],16:['Мультфильм'],35:['Комедия'],80:['Криминал'],99:['Документальный'],18:['Драма'],10751:['Семейный'],9648:['Детектив'],10765:['Фантастика','Фэнтези'],10768:['Военный'],37:['Вестерн']});
 export function mapTvGenres(genres){
  const out=mapGenres(genres);

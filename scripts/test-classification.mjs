@@ -111,7 +111,7 @@ export const FILES={
  },
  "catalog-enrichment-tv.mjs": {
   "suite": "core",
-  "note": "AIR-1299, ADR 0327. A TMDB TV Film in enrichment: typed tv:<id> anchor, movie/TV number safety, TV payload and localization, agreement, credits from Letterboxd, failure states, idempotency, the settled backlog."
+  "note": "AIR-1299, ADR 0328. A TMDB TV Film in enrichment: typed tv:<id> anchor, movie/TV number safety, TV payload and localization, agreement, credits from Letterboxd, failure states, idempotency, the settled backlog."
   },
  "film-release.mjs": {
   "suite": "core",
@@ -3210,6 +3210,9 @@ export const FILES={
   "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
  "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-census-slices.mjs": {
   "suite": "core"
  },
  "film-prediction-selection-rows-read.mjs": {

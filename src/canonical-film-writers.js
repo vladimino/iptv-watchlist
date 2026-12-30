@@ -28,7 +28,7 @@ import {personalTouchStatements} from './personal-updated.js';
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
 export {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier};
-// The Film's trusted TMDB movie ids, and the token `tv:<id>` of a series with no movie id (ADR 0327): only a title proof may name the latter.
+// The Film's trusted TMDB movie ids, and the token `tv:<id>` of a series with no movie id (ADR 0328): only a title proof may name the latter.
 const titleAnchors=rows=>{
  const movies=rows.filter(row=>row.scheme==='tmdb').map(row=>String(row.value)),series=rows.filter(row=>row.scheme==='tmdb_tv');
  return {trustedTmdb:movies,trustedTvToken:!movies.length&&series.length===1?'tv:'+series[0].value:null};

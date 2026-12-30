@@ -266,7 +266,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const parts=source==='wikidata'?['localization']:['core','credits','localization'];
   for(const part of parts){
    const row=byKey.get([part,source,0].join('|'));
-   // ADR 0327: Letterboxd is the only credit source of a series; its TMDB credits row records that as a typed outcome
+   // ADR 0328: Letterboxd is the only credit source of a series; its TMDB credits row records that as a typed outcome
    if(isApplicable&&source==='tmdb'&&part==='credits'&&context.anchors.tv){
     const typed={filmId,part,source,slot:0,planEpoch:0,refreshEpoch:0,cohort,dueSince:now,...row,status:'not_applicable',reason:'tv_credits_from_letterboxd',retryAt:null,expected:null};
     if(!row)need.push(typed);
@@ -401,8 +401,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  // the movie-only paths (the dead-id successor, the replaced ids, the movie detail queue) never see a TV token
  const movieAnchor=context.anchors.tv?null:tmdbAnchor;
- // ADR 0057: the movie ids the owner retired from a Film corrected to TV stay as untrusted rows, and its Letterboxd page may keep showing one
- const retiredMovieIds=async()=>(await many(db(env),"SELECT e.value FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",[filmId])).map(item=>String(item.value));
+ // the movie ids of a Film corrected to TV stay as history (ADR 0057 retired rows; `tmdb_dead` of the owner correction), and its Letterboxd page may keep showing one
+ const retiredMovieIds=async()=>(await many(db(env),"SELECT e.value FROM film_external_id e WHERE e.film_id=? AND (e.scheme=? OR (e.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))))",[filmId,DEAD_SCHEME])).map(item=>String(item.value));
  const answers={};
  // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
  const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');

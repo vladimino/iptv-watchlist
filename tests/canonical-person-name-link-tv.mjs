@@ -54,7 +54,7 @@ const canonical=w=>sqlite(w.file,"UPDATE canonical_person_authority SET mode='ca
 const recorded=id=>JSON.parse(fs.readFileSync(new URL('./fixtures/tmdb-recorded/tv-'+id+'.json',import.meta.url),'utf8'));
 const slug=name=>name.toLowerCase().replace(/[^a-z]+/g,'-');
 const person=(role,name)=>({name,url:'/'+role+'/'+slug(name)+'/'});
-// the page names its series, as a Letterboxd TV page does (ADR 0327: agreement needs the same TV id)
+// the page names its series, as a Letterboxd TV page does (ADR 0328: agreement needs the same TV id)
 const page=(directors,actors,tv='8042')=>lbPage({actors:actors.map(name=>person('actor',name)),tmdb:[]}).replace('<body>',`<body><div data-tmdb-id="${tv}" data-tmdb-type="tv"></div>`).replace(JSON.stringify([{name:'Lana',url:'/director/lana/'}]),JSON.stringify(directors.map(name=>person('director',name))));
 // TMDB answers by path: `tv/<id>` from `tv` (a body, a status or 'challenge'); every other host is the shared fixture
 function net({lb,tv=recorded('8042'),onTv=null}){
@@ -63,7 +63,7 @@ function net({lb,tv=recorded('8042'),onTv=null}){
   url=String(url);
   if(!url.startsWith('https://api.themoviedb.org/'))return base(url,init);
   impl.tmdb.push(url);
-  // one request per step: the series detail (ADR 0327) carries the aggregate credits; a credits-only pass asks for the credits alone
+  // one request per step: the series detail (ADR 0328) carries the aggregate credits; a credits-only pass asks for the credits alone
   assert.match(url,/\/3\/tv\/\d+\?(language=ru-RU&)?append_to_response=aggregate_credits/,'a TV Film is never asked by the movie endpoint');
   if(onTv)onTv();
   return typeof tv==='number'?res(tv):tv==='challenge'?res(403,'<title>Just a moment...</title>'):res(200,typeof tv==='string'?tv:JSON.stringify(tv));
@@ -132,7 +132,7 @@ for(const [label,tv,reason] of [['no aggregate_credits',{id:8042},'name_link_no_
  const w=await prepared({},lb);
  await quiet(()=>step(w,net({lb,onTv:()=>swap(w,'7')}),at(11)));
  assert.equal(claims(w.file).length,0);
- // the TV id is in the anchor set (ADR 0327), so the step is fenced as a whole and the next pass reads the new anchor
+ // the TV id is in the anchor set (ADR 0328), so the step is fenced as a whole and the next pass reads the new anchor
  assert.deepEqual([liveRow(w.file).status,liveRow(w.file).reason],['due',null]);
  const probe=net({lb:page(['David Blair'],['Gemma Arterton'],'7'),tv:404});
  await quiet(()=>step(w,probe,at(12)));

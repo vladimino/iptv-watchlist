@@ -725,7 +725,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   return films.length;
  }
 
- // ADR 0327: settled series that were never planned for TMDB are marked in small batches, when nothing else is runnable
+ // ADR 0328: settled series that were never planned for TMDB are marked in small batches, when nothing else is runnable
  async function tvLane(){
   if(counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt)return 0;
   return markTvFilms(env,{now:clock(),leaseId,generation});

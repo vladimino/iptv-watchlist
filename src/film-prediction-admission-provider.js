@@ -45,7 +45,8 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
   CASE WHEN NOT (${STRUCTURAL}) THEN 0 ELSE ${verdict} END AS eligible,
   CASE WHEN (${STRUCTURAL}) THEN ${undecided} ELSE 0 END AS eligibility_unknown,
   ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms, ${timed?'clk.admitted_ms':'NULL'} AS admitted_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''}${timed?` LEFT JOIN (${clock.sql}) clk ON clk.film_id=f.id`:''}`;
- return {sql,binds:[...(policy?.binds||[]),...(timed?clock.binds:[])]};
+ // the census walks `keys` to cut its ranges (AIR-1295)
+ return {sql,binds:[...(policy?.binds||[]),...(timed?clock.binds:[])],keys:{sql:'SELECT id AS film_id FROM film',binds:[]},noInputClock:inputAvailableMs==='NULL'};
 }
 
 // POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). Inputs, all stored: `film_metadata.genres_json` (genre NAME strings) and `synopsis`, the presented title (best

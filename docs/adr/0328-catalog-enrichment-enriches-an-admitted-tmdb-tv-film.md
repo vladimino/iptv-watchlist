@@ -1,4 +1,4 @@
-# ADR 0327: Catalog Enrichment enriches a Film admitted as TMDB TV from its typed TV id
+# ADR 0328: Catalog Enrichment enriches a Film admitted as TMDB TV from its typed TV id
 
 **Status:** Accepted  
 **Original decision date:** 2026-12-30 (Europe/Madrid). Selected options: **credits A** (Letterboxd stays the only credit source) and the existing TV Films are enriched by the running producer itself  

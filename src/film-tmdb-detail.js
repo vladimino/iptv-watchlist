@@ -53,7 +53,7 @@ export async function writeFilmTmdbDetail(env,{filmId,tmdbId,detail,now}){
  return 'written';
 }
 
-// ADR 0327: the countries of a series. Its queue row is written as already observed under the token `tv:<id>`, so the movie background fill never asks it and a later movie claim replaces it (the anchor triggers). No characters.
+// ADR 0328: the countries of a series. Its queue row is written as already observed under the token `tv:<id>`, so the movie background fill never asks it and a later movie claim replaces it (the anchor triggers). No characters.
 export async function writeFilmTvCountries(env,{filmId,tvToken,countries,now}){
  const db=database(env),id=String(tvToken);
  const stored=(await many(db,'SELECT country_code FROM film_production_country WHERE film_id=? ORDER BY position',[filmId])).map(item=>item.country_code);
