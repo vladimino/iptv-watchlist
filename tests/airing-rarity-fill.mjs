@@ -1,12 +1,12 @@
-// AIR-1271 / ADR 0322 section 6: the operator fill of the Airing Rarity projection over the real migration chain plus the staged carrier. Real sqlite (node:sqlite) behind an offline fake of the
+// AIR-1271 / ADR 0322 section 6: the operator fill of the Airing Rarity projection over the real migration chain plus the staged carrier. Real sqlite behind an offline fake of the
 // D1 HTTP API, through the production transport createD1Adapter, so batches report the real per-statement changes the compare-and-set reads. No production, provider or network.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
 import {migratedCopy} from './schema-template.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 import {createD1Adapter} from '../scripts/d1-adapter.mjs';
 import {CLOSE_CONFIRMATION,CONFIRMATION,boundary,close,dryRun,fill,fillBinding,independentDays,parseArgs} from '../scripts/airing-rarity-fill.mjs';
 import {backfill} from '../scripts/airing-history-backfill.mjs';
@@ -31,8 +31,9 @@ let worlds=0;
 function world({carrier=true,headers=60,films=['a','b','c','d','e','f']}={}){
  const file=path.join(root,'w-'+(worlds++)+'.sqlite');
  migratedCopy(file);
- const with_=work=>{const db=new DatabaseSync(file);try{return work(db);}finally{db.close();}};
- const exec=text=>with_(db=>db.exec('BEGIN;'+text+';COMMIT;'));
+ const cli=text=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim();};
+ const exec=text=>{cli('BEGIN;'+text+';COMMIT;');};
+ const select=text=>{const out=cli(text+';');return out?JSON.parse(out):[];};
  exec("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
   +"UPDATE published_epg_authority SET mode='d1',cutover='open',generation=5;"+(carrier?CARRIER:''));
  let runs=0;
@@ -40,7 +41,7 @@ function world({carrier=true,headers=60,films=['a','b','c','d','e','f']}={}){
  const w={
   writes,hooks,
   run:exec,
-  sql:text=>with_(db=>db.prepare(text).all().map(row=>({...row}))),
+  sql:select,
   film(id,tmdb){exec(insert('film',{id,contract_version:1,updated_at:T})+insert('canonical_revision',{kind:'film',id,revision:1,updated_at:T},'INSERT OR IGNORE')+insert('film_external_id',{film_id:id,scheme:'tmdb',value:tmdb,trusted:1,conflicting:0}));},
   tmdbOf:id=>w.sql('SELECT value FROM film_external_id WHERE film_id='+q(id))[0]?.value??'9999',
   merge(from,to){exec(insert('film_redirect',{from_id:from,to_film_id:to,at:T})+'UPDATE OR IGNORE film_external_id SET film_id='+q(to)+' WHERE film_id='+q(from)+';DELETE FROM film_external_id WHERE film_id='+q(from));},
@@ -61,13 +62,16 @@ function world({carrier=true,headers=60,films=['a','b','c','d','e','f']}={}){
   const {sql:single,batch}=JSON.parse(body);
   const statements=batch?batch.map(item=>item.sql):[single];
   const isRead=text=>/^\s*(select|with)\b/i.test(text)&&!/\b(UPDATE \w+ SET|INSERT INTO|DELETE FROM)\b/i.test(text);
-  if(!statements.every(isRead)){writes.push(...statements);await hooks.write?.(statements);}
-  const result=with_(db=>{
-   db.exec('BEGIN');
-   const out=statements.map(text=>{const prepared=db.prepare(text);if(isRead(text))return {success:true,results:prepared.all(),meta:{rows_written:0}};const done=prepared.run();return {success:true,results:[],meta:{changes:Number(done.changes),rows_written:0}};});
-   db.exec('COMMIT');
-   return out;
-  });
+  const reads=statements.every(isRead);
+  if(!reads){writes.push(...statements);await hooks.write?.(statements);}
+  let result;
+  if(reads)result=statements.map(text=>({success:true,results:select(text.replace(/;\s*$/,'')),meta:{rows_written:0}}));
+  else{
+   // One transaction; `changes()` after each write prints exactly one line per statement.
+   const counts=cli('BEGIN;\n'+statements.map(text=>text.replace(/;\s*$/,'')+';\nSELECT changes() AS n;').join('\n')+'\nCOMMIT;').split('\n').map(line=>JSON.parse(line)[0].n);
+   assert.equal(counts.length,statements.length);
+   result=counts.map(changes=>({success:true,results:[],meta:{changes,rows_written:0}}));
+  }
   return {ok:true,status:200,json:async()=>({success:true,result})};
  }});
  films.forEach((name,n)=>w.film('film:'+name,String(10*(n+1))));
