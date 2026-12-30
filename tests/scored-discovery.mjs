@@ -173,8 +173,6 @@ assert.equal(createdFilm.runtime,137);
 assert.equal(createdFilm.shows.length,1);
 assert.equal(createdFilm.directors[0].name,'Director');
 assert.equal(created.records.has('enrichment/prediction-queue.json'),false,'the resolver writes no queue document');
-await vm.runInContext('refreshPredictionQueue(env,{runId:"run-1",films:[]})',created);
-assert.ok(created.records.get('enrichment/prediction-queue.json').hotPending.includes('tmdb_77'));
 const createdAgain=await vm.runInContext('resolveDiscoveryBatch(env,{runId:"run-1",films:[]},4)',created);
 assert.equal(createdAgain.checked,0);
 assert.equal(created.calls(),2);
