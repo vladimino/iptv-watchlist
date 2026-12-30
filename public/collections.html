@@ -11,7 +11,7 @@
 </head>
 <body class="lists-page">
   <!--site-header-->
-  <main>
+  <main data-status-footer>
     <a class="return-home" data-return-home href="/">На главную</a>
     <div class="workspace">
       <button type="button" class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="lists-filter-summary">Все списки</span></button>
@@ -29,6 +29,7 @@
           <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-watchlist"><span>Только Watchlist</span><i aria-hidden="true"></i></button>
           <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-future"><span>Будущие релизы</span><i aria-hidden="true"></i></button>
         </div>
+        <!--activity-feed-->
       </aside>
       <section class="lists" aria-labelledby="lists-title">
         <div class="lists-head">
@@ -65,10 +66,13 @@
     </dialog>
   </main>
   <script src="/return-home.js"></script>
+  <script src="/countries.js"></script>
   <script src="/filters.js"></script>
   <script src="/filter-memory.js"></script>
   <script src="/notifications.js"></script>
   <script src="/collections.js"></script>
+  <script src="/scroll-tail.js"></script>
+  <script src="/events-feed.js"></script>
   <script src="/status-footer.js"></script>
 </body>
 </html>

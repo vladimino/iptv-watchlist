@@ -239,7 +239,7 @@ assert.equal(textOf('status-stale-note'), warned, 'the last successful read time
 {
  const marked=new Map(),partCalls=[];let broken=['index'];
  const node=()=>({textContent:'загрузка…',hidden:true,dataset:{},classList:{add(){},remove(){}}});
- const partDocument={visibilityState:'visible',body:{classList:{contains:()=>false}},addEventListener(){},querySelector(selector){if(selector==='main.admin-shell'||selector==='.status-footer')return null;if(!marked.has(selector))marked.set(selector,node());return marked.get(selector);}};
+ const partDocument={visibilityState:'visible',body:{classList:{contains:()=>false}},addEventListener(){},querySelector(selector){if(selector==='main.admin-shell'||selector==='main[data-status-footer]'||selector==='.status-footer')return null;if(!marked.has(selector))marked.set(selector,node());return marked.get(selector);}};
  const partContext=vm.createContext({Date,Intl,document:partDocument,setInterval(){},fetch:async url=>{const part=String(url).split('part=')[1];partCalls.push(part);return broken.includes(part)?{ok:false,status:503}:{ok:true,status:200,json:async()=>({part,integrations:{aggregate:'healthy',sources:[{id:'epg',state:'healthy',code:'ok'}]},epgTmdb:{}})};}});
  vm.runInContext(adminFooterJs.replace("mountStatusFooter();\nif(","globalThis.readFooter=loadPredictionQueue;\nmountStatusFooter();\nif("),partContext);
  await partContext.readFooter({quiet:true});
