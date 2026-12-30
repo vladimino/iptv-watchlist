@@ -88,15 +88,15 @@ sql(file, "UPDATE airing_history SET canonical_film_id=NULL WHERE channel_id='ok
 assert.equal(JSON.stringify(state()), before);
 assert.equal((await plan(adapter, {includeOtherTitles: true})).report.attachable, 4);
 // Statements seek the primary key and stay under D1's statement limit.
-for (const text of [ATTACH_SQL, REVERT_SQL, HELD_SQL]) {
-  const detail = (await db.prepare('EXPLAIN QUERY PLAN ' + renderSql(text, ['[["a",1,"k","film:a"]]'])).all()).results.map(r => r.detail).join('\n');
+for (const [text, bound] of [[ATTACH_SQL, '{"c":[],"t":[]}'], [REVERT_SQL, '[["a",1,"k","film:a"]]'], [HELD_SQL, '[["a",1,"k","film:a"]]']]) {
+  const detail = (await db.prepare('EXPLAIN QUERY PLAN ' + renderSql(text, [bound])).all()).results.map(r => r.detail).join('\n');
   assert.match(detail, /SEARCH airing_history USING PRIMARY KEY/, detail);
 }
 assert.doesNotMatch((await db.prepare('EXPLAIN QUERY PLAN ' + renderSql(UNATTACHED_SQL, ['a', 1, 10])).all()).results.map(r => r.detail).join('\n'), /TEMP B-TREE/);
 const long = Array.from({length: 1000}, (_, i) => ['channel'.repeat(20), i, 'key', 'film:key']);
-const parts = batches(long, 1000, ATTACH_SQL);
+const parts = batches(long, 1000, REVERT_SQL);
 assert.equal(parts.flat().length, 1000);
-assert.ok(parts.length > 1 && parts.every(part => Buffer.byteLength(renderSql(ATTACH_SQL, [JSON.stringify(part)])) <= 90000));
+assert.ok(parts.length > 1 && parts.every(part => Buffer.byteLength(renderSql(REVERT_SQL, [JSON.stringify(part)])) <= 90000));
 
 assert.throws(() => parseArgs(['--apply']), /confirm/);
 assert.throws(() => parseArgs(['--apply', '--confirm', CONFIRMATION]), /manifest_required/);

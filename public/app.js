@@ -3789,6 +3789,7 @@ function footerDataAt(data,at){return Math.min(at,...Object.values(data?.keptAt|
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
 // AIR-993: a block the server could not read this time keeps the last read one (under a day old) with the time it was read; it never overwrites a number with «нет данных».
 function footerKeepKnown(data,now=Date.now()){
+ if(data?.part==='state')return footerKeepState(data,now);
  const known={index:{collection:block=>block?.state==='ok'&&['total','watched','rated','watchlist'].every(field=>footerInt(block[field])!==null),coverage:block=>footerInt(block?.confirmedFilmsTotal)!==null&&footerInt(block?.currentPredictionsTotal)!==null},recognition:{people:block=>footerInt(block?.total)!==null}}[data?.part];
  if(!known)return data;
  const kept=keptFooterPart(data.part,FOOTER_KEEP_MS),previous=kept?.data,merged={...data},times=[];
@@ -3805,6 +3806,22 @@ function footerKeepKnown(data,now=Date.now()){
  // An unread stored row has no time of its own: kept numbers keep theirs.
  if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;
  return times.length?merged:data;
+}
+// The `state` part keeps only facts, for under an hour: the taste model when its read failed, and the last success time of a source that now reads as unknown.
+// Its state, code and problem are always the current answer's, so health is never taken from an earlier read.
+function footerKeepState(data,now){
+ const kept=keptFooterPart('state',FOOTER_KEEP_MS),previous=kept?.data,fresh=at=>now-at<3600000;
+ if(!previous)return data;
+ let merged=data;
+ const profileAt=previous.keptAt?.profile??kept.at;
+ if(!data.profile&&data.degraded?.includes('profile')&&previous.profile&&fresh(profileAt))merged={...merged,profile:previous.profile,keptAt:{...merged.keptAt,profile:profileAt}};
+ let changed=false;
+ const sources=data.integrations?.sources?.map(source=>{
+  const last=previous.integrations?.sources?.find(item=>item.id===source.id),at=last?.keptAt??kept.at;
+  if(source.state!=='unknown'||source.lastSuccessAt||!last?.lastSuccessAt||!fresh(at))return source;
+  changed=true;return {...source,lastSuccessAt:last.lastSuccessAt,keptAt:at};
+ });
+ return changed?{...merged,integrations:{...merged.integrations,sources}}:merged;
 }
 function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
 function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);}
@@ -3829,7 +3846,7 @@ function renderFooterStatus(data){
  paintFooterQueues(view);
  if(parts.includes('state')){const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}}
  // The note stands for as long as kept numbers are on screen, whichever part was painted last.
- noteFooterKept(footerFacts.index);
+ noteFooterKept({keptAt:{...footerFacts.state?.keptAt,...footerFacts.index?.keptAt}});
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
 // an old «Всё работает» is never presented as the current state.

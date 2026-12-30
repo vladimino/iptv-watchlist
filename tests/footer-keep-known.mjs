@@ -56,4 +56,22 @@ for(const file of ['public/app.js','public/status-footer.js']){
  assert.deepEqual([of(0,undefined).queue,of(0,{finds:now-HOUR}).queue],['пуста',''],file+': a kept zero does not call the queue empty');
  assert.deepEqual([of(7,{finds:now-HOUR}).note,of(7,undefined).note],['замер 00:41',''],file+': a kept count is dated');
 }
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function footerKeepKnown'),to=source.indexOf('function noteFooterKept');
+ let kept=null;
+ const keep=new Function('keptFooterPart','FOOTER_KEEP_MS','footerInt',source.slice(from,to)+'return footerKeepKnown;')(()=>kept,24*HOUR,value=>Number.isInteger(value)?value:null);
+ const source_=(state,lastSuccessAt)=>({id:'epg',state,code:state==='unknown'?'no_data':'ok',lastSuccessAt});
+ const profile={version:3,updatedAt:'2026-11-08T10:00:00Z'},good={part:'state',profile,integrations:{aggregate:'healthy',sources:[source_('healthy','2026-11-08T11:00:00Z')]}};
+ const bad={part:'state',profile:null,degraded:['profile','programme'],integrations:{aggregate:'attention',sources:[source_('unknown',null)]}};
+ assert.equal(keep(bad,now),bad,file+': a fresh browser shows the current unknown');
+ kept={at:now-HOUR/2,data:good};
+ const merged=keep(bad,now),row=merged.integrations.sources[0];
+ assert.deepEqual([merged.profile,merged.keptAt],[profile,{profile:now-HOUR/2}],file);
+ assert.deepEqual([row.state,row.code,row.lastSuccessAt,merged.integrations.aggregate],['unknown','no_data','2026-11-08T11:00:00Z','attention'],file+': the time is kept, the health is not');
+ assert.equal(keep({...bad,degraded:['profile_missing']},now).profile,null,file+': an absent model is not replaced');
+ for(const state of ['failed','degraded','off'])assert.equal(keep({...bad,integrations:{sources:[source_(state,null)]}},now).integrations.sources[0].lastSuccessAt,null,file+': only an unknown source is filled');
+ kept={at:now,data:merged};
+ const late=keep(bad,now+HOUR/2);
+ assert.deepEqual([late.profile,late.integrations.sources[0].lastSuccessAt],[null,null],file+': over an hour from the read, not from the copy');
+}
 console.log('footer keep known: ok');

@@ -104,3 +104,7 @@ After an "on" the Worker answers first and then runs the reconciling step for th
 | The store is readable | `503`, `notifications_unavailable`; never an empty feed |
 
 GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effects.md)).
+
+## Accepted, not implemented: rare reasons ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8), Accepted)
+
+No route accepts or returns these today. The design adds the reason kinds and settings `rare` (Watchlist) and `rare_find` (outside the Watchlist), each with its own type; neither may fall back to `find` or `person` in grouping or filtering.

@@ -1131,9 +1131,37 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  return ensureDiscoveryWorkflow(env);
  }catch(error){return {started:false,reason:workflowAdmissionError(error),...(error?.code==='discovery_epg_priority'?{windowUntil:priorityWindow(error).expiresAt}:{})};}
 }
+// AIR-1187 (owner decision, 28 Dec 2026): work that can be checked does not wait for the next programme. A series that drained is opened again for the same
+// generation when the pass would take a row now (a retry that came due, a showing that entered the next 24 hours, an owner «проверить заново»). Only the hourly
+// firing asks. The continuation is written first; a firing that died before the successor existed finds `due_work` and creates it without asking again.
+// Anything that cannot be read or written leaves the drained series as it is for the next hour. Null: nothing was done.
+async function rearmDueDiscovery(env,programmeRunId,now){
+ if(typeof discoveryDueWork!=='function'||typeof drainedContinuation!=='function'||typeof DiscoveryAuthority?.selectDueObservations!=='function')return null;
+ try{
+  const state=await readWorkflowState(env),record=state.record;
+  if(record?.programmeRunId!==programmeRunId||record.phase!=='stopped'||!['complete','backlog_empty'].includes(record.reason)||successorBlock(record.recovery))return null;
+  const stored=await readContinuation(env),current=stored.record;
+  const opened=current?.programmeRunId===programmeRunId&&current.stage==='paused'&&current.reason==='due_work'&&current.remainingChunks>0;
+  if(!opened){
+   if(!drainedContinuation(record,current,programmeRunId))return null;
+   if(typeof DiscoveryAuthority.readDiscoveryGates==='function'&&(await DiscoveryAuthority.readDiscoveryGates(env,now))?.priority?.paused===true)return null;
+   if(!await discoveryDueWork(env,now))return null;
+   const next={stage:'paused',reason:'due_work',at:new Date(now).toISOString(),hopId:null,remainingChunks:discoveryChunkBudget(),nextCatchUpAt:null,retryAt:null,programmeRunId};
+   if(!await replaceContinuation(env,next,stored.etag))return null;
+  }
+  const series=(Number.isInteger(record.series)?record.series:0)+1;
+  // The useful-work clock of the drained series is hours old by design; the Monitor must not judge the new series by it.
+  const {lastUsefulProgressAt,usefulProgressTrackedSince,...previous}=record;
+  return await createWorkflowInstance(env,programmeRunId,series,discoveryInstanceId(programmeRunId,series),state.etag,null,previous);
+ }catch(error){
+  try{console.log(JSON.stringify({event:'discovery_due_check_failed',code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error)}));}catch{}
+  return null;
+ }
+}
 async function reconcileDiscoveryWorkflow(env,options={}){
  const scheduled=options?.scheduled===true;
- const outcome=await reconcileDiscoveryWorkflowAttempt(env,options);
+ let outcome=await reconcileDiscoveryWorkflowAttempt(env,options);
+ if(scheduled&&outcome.reason==='stopped'&&outcome.programmeRunId)outcome=await rearmDueDiscovery(env,outcome.programmeRunId,Number.isFinite(options.now)?options.now:Date.now())||outcome;
  logDiscoveryReconcile(outcome,{scheduled,attempt:1});
  // AIR-410: a real scheduled firing reports its period whatever the outcome was, a refusal and an idle pipeline included. Best effort: the report
  // never changes what this reconcile answers and never throws.

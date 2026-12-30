@@ -62,6 +62,7 @@ export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site person_get':{personId:'tmdb_person:1'},'/mcp/site person_filmography':{personId:'tmdb_person:1',status:'unmarked',minPredictedRating:4},
  '/mcp/site analytics_query':{dataset:'prediction_outcomes'},
  '/mcp/site admin_inventory':{view:'health'},
+ '/mcp/site limb_read':{view:'stuck'},
  '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };

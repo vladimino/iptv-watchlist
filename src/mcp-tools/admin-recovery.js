@@ -3,7 +3,7 @@ const text=max=>({type:'string',minLength:1,maxLength:max});
 const properties={
  key:text(600),pin:text(2000),requestId:{type:'string',pattern:'^[A-Za-z0-9_-]{16,80}$'},effect:{type:'string',enum:['assign','reject','revoke']},tmdbId:{type:'string',pattern:'^[1-9][0-9]{0,11}$'},
  basis:text(2000),supersedes:{type:'string',pattern:'^[A-Za-z0-9_-]{16,80}$'},keys:{type:'array',minItems:1,maxItems:10,items:text(600)},
- filmId:{type:'string',pattern:'^tmdb_[1-9][0-9]{0,11}$'},films:text(4100),mode:text(60),ttlHours:{type:'integer',minimum:1,maximum:168},scopeHash:{type:'string',pattern:'^[0-9a-f]{64}$'},cohortId:{type:'string',pattern:'^pr_[0-9a-f]{24}$'},
+ filmId:{type:'string',pattern:'^tmdb_[1-9][0-9]{0,11}$'},films:text(4100),mode:text(60),ttlHours:{type:'integer',minimum:1,maximum:168},manualChoice:{type:'boolean'},addFilm:{type:'boolean'},notFilm:{type:'boolean'},expectedDecisionHash:text(200),scopeHash:{type:'string',pattern:'^[0-9a-f]{64}$'},cohortId:{type:'string',pattern:'^pr_[0-9a-f]{24}$'},
 };
 const get=(route,path,params,env)=>{
  const url=new URL('/api/admin/'+path,'https://iptv.internal');
@@ -23,10 +23,10 @@ register({
  readback:(confirmation,env)=>recovery('discovery-recovery/receipt',subjectKey(confirmation),env),
 });
 register({
- name:'discovery_identity_correct',summary:'assign or reject one movie id on one observation (supersedes names a saved action)',
+ name:'discovery_identity_correct',summary:'assign or reject one movie id on one observation (supersedes names a saved action; manualChoice true is the owner choosing despite a year or same-title refusal; addFilm true adds a movie that is not in the catalogue, and the confirm answer then has command.addFilm)',
  preview:{required:['key'],optional:['pin'],read:(args,env)=>recovery('discovery-recovery',args,env)},
- confirm:{required:['key','pin','effect','tmdbId','basis'],optional:['supersedes']},
- issue:({supersedes,...args},env)=>diConfirmApply(env,{...args,accepted:true,...(supersedes?{supersedes:{requestId:supersedes}}:{})}),
+ confirm:{required:['key','pin','effect','tmdbId','basis'],optional:['supersedes','manualChoice','addFilm']},
+ issue:({supersedes,addFilm,...args},env)=>diConfirmApply(env,{...args,accepted:true,...(supersedes?{supersedes:{requestId:supersedes}}:{})},{manual:args.manualChoice===true,add:addFilm===true}),
  run:(confirmation,env)=>diExecuteApply(env,{confirmation}),
  readback:(confirmation,env)=>recovery('discovery-recovery/identity-receipt',subjectKey(confirmation),env),
 });
@@ -45,6 +45,61 @@ register({
  issue:(args,env)=>igConfirmApply(env,{...args,accepted:true}),
  run:(confirmation,env)=>igExecuteApply(env,{confirmation}),
  readback:(confirmation,env)=>recovery('discovery-recovery/group-receipt',{groupKey:confirmation.idempotencyKey},env),
+});
+
+// ADR 0312 «Не фильм» and its undo. The route has no confirmation of its own, so the framework issues one over the decision hash.
+const notFilmState=async(key,env)=>{
+ if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return Response.json({error:'not_authoritative',refusal:'not_authoritative'},{status:409});
+ const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+ if(!stored?.decision)return Response.json({error:'not_found',refusal:'not_found'},{status:404});
+ const {status,ownerNotFilm}=stored.decision;
+ return Response.json({key,status:status??null,notFilm:!!ownerNotFilm&&status!=='verified',decisionHash:stored.decisionHash});
+};
+register({
+ name:'discovery_not_film',summary:'mark one unresolved observation as not a film (notFilm true) or take the mark back (false)',
+ preview:{required:['key'],read:({key},env)=>notFilmState(key,env)},
+ confirm:{required:['key','notFilm','expectedDecisionHash']},
+ capability:{id:'discovery_not_film',version:1,subjectKinds:['observation'],healthActionCode:'discovery_not_film',budget:{maxRecords:1,maxWritesPerRecord:5},compensation:{kind:'manual',guidance:'Run discovery_not_film again with the opposite notFilm.'}},
+ async observe({key,notFilm,expectedDecisionHash},env){
+  const read=await notFilmState(key,env);
+  if(!read.ok)return read;
+  const state=await read.json();
+  if(state.notFilm!==notFilm&&state.decisionHash!==expectedDecisionHash)return Response.json({error:'record_changed',refusal:'record_changed'},{status:409});
+  if(state.notFilm!==notFilm&&state.status==='verified')return Response.json({error:'not_eligible',refusal:'not_eligible',reason:'already_resolved'},{status:409});
+  return {pin:'notfilm.'+expectedDecisionHash,subject:{kind:'observation',id:key},records:[{id:key,version:expectedDecisionHash}],details:state};
+ },
+ applied:stored=>Boolean(stored.executedAt),
+ // A replay of an executed confirmation writes nothing: after an undo the decision hash is the confirmed one again.
+ run:(confirmation,env,stored)=>stored.executedAt?Response.json({...stored.outcome,replayed:true}):notFilmApply(env,stored.args),
+ readback:(confirmation,env,stored)=>notFilmState(stored.args.key,env),
+});
+
+// ADR 0313 decision 8, the second half of undo: after discovery_identity_revoke, remove the Film that the revoked answer added.
+const addedState=async({key,requestId},env)=>{
+ const intent=typeof DiscoveryAuthority==='undefined'?null:(await DiscoveryAuthority.readIntent(env,requestId)).intent;
+ if(!intent||intent.observationKey!==key||intent.kind!=='identity_assign'||intent.receipt?.filmAdded!==true)return Response.json({error:'not_added',refusal:'not_added'},{status:409});
+ const tmdbId=String(intent.command.tmdbId);
+ const filmId=(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved||null;
+ return Response.json({key,requestId,tmdbId,filmId,linked:(await DiscoveryAuthority.readOwnerAssignKeys(env,tmdbId)).includes(key)});
+};
+register({
+ name:'discovery_added_film_remove',summary:'remove the Film that one assign added, after that assign was revoked (requestId is that of the assign)',
+ preview:{required:['key','requestId'],read:(args,env)=>addedState(args,env)},
+ confirm:{required:['key','requestId']},
+ capability:{id:'discovery_added_film_remove',version:1,subjectKinds:['observation'],healthActionCode:'discovery_added_film_remove',budget:{maxRecords:1,maxWritesPerRecord:10},compensation:{kind:'manual',guidance:'Restore the Film with the removed-films action of Admin.'}},
+ async observe(args,env){
+  const read=await addedState(args,env);
+  if(!read.ok)return read;
+  const state=await read.json();
+  if(state.linked)return Response.json({error:'not_revoked',refusal:'not_revoked'},{status:409});
+  const version='added.'+state.tmdbId+'.'+(state.filmId??'absent');
+  return {pin:version,subject:{kind:'observation',id:args.key},records:[{id:args.key,version}],details:state};
+ },
+ applied:stored=>Boolean(stored.executedAt),
+ // A removal refused with HTTP 200 is not an execution: the same confirmation asks the writer again.
+ done:body=>body.result==='removed'||body.result==='absent',
+ run:(confirmation,env,stored)=>stored.executedAt?Response.json({...stored.outcome,replayed:true}):addFilmRemoveApply(env,stored.args),
+ readback:(confirmation,env,stored)=>addedState(stored.args,env),
 });
 
 // The policy exclusion has no confirmation of its own, so the framework issues one. Its version is the digest of the previewed policy, state and affected observations.
