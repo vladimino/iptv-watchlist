@@ -2381,7 +2381,7 @@ async function beginSync(env){
 }
 // AIR-820 / ADR 0244 D8d2. While false (the shipped value) nothing changes. `true` retires the `metadata_sync` stage and every R2 mirror
 // write; flipping it is the owner-gated retirement (docs/runbooks/metadata-sync-retirement.md), merging this is not.
-const METADATA_SYNC_RETIRED=false;
+const METADATA_SYNC_RETIRED=true;
 // A run created before the retirement may still stand at `metadata`: it moves to `epg` with no fetch, cache, mirror or canonical write.
 async function skipRetiredMetadataStage(env,run){
  run.cursor=run.pending?.length??0;run.remaining=0;run.stage='epg';delete run.metadataSyncIntent;run.updatedAt=new Date().toISOString();
