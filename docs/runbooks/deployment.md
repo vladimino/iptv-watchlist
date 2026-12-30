@@ -114,6 +114,10 @@ GET `/api/programme`, `/api/watchlist`, `/api/catalog/available` and Admin reads
 
 GET `/api/events` is query-only as well ([AIR-416](https://trello.com/c/f7FX4Elk)): it never delivers a prediction run event. A start or stop event that did not reach the Events Log is delivered by the next `prediction_batch_start` under the Predictions writer lease; `eventOutbox` in `GET /api/enrichment/status` shows what is pending or quarantined ([events](../reference/domain/events.md#delivery-of-prediction-run-events)). A deploy does not deliver, replay or remove anything; a code rollback keeps journal items, event records and the outbox index. Replaying a quarantined or pre-existing undelivered event is a separate owner-approved operation.
 
+## Placement and the SELF binding (ADR 0331)
+
+`wrangler.jsonc` binds `SELF` to this Worker and places it next to the D1 primary. After a deploy that touches either, the acceptance read is the next natural `hourly_tick_handoff` line with outcome `done`; nothing is triggered by hand. If the D1 database moves to another region, move `placement.region` with it. Rollback is a code revert and deploy.
+
 ## Proportionate post-deploy acceptance
 
 For a documentation-only PR with no runtime or configuration changes, **every** required GitHub Actions job succeeding and one safe MCP `probe_read` are sufficient operational acceptance unless the card explicitly changes a contract that needs a targeted read. Do not trigger EPG, discovery, predictions, TMDB, imports or full storage parity as a deployment smoke test. A release touching a runtime API or persisted projection gets the **smallest matching safe readback** for that scope, rather than a blanket bucket snapshot, manual replay or speculative incident checklist. Keep all post-merge jobs and report their actual conclusions: they are delivery guarantees, not permission to operate production data writers. [Risk-proportional policy](../process/agent-workflow.md#risk-proportional-operational-safeguards).

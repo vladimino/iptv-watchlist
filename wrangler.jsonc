@@ -19,6 +19,15 @@
   "limits": {
     "cpu_ms": 120000
   },
+  "placement": {
+    "region": "aws:eu-south-2"
+  },
+  "services": [
+    {
+      "binding": "SELF",
+      "service": "iptv"
+    }
+  ],
   "triggers": {
     "crons": ["8 * * * *", "1-59/2 * * * *", "30 * * * *", "11-59/15 * * * *"]
   },

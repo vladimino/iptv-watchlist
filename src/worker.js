@@ -4021,11 +4021,35 @@ async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrich
 // Discovery re-arm). The reader receives the caller's handle, so a read inside a run is charged to that run. Inert until the staged schema exists and the flag is on.
 if(typeof CatalogEnrichmentDrain!=='undefined'&&typeof WatchlistDiscoveryAck!=='undefined')CatalogEnrichmentDrain.registerOccurrenceReader((opts,source)=>Array.isArray(opts?.filmIds)?WatchlistDiscoveryAck.readOccurrencesFor(source,opts):WatchlistDiscoveryAck.readUnsettledOccurrences(source,opts));
 const adminPageRedirect=(url,path)=>new Response(null,{status:302,headers:{Location:path+url.search,'Cache-Control':'no-store'}});
+// ADR 0331: the hourly tick runs beside D1. A cron starts in any data centre and a `scheduled` handler is never placed, so the `8 * * * *` cron only hands the
+// firing to this same Worker through the SELF binding; the request it makes is placed next to the database (wrangler.jsonc `placement`). The other crons run where
+// they start. Without the binding (local stand-in, tests) the tick runs in the cron itself, as before.
+const HOURLY_CRON='8 * * * *';
+// Not a host this Worker is routed on: only a call through the service binding can carry it.
+const HOURLY_TICK_URL='https://hourly-tick.internal/scheduled';
+async function handOffHourlyTick(controller,env){
+ const startedAt=Date.now();let status=null;
+ try{const response=await env.SELF.fetch(HOURLY_TICK_URL,{method:'POST',body:JSON.stringify({cron:controller.cron,scheduledTime:controller.scheduledTime||startedAt})});status=response.status;await response.body?.cancel?.();}
+ catch{/* logged below; the tick is not repeated here, because part of it may already have run */}
+ console.log(JSON.stringify({event:'hourly_tick_handoff',outcome:status===204?'done':'failed',status,ms:Date.now()-startedAt}));
+}
+// The placed side. A `fetch` handler may run only 30 seconds past its answer, so the answer waits for everything the tick left in `waitUntil`, also what is added meanwhile.
+async function runHandedOffTick(request,env,scheduled){
+ const firing=request.method==='POST'?await request.json().catch(()=>null):null;
+ if(firing?.cron!==HOURLY_CRON||!Number.isFinite(firing.scheduledTime))return new Response(null,{status:404});
+ const pending=[];
+ await scheduled({cron:firing.cron,scheduledTime:firing.scheduledTime},env,{placed:true,waitUntil:promise=>pending.push(promise)});
+ for(let done=0;done<pending.length;){const batch=pending.slice(done);done=pending.length;await Promise.allSettled(batch);}
+ return new Response(null,{status:204});
+}
 export default {
 // AIR-308 (ADR 0155): the cron trigger does not call the D1 enrichment projector. D1_ENRICHMENT_WRITE is ignored.
 // AIR-580: the firing no longer calls the legacy Ratings executor's `ensure` (the Letterboxd Sync owns the Ratings phase, cron `:30`); the Workflow body and its binding stay until the owner-approved L3 slice.
 // AIR-324 (ADR 0093): the same firing also calls reconcileDiscoveryWorkflow; it creates instances only while the admission gate passes.
-async scheduled(controller,env,execution){const at=controller.scheduledTime||Date.now();
+async scheduled(controller,env,execution){
+// ADR 0331: the hourly firing is handed over to the placed `fetch` handler below, which runs this same handler with `placed`.
+if(env?.SELF&&controller.cron===HOURLY_CRON&&!execution.placed){execution.waitUntil(handOffHourlyTick(controller,env));return;}
+const at=controller.scheduledTime||Date.now();
 // AIR-1157 (ADR 0303): every branch below asks the owner's pause first (one two-row read per branch). The Monitor alone never asks.
 const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
@@ -4067,7 +4091,7 @@ execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkfl
 const notified=counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof AiringRarityMaintenance!=='undefined'?AiringRarityMaintenance.maintainAiringRarity(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(notified);
 // ADR 0321 decision 8: the hourly milestone evaluation of all collections, after the Notification Center chain and not beside it (AIR-993). Held only by «stop all» ('collections' has no pause row of its own).
 execution.waitUntil(notified.then(()=>unlessHeld('collections',()=>typeof CollectionEvaluator!=='undefined'?CollectionEvaluator.sweepCollections(env,{now:Date.now()}):undefined)).catch(()=>{}));},
-async fetch(request,env,execution){return observeUserReadCost(request,env,execution);}
+async fetch(request,env,execution){return observeUserReadCost(request,env,execution,this?.scheduled);}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
 // out of memory) writes one line naming its refusal: the path and the codes of its JSON body, each only when it has the shape of an internal code (lower-case
@@ -4078,7 +4102,9 @@ const USER_READ_FILM_PATHS=[[/^\/api\/catalog\/film-id\/[^/]+$/,'/api/catalog/fi
 const userReadLabel=pathname=>USER_READ_PATHS.has(pathname)?pathname:USER_READ_FILM_PATHS.find(([shape])=>shape.test(pathname))?.[1]??null;
 // The user reads are answered over a counting D1 binding: the four reads of the page write one `d1_cost` line each (on a throw too), and a refusal line names the class of a failed D1 call.
 const D1_COST_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
-async function observeUserReadCost(request,env,execution){
+async function observeUserReadCost(request,env,execution,scheduled){
+ // ADR 0331: the handed-over hourly tick, not a user request.
+ if(request.url===HOURLY_TICK_URL)return runHandedOffTick(request,env,scheduled);
  const path=request.method==='GET'?userReadLabel(new URL(request.url).pathname):null;
  const metered=path&&typeof CatalogEnrichmentDrain!=='undefined'?CatalogEnrichmentDrain.countingRequestEnv(env):null;
  if(!metered)return observeUserRead(request,await routeRequest(request,env,execution));

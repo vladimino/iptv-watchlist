@@ -2099,6 +2099,9 @@ export const FILES={
  "coverage-percent.mjs": {
   "suite": "core"
  },
+ "hourly-tick-handoff.mjs": {
+  "suite": "core"
+ },
  "cron-schedule-simulation.mjs": {
   "suite": "core"
  },
