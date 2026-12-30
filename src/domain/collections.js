@@ -1,5 +1,6 @@
 // ADR 0321 decision 4 (AIR-1259): pure read-time computations over the facts of the active members of a collection. No I/O.
-// A member is {filmId,title,year,sources:[sourceKey],addedAt,watched:true|false|null,watchlist:true|false|null,programme:'archive'|'soon'|null,release:'released'|'unreleased'|'unknown'|null,rated:true|false|null}; null is "not read".
+// A member is {filmId,title,year,sources:[sourceKey],addedAt,watched:true|false|null,watchlist:true|false|null,programme:'archive'|'soon'|null,release:'released'|'unreleased'|'unknown'|null,rated:true|false|null,
+// rating:number|null,prediction:number|null,genres:[genreKey],countries:[code],started:true|false|null,anticipated:true|false|null}; null is "not read" (rating and prediction: also "none"). A forecast never stands in for my rating.
 
 // Never rounded up: 100 only when every active member is watched. An empty collection is 0% and not complete, whatever can be read.
 export function progressOf(members){
@@ -28,6 +29,9 @@ export const PROGRESS_FILTERS={
  remainingPercentBelow:(p,value)=>p.total>0&&(p.total-p.watched)*100<value*p.total,
  remainingCountBelow:(p,value)=>p.total>0&&p.total-p.watched<value,
 };
+// «Моя оценка», the ranges of «Фильмы»: 4 and above, 3 to 3.5, up to 2.5, and «без оценки» (a watched Film known to have none).
+export const RATING_FILTERS={'4':m=>m.rating>=4,'3':m=>m.rating>=3&&m.rating<=3.5,low:m=>m.rating!==null&&m.rating<=2.5,none:m=>m.watched===true&&m.rated===false};
+export const PREDICTION_PRESETS=['3.5','4','4.5'];
 export const MEMBER_FILTERS={
  watched:(member,value)=>member.watched===value,
  watchlist:UNWATCHED_CONDITIONS.watchlist,
@@ -36,6 +40,12 @@ export const MEMBER_FILTERS={
  rated:(member,value)=>member.rated===value,
  sourceKey:(member,value)=>member.sources.includes(value),
  year:(member,value)=>member.year===value,
+ started:(member,value)=>member.started===value,
+ anticipated:(member,value)=>member.anticipated===value,
+ rating:(member,value)=>RATING_FILTERS[value](member),
+ prediction:(member,value)=>member.prediction!==null&&member.prediction>=Number(value),
+ genre:(member,value)=>member.genres.includes(value),
+ country:(member,value)=>member.countries.includes(value),
 };
 const collator=new Intl.Collator('ru');
 const byName=(a,b)=>collator.compare(a.name??'',b.name??'')||(a.id<b.id?-1:a.id>b.id?1:0);
@@ -52,3 +62,31 @@ export const COLLECTION_SORTS={name:item=>item.name??null,progress:item=>item.pr
 export const MEMBER_SORTS={title:item=>item.title,year:item=>item.year,sources:item=>item.sources.length,added:item=>item.addedAt};
 export const sortCollections=(list,sort,direction)=>sorted(list,COLLECTION_SORTS[sort],direction);
 export const sortMembers=(list,sort,direction)=>sorted(list.map(member=>({...member,name:member.title,id:member.filmId})),MEMBER_SORTS[sort],direction).map(({name,id,...member})=>member);
+
+// ADR 0321 decision 8: the change since the baseline, as a viewing step (baseline members, current marks) and then a composition step (to the current members).
+// `baseline.members` is Map(filmId -> watched), `watched` the Set of Films watched now, `imported` the Films an import of this collection added.
+export function milestonePlan({baseline,current,watched,imported,importOpen,hasProcessedImport}){
+ const events=[];
+ let {halfEmitted,threeQuartersEmitted,completionOutstanding,importProcessed}=baseline;
+ const tally=films=>({total:films.length,watched:films.filter(film=>watched.has(film)).length});
+ const complete=state=>state.total>0&&state.watched===state.total;
+ const transition=(from,to,cause,silent)=>{
+  if(!complete(from)&&complete(to)&&!silent){events.push({kind:'completed',cause,...to});completionOutstanding=true;}
+  if(complete(from)&&!complete(to)&&completionOutstanding){events.push({kind:'reopened',cause,...to});completionOutstanding=false;}
+ };
+ const held=[...baseline.members.keys()];
+ const old={total:held.length,watched:held.filter(film=>baseline.members.get(film)).length},viewed=tally(held);
+ if(!halfEmitted&&old.watched*2<old.total&&viewed.watched*2>=viewed.total&&viewed.total){events.push({kind:'progress_half',cause:'viewing',...viewed});halfEmitted=true;}
+ if(!threeQuartersEmitted&&old.watched*4<old.total*3&&viewed.watched*4>=viewed.total*3&&viewed.total){events.push({kind:'progress_three_quarters',cause:'viewing',...viewed});threeQuartersEmitted=true;}
+ transition(old,viewed,'viewing',false);
+ // While an import is open only the viewing step runs.
+ const films=importOpen?held:current;
+ if(!importOpen){
+  const silent=!held.length||(!importProcessed&&films.some(film=>!baseline.members.has(film)&&imported.has(film)));
+  transition(viewed,tally(films),'composition',silent);
+  importProcessed=importProcessed||hasProcessedImport;
+ }
+ const members=new Map(films.map(film=>[film,watched.has(film)]));
+ const changed=events.length>0||importProcessed!==baseline.importProcessed||members.size!==baseline.members.size||films.some(film=>baseline.members.get(film)!==members.get(film));
+ return {events,members,halfEmitted,threeQuartersEmitted,completionOutstanding,importProcessed,changed};
+}

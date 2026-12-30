@@ -10,7 +10,7 @@ import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-fi
 // One step stays far under the Worker's D1 query and subrequest limits: an admission costs tens of queries and one TMDB request.
 export const IMPORT_STEP_ITEMS=50;
 export const IMPORT_STEP_ADMISSIONS=5;
-// One owner run of /mcp/site takes steps until a budget ends. The weights are D1 queries above what tests/collections-import-run.mjs measures for one item;
+// One owner run of /mcp/site takes steps until a budget ends. The weights are D1 queries above what tests/collections-api.mjs measures for one item;
 // 7,500 keeps a quarter of the 10,000 queries (and subrequests) of one Workers Paid invocation free. The time budget keeps one client call short.
 export const IMPORT_RUN_QUERY_BUDGET=7500,IMPORT_RUN_TIME_BUDGET_MS=45000;
 export const IMPORT_ADMISSION_QUERIES=200,IMPORT_ITEM_QUERIES=20;

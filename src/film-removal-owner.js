@@ -129,6 +129,7 @@ export async function removeFilm(env,filmId,{origin='site',requestId=crypto.rand
   throw error;
  }
  console.log(JSON.stringify({event:'film_catalog_removal',kind:'remove',filmId,origin}));
+ if(typeof CollectionEvaluator!=='undefined')await CollectionEvaluator.evaluateForFilms(env,[filmId]); // ADR 0321: the composition of its collections changed
  return {result:'removed',removedAt:at};
 }
 
@@ -148,6 +149,7 @@ export async function restoreFilm(env,filmId,{bulkOnly=false,origin='site',reque
   throw error;
  }
  console.log(JSON.stringify({event:'film_catalog_removal',kind:'restore',filmId,origin}));
+ if(typeof CollectionEvaluator!=='undefined')await CollectionEvaluator.evaluateForFilms(env,[filmId]); // ADR 0321: the composition of its collections changed
  return {result:'restored'};
 }
 

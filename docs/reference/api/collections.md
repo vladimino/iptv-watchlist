@@ -1,6 +1,6 @@
 # Collections API and MCP
 
-The owner's interface to the [Collections domain](../domain/collections.md) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decisions 6 and 7). The browser API and `/mcp/site` share one command layer ([`src/collections-api.js`](../../../src/collections-api.js)) and one writer. A delivered route is not permission for a bulk import: see the [import runbook](../../runbooks/collections-import.md). No Collections Event is published yet.
+The owner's interface to the [Collections domain](../domain/collections.md) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decisions 6 and 7). The browser API and `/mcp/site` share one command layer ([`src/collections-api.js`](../../../src/collections-api.js)) and one writer. A delivered route is not permission for a bulk import: see the [import runbook](../../runbooks/collections-import.md). Owner actions and imports publish [`collection` Events](../domain/events.md#collection-events-списки-air-1265); after a command the [milestone evaluator](../domain/collections.md#events-and-milestones) runs best-effort. The overview items and the collection answer carry `completedAt`: the date of the completion Event while the collection is complete, else `null` (also after a silent fill).
 
 ## Browser API
 
@@ -9,7 +9,7 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | Request | Answer |
 | --- | --- |
 | `GET /api/collections` | every collection with progress, `segments` and `sourceCount`; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
-| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
+| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/exclusions?detail=1` | one entry per excluded Film: title, year, `removed`, `global`, `local[]` and `memberOf[]` (every collection with a recommendation or manual addition, so what a restore brings back) |
 | `GET /api/collections/history?collectionId=` | `sources[]` (per collection, with the number of Films) and the newest 200 `imports[]` with source name, URL and counts by outcome; `more` |
@@ -18,6 +18,20 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `POST /api/collections` | one command |
 
 Release state is read from Film metadata (`film_release`) and computed at read time: `released`, `unreleased` or `unknown`. A Film with no stored facts is `unknown`, which matches `release=unknown` only. `sources.release` is `read`; only where the release store does not exist is it `unavailable`, members carry `release: null` and a release filter is refused.
+
+The collection answer also carries `members` (active members before filters) and `facets` (`years`, `genres`, `countries` of all active members). Each item carries `rating`, `prediction`, `genres`, `countries`, `started` and `anticipated`. `started`, `anticipated` and `prediction` are read only when their filter is asked for (otherwise `null`); `sources` then names how the read went: `read`, `unavailable` (the filter is refused) or, for `prediction`, `incomplete` (only Films with a proven forecast are returned).
+
+| Query | Values |
+| --- | --- |
+| `rating` | `4` (4 and more), `3` (3 to 3.5), `low` (2.5 and less), `none` (watched, not rated) |
+| `prediction` | `3.5`, `4`, `4.5`: forecast at least this, read independently of the owner's rating |
+| `genre` | a genre name |
+| `country` | two-letter code |
+| `started`, `anticipated` | `true` |
+
+## Collection page
+
+`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API, the [programme cards](catalog.md) and the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
 
