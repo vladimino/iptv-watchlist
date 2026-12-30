@@ -171,5 +171,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Original-name index of the Person aliases: apply migration 0118 (applied)](person-alias-original-index-apply.md)
 - [Collections schema: apply migration 0119 (not applied)](collections-schema-apply.md)
 - [Airing Rarity schema: draft apply plan, no migration number (not applied)](airing-rarity-schema-apply.md)
+- [Release facts schema: apply migration 0120 (not applied)](film-release-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).
