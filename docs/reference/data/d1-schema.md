@@ -1341,7 +1341,7 @@ The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series memb
 
 ## Collections (migration 0119, applied 30 Dec 2026)
 
-[`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. No code reads or writes them yet. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
+[`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. Their writer and reads are the [Collections domain](../domain/collections.md); no route calls them yet, and nothing writes the baseline or the evaluation cursor. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
 
 | Table | Key | Holds |
 | --- | --- | --- |
@@ -1361,7 +1361,7 @@ Item outcomes map to ADR 0321 decision 6: `pending` (not yet processed), `added`
 
 Rules the schema enforces:
 
-- Every reference to `film` has no cascade: a Film merge that forgets a Collections row fails on the delete of the retired Film. The merge handling itself is not written yet.
+- Every reference to `film` has no cascade: a Film merge that forgets a Collections row fails on the delete of the retired Film. `mergeFilms` moves them in its batch ([merge](../domain/collections.md#film-merge)).
 - Rows a collection owns cascade from `collection` (import items through their import, baseline members through the baseline). Sources and global exclusions stay.
 - Triggers fix the collection, source and time of a recommendation (only `film_id` may move), the key, target, digest and start of an import, and the supplied facts of an item; a `processed` or `closed` import keeps its state.
 
