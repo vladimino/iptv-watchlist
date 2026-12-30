@@ -154,6 +154,10 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   assert.deepEqual([ids(dated), dated.sources.release, dated.segments], [['film:c'], 'read', {watched: 1, released: 0, unreleased: 1, unknown: 1, unreadRelease: 0}]);
   const stored = dump(file);
   await assert.rejects(listCollections(env, {filters: {programme: 'any'}}, {...deps, readProgramme: async () => ({state: 'unavailable', marks: new Map()})}), code('collections_filter_unavailable'));
+  // A Watchlist that cannot be read although its authority says it can is reported and refuses the filter.
+  const broken = {...env, DB: {...env.DB, prepare: text => { if (text.includes('FROM watchlist_film')) throw new Error('boom'); return env.DB.prepare(text); }}};
+  assert.equal((await listCollections(broken, {}, deps)).sources.watchlist, false);
+  await assert.rejects(listCollections(broken, {filters: {watchlist: true}}, deps), code('collections_filter_unavailable'));
   const one = input => readCollection(env, {id: 'collection:1', ...input}, deps);
   const page = await one({filters: {watched: false}, sort: 'year', direction: 'desc', limit: 1});
   assert.deepEqual([ids(page), page.total, page.next, page.progress.percent], [['film:c'], 2, 1, 33], 'filtered before paging; progress ignores filters');

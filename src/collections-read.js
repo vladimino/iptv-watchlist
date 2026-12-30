@@ -41,7 +41,7 @@ async function factsOf(env,ids,deps,{overview=false}={}){
   return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:readable?own.watched.mark==='watched':null,rated:readable?own.rating.state==='rated':null,watchlist:watchlist.get(row.id)??null,
    programme:programme.marks.get(row.id)??null,release:release?release.get(row.id)??'unknown':null}];
  }));
- return {films,sources:{watchlist:authorities.watchlist.ok===true,programme:programme.state,release:release?'read':'unavailable'}};
+ return {films,sources:{watchlist:authorities.watchlist.ok===true&&[...watchlist.values()].every(mark=>mark!==null),programme:programme.state,release:release?'read':'unavailable'}};
 }
 const membersOf=(list,films)=>list.filter(member=>films.has(member.filmId)).map(member=>({...films.get(member.filmId),sources:member.sources,manual:member.manual,addedAt:member.addedAt}));
 

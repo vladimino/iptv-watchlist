@@ -39,6 +39,34 @@ assert.match(Page.failureText(409,{error:'collections_filter_unavailable',messag
 assert.match(Page.failureText(403,{error:'forbidden'}),/владельцу/);
 assert.match(Page.failureText(503,undefined),/недоступны/);
 
+// ---- a partly read programme is said for empty and non-empty results ----
+const shows=Page.parse('shows=soon'),partly=items=>({items,sources:{programme:'incomplete',release:'read',watchlist:true}});
+assert.match(Page.statusText(shows,partly([])),/может быть неполным/);
+assert.doesNotMatch(Page.statusText(shows,partly([])),/не подходит ни один/);
+assert.match(Page.statusText(shows,partly([item])),/^Найдено: 1\..*может быть неполным/);
+assert.equal(Page.statusText(shows,{items:[],sources:{programme:'complete'}}),'Под выбранные фильтры не подходит ни один список.');
+assert.equal(Page.statusText(Page.parse(''),partly([item])),'','without a programme filter nothing depends on the programme');
+assert.equal(Page.statusText(Page.parse(''),partly([])),'Списков пока нет.');
+
+// ---- a dialog closed while its command is on the way still reads the list again ----
+for(const ok of [true,false]){
+ const nodes=new Map(),node=()=>{const handlers={};return {handlers,value:'',textContent:'',innerHTML:'',hidden:false,disabled:false,dataset:{},addEventListener(type,run){handlers[type]=run;},setAttribute(){},removeAttribute(){},getAttribute:()=>null,focus(){},showModal(){},close(){handlers.close?.();}};};
+ const doc={getElementById:id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},querySelectorAll:()=>[]};
+ const calls=[];let answer;
+ const win={location:{search:''},history:{replaceState(){}},crypto:{randomUUID:()=>'x'},fetch:(url,options)=>{calls.push(options?.method||'GET');return options?.method==='POST'?new Promise(done=>{answer=done;}):Promise.resolve({ok:true,json:async()=>({items:[]})});}};
+ const Mounted=new Function('FilterMemory','ReturnHome','FilterUI',fs.readFileSync('public/collections.js','utf8')+';return CollectionsPage;')({recall:()=>'',save(){}},{keep:href=>href},{paintSwitch(){},paintReset(){}});
+ Mounted.mount(doc,win);
+ const settle=()=>new Promise(done=>setImmediate(done));
+ await settle();
+ doc.getElementById('lists-create').handlers.click();
+ doc.getElementById('lists-name').value='Noir';
+ const submitted=doc.getElementById('lists-form').handlers.submit({preventDefault(){}});
+ doc.getElementById('lists-cancel').handlers.click();
+ answer({ok,status:ok?200:503,json:async()=>({})});
+ await submitted;
+ assert.deepEqual(calls,['GET','POST','GET']);
+}
+
 // ---- the served page, its assets and the navigation entry ----
 execFileSync(process.execPath,['build.mjs'],{stdio:'pipe'});
 const {default:worker}=await import('../dist/server/index.js');

@@ -78,6 +78,17 @@ const CollectionsPage=(()=>{
   return 'Списки сейчас недоступны.';
  }
 
+ // The line above the cards of an answered read. A read that proves only part of its members never claims that nothing else matches.
+ function statusText(state,body){
+  const count=body.items.length,filtered=!!(state.view||state.shows||state.watchlist||state.future);
+  const partial=!!state.shows&&body.sources?.programme==='incomplete';
+  let text=count?(filtered?'Найдено: '+count+'.':''):!filtered?'Списков пока нет.':partial?'Подходящие списки не найдены.':'Под выбранные фильтры не подходит ни один список.';
+  if(partial)text+=' Программа передач прочитана не полностью, поэтому результат может быть неполным.';
+  // A missing date is never counted as a future release, so the answer of that filter can be incomplete.
+  if(state.future&&body.sources?.release==='read')text+=' Фильмы с неизвестной датой выхода не считаются будущими.';
+  return text.trim();
+ }
+
  function mount(doc,win){
   const $=id=>doc.getElementById(id),grid=$('lists-grid'),status=$('lists-status'),dialog=$('lists-dialog');
   const stored=FilterMemory.recall('lists',win.location.search);
@@ -109,10 +120,7 @@ const CollectionsPage=(()=>{
    }
    items=body.items;
    grid.innerHTML=items.map(item=>card(item,Number(state.nearPercent))).join('');
-   const filtered=state.view||state.shows||state.watchlist||state.future;
-   status.textContent=items.length?(filtered?'Найдено: '+items.length:''):filtered?'Под выбранные фильтры не подходит ни один список.':'Списков пока нет.';
-   // A missing date is never counted as a future release, so the answer of that filter can be incomplete.
-   if(state.future&&body.sources?.release==='read')status.textContent+=' Фильмы с неизвестной датой выхода не считаются будущими.';
+   status.textContent=statusText(state,body);
   }
   function change(patch){
    state={...state,...patch};
@@ -148,7 +156,8 @@ const CollectionsPage=(()=>{
    if(current.named&&!name){$('lists-dialog-error').textContent='Введи название.';return;}
    $('lists-confirm').disabled=true;
    const failure=await send(current.command(name));
-   if(pending!==current)return;
+   // The dialog was closed while the command was on its way: it may have been stored, so the list is read again.
+   if(pending!==current){await load();return;}
    if(failure){$('lists-dialog-error').textContent=failure;$('lists-confirm').disabled=false;return;}
    dialog.close();await load();
   });
@@ -175,6 +184,6 @@ const CollectionsPage=(()=>{
   });
   paint();load();
  }
- return {parse,serialize,apiQuery,tone,card,failureText,mount};
+ return {parse,serialize,apiQuery,tone,card,failureText,statusText,mount};
 })();
 if(typeof document!=='undefined'&&document.getElementById('lists-grid'))CollectionsPage.mount(document,window);
