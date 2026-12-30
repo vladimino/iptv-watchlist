@@ -166,8 +166,8 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
 
 // The candidates: every live Film that has no stored value the title resolver could take (no automatic source row; no reviewed or provisional localization value, an owner projection aside). A superset of the
 // queue, not the rule: the caller's predicate judges each served candidate by the facts of `filmRecords`. No numbered migration: each check is a primary-key lookup of one Film.
-// Owner rule (30 Dec 2026): a Film produced in Russia or the USSR whose original title is Russian Cyrillic has its Russian title already, so it is not missing one. Read-time only, nothing is stored.
-const RU_MADE="EXISTS (SELECT 1 FROM film_production_country c WHERE c.film_id=f.id AND c.country_code IN ('RU','SU'))";
+// Owner rule (30 Dec 2026): a Film produced in Russia or the USSR, or with no recorded country, whose original title is Russian Cyrillic has its Russian title already, so it is not missing one. Read-time only, nothing is stored.
+const RU_MADE="(EXISTS (SELECT 1 FROM film_production_country c WHERE c.film_id=f.id AND c.country_code IN ('RU','SU')) OR NOT EXISTS (SELECT 1 FROM film_production_country c WHERE c.film_id=f.id))";
 const RUSSIAN_ORIGINAL="(COALESCE(f.original_title,'') GLOB '*[а-яА-ЯёЁ]*' AND f.original_title NOT GLOB '*[іІїЇєЄґҐўЎ]*' AND "+RU_MADE+")";
 const russianLetters=value=>/[а-яё]/i.test(value??'')&&!/[іїєґў]/i.test(value);
 const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
