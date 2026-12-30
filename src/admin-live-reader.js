@@ -166,6 +166,10 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
 
 // The candidates: every live Film that has no stored value the title resolver could take (no automatic source row; no reviewed or provisional localization value, an owner projection aside). A superset of the
 // queue, not the rule: the caller's predicate judges each served candidate by the facts of `filmRecords`. No numbered migration: each check is a primary-key lookup of one Film.
+// Owner rule (30 Dec 2026): a Film produced in Russia or the USSR whose original title is Russian Cyrillic has its Russian title already, so it is not missing one. Read-time only, nothing is stored.
+const RU_MADE="EXISTS (SELECT 1 FROM film_production_country c WHERE c.film_id=f.id AND c.country_code IN ('RU','SU'))";
+const RUSSIAN_ORIGINAL="(COALESCE(f.original_title,'') GLOB '*[а-яА-ЯёЁ]*' AND f.original_title NOT GLOB '*[іІїЇєЄґҐўЎ]*' AND "+RU_MADE+")";
+const russianLetters=value=>/[а-яё]/i.test(value??'')&&!/[іїєґў]/i.test(value);
 const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
  +"COALESCE(f.discovered_at_ms,0) AS found,COALESCE(m.year,0) AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) "
  +"AND "+notRemoved('f.id')+" "
@@ -173,6 +177,9 @@ const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WH
  +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed')))) "
  // A title the owner saved lives only in the owner review: such a Film is no candidate. `+o.kind` keeps the lookup on the identity index.
  +"AND NOT EXISTS (SELECT 1 FROM owner_review_entry o WHERE o.identity_link=f.id AND +o.kind='film' AND o.identity_state='verified' AND CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.localization.status')='reviewed' AND json_extract(o.payload_json,'$.localization.provenance.authority')='owner' AND TRIM(COALESCE(json_extract(o.payload_json,'$.localization.value'),''))<>'' ELSE 0 END)";
+// The statement with the Russian-original rule. A schema before migration 0116 has no countries, so the rule holds for no Film there.
+const noCountries=error=>/no such table: film_production_country/.test(String(error?.cause?.message??error?.message));
+const withoutCountries=async(run,fallback)=>{try{return await run();}catch(error){if(!noCountries(error))throw error;return fallback();}};
 // Most useful first: in the published programme, then watched or in the Watchlist, then the rest; inside each the newest in the catalogue, then the newest year.
 const untitledOrder=(a,b)=>a[0]-b[0]||b[1]-a[1]||b[2]-a[2]||byText(a[3],b[3]);
 function untitledAfter(raw){
@@ -188,7 +195,8 @@ export async function readAdminLiveUntitled(env,{after=null,limit,readAt=new Dat
  const gate=await filmGate(env),db=database(env),reviews=await reviewsOf(env);
  const {keys}=await programmeKeys(env),programme=new Set();
  for(const batch of slices(keys))for(const id of mappedFilms(await mapKeys(db,batch)))programme.add(id);
- const ordered=(await removalAware(sql=>read(db,sql(UNTITLED_SQL),[]))).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
+ const untitled=statement=>removalAware(sql=>read(db,sql(statement),[]));
+ const ordered=(await withoutCountries(()=>untitled(UNTITLED_SQL+' AND NOT '+RUSSIAN_ORIGINAL),()=>untitled(UNTITLED_SQL))).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
  const rest=from===null?ordered:ordered.filter(item=>untitledOrder(item,from)>0),page=rest.slice(0,limit);
  const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews);
  await filmStill(env,gate);
@@ -235,6 +243,7 @@ async function filmRecords(env,gate,members,reviews,health=false){
  const redirects=new Map((await read(db,'SELECT r.from_id AS from_id,r.to_film_id AS to_film_id FROM json_each(?) j CROSS JOIN film_redirect r ON r.from_id=j.value',bound)).map(row=>[row.from_id,row.to_film_id]));
  const films=new Map((await read(db,'SELECT f.id AS id,f.original_title AS original_title,m.film_id IS NOT NULL AS has_metadata,m.year AS year'+(health?HEALTH_COLUMNS:'')+' FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id',bound)).map(row=>[row.id,row]));
  const ids=requested.filter(id=>films.has(id)&&!redirects.has(id)),live=[json(ids)];
+ const russianMade=new Set((await withoutCountries(()=>read(db,"SELECT f.id AS id FROM json_each(?) j CROSS JOIN film f ON f.id=j.value WHERE "+RU_MADE,live),()=>[])).map(row=>row.id));
  const claims=groupBy(await read(db,'SELECT c.film_id AS film_id,c.scheme AS scheme,c.value AS value,c.trusted AS trusted,c.conflicting AS conflicting FROM json_each(?) j CROSS JOIN film_external_id c ON c.film_id=j.value ORDER BY c.film_id,c.scheme,c.value',live),'film_id');
  const aliases=groupBy(await read(db,'SELECT a.film_id AS film_id,a.value AS value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value ORDER BY a.film_id,a.kind,a.value',live),'film_id');
  let states=null,stored=new Map(),titles=null;
@@ -276,7 +285,7 @@ async function filmRecords(env,gate,members,reviews,health=false){
    metadata:{status:flag(row.has_metadata)?'present':'missing',failed:states?state.some(item=>(item.part==='core'||item.part==='credits')&&item.status==='needs_attention'):null,enrichmentState:states?state.length>0:null},
    title:named.title,
   };
-  if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization;record.localizationConflicts=conflicts;}
+  if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization.status==='missing'&&russianMade.has(filmId)&&russianLetters(row.original_title)?{status:'original',value:row.original_title}:named.localization;record.localizationConflicts=conflicts;}
   if(health&&flag(row.has_metadata))record.stored={peopleVersion:row.people_version??null,synopsisPresent:flag(row.has_synopsis),creditsPresent:flag(row.has_credits),genres:parsed(row.genres_json)};
   return record;
  });
