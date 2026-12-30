@@ -61,6 +61,26 @@ for(const [label,file,expected] of cases){
  assert.deepEqual(result.fallback,[],label+': no fallback');
  for(const [name,reason] of result.selected)assert.ok(reason.length>3,name+' has a reason');
 }
+// Every way to name a file reaches it, also beside a path.join that names another file directly in src/; a file that is not named stays out.
+{const named={
+ 'src/deep/x.js':["readFileSync(root+'/src/deep/x.js')","readFileSync(`${root}/src/deep/x.js`)","path.join(root,'src','deep','x.js')","path.join(root,'src/deep','x.js')","[root,'src','deep','x.js'].join('/')","readFileSync('src/'+'deep/x.js')",
+  "const x='x';readFileSync(root+'/src/deep/'+x+'.js')","const x='x';path.join(root,'src','deep',x+'.js')","const src=path.join(root,'src');readFileSync(src+'/deep/x.js')","import {SRC} from './support/help.mjs';readFileSync(new URL('./deep/x.js',SRC))",
+  "spawnSync('node',['-e','import(\"./src/deep/x.js\")'])","spawnSync('node',['-e',`import('${root}/src/deep/x.js');"+' '.repeat(400)+"`])","execSync('cat src/deep/*.js')"],
+ 'scripts/tool.mjs':["execSync('node scripts/tool.mjs --check')","execSync(`node ${root}/scripts/tool.mjs`)","execSync(`node scripts/${name}.mjs`)"],
+ 'tests/support/seed.json':["path.join(import.meta.dirname,'support','seed.json')","readFileSync(`${here}/support/seed.json`)"],
+ 'build.mjs':["execSync('node build.mjs')","readFileSync(root+'/dist/server/index.js')"]};
+ for(const [file,codes] of Object.entries(named))for(const code of codes){
+  const reached=buildGraph(textTree({...BASE,'src/deep/x.js':'1;','src/deep/y.js':'1;','tests/support/seed.json':'{}','tests/alone.mjs':"path.join(root,'src','text.js');"+code})).reach('tests/alone.mjs');
+  assert.ok(reached.seen.has(file)||[...reached.dirs.keys()].some(dir=>file.startsWith(dir)),file+' by '+code);
+  assert.deepEqual([reached.unresolved,reached.seen.has('src/mutated.js'),reached.dirs.has('src/')],[[],false,false],'and nothing broad by '+code);
+ }
+ const route=buildGraph(textTree({...BASE,'src/worker.js':"const page='/walked/';"})).reach('src/worker.js');
+ assert.deepEqual([route.seen.size,route.dirs.size],[1,0],'a route in product code is no path');}
+// A file named only in a message is not the source of a computed import().
+for(const [code,count] of [["throw new Error('see src/b.js, src/ first')",1],['throw new Error(`no src/${name}`)',1],["path.join(root,'src',name)",0]])
+ assert.equal(buildGraph(textTree({'src/b.js':'1;','tests/x.mjs':'await import(process.env.TARGET);'+code})).reach('tests/x.mjs').unresolved.length,count,code);
+// Pieces joined into one computed path do not hide that the directory above them is used too.
+assert.ok(buildGraph(textTree({...BASE,'tests/alone.mjs':"const S=path.join(root,'src');read(path.join(S,name));path.join(root,'src','named','z'+name)"})).reach('tests/alone.mjs').dirs.has('src/'));
 assert.deepEqual((await run({'src/loaded.js':'2;'})).mutationNotSelected,['x-mutation.mjs'],'the mutation test left to the scheduled run is named');
 // An import the tree cannot resolve, a file that does not parse, and an import() of an unknown path: any code change selects the test.
 assert.match((await run({'src/text.js':'2;'})).selected.get('dynamic.mjs'),/^unresolvable: tests\/dynamic\.mjs: import\(\)/);
@@ -138,6 +158,9 @@ const command=(cwd,...args)=>{const env={...process.env,GITHUB_STEP_SUMMARY:path
  assert.equal(new Set([...one.files,...two.files]).size,9);assert.equal(one.files.length+two.files.length,9);assert.deepEqual(three.files,[]);
  for(const seen of [one,two,three])assert.match(seen.summary,/\*\*Fallback:\*\* `selector error: .*1 mutation files are left to the scheduled run/);
  assert.match(three.summary,/This job has nothing to run and passes/);}
+for(const entries of ['',JSON.stringify({'killer.mjs':{suite:'core'}}).slice(1,-1)]){// A registry that loads but names no non-functional test is as unusable as a missing one, committed or not.
+ put(shallow,'scripts/test-classification.mjs','export const FILES={'+entries+'\n};\nexport const SUITES=1;\n');git(shallow,'commit','-qam','emptied');
+ for(const share of SHARES)for(const base of [[],['--base','0000000']]){const seen=command(shallow,...base,'--share',share);assert.notEqual(seen.status,0);assert.match(seen.stderr,/names no non-functional test/);assert.equal(seen.files,null);}}
 {// Without a usable registry nothing can be selected: the step is red, never empty and green.
  fs.rmSync(path.join(shallow,'scripts/test-classification.mjs'));
  const seen=command(shallow,'--base','0000000','--share','mutation');assert.notEqual(seen.status,0);assert.equal(seen.files,null);}
