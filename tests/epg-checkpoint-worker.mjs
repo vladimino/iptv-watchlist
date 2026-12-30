@@ -126,7 +126,7 @@ const seedRun=async(env,id='run-1',stage='metadata')=>{
  // d1: run creation and the ingest success are one batch; no R2 object for either key
  const {file,db}=database(D1);const env={DB:db,BUCKET:bucket};reset();sourceStubs();
  const started=await run('beginSync')(step(env));
- assert.equal(started.watchlistCount,2);assert.equal(started.stage,'metadata');
+ assert.equal(started.watchlistCount,2);assert.equal(started.stage,'epg','AIR-820: the metadata stage is retired');
  assert.deepEqual(counts(file),{run:1,film:2,ingest:1});
  assert.equal(runRow(file).run_id,started.runId);
  const ingest=rows(file,'SELECT last_success_at,failed_at,code,consecutive_failures FROM epg_ingest_status')[0];

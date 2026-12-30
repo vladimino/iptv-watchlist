@@ -214,7 +214,8 @@ async function predictionDiagnosticComputedOverview(env,options){
    // AIR-892: the `legacy` route reads no queue document for the overview.
    legacy:async()=>({...await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true}),queueStatus:'not_recorded'}),
    filmId:async()=>{
-    const snap=await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true});
+    // The legacy recovery overlay refuses at this route (`prediction_legacy_route_closed`): it is not read here.
+    const snap=await predictionDiagnosticLegacySnapshot(env,null,{...(options||{}),omitQueue:true,recovery:'excluded'});
     const summary=typeof queueSummaryForStatus==='function'?await queueSummaryForStatus(env):null;
     return {...snap,queue:null,queueStatus:'computed',computed:summary?reader.summaryCounts(summary.view,summary):await reader.counts()};
    },
@@ -239,7 +240,7 @@ async function predictionDiagnosticLegacySnapshot(env,filmId,options=null){
  let filmRead=null;
  if(filmId){filmRead=await predictionDiagnosticLegacyFilmRead(env,filmId,{queue:queue.value,programme:programme.value,profile:profile.value,filmMembership:!!(options?.filmMembership),now:options?.now});films[filmId]=filmRead.record;}
  // The same freshness rule (mode and profile snapshot) as the queue and the readers; strict unless switched.
- const freshness=await predictionFreshness(env,profile.value),catalogFilms=allEnrichmentFilms(programme.value?.films?programme.value:{films:[]},catalog.value);
+ const freshness=await predictionFreshness(env,profile.value,options?.recovery?{recovery:options.recovery}:undefined),catalogFilms=allEnrichmentFilms(programme.value?.films?programme.value:{films:[]},catalog.value);
  // AIR-478 (ADR 0186, ADR 0201): the recovery preview admits against the membership the queue rebuild uses (the live D1 watchlist snapshot over the completed programme,
  // ADR 0186), not the published programme: a film that left the watchlist stays in the published programme under its Letterboxd id and would hide its current
  // catalogue key through the tmdb dedupe. Read only; an unreadable membership is thrown, never read as an empty one.

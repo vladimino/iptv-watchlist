@@ -46,7 +46,7 @@ flowchart TB
     cron -.->|hourly tick| monitor
     fastCron -.->|"minutes 11, 23, 35: repeat a failed hourly run"| monitor
     monitor <-->|control state| d1
-    sync -.->|"D1 metadata cache (v6+) and published EPG/watchlist (v8), both d1"| d1
+    sync -.->|"published EPG/watchlist (v8), d1; metadata cache frozen (AIR-820)"| d1
     sync -.->|canonical Film/Person at open: fenced adapters| d1
     classDef current fill:#edf8ef,stroke:#579266,color:#15361e
     classDef gated fill:#fff3de,stroke:#a56c2b,color:#42300e

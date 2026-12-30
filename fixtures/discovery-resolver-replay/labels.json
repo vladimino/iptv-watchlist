@@ -1,0 +1,96 @@
+{
+ "schemaVersion": 1,
+ "observationsSha256": "cc99d0aab220c7593ef3cab89a77dcb4283e11f748e13cca9ac32531423a65fd",
+ "labels": {
+  "20000 лье под водой|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "голдфингер|1964": {
+   "verdict": "film",
+   "tmdbId": "900015",
+   "basis": "manual_research",
+   "allSlots": "same",
+   "slots": [
+    {
+     "channelId": "ch21",
+     "start": 1894278060000,
+     "verdict": "other"
+    }
+   ]
+  },
+  "большой концерт на площади|2019": {
+   "verdict": "not_film",
+   "basis": "external_reference"
+  },
+  "видеодром|": {
+   "verdict": "film",
+   "tmdbId": "900001",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "тихая гавань у дальнего моря|": {
+   "verdict": "film",
+   "tmdbId": "900002",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "глория|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "1984|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "вий|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "выход 8|2025": {
+   "verdict": "film",
+   "tmdbId": "900008",
+   "basis": "manual_research",
+   "allSlots": "same",
+   "slots": [
+    {
+     "channelId": "ch9",
+     "start": 1894277340000,
+     "verdict": "other"
+    }
+   ]
+  },
+  "дом|": {
+   "verdict": "film",
+   "tmdbId": "900099",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "подводный мир океана|": {
+   "verdict": "ambiguous",
+   "basis": "manual_research"
+  },
+  "старый маяк на холме|": {
+   "verdict": "film",
+   "tmdbId": "900011",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "оранжерея|2017": {
+   "verdict": "film",
+   "tmdbId": "900012",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "неснятая картина без года|": {
+   "verdict": "film",
+   "tmdbId": "900020",
+   "basis": "manual_research",
+   "allSlots": "same"
+  },
+  "хроника большой реки|2020": {
+   "verdict": "not_film",
+   "basis": "external_reference"
+  }
+ }
+}

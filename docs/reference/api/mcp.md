@@ -290,7 +290,7 @@ The owner removed these tools from `tools/list` and from dispatch on 20 December
 | `film_search_backfill` | S4 backfill operator (AIR-877); the owner does not need it, no return to it is planned. |
 | `letterboxd_claim_backfill` | One-off AIR-559 backfill, applied once on 21 November 2026 ([evidence](../../evidence/d1-migration/air-559-letterboxd-claim-backfill-2026-11-21.md)); no later use. |
 | `prediction_hot_parity` | Parity of the stored hot lane, needed only for the retired queue cutover; Predictions stay as they are until the Canonical Film work. |
-| `epg_sync_start`, `epg_sync_step` | The retired external ChatGPT executor of the EPG; no rollback to it is planned. The Cloudflare Workflow runs the EPG. The HTTP routes `POST /api/sync/start`, `/api/sync/metadata` and `/api/sync/epg` and their fence stay. |
+| `epg_sync_start`, `epg_sync_step` | The retired external ChatGPT executor of the EPG; no rollback to it is planned. The Cloudflare Workflow runs the EPG. The HTTP routes `POST /api/sync/start`, `/api/sync/metadata` and `/api/sync/epg` and their fence stay. Since AIR-820 `/api/sync/metadata` only moves a run left at `metadata` to `epg`, without a fetch or a cache write. |
 
 In the sections below, `epg_sync_step` and `epg_sync_start` name the step handler that those tools called, now reached only over the HTTP routes above. The contracts are unchanged.
 

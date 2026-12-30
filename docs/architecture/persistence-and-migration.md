@@ -24,7 +24,7 @@ flowchart TD
     archive --> importer --> local
     local -.-> gate
     r2 -->|one-off export| snapshot --> reload -->|one-off load, no live flow| d1
-    worker -.->|current metadata cache: schema v6 marker d1, anything else refused| d1
+    worker -.->|frozen metadata cache: no ordinary reader or writer since AIR-820| d1
     worker -.->|current prediction authority: schema v7 marker d1| d1
     worker -.->|current published EPG and watchlist: schema v8, marker d1/open| d1
     worker -.->|current owner reviews: schema v9 marker d1| d1
@@ -105,7 +105,7 @@ Authority is per domain, not per database. A domain is D1-authoritative only whi
 | Domain | Marker | Authoritative store | R2 still holds |
 | --- | --- | --- | --- |
 | Canonical Film/Person | `film_person_authority` `d1`/`open` | D1, fenced adapters (the retired projector was compare-only; removed in AIR-537 slice 3) | Immutable sources, frozen `titles.json` / `people.json` mirrors (not a fallback; no ordinary runtime reader since AIR-819); recovery artifacts of the one-off localization repair under `film-localization-repair/air-664/` (immutable intent and outcome objects of [ADR 0225](../adr/0225-one-off-localization-repair-checkpoint-in-r2.md), never read as Film values) |
-| Metadata cache | `metadata_cache_authority` `d1` | D1 working set | `metadata.json` mirror (read back only by its own writer; no ordinary runtime reader since AIR-819). The D1 rows themselves are read only by the legacy `metadata` stage of an unpinned run ([readers](../runbooks/metadata-sync-retirement.md#readers-of-the-frozen-d1-metadata_cache)) |
+| Metadata cache | `metadata_cache_authority` `d1` | D1 working set | Frozen: no writer since the retirement of `metadata_sync` (AIR-820). `metadata.json` mirror has no ordinary runtime reader (AIR-819). The D1 rows themselves are read only by the retired `metadata` stage, reachable again only by a code revert ([readers](../runbooks/metadata-sync-retirement.md#readers-of-the-frozen-d1-metadata_cache)) |
 | Mutable predictions | `prediction_domain_authority` `d1` | D1 queue, lease, profile and current/history pointers | Immutable fingerprint, prediction and profile version bodies |
 | Published EPG and watchlist | `published_epg_authority` `d1`/`open` | D1 generation | Compatibility mirrors, raw XMLTV inputs, seal payloads and receipts |
 | Letterboxd admission coordination | `letterboxd_admission_authority` `d1` generation 2 since the AIR-608 flip ([flip evidence](../evidence/d1-migration/air-608-a2-flip-2026-11-28.md); still `d1`/generation 2 on 30 November 2026). The `r2` reading in the [28 November window note](../evidence/d1-migration/air-603-window-apply-2026-11-28.md) is before that flip | D1 admission coordinator. Rated candidates and chunk intent, receipt and candidates documents are `ratings_document` ([ADR 0222](../adr/0222-letterboxd-import-coordination-documents-in-d1.md)). An R2 put of those keys runs only after a fresh legacy proof | `verified-films.json` is frozen evidence (freeze ETag in the re-audit). Raw archives, preview objects, import receipts and admin issuance records stay R2 |

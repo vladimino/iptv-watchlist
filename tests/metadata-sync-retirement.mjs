@@ -1,11 +1,11 @@
-// AIR-820 / ADR 0244 D8d2: the dormant retirement of the `metadata_sync` stage and the R2 mirror writes. The real src/worker.js and
-// src/metadata-cache.js (stand-in mode) run in a vm over a recording bucket, once with the shipped flag and once with it flipped.
+// AIR-820 / ADR 0244 D8d2: the retirement of the `metadata_sync` stage and the R2 mirror writes. The real src/worker.js and
+// src/metadata-cache.js (stand-in mode) run in a vm over a recording bucket, once with the shipped value (retired) and once with it reverted (the rollback).
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 const MIRRORS=['metadata.json','titles.json','people.json'];
 const source=fs.readFileSync('src/worker.js','utf8');
-assert.equal(source.split('const METADATA_SYNC_RETIRED=false;').length,2,'the retirement ships off');
+assert.equal(source.split('const METADATA_SYNC_RETIRED=true;').length,2,'the retirement ships on');
 
 function worker(retired){
  const records=new Map(),puts=[],calls=[],fetches=[];
@@ -18,7 +18,7 @@ function worker(retired){
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(fs.readFileSync('src/sources.js','utf8'),context);
  vm.runInContext(scoped('src/metadata-cache.js','RealMetadataCache'),context);
  const code=source.replace('export default','globalThis.worker=');
- vm.runInContext(retired?code.replace('const METADATA_SYNC_RETIRED=false;','const METADATA_SYNC_RETIRED=true;'):code,context);
+ vm.runInContext(retired?code:code.replace('const METADATA_SYNC_RETIRED=true;','const METADATA_SYNC_RETIRED=false;'),context);
  const real=vm.runInContext('RealMetadataCache',context);
  context.MetadataCache={...real,...Object.fromEntries(['loadMetadataWorkingSet','saveMetadataWorkingSet'].map(name=>[name,(...args)=>{calls.push(name);return real[name](...args);}]))};
  context.diagnosticCode=(list,value)=>value;context.DIAGNOSTIC_VOCABULARY={};
@@ -30,7 +30,7 @@ function worker(retired){
  return {context,env,records,puts,calls,fetches,run:name=>vm.runInContext(name,context)};
 }
 
-// The shipped value: a new member waits in the `metadata` stage, as before.
+// Rollback value: a new member waits in the `metadata` stage, as before.
 {
  const made=worker(false);
  const started=await made.run('beginSync')(made.env);
@@ -64,4 +64,4 @@ function worker(retired){
  const again=await made.run('syncStep')(made.env,'/api/sync/metadata',{runId:'r1'},{});
  assert.equal((await again.json()).stage,'epg');assert.deepEqual(made.puts,['sync.json']);
 }
-console.log('metadata-sync-retirement: shipped off; flipped, no metadata stage, cache write or R2 mirror write is reachable and an unfinished run advances');
+console.log('metadata-sync-retirement: shipped on: no metadata stage, cache write or R2 mirror write is reachable, an unfinished run advances; reverted, the stage resumes');

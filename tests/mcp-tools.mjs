@@ -273,8 +273,8 @@ const sync=store();
 const syncEnv={BUCKET:sync.bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml',METADATA_CACHE_DB_OPTIONAL:'standin'}; // ADR 0162: no D1 binding here, so the explicit local metadata-cache stand-in
 const syncStart=await httpPost(syncEnv,'/api/sync/start',{},{execution});
 assert.equal(syncStart.status,200);
-assert.equal(syncStart.body.stage,'metadata');
-assert.equal(syncStart.body.remaining,1);
+assert.equal(syncStart.body.stage,'epg','AIR-820: the metadata stage is retired');
+assert.equal(syncStart.body.remaining,0);
 const syncRunId=syncStart.body.runId;
 assert.equal((await httpPost(syncEnv,'/api/sync/start',{},{execution})).body.runId,syncRunId);
 const metadata=await httpPost(syncEnv,'/api/sync/metadata',{runId:syncRunId},{execution});
