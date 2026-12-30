@@ -1,7 +1,7 @@
 // AIR-1264: the three reads of the Admin section «Списки» (GET /api/collections/exclusions?detail=1, /history, /unsettled). Set reads of the Collections domain with the
 // current Film titles from their owner; nothing is stored or written, and every write of the section is an existing command of src/collections-api.js.
 import {database,many,one} from './film-person-authority.js';
-import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
+import {titlesOf} from './collections-read.js';
 import {notRemoved} from './film-removal-sql.js';
 import {resolveItem} from './collections-import.js';
 import {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection} from './collections-store.js';
@@ -11,12 +11,11 @@ const handle=env=>{const db=database(env);if(!db)throw new CollectionsError('col
 const bounded=(rows,max,name)=>{if(rows.length>max)throw new CollectionsError('collections_too_large',name);return rows;};
 
 // filmId -> {title,year,removed}, one statement for the rows and one title read per chunk.
-async function filmsOf(env,db,ids,readTitles=displayTitles){
+async function filmsOf(env,db,ids,readTitles){
  const out=new Map();
  if(!ids.length)return out;
  const rows=await many(db,'SELECT f.id,f.original_title,m.year,NOT ('+notRemoved('f.id')+') AS removed FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)]);
- const titles=new Map();
- for(let at=0;at<ids.length;at+=CANONICAL_READ_MAX_IDS)for(const [id,entry] of (await readTitles(env,ids.slice(at,at+CANONICAL_READ_MAX_IDS))).titles)titles.set(id,entry);
+ const titles=await titlesOf(env,ids,readTitles);
  for(const row of rows)out.set(row.id,{title:titles.get(row.id)?.value??row.original_title??null,year:row.year==null?null:Number(row.year),removed:Number(row.removed)===1});
  return out;
 }
