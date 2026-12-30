@@ -652,8 +652,6 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 **Person Enrichment executor ([ADR 0290](../adr/0290-person-enrichment-has-its-own-executor.md)).** All Person work runs in the `iptv-person-enrichment-eu` Workflow (jurisdiction `eu`), with its own `person_enrichment` lease, paced by its own sleeps and recreated by the `11-59/15` cron; this drain does none. It stays inert while the `person` scope row is off, and stops under the Catalog Enrichment pause and the owner's pause of people (ADR 0303). See [Catalog Enrichment, Scheduling](../reference/domain/catalog-enrichment.md) for the pick, the recheck re-arm and the AI gate.
 
-**Person name check (AIR-1117, off by default).** With [`PERSON_NAME_CHECK`](../reference/feature-flags.md) `on`, the Person executor adds one bounded pass, at most one Workers AI request, per slice. It has no scheduler of its own: its backlog moves while the executor runs. [Contract](../reference/domain/person-name-review.md#platform-name-check).
-
 ## Background fill of countries and characters
 
 The same `1-59/2 * * * *` firing starts `backfillTmdbDetail` ([ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md#amendment-2026-12-27-production-countries-and-characters-of-a-film)) as one more independent promise. It takes at most 10 queued Films of `film_tmdb_detail`, one TMDB request each. It does nothing before migration 0116, while enrichment is paused or not active, while a Film or Person enrichment run holds its lease, or during an EPG publication window or the [census window](../reference/domain/catalog-enrichment.md#contention-with-epg-publication). A transport outcome ends the firing.

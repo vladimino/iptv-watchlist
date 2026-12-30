@@ -1247,9 +1247,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Person name check (migration 0108)
 
-[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); accepted 26 December 2026. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
+[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); accepted 26 December 2026. **`person_name_check` is unused:** the name check that read and wrote it (AIR-1117) was withdrawn and removed (AIR-1312, [ADR 0296 amendment 5](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-5-accepted-air-1312-the-name-check-is-withdrawn)). No runtime code reads or writes it; it is not dropped. The column notes below record the schema as applied. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
 
-`person_name_check` holds one row per checked Person, key `person_id`.
+`person_name_check` was designed to hold one row per checked Person, key `person_id`.
 
 | Column | Meaning |
 | --- | --- |
