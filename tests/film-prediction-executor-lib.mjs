@@ -124,7 +124,7 @@ async function armCases({env,run,prompts,predicted,count}){
 // output, and no failure of the run.
 async function reviewArm({env,run,predicted,aspects,queries,inputs}){
  const saved=globalThis.fetch,calls=[],answered=env.AI.run,mark='The father chooses his daughter in the last scene.';
- let claim='77407',status=200,searchEvidence=false;
+ let claim='77407',status=200,searchEvidence=false,cited=4;
  globalThis.fetch=async(input,init)=>{
   const url=String(input?.url??input);
   if(url.includes('wbgetclaims')){calls.push(url);return Response.json({claims:claim?{P2603:[{mainsnak:{datavalue:{value:claim}}}]}:{}});}
@@ -139,7 +139,9 @@ async function reviewArm({env,run,predicted,aspects,queries,inputs}){
  env.AI.run=async(model,input)=>{
   const out=await answered(model,input);
   if(!input.messages[0].content.startsWith('Извлеки'))return out;
-  const reviewed=input.messages[1].content.includes('(отзыв зрителя'),source=reviewed?4:searchEvidence?1:'wiki';
+  const reviewed=input.messages[1].content.includes('(отзыв зрителя'),source=reviewed?cited:searchEvidence?1:'wiki';
+  // only the extraction that holds reviews is told that a review is a source
+  assert.equal(input.messages[0].content.includes('отзывы зрителей с пометкой'),reviewed);
   return {...out,response:JSON.stringify({...JSON.parse(out.response),aspects:Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The father chooses his daughter.',source]]))})};
  };
  const arm=async()=>{inputs.length=0;calls.length=0;queries.length=0;const out=await run({filmIds:[predicted],arms:['E']});assert.equal(out.status,'done');assert.ok(queries.length>=1&&queries.length<=2);return [out,out.results[0].arms.E];};
@@ -155,6 +157,11 @@ async function reviewArm({env,run,predicted,aspects,queries,inputs}){
   assert.ok(!JSON.stringify(out).includes(mark)&&!JSON.stringify(out).includes('test-key'),'no review text and no key in the output');
   assert.deepEqual([read.kinopoisk,read.aspects.finale.basis,calls.length],[{fired:true,reason:'no_review_evidence',outcome:'used',id:'77407',reviews:1},'viewer_review',2]);
   assert.match(calls[1],/\/films\/77407\/reviews\?page=1$/);
+  // the number as the materials show it is the same source
+  cited='[4]';
+  assert.deepEqual([(await arm())[1].aspects.finale.basis,(await arm())[1].observedBy.viewer_review.length>0],['viewer_review',true]);
+  assert.equal(cleanAspects({finale:['seen','[4]']},true,4,3).finale.status,'unconfirmed','other arms read the source as before');
+  cited=4;
   claim=null;
   assert.equal((await arm())[1].kinopoisk.id,'5','without a Wikidata id the API is searched by the IMDb id');
   assert.equal(calls.length,3,'one claim read, one id search, one reviews request');
