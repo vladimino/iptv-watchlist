@@ -14,6 +14,7 @@
 // commit head (stream `recovery`, the new revision) BEFORE the mutations, one recovery_intent event per intent the batch
 // settles, adds or cancels LAST. While `journal_active=0` the head and events insert nothing.
 
+import {isRetiredHistoryClaim,retiredHistoryValues} from './canonical-catalog-reader.js';
 import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
 export const RECOVERY_VERSION=1;
 export const RECOVERY_MODES=['prediction_only','fingerprint_and_prediction'];
@@ -269,7 +270,9 @@ export async function readCanonicalFilmRows(env,filmIds){
   for(const row of pointers)out.films.get(row.filmId).version=row;
   for(const row of fingerprints)out.films.get(row.filmId).fingerprint=row;
   for(const row of retries)out.films.get(row.filmId).retry={attempts:row.attempts,retryAt:row.retryAt??null};
+  const retired=await retiredHistoryValues(db,claims);
   for(const row of claims){
+   if(isRetiredHistoryClaim(row,retired))continue;
    const film=out.films.get(row.filmId),key=row.scheme==='tmdb'?'tmdb':'lid';
    if(row.trusted!==1||row.conflicting!==0||film[key]!==null)film.claimConflict=true;else film[key]=row.value;
   }
