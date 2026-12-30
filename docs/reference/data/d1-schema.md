@@ -1390,7 +1390,7 @@ The same file rebuilds `catalog_enrichment_state` with the same columns, rows, r
 
 ## Airing Rarity projection (staged, not applied)
 
-[`migrations/staged/film-airing-rarity.sql`](../../../migrations/staged/film-airing-rarity.sql) (AIR-1269; [ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted) is an unnumbered carrier: two STRICT tables, one index, no row. No code reads or writes them yet. The ADR is the contract for the rules; this section says what each column holds. The projection is not an authority and can be rebuilt. Days are Europe/Madrid `YYYY-MM-DD`; instants are 24-character UTC ISO strings. [Draft apply runbook](../../runbooks/airing-rarity-schema-apply.md).
+[`migrations/staged/film-airing-rarity.sql`](../../../migrations/staged/film-airing-rarity.sql) (AIR-1269; [ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted) is an unnumbered carrier: two STRICT tables, one index, no row. The maintenance step and the history repair protocol (AIR-1270) are delivered inert while the tables are absent; no page or route reads them yet. The ADR is the contract for the rules; this section says what each column holds. The projection is not an authority and can be rebuilt. Days are Europe/Madrid `YYYY-MM-DD`; instants are 24-character UTC ISO strings. [Draft apply runbook](../../runbooks/airing-rarity-schema-apply.md).
 
 | Table | Key | Writers |
 | --- | --- | --- |

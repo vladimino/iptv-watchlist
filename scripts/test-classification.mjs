@@ -49,6 +49,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
  },
+ "airing-rarity-maintenance.mjs": {
+  "suite": "core",
+  "note": "AIR-1270 / ADR 0322. Airing Rarity shared rules, the hourly maintenance step and the history repair protocol over the real chain plus the staged carrier: day rules, holds, corrections, merges, restart, races, inertness, D1 rows read and written on the workerd engine."
+ },
  "staged-film-airing-rarity.mjs": {
   "suite": "core",
   "note": "AIR-1269 / ADR 0322. Staged Airing Rarity carrier over the real chain: DDL only, constraints, no existing object changed, keyed and indexed plans."

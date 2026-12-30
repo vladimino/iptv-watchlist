@@ -323,27 +323,27 @@ Accepted limit (Product Owner, 24 December 2026, [AIR-1071 evidence](../evidence
 
 An availability episode opens when the earliest current show starts after the latest known one, no accepted stored show of the Film (or of a Film merged into it) lies between, and at least 14 Madrid days between them are **covered** (3 for a Film with an active «Особо жду» subscription, [amendment 4](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-4-2026-12-25-air-1153-a-shorter-gap-for-a-subscribed-film), AIR-1153; for such a Film the gap may also lie between known starts, while an earlier show is still in the window). A `published` and Discovery-replayed generation covers every day from that of `published_at − 72 h` to that of its latest show start; a [pruned generation](#pruning-old-generations-adr-0314) counts its publication time instead of its latest show start. The stored shows are the rows of `published_epg_show` and `airing_history`. A stored row whose source reference the Film does not hold (a stale attachment) does not count. It states "no known show", never absence. The [feed](../reference/api/notifications.md) shows current availability from the by-film reader; the UI is not implemented.
 
-## Accepted design (not implemented): airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted)
+## Airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted; maintenance delivered inert)
 
 A derived projection per canonical Film over the airing history. It owns no fact, and publication and Discovery neither call it nor wait for it.
 
 ```mermaid
 flowchart LR
-    hist["airing_history"] --> step["Hourly maintenance step (not implemented)"]
+    hist["airing_history"] --> step["Hourly maintenance step"]
     pin["Pinned run: started shows"] --> step
     redir["film_redirect"] --> step
     ep["film_show_episode"] --> step
-    head["Generation headers: days covered from the first replay mark"] --> read["Finds and Watchlist reads"]
+    head["Generation headers: days covered from the first replay mark"] --> read["Finds and Watchlist reads (not implemented)"]
     head --> step
     win["Published current and future shows"] --> step
     win --> read
     ep --> read
     redir --> read
-    step --> proj[("film_airing_rarity (not implemented)")]
+    step --> proj[("film_airing_rarity (schema staged, not applied)")]
     proj --> read
     proj --> note["Notification reconciling step"]
     note -->|writes episodes| ep
-    step -->|earlier covered days from history| state[("Rarity state: reliability, repair (not implemented)")]
+    step -->|earlier covered days from history| state[("Rarity state: fill, reliability, repair")]
     repair["History repair writers"] --> state
     state --> read
     note --> pass["Notification pass last_success_at"]
@@ -351,3 +351,5 @@ flowchart LR
 ```
 
 The step recomputes only Films whose airing days, identity or episode changed. A reader answers `unknown` while the projection is not reliable.
+
+Delivered (AIR-1270): the shared rules ([`src/airing-rarity.js`](../../src/airing-rarity.js): readiness probe, reliability, one predicate for a filter and a keyed read), the step ([`src/airing-rarity-maintenance.js`](../../src/airing-rarity-maintenance.js)) and the repair protocol of the attach and backfill scripts ([`src/airing-rarity-repair.js`](../../src/airing-rarity-repair.js)). Everything is inert while the tables are absent (production), and the step stays inert until the owner-approved fill has set `fill_started_at` and the earlier covered days; it never starts a fill. No reader, fill or rare notification exists yet. One pass writes at most about 300 rows before leaving the rest, from its stored cursor, to the next hour; `maintained_published_at` and `last_success_at` advance only when a pass is complete. Offline tests: `tests/airing-rarity-maintenance.mjs`.

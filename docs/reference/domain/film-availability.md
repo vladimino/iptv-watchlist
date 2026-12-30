@@ -164,6 +164,8 @@ Permanent, never part of this retirement: the programme view composer, the publi
 
 **Cost and headroom.** Each page costs one window read, whatever the depth, the filter or the query: on production generation 547 (read before this change was built) about 290,000 rows read, 3 round trips, about 0.4 s of D1 time, a largest statement result of 17,500 rows against the 40,000-row cap (2.3 times headroom) and about 2.7 MB of JSON. Offline at the same order of size (6,561 window Films) the read and a search page each took about 0.4 to 0.6 s of local Node CPU and ran in a 48 MB old-generation heap, against the Worker's 120 s CPU limit (`wrangler.jsonc`) and 128 MB of memory. Local CPU and heap are not Worker measurements. Tests: `tests/film-search-availability.mjs`.
 
-## Accepted, not implemented: airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted)
+## Airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted)
 
 Rarity is not an availability state and changes none above. The rule: a Film is rare with at most 5 distinct Europe/Madrid days of started broadcasts in the last 60 days; with fewer than 45 covered days the answer is `unknown`. Days before the first replay-marked generation count as covered when history holds a Discovery row for them, which can make a Film falsely rare. A future show opens an opportunity and adds no day. The [ADR](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#8-contract-examples) holds the contract examples.
+
+Implemented so far (AIR-1270): the rules in [`src/airing-rarity.js`](../../../src/airing-rarity.js) (`readRarityReliability`, `rareFilterSql` for a condition before a page's `LIMIT`, `readFilmRarity` by id over the same expression) and the maintenance step. No route or page uses them yet. A caller must answer *unavailable*, not an empty list, when the projection is not reliable.

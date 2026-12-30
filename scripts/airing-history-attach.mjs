@@ -16,12 +16,14 @@
 //   --batch <n>  rows of one statement (default 500, at most 1000)   --limit <n>  attach at most n rows in this run (a canary)
 // Credentials: D1_BACKFILL_ACCOUNT_ID, D1_BACKFILL_API_TOKEN (the existing D1 operator variables).
 import {appendFileSync,readFileSync,writeFileSync,existsSync,truncateSync} from 'node:fs';
+import {basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter,renderSql} from './d1-adapter.mjs';
 import {PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,createPublishedBinding} from './published-epg-production.mjs';
 import {resolveAttachments,tupleKey} from '../src/availability-binding.js';
 import {createStatementBudget,captureGuardSql} from '../src/film-aggregate-resolver.js';
 import {AIRING_HISTORY_PROBE_SQL} from '../src/published-epg.js';
+import {beginRarityRepair,finishRarityRepair} from '../src/airing-rarity-repair.js';
 
 export const CONFIRMATION='attach-airing-history';
 export const REVERT_CONFIRMATION='revert-airing-history-attach';
@@ -235,7 +237,7 @@ async function held(adapter,rows,size){
 }
 
 // `record(rows)` persists the rows of a statement BEFORE it is sent, so the manifest is always a superset of what was written.
-export async function attach(adapter,{apply=false,batch=DEFAULT_BATCH,limit=Infinity,includeOtherTitles=false,fromKey=false,record=null,planOut=null}={}){
+export async function attach(adapter,{apply=false,batch=DEFAULT_BATCH,limit=Infinity,includeOtherTitles=false,fromKey=false,record=null,planOut=null,repairRun=CONFIRMATION,recorded=[]}={}){
  if(!Number.isInteger(batch)||batch<1||batch>MAX_BATCH)throw new Error('batch_invalid');
  if(!(limit===Infinity||(Number.isInteger(limit)&&limit>0)))throw new Error('limit_invalid');
  if(apply&&!record)throw new Error('manifest_required');
@@ -244,21 +246,27 @@ export async function attach(adapter,{apply=false,batch=DEFAULT_BATCH,limit=Infi
  if(!apply)return {apply,...report};
  const chosen=rows.slice(0,limit);
  let statements=0;
+ // ADR 0322: the airing rarity projection is held over the writes. `recorded` is what the manifest already names, so a repeat of an interrupted run covers its Films.
+ const films=[...recorded,...chosen.map(item=>item.row)].map(row=>row[3]),protect=films.length>0;
+ if(protect)await beginRarityRepair(adapter,repairRun);
  for(const part of guardedBatches(chosen,batch)){
   await record(part.map(manifestLine));
   await adapter.run(ATTACH_SQL,[payload(part)]);
   statements++;
  }
+ if(protect)await finishRarityRepair(adapter,repairRun,films);
  const verified=await held(adapter,chosen.map(item=>item.row),batch);
  const after=(await plan(adapter,{includeOtherTitles,fromKey})).report;
  return {apply,...report,selected:chosen.length,statements,verified,ok:verified===chosen.length,after:{unattached:after.unattached,attachable:after.attachable}};
 }
 
 // Sets back to NULL exactly the manifest's rows that still hold the Film the manifest names.
-export async function revert(adapter,rows,{batch=DEFAULT_BATCH}={}){
+export async function revert(adapter,rows,{batch=DEFAULT_BATCH,repairRun=CONFIRMATION}={}){
  const unique=[...new Map(rows.map(row=>row.slice(0,4)).map(row=>[JSON.stringify(row),row])).values()];
  const before=await held(adapter,unique,batch);
+ if(unique.length)await beginRarityRepair(adapter,repairRun);
  for(const part of batches(unique,batch,REVERT_SQL))await adapter.run(REVERT_SQL,[JSON.stringify(part)]);
+ if(unique.length)await finishRarityRepair(adapter,repairRun,unique.map(row=>row[3]));
  const left=await held(adapter,unique,batch);
  return {manifestRows:unique.length,reverted:before-left,ok:left===0};
 }
@@ -301,7 +309,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const adapter=createD1Adapter({target:productionTarget(process.env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl:meteredFetch(fetch,cost)});
  const described=await adapter.describe();
  if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new Error('target_identity_mismatch');
- const report=options.revert?await revert(adapter,readManifest(options.manifest),options):await attach(adapter,{...options,record:options.apply?writeManifest(options.manifest):null,planOut:options.planOut?rows=>writeFileSync(options.planOut,rows.map(row=>JSON.stringify(row)+'\n').join(''),{flag:'wx'}):null});
+ // One repair run per manifest: an apply, its repeat and its revert take over the same state.
+ const repairRun=options.manifest?CONFIRMATION+':'+basename(options.manifest):CONFIRMATION;
+ const recorded=options.apply&&existsSync(options.manifest)?readManifest(options.manifest):[];
+ const report=options.revert?await revert(adapter,readManifest(options.manifest),{...options,repairRun}):await attach(adapter,{...options,repairRun,recorded,record:options.apply?writeManifest(options.manifest):null,planOut:options.planOut?rows=>writeFileSync(options.planOut,rows.map(row=>JSON.stringify(row)+'\n').join(''),{flag:'wx'}):null});
  console.log(JSON.stringify({...report,cost},null,1));
  if(report.ok===false)process.exitCode=1;
 }
