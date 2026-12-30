@@ -17,7 +17,7 @@ const nodes=new Map();
 const node=selector=>{if(!nodes.has(selector))nodes.set(selector,box());return nodes.get(selector);};
 const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,
  document:{querySelector:node,querySelectorAll:()=>[],documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''}}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+fs.readFileSync('public/person-card.js','utf8')+fs.readFileSync('public/person-page.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
 const run=code=>vm.runInContext(code,ctx);
 const show=start=>({channelId:'c',channel:'Кино',start,end:start+2*hour});
 const film=(id,rarity)=>({id,tmdbId:id.replace('tmdb_',''),title:id,original:id,year:2020,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[show(t0-10*hour)],...(rarity?{rarity:{status:rarity}}:{})});
@@ -93,6 +93,14 @@ run("findsSource={films:[],ready:false,error:false};state.rareOnly=false;delete 
 // The guide card reads `card.rarity`.
 ctx.card={state:'present',filmId:'film:x',title:'X',rarity:{status:'rare'}};ctx.showing=show(t0);
 assert.match(run(`guideCard(card,showing,${t0}).toString()`),/rare-badge/);
+
+// «Похожие фильмы»: the same tag for watchlist and catalog candidates, only for rare with a current or upcoming show.
+const similar=(source,status,start)=>{ctx.row={source,badge:source==='catalog'?'new':'watchlist',label:'x',prediction:null,film:{...film('tmdb_1',status),shows:start===null?[]:[show(start)]}};return run(`similarCard(row,${t0})`);};
+for(const source of ['watchlist','catalog']){
+ for(const start of [t0-10*hour,t0+5*hour])assert.match(similar(source,'rare',start),/class="film-tags">Драма<\/div><span class="rare-badge"/,source);
+ for(const status of ['not_rare','unknown',undefined])assert.doesNotMatch(similar(source,status,t0-10*hour),/rare-badge/,source);
+ assert.doesNotMatch(similar(source,'rare',null),/rare-badge/,source);
+}
 
 // The film page explains from stored facts only; a cut count is «не меньше».
 const note=rarity=>{ctx.page={rarity};return run('filmRarityNote(page)');};
