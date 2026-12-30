@@ -6,7 +6,7 @@ Historical record. It applies only to the code, profile and film sample of these
 
 ## What ran
 
-Manual `shadow` instances of `iptv-prediction-executor` on the same 40 rated films. A shadow run stores no prediction and no fingerprint; it records model spend. The executor variable was set to `shadow` for the runs and deleted afterwards (verified absent). Models: Gemma 4 26B (executor base), DeepSeek V4.1 Flash, GLM 5.3.
+Manual `shadow` instances of `iptv-prediction-executor` on the same 40 rated films. A shadow run stores no prediction and no fingerprint; it records model and search spend. The executor variable was set to `shadow` for the runs and deleted afterwards (verified absent). Models: Gemma 4 26B (executor base), DeepSeek V4.1 Flash, GLM 5.3.
 
 Metrics compare a predicted rating with the owner's rating. MAE is the mean absolute error; AUC and Brier refer to "rating 4.0 or higher". The share of films rated 4.0 or higher in the sample is 0.35, and always predicting 3.5 gives MAE 0.50.
 
@@ -17,6 +17,8 @@ Metrics compare a predicted rating with the owner's rating. MAE is the mean abso
 | Gemma | 0.588 |
 | DeepSeek | 0.487 |
 | GLM | 0.537 |
+
+On this sample only DeepSeek under v3 does better than the constant 3.5.
 
 ## Paired run, v3 against the v4 draft
 
