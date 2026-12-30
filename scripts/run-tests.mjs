@@ -17,6 +17,8 @@ import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 //   npm test -- --jobs 2              at most 2 files at a time (also TEST_JOBS=2)
 //   npm test -- --timeout-ms 120000   per-file limit (also TEST_TIMEOUT_MS), default 300000
 //   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (also TEST_ISOLATE_MEASUREMENTS=1)
+//   npm test -- --suite non-functional --files-from list.txt  only the files named in list.txt, one name per line (.github/workflows/affected-tests.yml);
+//                                     an empty list runs nothing and passes, a missing list or a name outside the suite is an error
 //   npm test -- --shard 1/3           this part of the selected suite only (also TEST_SHARD); CI runs the core suite as four jobs (tests/ci-shards.mjs)
 //
 // AIR-583. Every run creates one private temporary root `iptv-run-XXXXXX` inside the OS temp directory and hands it to every test file as TMPDIR, TMP and TEMP
@@ -275,12 +277,18 @@ export function fileLimitMs({file,suite,explicit,fallback}){
  if(explicit!==undefined&&explicit!==null&&explicit!=='')return fallback;
  return (suite==='non-functional'?FILES[file]?.timeoutMs:undefined)??fallback;
 }
-export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',kind=null,isolateMeasurements=false}={}){
+export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',kind=null,isolateMeasurements=false,only=null}={}){
  const listed=readdirSync(directory).filter(file=>file.endsWith('.mjs')&&!fixtureDependent.has(file)).sort();
  let all=selectSuite(listed,directory,suite);
  if(kind){
   if(!NON_FUNCTIONAL_KINDS.includes(kind)){const error=new Error('unknown test kind '+kind);error.code='unclassified';throw error;}
   all=all.filter(file=>FILES[file]?.kind===kind);
+ }
+ // A named file outside the selected suite is an error, never a silent skip.
+ if(only){
+  const outside=only.filter(file=>!all.includes(file));
+  if(outside.length){const error=new Error('not in the selected suite: '+outside.join(', '));error.code='unclassified';throw error;}
+  all=all.filter(file=>only.includes(file));
  }
  // For explicit diagnostic runs with --isolate-measurements. A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
  // and beside five CPU-bound mutation files on a laptop those measurements miss their bounds although the file passes alone (25 Nov 2026: film-person-reader's 8 s
@@ -371,6 +379,11 @@ async function main(){
  const kind=option(args,'kind','TEST_KIND','')||null;
  if(kind&&!NON_FUNCTIONAL_KINDS.includes(kind)){console.error(`--kind must be ${NON_FUNCTIONAL_KINDS.join(', ')}, got "${kind}"`);process.exit(2);}
  if(kind&&suite!=='non-functional'){console.error('--kind filters the non-functional suite');process.exit(2);}
+ let only=null;
+ if(args.includes('--files-from')){
+  if(suite==='all'||shard){console.error('--files-from cannot be combined with --suite all or --shard');process.exit(2);}
+  try{only=readFileSync(args[args.indexOf('--files-from')+1]??'','utf8').split('\n').map(line=>line.trim()).filter(Boolean);}catch(error){console.error('cannot read --files-from: '+error.message);process.exit(2);}
+ }
  const continueOnFailure=args.includes('--continue-on-failure')||process.env.TEST_CONTINUE_ON_FAILURE==='1';
  prepareSqlite();
  if(suite==='all'){
@@ -415,7 +428,7 @@ async function main(){
   return;
  }
  let plan;
- try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,kind,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
+ try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,kind,only,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
  catch(error){if(error.code==='unclassified'){console.error(error.message);process.exit(2);}throw error;}
  const part=shard?` (shard ${shard.index}/${shard.count} of ${plan.suite} files)`:'';
  // One at a time is the previous behaviour: plain name order, and serial-only files are not moved to the end.
