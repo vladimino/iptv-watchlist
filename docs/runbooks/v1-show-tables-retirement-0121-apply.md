@@ -1,6 +1,6 @@
 # Apply migration 0121 (retire the unused v1 show tables)
 
-**Status: prepared, not applied.** The Product Owner assigned number 0121 on 30 December 2026. The assignment, a merge and a deploy are not an apply: the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 30 December 2026** ([evidence](../evidence/d1-migration/air-860-0121-apply-2026-12-30.md)); do not run again. The Product Owner assigned number 0121 on 30 December 2026. The assignment, a merge and a deploy are not an apply: the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
@@ -42,7 +42,7 @@ SELECT type, name FROM sqlite_master WHERE name IN ('published_film_show','film_
 SELECT name FROM sqlite_master WHERE name IN ('film_show_episode','stage_film_show','stage_film_generation','programme_generation','published_generation') ORDER BY name;
 ```
 
-Expected: `version` 121; the second query returns no row; the third returns all five names. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#retired-v1-show-tables-migration-0121-not-applied) and add dated evidence.
+Expected: `version` 121; the second query returns no row; the third returns all five names. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#retired-v1-show-tables-migration-0121) and add dated evidence.
 
 ## Recovery
 

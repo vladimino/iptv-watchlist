@@ -34,7 +34,7 @@ const world=()=>{
 const cast=Array.from({length:60},(_,i)=>({id:100+i,name:i===7?'':'Актёр '+i,original_name:i===7?'':'Actor '+i,order:i}));
 const tm=movie({credits:{cast,crew:[{id:12,name:'Лана',original_name:'Lana',job:'Director'}]}});
 let tick=0;
-const drain=async(w,now)=>{const impl=upstream({tm}),log=console.log;console.log=()=>{};try{await D.drain(w.env,{runId:'run-names-'+(tick++)+'-abcdef',clock:()=>now,tools,fetchImpl:impl});}finally{console.log=log;}return impl.calls.filter(url=>url.includes('themoviedb')).length;};
+const drain=async(w,now,answer=tm)=>{const impl=upstream({tm:answer}),log=console.log;console.log=()=>{};try{await D.drain(w.env,{runId:'run-names-'+(tick++)+'-abcdef',clock:()=>now,tools,fetchImpl:impl});}finally{console.log=log;}return impl.calls.filter(url=>url.includes('themoviedb')).length;};
 const aliasCount=file=>rows(file,"SELECT (SELECT COUNT(*) FROM person_alias) AS legacy,(SELECT COUNT(*) FROM person_record_alias) AS record")[0];
 const named=file=>rows(file,"SELECT DISTINCT person_id FROM person_alias ORDER BY person_id").map(row=>row.person_id);
 const credits=file=>rows(file,'SELECT person_id,role FROM film_person_credit ORDER BY person_id,role');
@@ -107,4 +107,50 @@ for(const bad of [['--apply'],['--dry-run','--apply'],['--dry-run','--films','fi
  const full=await run(w,applyArgs);
  assert.deepEqual([full.exit,full.result.stopped.reason,full.result.totals.armed],[3,'outstanding_ceiling',0],JSON.stringify(full.result.stopped));
 }
-console.log('person credit names re-arm (AIR-1194): ok');
+// ---- AIR-1287: a Film the default cause armed is armed once more under its own cause; the drain fetches TMDB again and removes what the list dropped ----
+{
+ const w=await old(),stale=['--cause',Op.STALE_CAUSE,'--films',FILM];
+ const dropped=['person:tmdb_actor/150','person:tmdb_actor/151'];
+ const shorter=movie({credits:{cast:cast.filter(item=>item.id!==150&&item.id!==151),crew:tm.credits.crew}});
+ const listed=()=>credits(w.file).map(row=>row.person_id);
+ assert.equal((await run(w,applyArgs)).result.totals.armed,1);
+ assert.equal(await drain(w,at(200)),1);
+ assert.equal((await run(w,applyArgs)).result.skipped.already_armed,1);
+ // TMDB has since dropped two people; a settled Film is not read again by itself
+ assert.equal(await drain(w,at(210),shorter),0);
+ assert.equal(listed().length,61);
+
+ for(const bad of [['--dry-run','--cause',Op.STALE_CAUSE],[...applyArgs,'--cause',Op.STALE_CAUSE],['--dry-run','--cause','other','--films',FILM]])assert.throws(()=>Op.parseArgs(argv(...bad)),error=>error.exit===2,JSON.stringify(bad));
+ const before=stateOf(w);
+ const dry=await run(w,['--dry-run',...stale]);
+ assert.deepEqual([dry.exit,dry.result.cause,dry.result.totals.eligible,dry.result.outstandingBefore],[0,Op.STALE_CAUSE,1,0],JSON.stringify(dry.result));
+ assert.equal(stateOf(w),before,'dry run writes nothing');
+
+ // withdraw is per cause and frees the digest
+ assert.equal((await run(w,[...applyArgs,...stale])).result.totals.armed,1);
+ const withdraw=['--withdraw','--confirm','withdraw','--operator-sha256',Op.operatorSha256()];
+ assert.equal((await run(w,withdraw)).result.withdrawn,0,'the default cause does not close it');
+ assert.equal((await run(w,[...withdraw,'--cause',Op.STALE_CAUSE])).result.withdrawn,1);
+ assert.equal(await drain(w,at(250),shorter),0);
+
+ assert.equal((await run(w,[...applyArgs,...stale])).result.totals.armed,1);
+ assert.equal((await run(w,[...applyArgs,...stale])).result.skipped.already_armed,1,'idempotent within the cause');
+ assert.equal((await run(w,applyArgs)).result.skipped.already_armed,1,'the default cause does not take it back');
+ assert.deepEqual([(await run(w,['--dry-run',...stale])).result.outstandingBefore,(await run(w,['--dry-run'])).result.outstandingBefore],[1,0]);
+ assert.equal(await drain(w,at(300),shorter),1,'a fresh TMDB request, not a resume from D1');
+ assert.equal(listed().length,59);
+ assert.ok(dropped.every(id=>!listed().includes(id)));
+ assert.equal(rows(w.file,`SELECT COUNT(*) AS n FROM person WHERE id IN ('${dropped.join("','")}')`)[0].n,2,'Persons stay');
+ assert.deepEqual(creditRows(w.file).map(row=>row.status),['complete','complete']);
+ const after=await run(w,[...applyArgs,...stale]);
+ assert.deepEqual([after.result.totals.armed,after.result.skipped.already_armed,after.result.outstandingBefore],[0,1,0]);
+}
+
+// ---- AIR-1287: a Film with no nameless Person is eligible under its own cause only ----
+{
+ const w=world();
+ await drain(w,at(10),movie({credits:{cast:cast.filter(item=>item.name),crew:tm.credits.crew}}));
+ assert.equal((await run(w,['--dry-run','--films',FILM])).result.films[0].reason,'no_nameless_person');
+ assert.equal((await run(w,[...applyArgs,'--cause',Op.STALE_CAUSE,'--films',FILM])).result.totals.armed,1);
+}
+console.log('person credit names re-arm (AIR-1194, AIR-1287): ok');

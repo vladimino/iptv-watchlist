@@ -73,7 +73,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Canonical Person inert schema, migration 0058: prerequisites, operator, readback, validation and forward-only rollback (applied to production on 5 Dec 2026, see the dated evidence; its operator is dormant and refuses a second apply)](canonical-person-0058-apply.md)
 - [Canonical Person historical reconciliation (O2): baseline, causal delta, validation and rollback contract (offline proof delivered by AIR-754; the operation itself needs its own owner-approved L3 plan)](canonical-person-reconciliation.md)
 - [Canonical Person name link: the retired AIR-1013 backlog run (ADR 0276; operators removed; readback and per-link rollback)](canonical-person-name-link.md)
-- [TMDB credits re-read for Persons without a name (AIR-1194): dormant re-arm operator; a run needs its own owner GO](person-credit-names-rearm.md)
+- [TMDB credits re-read for Persons without a name (AIR-1194): dormant re-arm operator, also the second pass of a listed set for stale credits (AIR-1287); a run needs its own owner GO](person-credit-names-rearm.md)
 - [Original title re-read from TMDB for settled Films (AIR-933 G2 residual, AIR-1101): dormant re-arm operator; a run needs its own owner GO](original-title-g2-rearm.md)
 - [Person dictionary retirement: S9 code retirement of the static Person-name dictionary, the AIR-980 retirement of the historical name bridge and of the O5 demotion operator ([ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9/O5; code only, no production operation)](person-dictionary-retirement.md)
 - [Film redirect target index, migration 0043: prerequisites, window, readback and forward-only rollback (**applied 28 Nov 2026** within the AIR-603 window, see [the evidence](../evidence/d1-migration/air-603-window-apply-2026-11-28.md); the page below keeps the preparation; any further apply needed its own owner GO)](film-redirect-target-index-0043-apply.md)
@@ -175,6 +175,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Airing Rarity schema: draft apply plan, no migration number (not applied)](airing-rarity-schema-apply.md)
 - [Airing Rarity fill and calibration (not run)](airing-rarity-backfill.md)
 - [Airing Rarity activation of the rare notifications (not run)](airing-rarity-activation.md)
-- [Unused v1 show tables: apply migration 0121 (not applied)](v1-show-tables-retirement-0121-apply.md)
+- [Unused v1 show tables: apply migration 0121 (applied)](v1-show-tables-retirement-0121-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

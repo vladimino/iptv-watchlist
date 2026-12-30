@@ -132,6 +132,9 @@ export const FILES={
  "anticipated-finds-route.mjs": {
   "suite": "core"
  },
+ "airing-rarity-ui.mjs": {
+  "suite": "core"
+ },
  "anticipated-filter.mjs": {
   "suite": "core"
  },
@@ -1537,6 +1540,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-credits-census-production.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-credits-follow-source.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-credits-namespace.mjs": {

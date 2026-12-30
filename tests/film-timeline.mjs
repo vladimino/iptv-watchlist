@@ -58,13 +58,13 @@ run(`films=filmsSeed;enrichment={films:{dia:{actualRating:4.5,prediction:{predic
 
 // The page renders without the history: a button, no request.
 run(`filmScreen='dia';renderFilmShell()`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions'],'rendering the film page reads the typed verdict and not the history');
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions,rarity'],'rendering the film page reads the typed verdict and not the history');
 await tick();await tick();
 assert.match(html(),/data-history-action="open"/);assert.match(query('#film-screen-score').innerHTML,/4\.5/);
 
 // Predictions, Diary viewings and rating observations in one chronology, newest first.
 await run(`filmHistoryAction('open')`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=dia&limit=100']);
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions,rarity','/api/enrichment/history?filmId=dia&limit=100']);
 order('25 сент. 2026','Просмотр','возможно, больше','Оценка 4.5 было 4.0','20 сент. 2026','2 просмотра за день','Прогноз 4.0','5 сент. 2026','Просмотр','моя оценка 4.0 впервые замечена','Прогноз 3.0');
 {
  const page=html(),plain=text();
@@ -192,7 +192,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
   {filmId:'other',before:null,after:1,observedAt:t(5),source:'letterboxd_public_films'}]);
  run(`films.push({id:'leg',title:'Легаси',genres:[],directors:[],actors:[],shows:[]})`);
  requests.length=0;await open('leg');
- assert.deepEqual(requests,['/api/catalog/film-id/leg?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=leg&limit=100']);
+ assert.deepEqual(requests,['/api/catalog/film-id/leg?sections=watchlist,availability,personal,predictions,rarity','/api/enrichment/history?filmId=leg&limit=100']);
  order('При проверке оценка не зафиксирована','При проверке оценка не обнаружена (ранее 4.5)','Оценка 4.0 → 4.5','Повторно зафиксирована оценка 4.0','Зафиксирована оценка 4.0 (ранее данных не было)');
  const plain=text(),page=html();
  assert.equal((page.match(/<li class="history-event history-legacy_rating/g)||[]).length,5,'every legacy entry of the film stays an event, never another film');

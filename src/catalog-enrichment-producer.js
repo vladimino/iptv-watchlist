@@ -13,6 +13,7 @@ import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.
 import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
 import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
+import {staleTmdbCredits} from './catalog-enrichment-credit-removal.js';
 import {nativeKeyOf,readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
@@ -362,7 +363,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
  const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
- const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&known.nameLink?.key===linkKey(plans[row.source].digest)));
+ const resumeRows=dueRows.filter(row=>row.part==='credits'&&!row.expected?.prune&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&known.nameLink?.key===linkKey(plans[row.source].digest)));
  const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
  const typeOtherCreditSource=async()=>{
   if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
@@ -754,24 +755,31 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
     const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
+    // AIR-1287 (ADR 0323): TMDB credits follow a fresh, complete TMDB list. A plan that may have something to remove marks every chunk until that chunk is settled, so that a step cut short fetches the list again instead of resuming from D1.
+    const following=!!fresh&&choice.source==='tmdb';
+    const persons=following&&(await readPersonSchema(env)).verdict!=='absent';
+    const unlisted=()=>staleTmdbCredits(env,{filmId,expected:expected.items,persons});
+    const owed=following&&(await unlisted()).length>0;
+    const planOfChunk=chunk=>({digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted),...(owed?{prune:true}:{})});
+    const unmarked=row=>{const {prune:_done,...plan}=row.expected;return {...row,expected:plan};};
     // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass. The link's state and counters live in the Film row (`nameLink`), not in this row.
-    const awaitsLink=chunk=>linking&&chunk===chunks[chunks.length-1];
+    const heldOpen=chunk=>(linking||owed)&&chunk===chunks[chunks.length-1];
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
     // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
     if(fresh){
      const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
      if(stale){
       const guard=guardSql(ctx);
-      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
+      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??base.sourceVersion??null,expected:planOfChunk(chunk),gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
       await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
      }
     }
-    let allDone=true,linkRow=null;
+    let allDone=true,lastRow=null;
     for(const chunk of chunks){
-     const slotRow={...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
+     const slotRow={...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:planOfChunk(chunk),gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
      const missing=Plan.missingForChunk(chunk,{have,people});
      const unnamed=[...new Set(chunk.items.filter(item=>stored.has(item.personId)&&!written.has(item.personId)&&namesOwed(item.personId,sourceNameAliases(item)).length).map(item=>item.personId))];
-     const settledRow=wrote=>{const row={...slotRow,status:'complete',reason:null,failures:0,transportStreak:0,failureClass:null,failureSignature:null,responseDigest:null,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!awaitsLink(chunk))return row;linkRow=row;return {...row,status:'due',reason:allDone?'name_link_pending':null};};
+     const settledRow=wrote=>{const row={...slotRow,status:'complete',reason:null,failures:0,transportStreak:0,failureClass:null,failureSignature:null,responseDigest:null,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!heldOpen(chunk))return unmarked(row);lastRow=row;return {...row,status:'due',reason:allDone?(linking?'name_link_pending':'credits_removal_pending'):null};};
      if(!missing.credits.length&&!unnamed.length){await putRow(env,ctx,settledRow(false));continue;}
      // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
      await putRow(env,ctx,slotRow);
@@ -812,6 +820,22 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     }
     report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
     if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
+    // ---- AIR-1287: the removal, after every expected pair of every chunk is stored ----
+    if(owed&&lastRow&&report.creditsComplete){
+     {const stop=await mayWrite();if(stop)return partial(report,stop);}
+     const revision=Number((await one(db(env),"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
+     // compared again: a Person this step has just stored may have joined the holder of a stored credit
+     const remove=await unlisted();
+     if(remove.length){
+      await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,film:{contractVersion:context.film.contractVersion},credits:{remove},
+       guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:lastRow.slot,refreshEpoch:lastRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)]});
+      report.creditsRemoved=remove.length;
+      console.log(JSON.stringify({event:'c1_credits_removed',filmId,removed:remove.length}));
+     }
+     lastRow=unmarked(lastRow);
+     if(!linking)await putRow(env,ctx,lastRow);
+    }
+    const linkRow=linking?lastRow:null;
     // ---- AIR-1013 (ADR 0276): the Letterboxd and TMDB Persons of this Film, linked once every expected credit is stored ----
     if(linkRow&&report.creditsComplete){
      // the Film row is re-read: other writes of this step have gone to it
