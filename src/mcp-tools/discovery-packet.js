@@ -54,7 +54,8 @@ async function packetPreview(rawEnv,items){
  // Set reads for every assign, then the rules item by item.
  const assigned=[...new Set(items.filter(item=>item.effect==='assign').map(item=>item.tmdbId))];
  const removed=typeof addFilmRemovedIds==='function'?await addFilmRemovedIds(env,assigned):new Map();
- const films=await diCatalogFilms(env,assigned.filter(id=>!removed.has(id)));
+ const wantedFilms=assigned.filter(id=>!removed.has(id));
+ const films=wantedFilms.length?await diCatalogFilms(env,wantedFilms):new Map();
  const judged=items.map(item=>{
   const seen=observed.get(item.key);
   const row={key:item.key,effect:item.effect,title:seen.record?.title??null,expectedDecisionHash:seen.record?.decisionHash??null};
@@ -84,9 +85,13 @@ async function packetPreview(rawEnv,items){
  });
  // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
  const adding=judged.filter(out=>out.adds);
- for(let at=0;at<adding.length;at+=PACKET_TMDB_PARALLEL)await Promise.all(adding.slice(at,at+PACKET_TMDB_PARALLEL).map(async out=>{
-  const built=await addFilmEntry(env,{tmdbId:out.item.tmdbId,key:out.item.key,observation:out.record});
-  if(built.refused)out.reason=built.refused;else out.entry=built.entry;
+ // Movies run in parallel, the items of one movie in turn, so each movie is read once (`env.tmdbMemo`).
+ const movies=[...Map.groupBy(adding,out=>out.item.tmdbId).values()];
+ for(let at=0;at<movies.length;at+=PACKET_TMDB_PARALLEL)await Promise.all(movies.slice(at,at+PACKET_TMDB_PARALLEL).map(async group=>{
+  for(const out of group){
+   const built=await addFilmEntry(env,{tmdbId:out.item.tmdbId,key:out.item.key,observation:out.record});
+   if(built.refused)out.reason=built.refused;else out.entry=built.entry;
+  }
  }));
  const rows=judged.map(({item,row,record,reason,entry,adds})=>{
   if(!reason&&item.effect!=='not_film')reason=packetCommandReason(record,item,entry);

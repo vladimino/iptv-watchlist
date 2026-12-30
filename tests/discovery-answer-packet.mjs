@@ -89,6 +89,14 @@ const bulkRows=bulkSeen.body.items;
 assert.ok(env.DB.calls.queries-bulkFrom<=60,'queries '+(env.DB.calls.queries-bulkFrom));
 assert.equal(bulkRows.length,50);
 for(const [index,item] of bulk.slice(0,13).entries())assert.deepEqual(bulkRows[index],(await preview([item])).body.items[0],item.key);
+// Two keys of one new movie read it from TMDB once.
+{
+ const stubbed=globalThis.fetch;let reads=0;
+ globalThis.fetch=async(input,init)=>{if(String(input?.url??input).includes('/movie/600'))reads++;return stubbed(input,init);};
+ await preview([{key:items[9].key,effect:'assign',tmdbId:'600',addFilm:true},{key:'лента 1|2001',effect:'assign',tmdbId:'600',addFilm:true}]);
+ globalThis.fetch=stubbed;
+ assert.equal(reads,1);
+}
 // The preview writes nothing and names what would not run.
 assert.deepEqual((await preview([{key:items[9].key,effect:'reject',tmdbId:'700'},{key:'лента 2|2001',effect:'assign',tmdbId:'111',addFilm:true},{key:'лента 1|2001',effect:'assign',tmdbId:'111',addFilm:true,manualChoice:true}])).body.items.map(row=>row.reason??'ok'),['not_on_decision','year_conflict','ok']);
 const wanted=[
