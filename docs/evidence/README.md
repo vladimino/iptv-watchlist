@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-985: shard, runner and capacity options for the core CI](ci/air-985-shard-runner-capacity-2026-12-30.md) | 30 Dec 2026, read-only: 130 pull request runs (mean max shard 548 s, sum 1403 s), growth since 21 Dec explained by added tests and stale weights, options modelled with the real shard plan. Recommends four shards with refitted weights (model 390 to 405 s); owner decision needed, nothing changed. |
 | [AIR-730: final audit of autonomous recovery](orchestration/air-730-autonomous-recovery-final-audit-2026-12-30.md) | 30 Dec 2026, read-only: two gaps (one failed pause read holds a step until its next trigger; EPG recovery of a dead instance waits for hourly ticks and stops at Madrid midnight); production behaviour of several recovery paths unknown. |
 | [AIR-620: movie-typed Films that are TV works](film-person/air-620-movie-tv-type-cohort-2026-12-30.md) | 30 Dec 2026, read-only: no uncorrected same-work case by stored signals (a lower bound); one Film undetermined. |
 | [AIR-1271 / AIR-1275: Airing Rarity filled, rare notifications activated](air-1271-1275-airing-rarity-fill-activation-2026-12-30.md) | 30 Dec 2026, owner-approved operator runs; counts only | **Filled and activated.** 16,460 Films verified with no difference; a natural hourly notification pass is not yet accepted. |
