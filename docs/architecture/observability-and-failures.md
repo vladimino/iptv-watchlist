@@ -106,6 +106,10 @@ Under a readable `cloudflare` Letterboxd authority the legacy daily Ratings moni
 
 `ratings_sync_status.orchestration` is implemented and read-only: health idle/healthy/waiting/cooldown/stalled/quarantined/failed_permanent, stall threshold two hours after the 17:30 Madrid due time. A failed read yields `health: unknown` and does not break the status.
 
+## Collection Events and milestones (AIR-1265)
+
+Collections actions publish in the batch of the change. Milestones are evaluated best-effort after writes and repaired by the hourly tick, so a viewing Event can be an hour or more late. A failed evaluation logs `collection_evaluation_failed`, a failed pass `collection_sweep_failed`; neither fails the write that called it. No health state or notification is derived ([rules](../reference/domain/collections.md#events-and-milestones)).
+
 ## Ratings run result in the user Events Log (AIR-361)
 
 The user-facing «События» journal carries at most one `ratings` event per terminal Ratings run, none for a clean run that changed nothing ([ADR 0297](../adr/0297-an-event-is-news.md)). It is a product view of the run record, separate from Cloudflare monitoring and alerting. The D1 terminal commit and the R2 event put are not atomic, so the event is reconciled from the record (written after the commit, repeated at the next look, carried bounded when the record is replaced) and is idempotent by run id. See the [events reference](../reference/domain/events.md#ratings-run-result-ratings).

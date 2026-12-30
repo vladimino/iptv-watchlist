@@ -3,6 +3,7 @@ import {database,one} from './film-person-authority.js';
 import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection} from './collections-read.js';
 import {importReport,runImportStep,startImport} from './collections-import.js';
+import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
 import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
 import {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS} from './domain/collections.js';
 
@@ -73,7 +74,16 @@ const COMMANDS={
 export async function runCollectionCommand(env,command,ctx){
  const spec=command&&typeof command==='object'&&Object.hasOwn(COMMANDS,command.action)?COMMANDS[command.action]:null;
  if(!spec||Object.keys(command).some(key=>key!=='action'&&!spec.keys.includes(key)))throw new CollectionsError('collection_invalid','command');
- return spec.run(env,command,ctx);
+ const out=await spec.run(env,command,ctx);
+ await evaluateAfter(env,command,out);
+ return out;
+}
+// ADR 0321 decision 8: a best-effort evaluation after the write; the hourly tick repairs a miss. A deleted collection has nothing to evaluate.
+async function evaluateAfter(env,{action,collectionId},out){
+ if(action==='delete')return;
+ if(action==='exclude_global'||action==='restore_global')return evaluateForFilms(env,[out.filmId]);
+ const id=collectionId??out.import?.collectionId??out.collection?.id;
+ if(id)await evaluateCollection(env,id);
 }
 // The state an MCP confirmation is bound to: the stored facts the chosen command would change.
 export async function collectionState(env,{collectionId,filmId,importKey}){

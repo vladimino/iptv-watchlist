@@ -10,6 +10,8 @@ The D1-native writer and read model of [ADR 0321](../../adr/0321-collections-are
 | [`src/collection-merge.js`](../../../src/collection-merge.js) | the statements of a Film merge |
 | [`src/collections-import.js`](../../../src/collections-import.js) | resolution, admission and the bounded import step |
 | [`src/collections-api.js`](../../../src/collections-api.js) | the one command layer of the browser API and MCP |
+| [`src/collection-events.js`](../../../src/collection-events.js) | the `collection` Events and the completion date |
+| [`src/collection-evaluator.js`](../../../src/collection-evaluator.js) | the milestone evaluator and the hourly pass |
 
 ## Composition
 
@@ -39,6 +41,14 @@ The report derives, with no stored counter:
 
 - `newlyAdmittedFilms`: Films whose TMDB claim carries the provenance of this import;
 - `size.after`: active members now; `size.before`: the same without the members this import added.
+
+## Events and milestones
+
+The writer publishes the owner's actions and one Event per import with the change ([Event kinds](events.md#collection-events-списки-air-1265)). Milestones come from `evaluateCollection`, which compares live composition and watched facts with `collection_baseline` in a viewing step and then a composition step (ADR 0321 decision 8; the rules are the pure `milestonePlan`). The new baseline and its Events commit in one batch, compare-and-swap on `revision`; the Event id is derived from the collection, revision and transition. An imported addition is a Film with an `added` import item of this collection.
+
+It changes nothing when Events are not on D1, the Personal facts cannot be read, or a Letterboxd archive import job is `running` and was updated in the last two minutes. It is called after Collections commands, a changed watched or rating fact, Film removal, restore and merge. Bulk fact writers (the archive import) do not call it: the hourly pass picks them up.
+
+The hourly Worker tick runs `sweepCollections`: up to two pages of 50 collections from `collection_evaluation_cursor`, held only by the owner's «stop all». It first closes (`closed`) an open import not updated for 24 hours.
 
 ## Film merge
 

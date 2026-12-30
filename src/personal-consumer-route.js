@@ -4,6 +4,7 @@
 // of the Film domain; this module never guesses from titles and never reads `film_alias`. Legacy readers stay in place until
 // their own retirement. No write.
 import {database,many,readAuthority} from './film-person-authority.js';
+import {isRetiredHistoryClaim,retiredHistoryValues} from './canonical-catalog-reader.js';
 import {readFilm} from './personal-facts.js';
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition} from './personal-consumers.js';
 
@@ -85,9 +86,12 @@ export async function resolveConsumerItems(env,entries){
  const byTmdb=new Map(),byLid=new Map();
  for(const row of tmdbClaims){const list=byTmdb.get(String(row.value))||[];list.push(row);byTmdb.set(String(row.value),list);}
  for(const row of lidClaims){const list=byLid.get(String(row.value))||[];list.push(row);byLid.set(String(row.value),list);}
+ const statedRetired=lids.length?await retiredHistoryValues(db,tmdbClaims):new Set();
  const owners=new Set();
  const decided=addressed.map(item=>{
-  const movie=item.tmdbId?ownerOf(byTmdb.get(item.tmdbId)||[]):{filmId:null};
+  const movieRows=item.tmdbId?byTmdb.get(item.tmdbId)||[]:[];
+  // Beside a Letterboxd id a retired claim is history; a bare retired movie id still names no Film.
+  const movie=item.tmdbId?ownerOf(item.letterboxd?movieRows.filter(row=>!isRetiredHistoryClaim(row,statedRetired)):movieRows):{filmId:null};
   const lid=item.letterboxd?ownerOf(byLid.get(item.letterboxd)||[]):{filmId:null};
   if(movie.conflict||lid.conflict)return {...item,filmId:null,conflict:true};
   if(movie.filmId&&lid.filmId&&movie.filmId!==lid.filmId)return {...item,filmId:null,conflict:true};
@@ -104,16 +108,19 @@ export async function resolveConsumerItems(env,entries){
   list.push(row);
   claimsByFilm.set(row.filmId,list);
  }
+ // A retired movie claim is history (ADR 0057): it neither holds the Film nor becomes a source key, and a stated movie id equal to it does not contradict the Letterboxd id.
+ const retired=await retiredHistoryValues(db,ownRows);
  return decided.map(item=>{
   if(!item.filmId||item.conflict||held.has(item.filmId)||!FILM_ID.test(item.filmId))return {key:item.key,filmId:null,sourceKeys:[]};
-  const rows=claimsByFilm.get(item.filmId)||[];
+  const stored=claimsByFilm.get(item.filmId)||[],rows=stored.filter(row=>!isRetiredHistoryClaim(row,retired));
   if(rows.some(row=>!isOwn(row)))return {key:item.key,filmId:null,sourceKeys:[]};
   const sourceKeys=[];
   for(const row of rows){
    if(row.scheme==='tmdb'&&/^[1-9]\d{0,11}$/.test(String(row.value)))sourceKeys.push('tmdb:'+row.value);
    if(row.scheme==='letterboxd'&&LID.test(String(row.value)))sourceKeys.push('letterboxd:'+row.value);
   }
-  if(item.tmdbId&&!sourceKeys.includes('tmdb:'+item.tmdbId))return {key:item.key,filmId:null,sourceKeys:[]};
+  const stated=item.tmdbId&&!stored.some(row=>String(row.value)===item.tmdbId&&isRetiredHistoryClaim(row,retired));
+  if(stated&&!sourceKeys.includes('tmdb:'+item.tmdbId))return {key:item.key,filmId:null,sourceKeys:[]};
   return {key:item.key,filmId:item.filmId,sourceKeys:[...new Set(sourceKeys)]};
  });
 }
