@@ -149,6 +149,19 @@ export async function restoreGlobal(env,{filmId}){
 }
 
 // ---- composition reads ----
+// AIR-1263: every collection with this Film's standing in it, for the Film page. `active`, `excluded_local` or `not_member`; a global exclusion is the Film's own flag. Reads only.
+const FILM_SQL='SELECT c.id,c.name,EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=c.id AND e.film_id=?) AS excluded,'
+ +'(EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=c.id AND r.film_id=?) OR EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=c.id AND a.film_id=?)) AS member'
+ +' FROM collection c ORDER BY c.id LIMIT ?';
+export async function readFilmMemberships(env,{filmId}){
+ const db=handle(env),film=await survivorOf(db,filmId);
+ const rows=await many(db,FILM_SQL,[film,film,film,COLLECTION_MAX+1]);
+ if(rows.length>COLLECTION_MAX)throw fail('collections_too_large','collections');
+ const flags=await one(db,'SELECT EXISTS (SELECT 1 FROM collection_global_exclusion WHERE film_id=?) AS excluded, NOT ('+notRemoved('f.id')+') AS removed FROM film f WHERE f.id=?',[film,film]);
+ const globallyExcluded=Number(flags?.excluded)===1,removed=Number(flags?.removed)===1;
+ const state=row=>Number(row.excluded)===1?'excluded_local':Number(row.member)===1?'active':'not_member';
+ return {filmId:film,globallyExcluded,removed,collections:rows.map(row=>({id:row.id,name:row.name,state:state(row)}))};
+}
 const MEMBERS_SQL='WITH m AS (SELECT collection_id,film_id,source_key,0 AS manual,added_at FROM collection_recommendation WHERE collection_id IN (SELECT value FROM json_each(?))'
  +' UNION ALL SELECT collection_id,film_id,NULL,1,added_at FROM collection_manual_addition WHERE collection_id IN (SELECT value FROM json_each(?)))'
  +' SELECT m.collection_id,m.film_id,json_group_array(m.source_key) AS sources,MAX(m.manual) AS manual,MIN(m.added_at) AS added_at FROM m'
