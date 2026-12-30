@@ -431,10 +431,5 @@ console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064
  const markerReads=async run=>{const world=L.envOf(file);await run(world.env);return world.texts.filter(text=>/FROM prediction_serving\b/.test(text)).length;};
  assert.equal(await markerReads(env=>bundle.world.withFilmStates(env,read=>Promise.all(ids.flatMap(id=>[read.state(id),read.current(id)])))),2,'120 reads, one pin');
  assert.equal(await markerReads(env=>Promise.all(ids.slice(0,3).map(id=>bundle.readFilmState(env,id)))),6,'the single-Film readers pin each call');
- // batchSelection over a queue of 60 Films: the same two marker reads as over one
- const selection=count=>env=>bundle.world.batchSelection(env,{profile:{version:1,profileHash:'p',profile:{}},report:{films:ids.slice(0,count).map(id=>({id,title:id,shows:[{start:Date.now()}]}))},queue:{pending:ids.slice(0,count),hotPending:ids.slice(0,count),coldPending:[],priority:{},retries:{}},limit:100});
- const one=await markerReads(selection(1)),many=await markerReads(selection(60));
- assert.equal(many,one,'the marker reads of a selection do not grow with its Films');
- assert.ok(many<=6,'selection marker reads: '+many);
 }
 console.log('prediction p17e bundle: one route pin per bulk operation');

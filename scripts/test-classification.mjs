@@ -3723,9 +3723,6 @@ export const FILES={
   "kind": "performance",
   "note": "Verdicts and the request-size cap stay in core. The p95 of 200 calls is scenario prediction-batch-validate-p95."
  },
- "prediction-closed-contract.mjs": {
-  "suite": "core"
- },
  "prediction-compatibility.mjs": {
   "suite": "core"
  },
