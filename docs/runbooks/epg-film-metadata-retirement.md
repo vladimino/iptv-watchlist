@@ -1,6 +1,6 @@
 # EPG Film metadata input retirement (AIR-818, ADR 0244 D8c)
 
-**State:** performed by the change that set `EPG_FILM_METADATA_RETIRED` to `true` in `src/canonical-producer-required-children.js` (owner GO, 30 December 2026, [measurement](../evidence/catalog-enrichment/air-818-epg-metadata-retirement-2026-12-30.md)). It is a code constant, not a feature flag. Step 3 below is the acceptance that follows the deploy.
+**State:** performed by the change that set `EPG_FILM_METADATA_RETIRED` to `true` in `src/canonical-producer-required-children.js` (owner GO, 30 December 2026, [measurement](../evidence/catalog-enrichment/air-818-epg-metadata-retirement-2026-12-30.md)). The owner accepted that rows per drain step and the old-versus-derived class census of precondition 3 were not measured. It is a code constant, not a feature flag. Step 3 below is the acceptance that follows the deploy.
 
 ## What the flip changes
 
