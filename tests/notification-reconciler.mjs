@@ -311,26 +311,20 @@ async function started(now,shows=[],setup=()=>{}){
  await late.pass('2027-01-09T07:00:00Z');
  assert.deepEqual(late.kinds(),['film:a:anticipated']);
 
- // The old show is still in the window when the next one is listed, in the same pass or in a later one: the gap is between the known shows.
- for(const together of [false,true]){
-  const w=await started('2027-01-01T10:00:00Z');
-  w.bell('film:a','2027-01-01T11:00:00Z');
-  const shows=[['film:a','2027-01-02T20:00:00Z'],['film:a','2027-01-06T10:00:00Z']];
-  if(!together){w.publish('2027-01-02T08:00:00Z',[shows[0]]);await w.pass('2027-01-02T09:00:00Z');}
-  w.publish('2027-01-03T08:00:00Z',shows);
-  await w.pass('2027-01-03T09:00:00Z');
-  await w.pass('2027-01-03T10:00:00Z');
-  if(together){
-   // With no row and no earlier history the Film is simply new.
-   assert.deepEqual(w.notes().map(row=>row.episode_at),['2027-01-03T08:00:00.000Z']);
-  }else assert.deepEqual(w.notes().map(row=>row.episode_at),['2027-01-02T08:00:00.000Z','2027-01-03T08:00:00.000Z']);
- }
- // Two new shows at once with the gap between them.
- const pair=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
- pair.bell('film:a','2027-01-01T11:00:00Z');
- pair.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-01T20:00:00Z'],['film:a','2027-01-03T10:00:00Z'],['film:a','2027-01-07T10:00:00Z']]);
- await pair.pass('2027-01-02T09:00:00Z');
- assert.deepEqual([pair.kinds(),pair.episode('film:a').last_show_start_ms],[['film:a:anticipated'],at('2027-01-07T10:00:00Z')]);
+ // Never absent, no new episode: while the last known show is ahead, a later listing is not a return, however far apart the two dates are (the daily
+ // repeat notifications of 28-30 December 2026). Once that show is 3 covered days behind, the next listing notifies.
+ const steady=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
+ steady.bell('film:a','2027-01-01T11:00:00Z');
+ steady.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-01T20:00:00Z'],['film:a','2027-01-03T10:00:00Z']]);
+ await steady.pass('2027-01-02T09:00:00Z');
+ steady.publish('2027-01-03T08:00:00Z',[['film:a','2027-01-03T10:00:00Z'],['film:a','2027-01-08T10:00:00Z']]);
+ await steady.pass('2027-01-03T09:00:00Z');
+ assert.deepEqual([steady.notes(),steady.episode('film:a').last_show_start_ms],[[],at('2027-01-08T10:00:00Z')]);
+ daily(steady,'2027-01-04T06:00:00Z','2027-01-15T06:00:00Z');
+ steady.run("UPDATE notification_pass SET last_success_at='2027-01-16T06:30:00.000Z';");
+ steady.publish('2027-01-16T06:00:00Z',[['film:a','2027-01-20T10:00:00Z']]);
+ await steady.pass('2027-01-16T07:00:00Z');
+ assert.deepEqual(steady.kinds(),['film:a:anticipated'],'13..15 January without a show');
 
  // A gap that the previous rule already passed over (the return is recorded) stays silent after the deploy.
  const past=(await returned('2027-01-05T10:00:00Z')).w;
