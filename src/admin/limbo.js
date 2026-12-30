@@ -1,15 +1,14 @@
 // Owner-only limb inventory behind the existing Cloudflare Access application: GET /api/admin/limbo (ADR 0273 slice S7). Every request evaluates the current facts:
-// the programme Films of the current published run live from the owning D1 facts (`AdminLiveReader`, the same records Health judges), the prediction facts by the route
-// ADR 0245 controls (computed diagnostics, or the prediction queue and the view index), and the generation's observation index (its manifest and the shards that hold
-// records, compared with the resolution map and the ledger by etag only). The pure data health model runs over that and its issues are paged by keyset: there is no list
+// the programme Films of the current published run live from the owning D1 facts (`AdminLiveReader`, the same records Health judges), the prediction facts from computed
+// diagnostics at the `film_id` route (ADR 0245 P12: the legacy queue document is not read on any route; without them no prediction state is claimed), and the generation's
+// observation index (its manifest and the shards that hold records, compared with the resolution map and the ledger by etag only). The pure data health model runs over that and its issues are paged by keyset: there is no list
 // pin, no snapshot and no 409. When that index is fresh or stale and holds records, the same request also reads, once, the three coordination objects the observation
 // recovery route already reads and the published-programme authority marker, and asks that route's adapter whether each loaded record is an owner action now. An absent
 // object is a fact. An unreadable object or an unreadable marker is not a completed check. Mode d1 is a completed refusal of reconsider. Nothing here lists the bucket,
 // reads a per-film enrichment object, the body of the resolution ledger or of the discovery snapshot, writes, starts work or calls another service. Without a readable
 // index of the published generation, unresolved observations are reported as unavailable, never as none, and the action queue says it was not checked.
 // The contract is docs/reference/api/admin.md; the model is docs/reference/domain/data-health.md.
-const LIMBO_QUEUE_KEY=ENRICHMENT_KEY+'prediction-queue.json',LIMBO_INDEX_KEY=ENRICHMENT_KEY+'view-index.json';
-const LIMBO_SOURCES=['published_epg_authority','published_epg_member','film_facts','prediction facts (computed diagnostics, or '+LIMBO_QUEUE_KEY+' and '+LIMBO_INDEX_KEY+')','epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'];
+const LIMBO_SOURCES=['published_epg_authority','published_epg_member','film_facts','prediction facts (computed diagnostics)','epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'];
 // Only the bodies of versioned objects are reused between requests; every answer is evaluated from facts read for it.
 let ADMIN_LIMBO_CACHE=null;
 // An observation index is readable only when it carries a real manifest and a record list. The authority can answer
@@ -28,47 +27,11 @@ function limboObservationCoverage(observations){
 // The fact domains the live read could not answer, by the subsystem that judges them. One list for the context of a page and for the refusal of a later one.
 const LIMBO_UNREAD_DOMAINS=[['localization-conflict','localization'],['metadata-failed','metadata']];
 function limboUnreadDomains(unavailable){return LIMBO_UNREAD_DOMAINS.filter(([code])=>unavailable?.[code]).map(([,name])=>name);}
-function limboStrings(list){return Array.isArray(list)?list.filter(id=>typeof id==='string'||typeof id==='number').map(id=>String(id)):[];}
-// The derived view index carries whole display entries (the largest object of this read). The inventory reads three facts of an entry, so only those are kept with the snapshot.
-function limboIndexFacts(body){
- if(!body||typeof body!=='object'||Array.isArray(body))return body;
- const facts={};
- for(const storedId of Object.keys(body)){
-  const entry=body[storedId];
-  if(!entry||typeof entry!=='object')continue;
-  facts[storedId]={prediction:entry.prediction?{generatedAt:entry.prediction.generatedAt}:null,fingerprintHash:entry.fingerprintHash};
- }
- return facts;
-}
 // Film records for the health model: the programme Films as Health reads them (ADR 0273: the same input, the metadata age unevaluated), with the title and year the inventory
-// shows, plus a minimal record for a queued film the programme does not carry (a catalog film). Fingerprint and prediction state is attached only to outstanding films.
+// shows. The computed overlay adds a minimal record for a named Film the programme does not carry (a catalog film), and prediction state only to outstanding Films.
 function limboProgramme(live,nowIso){
  const tmdb=record=>{const ids=[...new Set((record.state?[]:record.externalIds||[]).filter(item=>item.scheme==='tmdb'&&item.trusted&&!item.conflicting).map(item=>item.value))];return ids.length===1?'tmdb:'+ids[0]:null;};
  return adminLiveDistinct(live.items).map(record=>({...adminHealthRecord(record,nowIso),canonicalIdentity:tmdb(record),preferred:record.preferred??null,originalTitle:record.originalTitle??null,year:record.year??null,programmeRunId:live.runId,inProgramme:true}));
-}
-// From the queue's own verdict and the view index entry; a film the queue does not list keeps those fields unobserved.
-function limboFilms(records,queue,index){
- const byStored=new Map(),known=new Set();
- const films=records.map(record=>{const copy={...record};byStored.set(record.storedId,copy);known.add(record.id);return copy;});
- if(!queue)return films;
- const outstanding=[...new Set([...limboStrings(queue.hotPending),...limboStrings(queue.coldPending),...limboStrings(queue.pending)])].sort((left,right)=>left.localeCompare(right,'en'));
- const retries=queue.retries&&typeof queue.retries==='object'?queue.retries:{},work=queue.work&&typeof queue.work==='object'?queue.work:{};
- for(const storedId of outstanding){
-  let record=byStored.get(storedId);
-  if(!record){
-   const id=canonicalFilmId(storedId);
-   if(!id||known.has(id))continue;
-   record={id,storedId,programmeRunId:typeof queue.programmeRunId==='string'?queue.programmeRunId:null,inProgramme:false};
-   byStored.set(storedId,record);known.add(id);films.push(record);
-  }
-  const entry=index?.[storedId]&&typeof index[storedId]==='object'?index[storedId]:null,retry=retries[storedId]&&typeof retries[storedId]==='object'?retries[storedId]:null,plan=work[storedId]&&typeof work[storedId]==='object'?work[storedId]:null;
-  const generatedAt=typeof entry?.prediction?.generatedAt==='string'?entry.prediction.generatedAt:null;
-  const sourceRunId=typeof queue.programmeRunId==='string'&&queue.programmeRunId?queue.programmeRunId:null;
-  record.prediction={programmeRunId:sourceRunId,status:entry?.prediction?'stale':'missing',updatedAt:generatedAt,attempts:Number.isInteger(retry?.attempts)?retry.attempts:0,failureReason:typeof retry?.kind==='string'?retry.kind:null,nextAction:plan?.requiredWork??null};
-  if(plan?.requiredWork==='prediction_only')record.fingerprint={programmeRunId:sourceRunId,status:'current',updatedAt:generatedAt};
-  else if(plan?.requiredWork==='fingerprint_and_prediction')record.fingerprint={programmeRunId:sourceRunId,status:entry?.fingerprintHash?'stale':'missing',updatedAt:generatedAt,nextAction:'fingerprint_and_prediction'};
- }
- return films;
 }
 function limboFilmsComputed(records,overlay){
  const films=records.map(record=>{
@@ -111,41 +74,27 @@ function limboComputedQueue(records,overlay,now){
 async function adminLimboLoad(env,nowMs){
  const live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',health:true});
  const nowIso=new Date(nowMs).toISOString(),records=limboProgramme(live,nowIso),cache=ADMIN_LIMBO_CACHE;
- let queue=null,overlay=null;
  const reader=typeof PredictionComputedDiagnostics==='undefined'?undefined:PredictionComputedDiagnostics.readerFor(env);
- const legacyQueue=()=>adminReadObject(env.BUCKET,LIMBO_QUEUE_KEY,cache?.queue||null);
- if(reader===undefined)queue=await legacyQueue();
- else{
-  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
-  const loaded=await reader.operation({
-   legacy:async()=>({computed:false,queue:await legacyQueue()}),
-   filmId:async()=>({computed:true,overlay:await reader.limboOverlay(records.map(record=>({recordId:record.id,storedId:record.storedId})))}),
-  });
-  if(loaded.computed)overlay=loaded.overlay;else queue=loaded.queue;
- }
- // ADR 0183 / AIR-558: the legacy route's index is derived from D1; its body is reused while the D1 token (every prediction or ratings commit moves it) is unchanged.
- let index=null;
- if(!overlay){
-  const token=await viewIndexD1Version(env);
-  index=cache?.index&&cache.index.version===token?cache.index:{present:true,body:limboIndexFacts(await derivedViewIndex(env)),version:token,uploaded:null};
- }
+ if(reader===null){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+ // At the `legacy` route there is no prediction fact source: the queue is absent, never read and never claimed clear.
+ const overlay=reader?await reader.operation({
+  legacy:async()=>null,
+  filmId:async()=>reader.limboOverlay(records.map(record=>({recordId:record.id,storedId:record.storedId}))),
+ }):null;
  let observations;
  try{observations=await discoveryIndexRead(env.BUCKET,{cached:cache?.observations||null,env});}
  catch{observations={state:'unavailable',reasons:['storage_unavailable'],programmeRunId:null,manifest:null,manifestEtag:null,records:[]};}
  const coordination=await limboReadCoordination(env,observations);
- ADMIN_LIMBO_CACHE={queue,index,observations};
- const queueBody=overlay?limboComputedQueue(records,overlay,null):queue.present&&queue.body&&typeof queue.body==='object'&&!Array.isArray(queue.body)?queue.body:null;
- const indexBody=index&&index.present&&index.body&&typeof index.body==='object'&&!Array.isArray(index.body)?index.body:null;
- const queuePresent=overlay?true:queue.present;
+ ADMIN_LIMBO_CACHE={observations};
+ const queueBody=overlay?limboComputedQueue(records,overlay,null):null,queuePresent=!!overlay;
  return {
   runId:live.runId,publishedAt:live.publishedAt,unavailable:live.unavailable,queuePresent,queueBody,
-  films:overlay?limboFilmsComputed(records,overlay):limboFilms(records,queueBody,indexBody),
+  films:overlay?limboFilmsComputed(records,overlay):records,
   observations,coordination,
-  info:{runId:live.runId,readAt:live.readAt,publishedAt:live.publishedAt,queuePresent,queueRefreshedAt:typeof queueBody?.refreshedAt==='string'?queueBody.refreshedAt:null,queueProgrammeRunId:typeof queueBody?.programmeRunId==='string'?queueBody.programmeRunId:null,queueLastCheckAt:typeof queueBody?.lastCheckAt==='string'?queueBody.lastCheckAt:null,queueUploadedAt:queue?.uploaded??null,indexPresent:index?index.present:false,indexUploadedAt:index?.uploaded??null},
+  info:{runId:live.runId,readAt:live.readAt,publishedAt:live.publishedAt,queuePresent},
  };
 }
-// The queue names films by their stored id; the health model compares queue membership by record id, so the lists and the
-// retry map are translated with the one canonical-id rule before the evaluation.
+// The frontier ages are restated under the evaluation clock of the page.
 function limboFrontierAt(frontier,now){
  const nowMs=Date.parse(now);
  if(!frontier||typeof frontier!=='object'||!Number.isInteger(nowMs))return frontier??null;
@@ -155,22 +104,13 @@ function limboFrontierAt(frontier,now){
  };
  return {...frontier,hot:side(frontier.hot),cold:side(frontier.cold)};
 }
-function limboQueueForHealth(queue,now,recordIdOf){
- if(!queue)return null;
- if(queue.computed===true)return {...queue,observedAt:now,frontier:limboFrontierAt(queue.frontier,now)};
- const ids=list=>limboStrings(list).map(recordIdOf).filter(Boolean);
- const retries={};
- for(const [storedId,retry] of Object.entries(queue.retries&&typeof queue.retries==='object'?queue.retries:{})){const id=recordIdOf(storedId);if(id&&retry&&typeof retry==='object')retries[id]=retry;}
- return {...queue,hotPending:ids(queue.hotPending),coldPending:ids(queue.coldPending),pending:ids(queue.pending),retries,observedAt:now};
-}
 function limboEvaluate(snapshot,nowMs){
  const now=new Date(nowMs).toISOString(),run=snapshot.runId;
  // The evaluation clock is stamped on the loaded records themselves instead of a second copy of every Film.
  const films=snapshot.films;
  for(const record of films)record.observedAt=now;
- const byStored=new Map(films.map(record=>[record.storedId,record.id]));
- const recordIdOf=id=>byStored.get(id)??canonicalFilmId(id);
- const queue=snapshot.queueBody?limboQueueForHealth(snapshot.queueBody,now,recordIdOf):snapshot.queuePresent?{observedAt:now}:null;
+ // No computed overlay: the queue is not supplied, never a clear one.
+ const queue=snapshot.queueBody?{...snapshot.queueBody,observedAt:now,frontier:limboFrontierAt(snapshot.queueBody.frontier,now)}:undefined;
  const index=snapshot.observations,readable=limboIndexReadable(index);
  return DataHealth.evaluateDataHealth({
   now,

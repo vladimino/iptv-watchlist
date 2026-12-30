@@ -1,7 +1,7 @@
 // Owner-only data health read: GET /api/admin/health. One request builds the health snapshot the pure evaluator
 // (DataHealth, src/domain/data-health.js) expects from bounded reads and returns the evaluation,
 // aggregated into groups the health page can list. The Films are the programme of the current published run, read live from the owning D1 facts
-// (`AdminLiveReader`, ADR 0273 slice S6): no snapshot, pin or programme document. It also reads the view index, the taste profile, the prediction queue, the small Discovery records through
+// (`AdminLiveReader`, ADR 0273 slice S6): no snapshot, pin or programme document. It also reads the view index, the taste profile, the computed prediction facts, the small Discovery records through
 // the shared reader (AIR-598: one consistent snapshot of status, continuation, Workflow record and lease row, read only)
 // and the canonical poster coverage from D1 (AIR-816, `CanonicalPosterRead`, src/admin/posters.js). It never lists the bucket, never takes a lease, never reads the resolution
 // ledger, never writes, never starts work and never calls another service; a source it cannot read in a bounded
@@ -31,14 +31,6 @@ function adminHealthDimensions(storedId,film,index,freshness,ownerKey=undefined)
 }
 // The prediction queue keyed by the record ids of the programme films, so the evaluator's membership test meets the
 // same identifiers as the Film records. Catalog-only ids stay as stored.
-function adminHealthQueue(raw,recordIdOf,observedAt){
- if(!raw||typeof raw!=='object')return raw===null?null:undefined;
- if(raw.computed===true)return {...raw,observedAt};
- const map=list=>Array.isArray(list)?list.map(id=>recordIdOf(String(id))):[];
- const retries={};
- for(const [id,entry] of Object.entries(raw.retries&&typeof raw.retries==='object'?raw.retries:{}))retries[recordIdOf(String(id))]=entry;
- return {programmeRunId:typeof raw.programmeRunId==='string'?raw.programmeRunId:null,hotPending:map(raw.hotPending),coldPending:map(raw.coldPending),pending:map(raw.pending),retries,lastCheckAt:raw.lastCheckAt??null,lastBatch:raw.lastBatch??null,refreshedAt:raw.refreshedAt??null,observedAt};
-}
 // AIR-598: the continuation of the shared Discovery read (the authoritative record, D1 at its authority) with that read's one classification attached, so the
 // health model judges owed work and emptiness exactly as the footer, the Monitor, the Events report and the operational status do.
 function adminHealthDiscovery(raw,observedAt,queue=null){
@@ -139,26 +131,19 @@ async function adminHealthRoute(request,env,url){
   }
   // ADR 0183 / AIR-558: the view index is always derived from D1; the displayed version is the D1 token, not an ETag.
   if(key===ENRICHMENT_KEY+'view-index.json')return {present:true,body:await derivedViewIndex(env),version:await viewIndexD1Version(env),etag:null};
-  if(key===predictionQueueKey&&typeof PredictionComputedDiagnostics!=='undefined'){
-   const reader=PredictionComputedDiagnostics.readerFor(env);
-   if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
-   const programme=members.map(record=>({recordId:record.id,storedId:record.storedId}));
-   return reader.operation({
-    legacy:async()=>{
-     if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(key)){
-      const routed=await PredictionD1.routeRead(env,key);
-      if(routed.handled)return {present:routed.value!=null,body:routed.value,etag:null};
-     }
-     return adminReadObject(bucket,key,null);
-    },
-    filmId:async()=>({present:true,body:await reader.healthOverlay(programme),etag:null,computed:true}),
-   });
-  }
   if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(key)){
    const routed=await PredictionD1.routeRead(env,key);
    if(routed.handled)return {present:routed.value!=null,body:routed.value,etag:null};
   }
   return adminReadObject(bucket,key,null);
+ };
+ // ADR 0245 P12: the queue facts are computed at the `film_id` route. The legacy queue document is not read on any route: without computed diagnostics the queue is not supplied.
+ const readQueue=async()=>{
+  if(typeof PredictionComputedDiagnostics==='undefined')return null;
+  const reader=PredictionComputedDiagnostics.readerFor(env);
+  if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
+  reads.push('computed_queue');
+  return reader.operation({legacy:async()=>null,filmId:async()=>reader.healthOverlay(members.map(record=>({recordId:record.id,storedId:record.storedId})))});
  };
  // Every read settles before the answer, so a failed read never leaves another one half-open in the background.
  // AIR-598: the Discovery continuation comes from the shared bounded reader (`readDiscoveryQueue`: one consistent snapshot of the small Discovery records, D1 at its
@@ -166,7 +151,7 @@ async function adminHealthRoute(request,env,url){
  const readDiscovery=async()=>{reads.push('discovery_records');const result=await readDiscoveryQueue(env);const body=result.evidence?.records?.continuation??null;return {present:!!body,body,queue:result.queue,source:result.evidence?.source??null};};
  // AIR-816: the coverage never throws; an unreadable one is `complete:false` and becomes an unknown subsystem, not a failed page.
  const readPosters=async()=>{reads.push('film_metadata');const {coverage,gaps}=await adminPosterCoverage(env);return {coverage,films:await adminHealthFilmPosters(env,members.map(record=>record.storedId),gaps)};};
- const settled=await Promise.allSettled([read(ENRICHMENT_KEY+'view-index.json'),read(profileKey),read(predictionQueueKey),readDiscovery(),readPosters()]);
+ const settled=await Promise.allSettled([read(ENRICHMENT_KEY+'view-index.json'),read(profileKey),readQueue(),readDiscovery(),readPosters()]);
  if(settled.some(item=>item.status==='rejected'))return adminError('storage_unavailable',503);
  const [viewIndex,profile,queue,continuation,posters]=settled.map(item=>item.value);
  const nowMs=Date.now(),now=adminHealthIso(nowMs);
@@ -174,8 +159,6 @@ async function adminHealthRoute(request,env,url){
  let freshness=null;
  if(index&&profileBody){try{freshness=canonical?await predictionFreshnessWith(await viewScope.recovery(),profileBody):await predictionFreshness(env,profileBody);}catch{freshness=null;}}
  if(viewScope){try{await viewScope.still();}catch{return adminError('storage_unavailable',503);}}
- const recordIdByStored=new Map(members.map(record=>[record.storedId,record.id]));
- const recordIdOf=id=>recordIdByStored.get(id)??id;
  const films=members.map(record=>{
   const dimensions=freshness&&record.filmId!==null&&!record.state?adminHealthDimensions(record.storedId,{id:record.storedId,genres:record.stored?.genres},index,freshness,canonical?record.storedId:undefined):{};
   return {...adminHealthRecord(record,now),programmeRunId:run,observedAt:now,...(posters.films.get(record.storedId)||{}),...dimensions};
@@ -183,7 +166,7 @@ async function adminHealthRoute(request,env,url){
  const published={programmeRunId:run,phase:'published',publishedAt:live.publishedAt,observedAt:now};
  const input={
   now,coverage:{films:'complete'},metadataAge:'unevaluated',published,films,
-  predictionQueue:adminHealthQueue(queue.present?queue.body:null,recordIdOf,now),
+  predictionQueue:queue?{...queue,observedAt:now}:undefined,
   discovery:adminHealthDiscovery(continuation.present?continuation.body:null,now,continuation.queue),
   posters:adminHealthPosters(posters.coverage,now),
  };
@@ -194,7 +177,7 @@ async function adminHealthRoute(request,env,url){
  // films carry no such envelope, so the subsystems are unknown, not clear.
  if(!freshness)for(const name of ['fingerprint','prediction'])subsystems[name]={...subsystems[name],evidence:index===null||profileBody===null?'object_missing':'not_supplied',status:'unknown',derived:'view_index'};
  // The `film_id` route reads no queue census on a page load, so the queue as a whole is unknown, never clear.
- const censusSkipped=queue.present&&queue.body?.census==='not_read';
+ const censusSkipped=queue?.census==='not_read';
  if(censusSkipped)subsystems.prediction_queue={...subsystems.prediction_queue,evidence:'not_supplied',status:'unknown'};
  // A fact domain the live read could not answer is unknown, never clear (the records then carry nothing about it).
  for(const [code,name] of [['localization-conflict','localization'],['metadata-failed','metadata']])if(live.unavailable[code])subsystems[name]={...subsystems[name],evidence:'unreadable',status:'unknown'};
@@ -208,7 +191,7 @@ async function adminHealthRoute(request,env,url){
    films:{key:'published_epg_member',evidence:'observed',count:films.length,coverage:'complete',observedAt:now},
    viewIndex:{key:ENRICHMENT_KEY+'view-index.json',evidence:index?'observed':'object_missing',present:!!index,entries:viewIndex.population?viewIndex.population.pointers:index?Object.keys(index).length:0,version:viewIndex.version,...(viewIndex.population?{population:viewIndex.population}:{}),observedAt:now},
    profile:{key:profileKey,evidence:profileBody?'observed':'object_missing',present:!!profileBody,version:profileBody?.version??null,observedAt:now},
-   predictionQueue:{key:censusSkipped?'computed_queue':predictionQueueKey,evidence:censusSkipped?'not_supplied':queue.present?'observed':'object_missing',...(censusSkipped?{reason:'census_not_read_on_page_load'}:{}),present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
+   predictionQueue:{key:'computed_queue',evidence:!queue||censusSkipped?'not_supplied':'observed',...(censusSkipped?{reason:'census_not_read_on_page_load'}:{}),present:!!queue,refreshedAt:queue?.refreshedAt??null,observedAt:now},
    discovery:{key:'discovery_records',source:continuation.source,evidence:continuation.present?'observed':'object_missing',present:continuation.present,queue:continuation.queue?{state:continuation.queue.state,reason:continuation.queue.reason}:null,observedAt:now},
    posters:{key:'film_metadata',evidence:posters.coverage?.complete?'observed':'unreadable',...(posters.coverage?.complete?{}:{reason:posters.coverage?.problems[0]??'module_unavailable'}),films:posters.coverage?.films??null,observedAt:now},
    observations:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.observations},

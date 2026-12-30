@@ -16,7 +16,7 @@ for(const m of sources.matchAll(/\[((?:'\/api\/[^']+',?)+)\]\.includes\((?:url\.
 const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?q=hot','/api/admin/films/film:w1','/api/admin/people/person:director/one'];
 // The limb inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
 // observation index manifest; with no manifest it reads no shard and compares no source.
-const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],ADMIN_LIMBO_KEYS=['enrichment/prediction-queue.json','enrichment/view-index.json','epg/generations/run-1/discovery-observations/manifest.json'];
+const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],ADMIN_LIMBO_KEYS=['epg/generations/run-1/discovery-observations/manifest.json'];
 // The health read adds the view index, the profile, the prediction queue, the continuation record: single objects (the posters are D1, AIR-816), no lease, no ledger.
 // The prediction recovery assessment of one film reads what prediction_film_diagnostics reads plus the runner lease and the latest run: single objects, no list.
 // The seed has no generation catalog copy, so the shared loader falls back to the root one.
@@ -26,7 +26,7 @@ const ADMIN_RECOVERY_ROUTE='/api/admin/prediction-recovery?film=w1',ADMIN_RECOVE
 // continuation, the status and the lease. Its receipt route reads one action record. No ledger, no map body.
 const DISCOVERY_RECOVERY_ROUTES=['/api/admin/discovery-recovery?key=hot%20film%7C2020','/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],DISCOVERY_RECOVERY_KEYS=['epg/discovery-status.json','epg/generations/run-1/discovery-observations/manifest.json','epg/generations/run-1/discovery-verified-observations/manifest.json','epg/published-generation.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
 // AIR-598: the Discovery continuation is read through the shared Discovery reader; outside D1 authority that is these small R2 objects (status, continuation, Workflow record, lease, pointer), all reads.
-const ADMIN_HEALTH_ROUTE='/api/admin/health',ADMIN_HEALTH_KEYS=['enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/view-index.json','epg/discovery-status.json','epg/discovery-workflow.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
+const ADMIN_HEALTH_ROUTE='/api/admin/health',ADMIN_HEALTH_KEYS=['enrichment/profile/current.json','enrichment/view-index.json','epg/discovery-status.json','epg/discovery-workflow.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
 for(const path of ['/',...ADMIN_GET_ROUTES,ADMIN_HEALTH_ROUTE,...ADMIN_LIMBO_ROUTES,ADMIN_RECOVERY_ROUTE,...DISCOVERY_RECOVERY_ROUTES])routes.add(path);
 assert(routes.size>=20,'route extraction found '+routes.size+' GET routes');
 for(const path of WRITING_GET_ROUTES)assert(routes.has(path),path);
