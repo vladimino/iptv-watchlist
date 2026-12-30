@@ -600,6 +600,10 @@ export const FILES={
  "ci-telemetry.mjs": {
   "suite": "core"
  },
+ "test-impact.mjs": {
+  "suite": "core",
+  "note": "AIR-1309: the affected-test selector on small source trees, its command line in a shallow repository, and one check on this repository."
+ },
  "ci-shards.mjs": {
   "suite": "core"
  },
