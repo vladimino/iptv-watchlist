@@ -45,3 +45,4 @@ html.collection-screen .status-footer{margin-top:28px}
 .collection-dialog input[type=checkbox]{width:22px;height:22px;flex:none}
 .guide-when .collection-tag{margin:0}
 .guide-when .collection-when{margin:0}}
+#collection-screen .guide-heading h1:focus:not(:focus-visible){outline:none}

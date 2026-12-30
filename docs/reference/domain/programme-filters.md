@@ -102,9 +102,10 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 | absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
 | `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `channel` (one channel id, at most 100 characters, no control characters) |
 | `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
+| `collection` (a [collection page](../api/collections.md#collection-page), one set for all collections) | `watched=no\|yes`, `programme=archive\|soon`, `watchlist=1`, `started=1`, `anticipated=1`, `release=released\|unreleased`, `rating=4\|3\|low\|none`, `prediction=3.5\|4\|4.5`, `genre`, `year`, `country`. The source and the order are not kept |
 | `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
 
-Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
+Code older than AIR-1262 likewise refuses `page=collection`, with the same rollback condition. Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
 
 Code older than AIR-1106 ignores `page`: it drops the keys it does not know on read, and its next preset write stores them that way.
 

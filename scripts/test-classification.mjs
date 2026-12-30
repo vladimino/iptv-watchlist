@@ -93,6 +93,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
  },
+ "collection-page.mjs": {
+  "suite": "core",
+  "note": "AIR-1262. The collection page: its filters over the real schema, unread facts refused, shared scenarios, the page module and its document."
+ },
  "collections.mjs": {
   "suite": "core",
   "note": "AIR-1259, ADR 0321. Collections writer and read model: idempotency, exclusions and restore, imports, merge, progress and filters, query plans, no write on read."

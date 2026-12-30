@@ -52,7 +52,7 @@ The report derives, with no stored counter:
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
 - Overview progress conditions: `completed`, `overHalf` (strictly more than half), `remainingPercentBelow`, `remainingCountBelow`; an empty collection matches neither remainder condition. Sorts: `name`, `progress`, `remaining` (unwatched count).
-- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. Prediction, genre and country filters are not implemented.
+- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. The forecast comes from the Person page's prediction reader and never stands for the owner's rating; started marks and «Особо жду» come from their owners and are refused when unread.
 
 ## Bounds and reads
 
