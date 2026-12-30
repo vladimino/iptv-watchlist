@@ -22,7 +22,6 @@ const MIGRATION_PATH=path.join(ROOT,'migrations/0007_prediction_authority.sql');
 const TABLES=['prediction_domain_authority','prediction_domain_cas','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage','prediction_queue','prediction_lease','prediction_run','prediction_domain_intent'];
 const PREDICTION_BATCH_STATEMENTS=120;
 const PREDICTION_BATCH_BYTES=4*1024*1024;
-const QUEUE_KEY='enrichment/prediction-queue.json';
 const PROFILE_KEY='enrichment/profile/current.json';
 const RUNNER_KEY='enrichment/runner-lease.json';
 const WRITER_KEY='enrichment/writer-lease.json';
@@ -103,8 +102,8 @@ async function listKeys(store,prefix){
  return keys;
 }
 export async function readPredictionSnapshot(store){
- const [queue,profile,latest,runner,writer,keys]=await Promise.all([
-  objectJson(store,QUEUE_KEY),objectJson(store,PROFILE_KEY),objectJson(store,LATEST_KEY),objectJson(store,RUNNER_KEY),objectJson(store,WRITER_KEY),listKeys(store,'enrichment/'),
+ const [profile,latest,runner,writer,keys]=await Promise.all([
+  objectJson(store,PROFILE_KEY),objectJson(store,LATEST_KEY),objectJson(store,RUNNER_KEY),objectJson(store,WRITER_KEY),listKeys(store,'enrichment/'),
  ]);
  const fingerprints=[],predictions=[],runs=[];
  for(const key of keys){
@@ -112,7 +111,7 @@ export async function readPredictionSnapshot(store){
   else if(/\/predictions\.json$/.test(key)){const bundle=await objectJson(store,key);if(bundle)predictions.push({filmId:filmIdFrom(key),bundle});}
   else if(/^enrichment\/runs\/[^/]+\.json$/.test(key)){const run=await objectJson(store,key);if(run?.runId)runs.push(run);}
  }
- return {queue,profile,fingerprints,predictions,runs,latestRunId:latest?.runId??null,leases:{runner,writer}};
+ return {profile,fingerprints,predictions,runs,latestRunId:latest?.runId??null,leases:{runner,writer}};
 }
 function leasesBusy(snapshot,now){
  return [snapshot.leases?.runner,snapshot.leases?.writer].some(lease=>lease&&Number(lease.expiresAt)>now);

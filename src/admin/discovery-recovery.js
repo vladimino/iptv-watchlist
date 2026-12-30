@@ -209,14 +209,39 @@ function observationOwnerAction(record,index,coordination,nowIso,nowMs){
  if(identity?.available===true)return {now:true,checked:true,capability:'discovery_identity',reason:'eligible'};
  return {now:false,checked:true,capability:null,reason:assessment?.execute?.reason||identity?.reason||'not_confirmed'};
 }
+// The index of each named key. D1 answers all keys by one keyed read (plus one verified read for the keys that are not unresolved); any answer that is
+// not plainly fresh, and the R2 index, is read key by key, so one bad record never speaks for the others.
+async function discoveryIndexReadMany(bucket,keys,env){
+ const out=new Map(),has=(index,key)=>index.records.some(item=>item.key===key);
+ if(keys.length>1&&env&&typeof DiscoveryAuthority!=='undefined'){
+  const unresolved=await DiscoveryAuthority.readObservationIndex(env,{keys});
+  if(unresolved.handled&&unresolved.index.state==='fresh'){
+   const rest=keys.filter(key=>!has(unresolved.index,key));
+   const verified=rest.length?await DiscoveryAuthority.readObservationIndex(env,{keys:rest,scope:'current_verified'}):null;
+   if(!verified||verified.index.state==='fresh'){
+    for(const key of keys)out.set(key,!has(unresolved.index,key)&&verified&&has(verified.index,key)?verified.index:unresolved.index);
+    return out;
+   }
+  }
+ }
+ for(const key of keys)out.set(key,await discoveryIndexRead(bucket,{key,env}));
+ return out;
+}
 // One observation judged now, from the index and the small coordination objects. `ownLeaseId` is the lease the executor
 // holds: it is not another writer.
 async function drObserve(bucket,versions,key,nowMs,ownLeaseId=null,env=null){
- const index=await discoveryIndexRead(bucket,{key,env});
- const record=index.records.find(item=>item.key===key)||null;
+ return (await drObserveMany(bucket,versions,[key],nowMs,ownLeaseId,env)).get(key);
+}
+// The coordination objects and the published-EPG support are one read for all keys.
+async function drObserveMany(bucket,versions,keys,nowMs,ownLeaseId=null,env=null){
+ const indexes=await discoveryIndexReadMany(bucket,keys,env);
  const [continuation,status,lease]=await Promise.all([drStored(env,DR_CONTINUATION_KEY,bucket),drStored(env,DR_STATUS_KEY,bucket),drStored(env,DISCOVERY_LEASE_KEY,bucket)]);
  const leaseValue=lease.status==='unavailable'?undefined:ownLeaseId&&lease.value?.id===ownLeaseId?null:lease.value;
- const run=index.programmeRunId,now=new Date(nowMs).toISOString();
+ const now=new Date(nowMs).toISOString();
+ const publishedEpg=await identityPublishedEpgSupport(env),out=new Map();
+ for(const key of keys){
+ const index=indexes.get(key),run=index.programmeRunId;
+ const record=index.records.find(item=>item.key===key)||null;
  let assessment=null;
  if(record){
   const health=continuation.status==='recorded'&&leaseValue!==undefined?healthSummary(continuationHealth(continuation.value,leaseValue,status.value,nowMs,run)):null;
@@ -231,9 +256,10 @@ async function drObserve(bucket,versions,key,nowMs,ownLeaseId=null,env=null){
  const pin=await drPin(versions);
  const issues=assessment&&!assessment.error?[DiscoveryRecovery.reconsiderIssue(assessment)]:[];
  const preview=AdminActions.previewAction(DR_REGISTRY,{capability:DR_CAPABILITY.id,version:DR_CAPABILITY.version,subject:{kind:'observation',id:key},pin,ids:[key]},{pin,now,records:record?[{id:key,version:record.decisionHash}]:[],issues});
- const publishedEpg=await identityPublishedEpgSupport(env);
  const identity=DiscoveryIdentity.identityOffer({record,index:{state:index.state,complete:index.manifest?.coverage?.complete===true,scope:index.indexScope||index.manifest?.coverage?.scope||null},generation:index.generation,series:assessment&&!assessment.error?assessment.series:null,publishedEpg});
- return {pin,now,index,record,assessment,preview,identity,lease,continuation,status};
+ out.set(key,{pin,now,index,record,assessment,preview,identity,lease,continuation,status});
+ }
+ return out;
 }
 function drObservationView(record){
  if(!record)return null;
@@ -498,21 +524,21 @@ function diPrincipal(request,url){
 }
 function diActionKey(idempotencyKey){return DI_ACTION_PREFIX+idempotencyKey+'.json';}
 async function diCatalogFilm(env,tmdbId){
+ return (await diCatalogFilms(env,[tmdbId])).get(tmdbId);
+}
+async function diCatalogFilms(env,tmdbIds){
+ const found=film=>({status:'recorded',film:film&&typeof film==='object'&&!Array.isArray(film)?film:null});
  if(typeof DiscoveryAuthority!=='undefined'){
-  // Two admission rows by primary key, never the whole catalogue (ADR 0306).
-  const routed=await DiscoveryAuthority.readAdmissionsById(env,['tmdb_'+tmdbId,'tmdb_tv_'+tmdbId]);
-  if(routed.handled){
-   const film=routed.films.get('tmdb_'+tmdbId)??routed.films.get('tmdb_tv_'+tmdbId)??null;
-   return {status:'recorded',film:film&&typeof film==='object'&&!Array.isArray(film)?film:null};
-  }
+  // Two admission rows per movie by primary key, never the whole catalogue (ADR 0306).
+  const routed=await DiscoveryAuthority.readAdmissionsById(env,tmdbIds.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id]));
+  if(routed.handled)return new Map(tmdbIds.map(id=>[id,found(routed.films.get('tmdb_'+id)??routed.films.get('tmdb_tv_'+id))]));
  }
  try{
   const object=await env.BUCKET.get(DI_CATALOG_KEY);
-  if(!object)return {status:'absent',film:null};
+  if(!object)return new Map(tmdbIds.map(id=>[id,{status:'absent',film:null}]));
   const catalog=await object.json();
-  const film=catalog&&typeof catalog==='object'&&!Array.isArray(catalog)?catalog['tmdb_'+tmdbId]??null:null;
-  return {status:'recorded',film:film&&typeof film==='object'&&!Array.isArray(film)?film:null};
- }catch{return {status:'unavailable',film:undefined};}
+  return new Map(tmdbIds.map(id=>[id,found(catalog&&typeof catalog==='object'&&!Array.isArray(catalog)?catalog['tmdb_'+id]:null)]));
+ }catch{return new Map(tmdbIds.map(id=>[id,{status:'unavailable',film:undefined}]));}
 }
 function diPlan(record,command){
  const decision=record?.decision||{};

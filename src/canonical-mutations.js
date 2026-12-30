@@ -516,6 +516,7 @@ export async function mergeFilms(env,input){
   try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],...peopleAt,[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0)+anticipation.length+collections.length);}
   catch(error){throw await mergeIndexRefusal(error,index);}
  }else await commit(env,gate,s,entities,[],peopleAt.length?{insert:peopleAt}:[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0)+anticipation.length+collections.length);
+ if(typeof CollectionEvaluator!=='undefined')await CollectionEvaluator.evaluateForFilms(env,[to]); // ADR 0321 decision 8, best-effort
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 

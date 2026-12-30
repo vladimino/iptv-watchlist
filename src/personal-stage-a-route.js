@@ -98,6 +98,8 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
    await publishFloor(env,{filmId,kind,observation:floor,sourceKey,guards});
   }
  }
+ // ADR 0321 decision 8: a changed watched or rating fact may move a collection's progress. Best-effort; the hourly tick repairs a miss.
+ if(typeof CollectionEvaluator!=='undefined'&&outcomes.some(item=>item.outcome==='new'||item.outcome==='replaces'))await CollectionEvaluator.evaluateForFilms(env,[filmId]);
  return {handled:true,result:{factKey,filmId,record,outcomes,relational:true}};
 }
 

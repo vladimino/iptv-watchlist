@@ -208,6 +208,8 @@ function originTarget(){return guideScreen&&guideRequested()?guideTarget():homeT
 function fromStartScreen(){return onHomeScreen()||guideScreen&&guideRequested();}
 function saveGuide(){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.save();}
 function applyGuideScreen(on,navigation){
+ // Every navigation passes here, so the collection screen closes with it (AIR-1262).
+ if(typeof applyCollectionScreen==='function')applyCollectionScreen(null);
  if(!on&&!guideScreen)return;
  if(on&&!guideScreen&&!filmScreen&&!eventsScreen&&!personScreen)movieScrollY=window.scrollY||0;
  guideScreen=!!on;
@@ -219,6 +221,26 @@ function applyGuideScreen(on,navigation){
  if(typeof GuidePage!=='undefined'&&root)GuidePage.show(root,{navigation,url:new URL(window.location.href),hooks:GUIDE_HOOKS});
  // After show: the guide sidebar exists only once GuidePage has mounted it.
  placeActivity();
+}
+// AIR-1262: `/collections/<collectionId>` is its own module, CollectionPage (collection-page.js).
+let collectionScreen=null;
+function collectionRouteFromLocation(){
+ const match=currentPathname().match(/^\/collections\/([^/]+)$/);
+ if(!match)return null;
+ try{return decodeURIComponent(match[1]);}catch{return match[1];}
+}
+function applyCollectionScreen(id,navigation){
+ if(!id&&!collectionScreen)return;
+ if(collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.hide();
+ else movieScrollY=window.scrollY||0;
+ collectionScreen=id||null;
+ document.documentElement?.classList?.toggle('collection-screen',!!collectionScreen);
+ const root=$('#collection-screen');if(root)root.hidden=!collectionScreen;
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
+ if(typeof markNav==='function')markNav();
+ if(!collectionScreen)return;
+ if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
+  replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
 }
 // Opens the guide on a channel (null: the last chosen one) as a new history entry that keeps the home target.
 function openGuide(channel){
@@ -350,8 +372,8 @@ function applyPersonScreen(route,navigation){
 // The main navigation: «page» on the section's own address, «true» on a Person page inside «Люди», nothing on a Film page.
 function markNav(){
  const path=new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';
- const current=personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
- for(const name of ['home','films','people','events','guide']){
+ const current=typeof collectionScreen!=='undefined'&&collectionScreen?['lists','true']:personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
+ for(const name of ['home','films','people','lists','events','guide']){
   const link=$('#nav-'+name);if(!link)continue;
   if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
  }
@@ -360,7 +382,7 @@ function markNav(){
 }
 // AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
 function syncPageTitle(path){
- if(filmScreen||personScreen)return;
+ if(filmScreen||personScreen||typeof collectionScreen!=='undefined'&&collectionScreen)return;
  PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(path)));
 }
 // «Фильмы»: the full-catalog browse on its own address. The programme filters stay in the `return` target.
@@ -735,6 +757,8 @@ function onHistoryNavigation(){
  redirectCatalogLink();
  if(guideRequested()){const leftEvents=eventsScreen;applyPersonScreen(null);if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyGuideScreen(true,'pop');if(leftEvents)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});return;}
  applyGuideScreen(false);
+ const collection=typeof collectionRouteFromLocation==='function'?collectionRouteFromLocation():null;
+ if(collection){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(null);applyCollectionScreen(collection,'pop');syncReturnLink();return;}
  const person=personRouteFromLocation();
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
  applyPersonScreen(null);
@@ -766,7 +790,7 @@ function syncUrl(){
  if(!urlReady||urlRestoring||!Number.isInteger(state.from)||!Number.isInteger(state.to)||state.from<1900||state.to>MAX_YEAR||state.from>state.to||state.maxRuntime!==null&&(!Number.isInteger(state.maxRuntime)||state.maxRuntime<1))return;
  if(filmIdFromLocation()){syncFilmReturn();return;}
  // /films keeps its own address: the programme filters wait in its `return` target.
- if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films'||guideRequested())return;
+ if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films'||guideRequested()||(typeof collectionRouteFromLocation==='function'&&collectionRouteFromLocation()))return;
  const next=urlForState(window.location.href);
  const target=next.pathname+next.search+next.hash,current=window.location.pathname+window.location.search+window.location.hash;
  if(target!==current)window.history.replaceState(window.history.state,'',target);
@@ -830,11 +854,12 @@ const EVENT_TYPE_FILTERS=[
  {id:'discovery',label:'Находки',types:['discovery']},
  {id:'ratings',label:'Оценки',types:['ratings']},
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
+ {id:'collection',label:'Списки',types:['collection']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'canonical_producer',label:'Каталог',types:['canonical_producer']},
  {id:'catalog_enrichment',label:'Метаданные',types:['catalog_enrichment']},
 ];
-const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
+const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment','collection']);
 function eventTypeFrom(search){
  let params;try{params=new URLSearchParams(String(search||''));}catch{return 'all';}
  for(const value of params.getAll('type')){const found=EVENT_TYPE_FILTERS.find(item=>item.id===value);if(found)return found.id;}
@@ -903,7 +928,7 @@ function eventPresentationStatus(event){
    const code=event.warning&&typeof event.warning==='object'?event.warning.code:null;
    return code==='channel_policy_degraded'||code==='channel_registration_failed'?'warning':'success';
   }
-  case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':case 'taste_profile':return 'success';
+  case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':case 'taste_profile':case 'collection':return 'success';
   // AIR-741: a Letterboxd Sync watchlist event carries `outcome` and `status`. A confirmed error, interruption or warning is never a success
   // because the type is watchlist. The slot writer stores `interrupted` as status `error`; that pair is an interruption, not a conflict.
   // Any other disagreement takes the worse class and never success. A payload with neither field is the legacy commit.
@@ -1552,9 +1577,9 @@ function startedButton(film,extra=''){
 const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticipatedFilmIds(film)];
 function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
 function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;}
-async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set([...data.ids,...(Array.isArray(data.aliases)?data.aliases:[])].map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
+async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set([...data.ids,...(Array.isArray(data.aliases)?data.aliases:[])].map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
 function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}`;}
-function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
+function refreshFilmStarted(id){if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
 // A failed press on a Film page icon: a floating hint beside that icon, read out politely, gone by itself. It moves nothing.
 const ACTION_HINT_MS=5000;
 let actionHintTimer=null;
@@ -2257,14 +2282,15 @@ function guideTimeColumn(show,runtime,now){
 }
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
-function guideCard(data,show,now){
- const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
+// AIR-1262: the collection page draws the same card. `options` there: {when (the time column), kind, tail, title, filmId}; `show` may be null.
+function guideCard(data,show,now,options=null){
+ const column=options?{kind:options.kind,soon:'',html:options.when}:guideTimeColumn(show,data?.runtime??show.runtime,now);
  const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}>${column.soon}<div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
- if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
- if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
+ if(!data)return article(' guide-skeleton','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'')}</h3></div>${options.tail}`:''}</div>`);
+ if(data.state==='unavailable'||!data.filmId)return article('','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div>`:''}<p class="guide-missing">Данные о фильме сейчас недоступны</p>${options?.tail||''}</div>`);
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
- const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
+ const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show?.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,rarity:data.rarity,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
@@ -2279,14 +2305,14 @@ function guideCard(data,show,now){
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,cardCountries(film),film.genres.join(', ')].filter(Boolean).join(' · ');
- const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
+ const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
   .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
  const body=`<div class="guide-body">${corner?`<div class="guide-mine">${corner}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}${isRare(film)?`<span class="guide-rare">${rareMark(film)}</span>`:''}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>`
   +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
-  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
+  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}${options?.tail||''}</div>`;
  return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }
 function onGuideClick(event){
@@ -3404,7 +3430,7 @@ async function finishProgrammeUi(){
  // AIR-1204: the address of «Программа» is the guide's own (its `channel` and `anticipated` are also programme keys), so the programme filters come from
  // the home it returns to.
  else if(guideRequested())restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
- else if(!personRouteFromLocation())restoreUrl();
+ else if(!personRouteFromLocation()&&!(typeof collectionRouteFromLocation==='function'&&collectionRouteFromLocation()))restoreUrl();
  urlReady=true;
  programmeReady=true;
  await registerModelTool();
@@ -3625,7 +3651,7 @@ async function init(){
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');
  else if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
- else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation();if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');}
+ else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation(),collection=typeof collectionRouteFromLocation==='function'?collectionRouteFromLocation():null;if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');else if(collection)applyCollectionScreen(collection,'load');}
  setYearBounds(true);
  let coldFailure=false;
  try{await loadProgramme();}
@@ -3633,7 +3659,7 @@ async function init(){
  loadStarted();
  // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
  // Events), so passing through several pages does not start all the large reads for each of them.
- if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
+ if(filmScreen||personScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
  else loadPageBackground();
  startLiveRefresh();
  // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
@@ -3644,7 +3670,7 @@ const DEEP_PAGE_DWELL_MS=3000;
 let deferredLoads=null,deferredTimer=null;
 // A film or person page that has not stayed open yet also leaves the programme's names for later.
 let deepPageReleased=false;
-function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen||guideScreen);}
+function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen);}
 function loadPageBackground(){
  deepPageReleased=true;
  if(castWaiting){castWaiting=false;loadProgrammeCast();}
@@ -3654,7 +3680,7 @@ function loadPageBackground(){
  loadEnrichment();loadCatalog();loadFooterTurn();
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
-function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen)runDeferredLoads();});}
+function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen&&!(typeof collectionScreen!=='undefined'&&collectionScreen))runDeferredLoads();});}
 // The dwell counts only while the tab can be seen: pages opened into background tabs read nothing more until they are looked at.
 function armDeferredLoads(){
  if(!deferredLoads||deferredTimer!==null)return;
@@ -4472,7 +4498,30 @@ function markCard(event){
  if(event.type==='anticipated'||event.type==='unanticipated')return {title:`${event.type==='anticipated'?'Буду ждать':'Больше не жду'} ${eventFilmHTML(event.film,event.filmId)}`};
  return {title:`${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»:'} ${eventFilmHTML(event.film,event.film?.filmId)}`};
 }
+// ADR 0321 (AIR-1265): the one card of the «Списки» category. The film link is plain HTML; `eventFilmText` words it for a toast.
+function collectionHeadline(event,film){
+ const name=escapeHTML(typeof event.name==='string'?event.name:''),list=name?`«${name}»`:'',percent=event.total?` · ${event.watched} из ${event.total}`:'';
+ const byList=event.cause==='composition'?'изменён состав':'просмотр';
+ switch(event.kind){
+  case 'created':return {title:`Создан список ${list}`};
+  case 'renamed':return {title:`Список переименован в ${list}`,lines:[event.previousName?`Раньше: «${escapeHTML(event.previousName)}»`:'']};
+  case 'deleted':return {title:`Удалён список ${list}`};
+  case 'added':return {title:`Добавлен в ${list}: ${film}`};
+  case 'excluded':return {title:`Убран из ${list}: ${film}`};
+  case 'restored':return {title:`Возвращён в ${list}: ${film}`};
+  case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
+  case 'restored_global':return {title:`Возвращён во все списки: ${film}`};
+  case 'imported':{const c=event.counts||{};return {title:`Импорт в ${list}`,lines:[[c.added?`добавлено ${eventCount(c.added)}`:'',c.sourceAdded?`источник добавлен ${eventCount(c.sourceAdded)}`:'',c.unresolved?`не распознано ${eventCount(c.unresolved)}`:''].filter(Boolean).join(', ')],notes:event.source?[`Источник: ${escapeHTML(event.source)}`]:[]};}
+  case 'progress_half':return {title:`${list}: просмотрена половина`,lines:[`Просмотр${percent}`]};
+  case 'progress_three_quarters':return {title:`${list}: просмотрено 75%`,lines:[`Просмотр${percent}`]};
+  case 'completed':return {title:`Список ${list} пройден`,lines:[`Причина: ${byList}${percent}`]};
+  case 'reopened':return {title:`Список ${list} снова открыт`,lines:[`Причина: ${byList}${percent}`]};
+  default:return {title:`Список ${list}`};
+ }
+}
+function collectionCard(event){return collectionHeadline(event,event.filmId||event.film?eventFilmHTML(event.film,event.filmId):'');}
 const EVENT_ICONS={
+ list:'<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
  play:'<path d="M7 5l12 7-12 7z"/>',bell:'<path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/>',bookmark:'<path d="M6 4h12v16l-6-4-6 4z"/>',tv:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',spark:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',sliders:'<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',layers:'<path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/>',info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.01"/>',image:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>'};
 const EVENT_KINDS={
  started:['Просмотр','play','#dcf68c',markCard],unstarted:['Просмотр','play','#dcf68c',markCard],
@@ -4481,7 +4530,7 @@ const EVENT_KINDS={
  discovery:['Находки','search','#8fd8c4',discoveryCard],ratings:['Оценки','star','#f2d06b',ratingsCard],
  enrichment:['Прогнозы','spark','#f0a9c8',predictionCard],taste_profile:['Модель вкуса','sliders','#d9b99b',tasteCard],
  catalog_posters:['Постеры','image','#e8a98c',postersCard],canonical_producer:['Каталог','layers','#b9c7a8',canonicalProducerCard],
- catalog_enrichment:['Метаданные','info','#a9cfd6',catalogEnrichmentCard]};
+ catalog_enrichment:['Метаданные','info','#a9cfd6',catalogEnrichmentCard],collection:['Списки','list','#9fb6f0',collectionCard]};
 function eventDetailsHTML({rows=[],notes=[],extra=''}){
  const table=rows.length?`<dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`:'',text=notes.filter(Boolean).map(note=>`<p class="event-note">${note}</p>`).join('');
  return table||text||extra?`<details class="event-details"><summary>Подробности</summary>${table}${text}${extra}</details>`:'';
@@ -4533,13 +4582,14 @@ function renderActivity(){
  syncActivityTail();
 }
 // AIR-707: in-app toasts for events that appear after the first successful read. They ride on loadEvents (no extra request in an ordinary refresh); `toastSeen` outlives loadedEvents resets.
-const EVENT_TOAST_TITLES={epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',anticipated:'Подписался на уведомления про',unanticipated:'Отменил подписку на уведомления про',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
+const EVENT_TOAST_TITLES={collection:'Списки',epg:'Обновлён EPG',watchlist:'Обновлён watchlist',started:'Начал смотреть',unstarted:'Снята отметка «Начал»',anticipated:'Подписался на уведомления про',unanticipated:'Отменил подписку на уведомления про',taste_profile:'Обновлена модель вкуса',ratings:'Оценки Letterboxd',discovery:'Находки',enrichment:'Прогнозы',catalog_posters:'Постеры',canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'};
 const TOAST_LIFETIME_MS=10000,TOAST_MAX_VISIBLE=4,TOAST_GAP_MAX_PAGES=5;
 const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new Map();let toastBaselined=false,toastGen=0;
 // One short line from fields the journal already shows; never a counter that the record does not carry.
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
+  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||'';return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
   case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),named=f.titleLabel==='original_title'&&t?t+', исходное название':'',label=status||named||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
   case 'watchlist':{
    const status=eventPresentationStatus(event);

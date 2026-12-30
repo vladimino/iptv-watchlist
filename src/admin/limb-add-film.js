@@ -10,12 +10,18 @@ async function addFilmHolders(env,tmdbId){
 }
 // ADR 0313 decision 9: the removed Film of this movie id, or null. A removed Film keeps its admission row, so this is asked for every assign.
 async function addFilmRemovedId(env,tmdbId){
- if(typeof FilmRemoval==='undefined'||typeof FilmPersonAuthority==='undefined'||!/^[1-9]\d{0,11}$/.test(tmdbId)||!FilmPersonAuthority.database(env))return null;
+ return (await addFilmRemovedIds(env,[tmdbId])).get(tmdbId)??null;
+}
+// The same for a set of movie ids by one holder read. -> Map tmdbId -> removed Film id (only those that have one)
+async function addFilmRemovedIds(env,tmdbIds){
+ const wanted=tmdbIds.filter(id=>/^[1-9]\d{0,11}$/.test(id)),out=new Map();
+ if(typeof FilmRemoval==='undefined'||typeof FilmPersonAuthority==='undefined'||!wanted.length||!FilmPersonAuthority.database(env))return out;
  let holders;
- try{holders=await addFilmHolders(env,tmdbId);}
- catch(error){if(/no such table/.test(String(error?.message)+' '+String(error?.cause?.message)))return null;throw error;}
- const removed=await FilmRemoval.removedFilmIds(env,holders);
- return holders.find(id=>removed.has(id))??null;
+ try{holders=await addFilmRows(env,"SELECT value, film_id FROM film_external_id WHERE scheme IN ('tmdb','tmdb_dead') AND value IN (SELECT value FROM json_each(?))",[JSON.stringify(wanted)]);}
+ catch(error){if(/no such table/.test(String(error?.message)+' '+String(error?.cause?.message)))return out;throw error;}
+ const removed=await FilmRemoval.removedFilmIds(env,holders.map(row=>row.film_id));
+ for(const row of holders)if(removed.has(row.film_id)&&!out.has(row.value))out.set(row.value,row.film_id);
+ return out;
 }
 // Whether this Worker can add at all. -> null | reason. Before the Film schema there is nothing to add to.
 async function addFilmUnavailable(env){

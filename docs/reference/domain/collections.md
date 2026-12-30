@@ -10,6 +10,8 @@ The D1-native writer and read model of [ADR 0321](../../adr/0321-collections-are
 | [`src/collection-merge.js`](../../../src/collection-merge.js) | the statements of a Film merge |
 | [`src/collections-import.js`](../../../src/collections-import.js) | resolution, admission and the bounded import step |
 | [`src/collections-api.js`](../../../src/collections-api.js) | the one command layer of the browser API and MCP |
+| [`src/collection-events.js`](../../../src/collection-events.js) | the `collection` Events and the completion date |
+| [`src/collection-evaluator.js`](../../../src/collection-evaluator.js) | the milestone evaluator and the hourly pass |
 
 ## Composition
 
@@ -27,7 +29,7 @@ Active members are the Films with a recommendation or a manual addition in the c
 
 ### Resolution and admission
 
-`runImportStep` takes at most 50 pending items in random order and makes at most 5 admission attempts a call.
+`runImportStep` takes at most 50 pending items in random order and makes at most 5 admission attempts a call. One `collection_import` run of `/mcp/site` takes [several such steps](../api/collections.md#run-of-several-steps).
 
 1. The catalogue answers by the supplied `film.id` (a merged id follows its redirect) and by trusted, non-conflicting external ids, including the movie TMDB id. Ids naming two Films, or an id the found Film contradicts, leave the item `unresolved` (`identity_mismatch`).
 2. Otherwise a movie TMDB id is verified by a fresh TMDB movie document and admitted through the one admission coordinator with the proof kind `collections_import`. Its digest binds the source, the TMDB id, the import and the item key; the item must still be open. A year more than one away from the release year is checked before admission.
@@ -39,6 +41,14 @@ The report derives, with no stored counter:
 
 - `newlyAdmittedFilms`: Films whose TMDB claim carries the provenance of this import;
 - `size.after`: active members now; `size.before`: the same without the members this import added.
+
+## Events and milestones
+
+The writer publishes the owner's actions and one Event per import with the change ([Event kinds](events.md#collection-events-списки-air-1265)). Milestones come from `evaluateCollection`, which compares live composition and watched facts with `collection_baseline` in a viewing step and then a composition step (ADR 0321 decision 8; the rules are the pure `milestonePlan`). The new baseline and its Events commit in one batch, compare-and-swap on `revision`; the Event id is derived from the collection, revision and transition. An imported addition is a Film with an `added` import item of this collection.
+
+It changes nothing when Events are not on D1, the Personal facts cannot be read, or a Letterboxd archive import job is `running` and was updated in the last two minutes. It is called after Collections commands, a changed watched or rating fact, Film removal, restore and merge. Bulk fact writers (the archive import) do not call it: the hourly pass picks them up.
+
+The hourly Worker tick runs `sweepCollections`: up to two pages of 50 collections from `collection_evaluation_cursor`, held only by the owner's «stop all». It first closes (`closed`) an open import not updated for 24 hours.
 
 ## Film merge
 
@@ -52,7 +62,7 @@ The report derives, with no stored counter:
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
 - Overview progress conditions: `completed`, `overHalf` (strictly more than half), `remainingPercentBelow`, `remainingCountBelow`; an empty collection matches neither remainder condition. Sorts: `name`, `progress`, `remaining` (unwatched count).
-- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. Prediction, genre and country filters are not implemented.
+- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. The forecast comes from the Person page's prediction reader and never stands for the owner's rating; started marks and «Особо жду» come from their owners and are refused when unread.
 
 ## Bounds and reads
 

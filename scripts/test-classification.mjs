@@ -103,7 +103,7 @@ export const FILES={
  },
  "collections-api.mjs": {
   "suite": "core",
-  "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds."
+  "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds; a run of several steps, its query budget, expiry, temporary failures and overlap (AIR-1256)."
   },
  "film-russian-recheck.mjs": {
   "suite": "core",
@@ -116,6 +116,14 @@ export const FILES={
  "film-release.mjs": {
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
+ },
+ "collections-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1265, ADR 0321 decision 8. Collection Events and the milestone evaluator on the real schema: silent fill, 50/75 once, completion and reopening by cause, import as one change, CAS, tick, no write on read."
+ },
+ "collection-page.mjs": {
+  "suite": "core",
+  "note": "AIR-1262. The collection page: its filters over the real schema, unread facts refused, shared scenarios, the page module and its document."
  },
  "collections.mjs": {
   "suite": "core",
@@ -635,6 +643,9 @@ export const FILES={
   "suite": "core"
  },
  "alias-identity-reader-retirement.mjs": {
+  "suite": "core"
+ },
+ "retired-tv-claim-readers.mjs": {
   "suite": "core"
  },
  "ratings-link-lid-claim-retirement.mjs": {
@@ -3848,10 +3859,6 @@ export const FILES={
  "prediction-overlay-index.mjs": {
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
- },
- "prediction-queue-budget.mjs": {
-  "suite": "core",
-  "note": "The encoded queue must fit the character cap. Write time is only logged."
  },
  "prediction-queue-writers-retired.mjs": {
   "suite": "core"
