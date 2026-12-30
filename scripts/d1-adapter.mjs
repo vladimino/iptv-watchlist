@@ -183,7 +183,7 @@ export function createD1Adapter({target,databaseId,fetchImpl=fetch,retries=4,sle
   stats.batches++;stats.statements+=batch.length;stats.largestBatchStatements=Math.max(stats.largestBatchStatements,batch.length);stats.largestBatchBytes=Math.max(stats.largestBatchBytes,bytes);
   const payload=await request('POST',base+'/query',{batch},{write:true});
   proveWrite(payload,batch.length);
-  if(results)return payload.result.map(item=>({success:true,results:Array.isArray(item.results)?item.results:[]}));
+  if(results)return payload.result.map(item=>({success:true,results:Array.isArray(item.results)?item.results:[],...(item.meta?{meta:item.meta}:{})}));
  }
  async function sendSql(statements){
   const rendered=statements.map(sql=>{

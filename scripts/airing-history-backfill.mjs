@@ -35,7 +35,7 @@ export async function backfill(adapter,{apply=false,page=DEFAULT_PAGE}={}){
  const runs=(await adapter.all(RUNS_SQL,[])).map(row=>row.run);
  const report={apply,runs:runs.length,eligibleRows:0,statements:0};
  // ADR 0322: the airing rarity projection is held over the writes; an interrupted run leaves it held until a repeat finishes.
- if(apply)await beginRarityRepair(adapter,CONFIRMATION);
+ const held=apply&&(await beginRarityRepair(adapter,CONFIRMATION)).present;
  for(const run of runs){
   report.eligibleRows+=Number((await adapter.all(COUNT_SQL,[run,run]))[0].n);
   if(!apply)continue;
@@ -50,7 +50,7 @@ export async function backfill(adapter,{apply=false,page=DEFAULT_PAGE}={}){
   }
  }
  // Every Film of the history: a repeat of an interrupted run cannot know which ones the first try touched.
- if(apply)await finishRarityRepair(adapter,CONFIRMATION,(await adapter.all(FILMS_SQL,[])).map(row=>row.film));
+ if(held)await finishRarityRepair(adapter,CONFIRMATION,(await adapter.all(FILMS_SQL,[])).map(row=>row.film));
  return report;
 }
 

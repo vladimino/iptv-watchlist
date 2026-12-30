@@ -13,6 +13,7 @@ import {database} from './film-person-authority.js';
 export const RARITY_PAGE=200;        // rows of one candidate page
 export const RARITY_MAX_WRITES=300;  // D1 allows 1 000 queries per invocation and the hourly tick shares them: after this many row writes the rest waits for the next pass
 export const RARITY_MAX_PAGES=40;    // pages of one invocation; a longer backlog is finished by later passes from the stored cursor
+export const RARITY_MAX_STATEMENTS=600; // soft cap on all statements of one invocation (reads and writes are D1 queries alike), checked before each page
 const FILMS_PER_WRITE=90;            // statements of one D1 batch
 const FAR=8e15;                      // "any start" for the current shows
 
@@ -23,17 +24,18 @@ const one=async(db,sql,params=[])=>db.prepare(sql).bind(...params).first();
 const list=value=>JSON.stringify(value);
 
 const STATE_SQL='SELECT * FROM film_airing_rarity_state WHERE id=1';
-const PINNED_SQL="SELECT a.programme_run_id AS run,COALESCE(g.published_at,g.created_at) AS at FROM published_epg_authority a CROSS JOIN published_epg_generation g ON g.programme_run_id=a.programme_run_id WHERE a.id=1 AND a.mode='d1' AND a.cutover='open'";
+export const PINNED_SQL="SELECT a.programme_run_id AS run,COALESCE(g.published_at,g.created_at) AS at FROM published_epg_authority a CROSS JOIN published_epg_generation g ON g.programme_run_id=a.programme_run_id WHERE a.id=1 AND a.mode='d1' AND a.cutover='open'";
 const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+RARITY_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
 const FAMILY_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.from_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.to_film_id=f.id WHERE f.depth<'+RARITY_REDIRECT_HOPS+') SELECT root,id FROM f';
 const ROWS_SQL='SELECT x.* FROM json_each(?) j CROSS JOIN film_airing_rarity x ON x.film_id=j.value';
 const EPISODES_SQL='SELECT e.film_id,e.episode_at,e.silent,e.last_show_start_ms FROM json_each(?) j CROSS JOIN film_show_episode e ON e.film_id=j.value';
 
-// The candidate sources of one pass, each a keyset page. `history` and `pinned` name the Films of the observed slots, `latest_day` the rows that could have lost a day, `stale` the marked rows.
+// The candidate sources of one pass, each a keyset page. The first bound of a page is the later of the range start and the cursor, so a page seeks there instead of rescanning the range.
+// `history` and `pinned` name the Films of the observed slots, `latest_day` the rows that could have lost a day, `stale` the marked rows.
 const PHASES=['history','pinned','latest_day','stale'];
 const PAGE_SQL={
  history:'SELECT start_ms AS a,channel_id AS b,canonical_film_id AS film FROM airing_history INDEXED BY airing_history_by_start WHERE start_ms>=? AND (start_ms,channel_id)>(?,?) ORDER BY start_ms,channel_id LIMIT ?',
- pinned:'SELECT start_ms AS a,channel_id AS b,film_id AS c,canonical_film_id AS film FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND start_ms<=? AND (start_ms,channel_id,film_id)>(?,?,?) ORDER BY start_ms,channel_id,film_id LIMIT ?',
+ pinned:'SELECT start_ms AS a,channel_id AS b,film_id AS c,canonical_film_id AS film FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND start_ms>=? AND start_ms<=? AND (start_ms,channel_id,film_id)>(?,?,?) ORDER BY start_ms,channel_id,film_id LIMIT ?',
  latest_day:'SELECT latest_day AS a,film_id AS b,film_id AS film FROM film_airing_rarity INDEXED BY film_airing_rarity_by_latest_day WHERE latest_day>=? AND (latest_day,film_id)>(?,?) ORDER BY latest_day,film_id LIMIT ?',
  stale:'SELECT film_id AS a,film_id AS film FROM film_airing_rarity WHERE film_id>? AND stale=1 ORDER BY film_id LIMIT ?',
 };
@@ -199,9 +201,20 @@ async function saveState(db,state,values){
  return Number(result?.meta?.changes??0)===1;
 }
 
-async function step(env,{nowMs,pageSize,maxPages}){
- const db=database(env);
- if(!db||!(await rarityTablesPresent(db)))return {outcome:'inert',reason:'schema_absent'};
+// Counts the statements the pass sends (each prepared read, and each statement of a batch).
+function counted(db){
+ const used={statements:0};
+ const wrap=bound=>({bound,first:()=>{used.statements++;return bound.first();},all:()=>{used.statements++;return bound.all();}});
+ return {used,db:{prepare:sql=>{const prepared=db.prepare(sql);return {bind:(...params)=>wrap(prepared.bind(...params)),first:()=>{used.statements++;return prepared.first();}};},
+  batch:items=>{used.statements+=items.length;return db.batch(items.map(item=>item.bound??item));}}};
+}
+
+async function step(env,{nowMs,pageSize,maxPages,maxStatements}){
+ const raw=database(env);
+ if(!raw||!(await rarityTablesPresent(raw)))return {outcome:'inert',reason:'schema_absent'};
+ const {db,used}=counted(raw);
+ const spent=()=>written>=RARITY_MAX_WRITES||used.statements>=maxStatements;
+ let written=0;
  const state=await one(db,STATE_SQL);
  if(!state?.fill_started_at||!state.strict_from_day)return {outcome:'inert',reason:'not_filled'};
  if(state.repair_run!=null)return {outcome:'inert',reason:'repair_in_progress'};
@@ -219,7 +232,7 @@ async function step(env,{nowMs,pageSize,maxPages}){
  const earlyDays=parseDays(state.early_covered_days);
  const coverage=(from,to)=>coveredRarityDays({generations,strictFromDay:state.strict_from_day,earlyDays,historySince:state.history_since,from,to}).size;
  const context={state,pin,nowMs,coverage};
- let pages=0,candidates=0,written=0,lost=0,complete=true;
+ let pages=0,candidates=0,lost=0,complete=true;
  const apply=async(ids,options={})=>{
   if(!ids.length&&!options.retired)return;
   const out=await recomputeRarity(db,ids,{...context,...options});
@@ -230,7 +243,7 @@ async function step(env,{nowMs,pageSize,maxPages}){
  for(;;){
   const merged=await many(db,MERGED_SQL,[pageSize]);
   if(!merged.length)break;
-  if(pages++>=maxPages||written>=RARITY_MAX_WRITES){complete=false;break;}
+  if(pages++>=maxPages||spent()){complete=false;break;}
   const retired=new Map(),survivors=[];
   for(const row of merged){
    const [survivor]=await survivorsOf(db,[row.film_id]);
@@ -250,10 +263,10 @@ async function step(env,{nowMs,pageSize,maxPages}){
  const target=state.detect_phase?state.target_published_at:iso(publishedMs);
  let at=PHASES.indexOf(phase);
  while(complete&&at<PHASES.length){
-  if(pages++>=maxPages||written>=RARITY_MAX_WRITES){complete=false;break;}
+  if(pages++>=maxPages||spent()){complete=false;break;}
   phase=PHASES[at];
   const key=cursor??START[phase];
-  const params=phase==='history'?[fromMs,...key,pageSize]:phase==='pinned'?[pin.run,pin.publishedMs,...key,pageSize]:phase==='latest_day'?[fromDay,...key,pageSize]:[...key,pageSize];
+  const params=phase==='history'?[Math.max(fromMs,key[0]),...key,pageSize]:phase==='pinned'?[pin.run,key[0],pin.publishedMs,...key,pageSize]:phase==='latest_day'?[fromDay>key[0]?fromDay:key[0],...key,pageSize]:[...key,pageSize];
   const rows=await many(db,PAGE_SQL[phase],params);
   const named=await survivorsOf(db,rows.map(row=>row.film).filter(Boolean));
   candidates+=named.length;
@@ -269,7 +282,7 @@ async function step(env,{nowMs,pageSize,maxPages}){
  while(complete){
   const due=(await many(db,EPISODE_DUE_SQL,[nowMs-RARITY_ARCHIVE_MS,after,pageSize])).map(row=>row.film_id);
   if(!due.length)break;
-  if(pages++>=maxPages||written>=RARITY_MAX_WRITES){complete=false;break;}
+  if(pages++>=maxPages||spent()){complete=false;break;}
   candidates+=due.length;
   const before=lost;
   await apply(due);
@@ -283,10 +296,10 @@ async function step(env,{nowMs,pageSize,maxPages}){
 }
 
 // The hourly entry. It never throws; one typed log line per run past the schema probe, with no film id or title in it.
-export async function maintainAiringRarity(env,{now=Date.now(),pageSize=RARITY_PAGE,maxPages=RARITY_MAX_PAGES,log=line=>console.log(line)}={}){
+export async function maintainAiringRarity(env,{now=Date.now(),pageSize=RARITY_PAGE,maxPages=RARITY_MAX_PAGES,maxStatements=RARITY_MAX_STATEMENTS,log=line=>console.log(line)}={}){
  const started=Date.now();
  let result;
- try{result=await step(env,{nowMs:now,pageSize,maxPages});}
+ try{result=await step(env,{nowMs:now,pageSize,maxPages,maxStatements});}
  catch(error){result={outcome:'failed',reason:String(error?.message||error).slice(0,160)};}
  if(result.outcome!=='inert')log(JSON.stringify({event:'airing_rarity_pass',...result,ms:Date.now()-started}));
  return result;
