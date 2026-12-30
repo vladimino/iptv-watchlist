@@ -8,7 +8,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import * as Store from '../src/collections-store.js';
-import {runImportStep,startImport,importReport,IMPORT_STEP_ADMISSIONS} from '../src/collections-import.js';
+import {runImportStep,runImportRun,startImport,importReport,IMPORT_STEP_ADMISSIONS,IMPORT_ADMISSION_QUERIES,IMPORT_ITEM_QUERIES,IMPORT_RUN_QUERY_BUDGET} from '../src/collections-import.js';
 
 const T='2026-12-01T00:00:00.000Z';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -159,20 +159,36 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.equal(good(await tool('collection_get',{id})).total,1);
  await act('collection_global_exclusion',{collectionFilmId:'film:b',collectionGlobalChange:'restore'});
  assert.equal(count('collection_global_exclusion'),0);
- // An import larger than one step: the same run continues it.
- const ids=Array.from({length:IMPORT_STEP_ADMISSIONS+2},(_,at)=>String(200+at));
+ // An import larger than one step: one run takes several steps and finishes it.
+ const ids=Array.from({length:IMPORT_STEP_ADMISSIONS*2+2},(_,at)=>String(200+at));
  for(const tmdb of ids)movies.set(tmdb,movie(tmdb));
  const confirmation=await confirm('collection_import',{collectionImportKey:'m1',collectionId:id,collectionSource:source,collectionItems:ids.map(tmdbId=>({itemKey:tmdbId,tmdbId}))});
+ assert.equal(Date.parse(confirmation.expiresAt)-Date.parse(confirmation.confirmedAt),3600000);
+ const spent=()=>env.DB.calls.queries+env.DB.calls.statements,asksBefore=asked.length,beforeRun=spent();
  const first=good(await go('collection_import',confirmation));
- assert.deepEqual([first.counts,first.newlyAdmittedFilms,first.import.state],[{added:5,pending:2},5,'open']);
- const second=good(await go('collection_import',confirmation));
- assert.deepEqual([second.counts,second.newlyAdmittedFilms,second.import.state,second.size],[{added:7},7,'processed',{before:1,after:8}]);
- // Past the expiry a run takes no further step, whether or not items are still pending.
+ assert.deepEqual([first.counts,first.newlyAdmittedFilms,first.import.state,first.remaining,!!first.next,first.step.stoppedBy,first.size],[{added:12},12,'processed',0,false,null,{before:1,after:13}]);
+ assert.ok(first.step.steps>=3);
+ // The measured cost on the production path (admin run, TMDB client and admission included), batch statements counted one each: the weights keep twice that.
+ const perFilm=(spent()-beforeRun)/ids.length;
+ console.log(JSON.stringify({measured:'queries_per_admitted_item',perFilm,asks:asked.length-asksBefore}));
+ assert.ok(perFilm*2<=IMPORT_ADMISSION_QUERIES+IMPORT_ITEM_QUERIES,'queries per admitted item '+perFilm);
+ assert.ok(IMPORT_RUN_QUERY_BUDGET<=7500);
+ // A lost reply: the same run again writes no item and asks TMDB nothing.
+ const again=good(await go('collection_import',confirmation));
+ assert.deepEqual([again.counts,again.step.admissionAttempts,asked.length],[{added:12},0,asksBefore+ids.length]);
+ // The query budget ends a run; the next one continues. Past the expiry nothing starts.
  {
-  const late=await confirm('collection_import',{collectionImportKey:'m3',collectionId:id,collectionSource:source,collectionItems:ids.map((_,at)=>({itemKey:'e'+at,tmdbId:String(400+at)}))});
-  for(let at=0;at<ids.length;at++)movies.set(String(400+at),movie(String(400+at)));
-  assert.equal(good(await go('collection_import',late)).counts.pending,2);
-  const before=dump(),asks=asked.length,RealDate=Date,later=RealDate.now()+11*60000;
+  const small=Array.from({length:4},(_,at)=>String(400+at));
+  for(const tmdb of small)movies.set(tmdb,movie(tmdb));
+  env.COLLECTIONS_RUN_QUERY_BUDGET=1;
+  const late=await confirm('collection_import',{collectionImportKey:'m3',collectionId:id,collectionSource:source,collectionItems:small.map((tmdbId,at)=>({itemKey:'e'+at,tmdbId}))});
+  // The first piece is always taken, so one resolved row per run; its admission needs a budget of its own.
+  env.COLLECTIONS_RUN_QUERY_BUDGET=IMPORT_ADMISSION_QUERIES+IMPORT_ITEM_QUERIES;
+  const part=good(await go('collection_import',late));
+  assert.deepEqual([part.counts,part.remaining,part.step.stoppedBy],[{added:1,pending:3},3,'call_budget']);
+  assert.match(part.next,/same confirmation/);
+  delete env.COLLECTIONS_RUN_QUERY_BUDGET;
+  const before=dump(),asks=asked.length,RealDate=Date,later=RealDate.now()+61*60000;
   globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[later]));}static now(){return later;}};
   let refused;
   try{refused=await go('collection_import',late);}finally{globalThis.Date=RealDate;}
@@ -190,6 +206,35 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.equal(good(await tool('collection_list',{})).total,1);
 }
 
+// ---- a run of several steps: temporary failures are tried once, an outage and the confirmation expiry end it, two runs at once admit once ----
+{
+ const f=world(),db=d1Standin(f),on={DB:db},reads=[];
+ await Store.createCollection(on,{id:'collection:s',name:'S'});
+ const start=(importKey,ids)=>startImport(on,{importKey,collectionId:'collection:s',source,items:ids.map(tmdbId=>({itemKey:tmdbId,tmdbId}))});
+ const range=(from,n)=>Array.from({length:n},(_,at)=>String(from+at));
+ const read=failing=>async(_,tmdb)=>{reads.push(tmdb);if(failing(tmdb))throw new Error('TMDB HTTP 503');return movie(tmdb);};
+ const far=Date.now()+3600000;
+ await start('t1',range(500,8));
+ let out=await runImportRun(on,{importKey:'t1'},{readMovie:read(tmdb=>tmdb<'503'),expiresAt:far});
+ assert.deepEqual([out.stoppedBy,out.temporary,out.settled,reads.length,new Set(reads).size],['temporary_failures',3,5,8,8],'each failing item is tried once');
+ // An outage: the run stops long before the list ends.
+ reads.length=0;await start('t2',range(600,40));
+ out=await runImportRun(on,{importKey:'t2'},{readMovie:read(()=>true),expiresAt:far});
+ assert.deepEqual([out.stoppedBy,out.settled,reads.length],['temporary_failures',0,2*IMPORT_STEP_ADMISSIONS]);
+ // Expiry during a run: nothing starts after it.
+ reads.length=0;await start('t3',range(650,4));
+ const RealDate=Date;let shift=0;
+ globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealDate.now()+shift]));}static now(){return RealDate.now()+shift;}};
+ try{out=await runImportRun(on,{importKey:'t3'},{readMovie:async(env,tmdb)=>{shift=7200000;return read(()=>false)(env,tmdb);},expiresAt:far});}finally{globalThis.Date=RealDate;}
+ assert.deepEqual([out.stoppedBy,out.settled,reads.length],['confirmation_expired',1,1]);
+ // Two runs of one import at once: every item settles, one Film each.
+ const films=Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n);
+ await start('t4',range(680,6));
+ await Promise.all([0,1].map(()=>runImportRun(on,{importKey:'t4'},{readMovie:async(_,tmdb)=>movie(tmdb),expiresAt:far})));
+ const done=await importReport(on,{importKey:'t4'});
+ assert.deepEqual([done.import.state,done.counts,Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n)-films],['processed',{added:6},6]);
+}
+
 // ---- resumption, a closed admission marker, a merge between read and write, and the D1 bounds ----
 {
  const f=world({admission:false}),db=d1Standin(f),on={DB:db};
@@ -198,6 +243,8 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  const step=await runImportStep(on,{importKey:'r1'},{readMovie:async(_,tmdb)=>movie(tmdb)});
  assert.equal(step.stoppedBy,'letterboxd_admission_closed');
  assert.equal(Number((await importReport(on,{importKey:'r1'})).counts.pending)>=1,true);
+ const halted=await runImportRun(on,{importKey:'r1'},{readMovie:async(_,tmdb)=>movie(tmdb),expiresAt:Date.now()+3600000});
+ assert.deepEqual([halted.stoppedBy,halted.steps],['letterboxd_admission_closed',1]);
  // The Film or the collection moves between the read and the batch: a typed refusal, not a raw database error.
  const moving={DB:{...db,prepare:db.prepare,batch:async statements=>{exec(f,"PRAGMA foreign_keys=OFF;DELETE FROM film WHERE id='film:b';");return db.batch(statements);}}};
  await assert.rejects(Store.addManual(moving,{collectionId:'collection:r',filmId:'film:b',origin:'site'}),error=>error.code==='collection_write_conflict');

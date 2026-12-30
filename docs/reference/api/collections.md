@@ -34,7 +34,7 @@ Every command is a set-state or keyed by an id, so a repeated call repeats nothi
 
 - `source`: `{sourceKey, name, url}`. The key names the publication, not the edition; the first stored name and URL stay. The server reads no web page.
 - `items` (1 to 2000): `{itemKey, filmId?, tmdbId?, externalScheme?, externalValue?, title?, year?}`. `externalScheme` is not `tmdb` (use `tmdbId`, a movie id). Title and year are never identity.
-- One call stores the items and takes one [bounded step](../domain/collections.md#resolution-and-admission). Repeat the same call while `import.state` is `open`. The same key with a different content is refused.
+- One call stores the items and takes one [bounded step](../domain/collections.md#resolution-and-admission) (`/api/collections`), or several (`/mcp/site`, [below](#run-of-several-steps)). Repeat the same call while `import.state` is `open`. The same key with a different content is refused.
 
 The report: `import`, `counts` by outcome (`added`, `already_member` with `sourceIsNew`, `excluded_local`, `excluded_global`, `hidden_removed`, `unresolved`, `refused`, `pending`), a page of `items` (`next`), `newlyAdmittedFilms`, `size {before, after}` and, after a step, `step {settled, admissionAttempts, pendingReasons, stoppedBy}`.
 
@@ -42,6 +42,22 @@ The report: `import`, `counts` by outcome (`added`, `already_member` with `sourc
 
 Read-only tools: `collection_list`, `collection_get` (`id`), `collection_exclusions` and `collection_import_get` (`importKey`), with the arguments of the matching GET. An answer above 512 KiB is refused.
 
-Writes are [`admin_preview` / `admin_execute`](admin-actions.md#mcp-admin_preview-and-admin_execute) actions: `collection_create` (the id is derived from the `idempotencyKey`), `collection_rename`, `collection_delete`, `collection_member` (`add`, `remove` = local exclusion, `restore`), `collection_global_exclusion`, `collection_import`, `collection_import_close`. A repeated `run` of an executed confirmation answers `replayed: true` and writes nothing, except `collection_import`, where each `run` takes the next step of the same items. That holds only until the confirmation expires: afterwards `run` is `confirmation_expired` and writes nothing, and the import is read with `collection_import_get`. `collection_delete` refuses (`state_changed`) a collection renamed since `confirm`.
+Writes are [`admin_preview` / `admin_execute`](admin-actions.md#mcp-admin_preview-and-admin_execute) actions: `collection_create` (the id is derived from the `idempotencyKey`), `collection_rename`, `collection_delete`, `collection_member` (`add`, `remove` = local exclusion, `restore`), `collection_global_exclusion`, `collection_import`, `collection_import_close`. A repeated `run` of an executed confirmation answers `replayed: true` and writes nothing, except `collection_import`, where each `run` takes the next steps of the same items. Its confirmation lasts one hour (others ten minutes). That holds only until the confirmation expires: afterwards `run` is `confirmation_expired` and writes nothing, and the import is read with `collection_import_get`. `collection_delete` refuses (`state_changed`) a collection renamed since `confirm`.
 
 An MCP request is at most 64 KiB, so a long list is split into several import keys; the source key stays the same.
+
+### Run of several steps
+
+A `collection_import` `run` takes bounded steps until nothing is left to try or a bound ends it (`src/collections-import.js`, `runImportRun`). The answer adds `remaining` (pending items), `next` while the import is open, and `step {steps, settled, admissionAttempts, temporary, pendingReasons (first 50), stoppedBy}`; `counts` are the totals.
+
+| `step.stoppedBy` | Meaning |
+| --- | --- |
+| `null` | nothing is pending |
+| `call_budget` | the query or time budget of one call (7,500 weighted D1 queries, 45 s) |
+| `temporary_failures` | what is left failed temporarily, or ten temporary failures with nothing settled between them |
+| `confirmation_expired` | the confirmation ended during the run; nothing more started |
+| a systemic code | closed admission or a closed import, as in one step |
+
+An item that failed temporarily is not tried again in the same run. The budget is charged per item (20) and per admission (200): one admitted item measured about 100 queries offline, batch statements counted one each (`tests/collections-api.mjs`), and each query or batch is at most one subrequest, as is each TMDB read. The time bound is checked before an item or admission starts, so a started one finishes.
+
+Two runs of one import may overlap: an item is settled only while pending and admission is one per identity. After a lost reply, repeat the same `run`.

@@ -460,6 +460,7 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/feature-flags.js','utf8'),
  fs.readFileSync('src/mcp.js','utf8'),
  // AIR-1083: the registry of /mcp/site and /mcp/ops, then every module of src/mcp-tools/ in name order. A new module needs no edit here.
+ scoped('src/call-budget.js','CallBudget'),
  mcpPublicationSources(),
  fs.readFileSync('src/continuation.js','utf8'),
  fs.readFileSync('src/filter-presets.js','utf8'),
@@ -806,11 +807,11 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
-  'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\n'+
+  'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget}=CallBudget;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
+  'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

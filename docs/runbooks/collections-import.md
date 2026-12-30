@@ -12,8 +12,8 @@ Operates the [import](../reference/api/collections.md#import) of [ADR 0321](../a
 ## Run
 
 1. `admin_preview {action:"collection_import", collectionId}`, then `admin_execute` `confirm` with `collectionImportKey`, `collectionSource` and `collectionItems`, then `run`.
-2. Repeat `run` while `import.state` is `open`. Each step admits at most 5 Films.
-3. A confirmation expires after ten minutes. Confirm again with the same key and items to continue.
+2. Repeat `run` while `import.state` is `open`. One `run` takes [as many steps as fit](../reference/api/collections.md#run-of-several-steps) and answers `counts`, `remaining` and `next`.
+3. A confirmation expires after one hour. Confirm again with the same key and items to continue.
 
 ## Read the result
 
@@ -22,6 +22,8 @@ Operates the [import](../reference/api/collections.md#import) of [ADR 0321](../a
 | Seen | Meaning and next step |
 | --- | --- |
 | `pending` with `source_unavailable`, `wait`, `deferred` | temporary; run again later |
+| `stoppedBy: call_budget` | run again with the same confirmation |
+| `stoppedBy: temporary_failures` | the source or a dependency is failing; run again later |
 | `stoppedBy: letterboxd_admission_closed` | admission is closed; do not open it for an import; run again when it is open |
 | `unresolved: year_mismatch` or `identity_mismatch` | check the id at the source; import the corrected item under a new key |
 | `refused` | final within this import |

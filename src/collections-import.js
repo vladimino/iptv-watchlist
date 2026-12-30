@@ -2,6 +2,7 @@
 // verified TMDB movie through the one admission coordinator. A title and a year are never identity. No queue or scheduler: the owner repeats the call until nothing is pending.
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
+import {callBudget} from './call-budget.js';
 import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,rejectImportItem,settleImportItem} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
@@ -9,6 +10,13 @@ import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-fi
 // One step stays far under the Worker's D1 query and subrequest limits: an admission costs tens of queries and one TMDB request.
 export const IMPORT_STEP_ITEMS=50;
 export const IMPORT_STEP_ADMISSIONS=5;
+// One owner run of /mcp/site takes steps until a budget ends. The weights are D1 queries above what tests/collections-import-run.mjs measures for one item;
+// 7,500 keeps a quarter of the 10,000 queries (and subrequests) of one Workers Paid invocation free. The time budget keeps one client call short.
+export const IMPORT_RUN_QUERY_BUDGET=7500,IMPORT_RUN_TIME_BUDGET_MS=45000;
+export const IMPORT_ADMISSION_QUERIES=200,IMPORT_ITEM_QUERIES=20;
+// This many temporary failures with nothing settled between them ends a run: the source is likely out.
+export const IMPORT_RUN_BARREN_LIMIT=2*IMPORT_STEP_ADMISSIONS;
+const REASONS_SHOWN=50;
 const REDIRECT_HOPS=8;
 const TMDB_ID=/^[1-9]\d{0,11}$/;
 const SCHEME=/^[a-z][a-z0-9_]{0,39}$/;
@@ -98,19 +106,26 @@ async function admitItem(env,{importKey,sourceKey},item,readMovie){
 }
 
 // One bounded step over pending items. The random order keeps an item that fails every time from holding back the rest.
-export async function runImportStep(env,{importKey},{readMovie}){
+// A run of several steps passes `skip` (items that failed temporarily in this run), `gate` (the reason to start nothing more, asked before each item and each admission).
+export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
  const db=database(env);
  const parent=db&&await one(db,'SELECT import_key,source_key,state FROM collection_import WHERE import_key=?',[importKey]);
  if(!parent)throw new CollectionsError('collection_import_unknown',importKey);
  const step={settled:0,admissionAttempts:0,pendingReasons:{},stoppedBy:null};
  if(parent.state!=='open')return step;
- const rows=await many(db,"SELECT * FROM collection_import_item WHERE import_key=? AND outcome='pending' ORDER BY random() LIMIT ?",[importKey,IMPORT_STEP_ITEMS]);
+ const rows=await many(db,"SELECT * FROM collection_import_item WHERE import_key=? AND outcome='pending' AND item_key NOT IN (SELECT value FROM json_each(?)) ORDER BY random() LIMIT ?",[importKey,JSON.stringify([...skip??[]]),IMPORT_STEP_ITEMS]);
+ step.seen=rows.length;
  for(const item of rows){
   const itemKey=item.item_key;
+  step.stoppedBy=gate?.(IMPORT_ITEM_QUERIES)??null;
+  if(step.stoppedBy)break;
   try{
    let answer=await resolveItem(db,item);
    if(answer.admit){
-    if(step.admissionAttempts>=IMPORT_STEP_ADMISSIONS)continue;
+    // In a run the rows after this one belong to the next step; reading them now would only spend queries.
+    if(step.admissionAttempts>=IMPORT_STEP_ADMISSIONS){if(skip)break;continue;}
+    step.stoppedBy=gate?.(IMPORT_ADMISSION_QUERIES)??null;
+    if(step.stoppedBy)break;
     step.admissionAttempts++;
     answer=await admitItem(env,{importKey,sourceKey:parent.source_key},item,readMovie);
    }
@@ -129,6 +144,28 @@ export async function runImportStep(env,{importKey},{readMovie}){
   catch(error){if(!['collection_import_pending','collection_import_closed'].includes(error?.code))throw error;}
  }
  return step;
+}
+
+// Steps of the same import until nothing is left to try or a bound is reached. Every step settles an item or adds it to `skip`, so the loop ends.
+// Concurrent runs are safe as single steps are: items are settled only while pending and admission is one per identity. Nothing starts after `expiresAt`.
+export async function runImportRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.COLLECTIONS_RUN_QUERY_BUDGET??IMPORT_RUN_QUERY_BUDGET,timeBudget=env.COLLECTIONS_RUN_TIME_BUDGET_MS??IMPORT_RUN_TIME_BUDGET_MS}){
+ const budget=callBudget({queries:queryBudget,ms:timeBudget}),skip=new Set(),reasons={};
+ const gate=cost=>!(Date.now()<=expiresAt)?'confirmation_expired':budget.take(cost)?null:'call_budget';
+ const run={steps:0,settled:0,admissionAttempts:0,temporary:0,pendingReasons:{},stoppedBy:null};
+ let barren=0;
+ while(!run.stoppedBy){
+  const step=await runImportStep(env,{importKey},{readMovie,skip,gate});
+  run.steps++;run.settled+=step.settled;run.admissionAttempts+=step.admissionAttempts;run.stoppedBy=step.stoppedBy;
+  const failed=Object.entries(step.pendingReasons);
+  for(const [itemKey,reason] of failed){skip.add(itemKey);reasons[itemKey]=reason;}
+  barren=step.settled?0:barren+failed.length;
+  if(!run.stoppedBy&&barren>=IMPORT_RUN_BARREN_LIMIT)run.stoppedBy='temporary_failures';
+  if(!step.seen)break;
+ }
+ if(!run.stoppedBy&&skip.size)run.stoppedBy='temporary_failures';
+ run.temporary=skip.size;
+ run.pendingReasons=Object.fromEntries(Object.entries(reasons).slice(0,REASONS_SHOWN));
+ return run;
 }
 
 // Films this import admitted, from the claim provenance its admissions wrote: the same answer after any retry.

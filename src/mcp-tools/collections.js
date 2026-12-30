@@ -22,14 +22,14 @@ mcpPublish('/mcp/site',{instructions:'collection_list, collection_get, collectio
 
 const answerOf=async work=>{const {status,body}=await CollectionsApi.collectionAnswer(work);return Response.json(body,{status});};
 const ctx={origin:'mcp',readMovie:(env,tmdb)=>tmdbRequest(env,'movie/'+tmdb+'?language=ru-RU&append_to_response=translations,keywords')};
-const run=(env,command)=>answerOf(()=>CollectionsApi.runCollectionCommand(env,command,ctx));
+const run=(env,command,more)=>answerOf(()=>CollectionsApi.runCollectionCommand(env,command,{...ctx,...more}));
 // One action: `properties` are its argument names (one schema per name across actions), `command` builds the shared command, `subject` names the stored facts the confirmation is bound to.
-function action({name,summary,properties,preview,previewRead,confirm,optional=[],command,subject,repeat=false,readback}){
+function action({name,summary,properties,preview,previewRead,confirm,optional=[],command,subject,repeat=false,confirmTtlMs,readback}){
  mcpAdminAction({
   name,summary,properties,
   preview:{required:preview,read:(args,env)=>previewRead(args,env)},
   confirm:{required:confirm,optional},
-  capability:{id:name,version:1,subjectKinds:['collection'],healthActionCode:name,budget:{maxRecords:1,maxWritesPerRecord:1},compensation:{kind:'manual'}},
+  capability:{id:name,version:1,subjectKinds:['collection'],healthActionCode:name,budget:{maxRecords:1,maxWritesPerRecord:1},compensation:{kind:'manual'},...(confirmTtlMs?{confirmTtlMs}:{})},
   async observe(args,env){
    const answer=await CollectionsApi.collectionAnswer(()=>CollectionsApi.collectionState(env,subject(args)));
    if(answer.status!==200)return Response.json(answer.body,{status:answer.status});
@@ -39,14 +39,14 @@ function action({name,summary,properties,preview,previewRead,confirm,optional=[]
   // An import step writes, so past the expiry its execution mark proves nothing to replay: the run is refused and the import is read with collection_import_get.
   applied:stored=>!repeat&&Boolean(stored.executedAt),
   async run(confirmation,env,stored){
-   // An executed confirmation is only replayed, so it never undoes a later change. An import is the exception: each run of it takes the next bounded step of the same items.
+   // An executed confirmation is only replayed, so it never undoes a later change. An import is the exception: each run of it takes the next bounded steps of the same items.
    if(stored.executedAt&&!repeat)return Response.json({...stored.outcome,replayed:true});
    if(!repeat){
     const now=await CollectionsApi.collectionState(env,subject(stored.args));
     // A lost answer of a run that did write must not refuse its own repeat: the commands are set-state.
     if(name==='collection_delete'&&stored.state.collection&&now.collection&&now.collection.updatedAt!==stored.state.collection.updatedAt)return Response.json({error:'state_changed',refusal:'state_changed'},{status:409});
    }
-   return run(env,command(stored.args));
+   return run(env,command(stored.args),repeat?{runUntil:Date.parse(confirmation.expiresAt)}:{});
   },
   readback:(confirmation,env,stored)=>readback(stored.args,env),
  });
@@ -67,9 +67,9 @@ action({name:'collection_member',summary:'one Film in one collection: collection
 action({name:'collection_global_exclusion',summary:'hide one Film in every collection ("exclude") or lift that ("restore")',
  properties:{collectionFilmId:collectionFilmSchema,collectionGlobalChange:{type:'string',enum:['exclude','restore']}},preview:[],previewRead:(args,env)=>exclusions(env),confirm:['collectionFilmId','collectionGlobalChange'],
  subject:args=>({filmId:args.collectionFilmId}),command:args=>({action:args.collectionGlobalChange==='exclude'?'exclude_global':'restore_global',filmId:args.collectionFilmId}),readback:(args,env)=>exclusions(env)});
-action({name:'collection_import',summary:'import films of one source into a collection, idempotent by collectionImportKey; collectionSource is {sourceKey,name,url}; collectionItems are {itemKey, filmId?, tmdbId?, externalScheme?, externalValue?, title?, year?} (title and year are never identity). Each step "run" takes a bounded step: repeat the same run while the import is open. A request is at most 64 KiB',
+action({name:'collection_import',summary:'import films of one source into a collection, idempotent by collectionImportKey; collectionSource is {sourceKey,name,url}; collectionItems are {itemKey, filmId?, tmdbId?, externalScheme?, externalValue?, title?, year?} (title and year are never identity). One "run" takes as many bounded steps as fit in one call and reports counts, remaining and next: repeat the same run while the import is open. The confirmation lasts one hour. A request is at most 64 KiB',
  properties:{collectionImportKey:importKeySchema,collectionId:collectionIdSchema,collectionSource:{type:'object'},collectionItems:{type:'array',minItems:1,maxItems:2000,items:{type:'object'}}},
- preview:['collectionId'],previewRead:({collectionId},env)=>one(env,collectionId),confirm:['collectionImportKey','collectionId','collectionSource','collectionItems'],repeat:true,
+ preview:['collectionId'],previewRead:({collectionId},env)=>one(env,collectionId),confirm:['collectionImportKey','collectionId','collectionSource','collectionItems'],repeat:true,confirmTtlMs:3600000,
  subject:args=>({collectionId:args.collectionId}),command:args=>({action:'import',importKey:args.collectionImportKey,collectionId:args.collectionId,source:args.collectionSource,items:args.collectionItems}),
  readback:(args,env)=>answerOf(()=>CollectionsApi.readImportReport(env,{importKey:args.collectionImportKey,limit:1}))});
 action({name:'collection_import_close',summary:'close an open import as it is; it is not resumed',properties:{collectionImportKey:importKeySchema},preview:['collectionImportKey'],previewRead:({collectionImportKey},env)=>answerOf(()=>CollectionsApi.readImportReport(env,{importKey:collectionImportKey})),confirm:['collectionImportKey'],

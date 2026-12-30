@@ -27,7 +27,7 @@ Active members are the Films with a recommendation or a manual addition in the c
 
 ### Resolution and admission
 
-`runImportStep` takes at most 50 pending items in random order and makes at most 5 admission attempts a call.
+`runImportStep` takes at most 50 pending items in random order and makes at most 5 admission attempts a call. One `collection_import` run of `/mcp/site` takes [several such steps](../api/collections.md#run-of-several-steps).
 
 1. The catalogue answers by the supplied `film.id` (a merged id follows its redirect) and by trusted, non-conflicting external ids, including the movie TMDB id. Ids naming two Films, or an id the found Film contradicts, leave the item `unresolved` (`identity_mismatch`).
 2. Otherwise a movie TMDB id is verified by a fresh TMDB movie document and admitted through the one admission coordinator with the proof kind `collections_import`. Its digest binds the source, the TMDB id, the import and the item key; the item must still be open. A year more than one away from the release year is checked before admission.
