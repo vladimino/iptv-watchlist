@@ -409,7 +409,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-search-reader.js','PersonSearchReader','const {isPersonId}=PersonIdRule;\n'+'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName}=PersonSearchNames;\n'+
   'const {database,many}=FilmPersonAuthority;\n'+
-  'const {readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
+  'const {readFemalePersons,readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
   'const {resolvePersonId,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\n'+
@@ -514,7 +514,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {database}=FilmPersonAuthority;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
-  'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
+  'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
   'const {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;\n'+
   'const {UNREAD_PORTRAIT,personPortraits}=FilmCredits;'),
  scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+

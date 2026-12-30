@@ -527,6 +527,7 @@ Portrait      {status:'present'|'absent'|'unusable'|'unavailable', reference, so
               reference is an https image.tmdb.org or upload.wikimedia.org address; only status 'present' is shown, and only from those hosts
 PersonSummary {personId, name, originalName, roles:['actor'|'director'], counters:{films, watched}, portrait:Portrait}
               name is the preferred display name or null (the UI then shows originalName, then «Имя неизвестно»); a counter is null when unknown
+              `gender:'female'` is present only for a Person a source states to be female (the actor role then reads «Актриса»); absent otherwise
 Programme     {state:'complete'|'incomplete'}
 ```
 
