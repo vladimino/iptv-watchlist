@@ -32,7 +32,8 @@
 //    external. A failing identity read is the typed `unavailable` verdict; a failing title read leaves the identity verdict intact
 //    with a typed `unavailable` display, never a fabricated title.
 import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath} from './film-aggregate-resolver.js';
-import {database,readBatch} from './film-person-authority.js';
+import {database,many,readBatch} from './film-person-authority.js';
+import {replacedMovieSuccessor} from './film-former-ids.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
 import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
 import {filmPageDetailSpecs,missingSchema,withFilmPageDetail} from './film-tmdb-detail.js';
@@ -194,7 +195,14 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict:'unavailable',reason:'budget_exceeded',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget,seed:{specs:[PERSON_MODE_SPEC]}}));
  let result;
- try{result=await identity(parsed.input);}
+ try{
+  result=await identity(parsed.input);
+  // ADR 0305 decision 6 (AIR-1302): a movie id no Film claims may be one a Film replaced; the page of that id opens the Film through its successor. One statement, only on an absent movie id.
+  if(!deps.identity&&result?.verdict==='absent'&&parsed.scheme==='tmdb_movie'){
+   if(!budget.take(1))result={verdict:'unavailable',reason:'budget_exceeded'};
+   else{const successor=await replacedMovieSuccessor((sql,params)=>many(database(env),sql,params),parsed.value);if(successor)result=await identity('tmdb_'+successor);}
+  }
+ }
  catch{result={verdict:'unavailable',reason:'canonical_read_unavailable'};}
  const verdict=result?.verdict;
  if(!Object.hasOwn(FILM_DETAIL_API_STATUS,verdict)||(verdict==='found'||verdict==='redirected')&&typeof result.filmId!=='string')

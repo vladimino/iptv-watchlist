@@ -6,6 +6,7 @@
 import {database,many,readAuthority} from './film-person-authority.js';
 import {isRetiredHistoryClaim,retiredHistoryValues} from './canonical-catalog-reader.js';
 import {readFilm} from './personal-facts.js';
+import {formerMovieIds,uncontestedFormerMovieIds} from './film-former-ids.js';
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition} from './personal-consumers.js';
 
 const TMDB_KEY=/^tmdb_([1-9]\d{0,11})$/;
@@ -43,7 +44,7 @@ async function filmClaims(db,filmIds){
  for(let at=0;at<filmIds.length;at+=CHUNK){
   const chunk=filmIds.slice(at,at+CHUNK);
   if(!chunk.length)continue;
-  out.push(...await many(db,"SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('tmdb','letterboxd')",[JSON.stringify(chunk)]));
+  out.push(...await many(db,"SELECT film_id AS filmId,scheme,value,trusted,conflicting FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('tmdb','letterboxd','tmdb_dead')",[JSON.stringify(chunk)]));
  }
  return out;
 }
@@ -110,15 +111,18 @@ export async function resolveConsumerItems(env,entries){
  }
  // A retired movie claim is history (ADR 0057): it neither holds the Film nor becomes a source key, and a stated movie id equal to it does not contradict the Letterboxd id.
  const retired=await retiredHistoryValues(db,ownRows);
+ // AIR-1302: the movie ids a Film has left stay source keys of its listing evidence, unless another Film claims one.
+ const formerByFilm=await uncontestedFormerMovieIds((sql,params)=>many(db,sql,params),new Map([...claimsByFilm].map(([filmId,rows])=>[filmId,formerMovieIds(rows,claim=>isRetiredHistoryClaim(claim,retired))])));
  return decided.map(item=>{
   if(!item.filmId||item.conflict||held.has(item.filmId)||!FILM_ID.test(item.filmId))return {key:item.key,filmId:null,sourceKeys:[]};
-  const stored=claimsByFilm.get(item.filmId)||[],rows=stored.filter(row=>!isRetiredHistoryClaim(row,retired));
+  const stored=claimsByFilm.get(item.filmId)||[],rows=stored.filter(row=>row.scheme!=='tmdb_dead'&&!isRetiredHistoryClaim(row,retired));
   if(rows.some(row=>!isOwn(row)))return {key:item.key,filmId:null,sourceKeys:[]};
   const sourceKeys=[];
   for(const row of rows){
    if(row.scheme==='tmdb'&&/^[1-9]\d{0,11}$/.test(String(row.value)))sourceKeys.push('tmdb:'+row.value);
    if(row.scheme==='letterboxd'&&LID.test(String(row.value)))sourceKeys.push('letterboxd:'+row.value);
   }
+  sourceKeys.push(...(formerByFilm.get(item.filmId)||[]).map(id=>'tmdb:'+id));
   const stated=item.tmdbId&&!stored.some(row=>String(row.value)===item.tmdbId&&isRetiredHistoryClaim(row,retired));
   if(stated&&!sourceKeys.includes('tmdb:'+item.tmdbId))return {key:item.key,filmId:null,sourceKeys:[]};
   return {key:item.key,filmId:item.filmId,sourceKeys:[...new Set(sourceKeys)]};

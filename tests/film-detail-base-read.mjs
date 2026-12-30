@@ -85,7 +85,9 @@ for (const mode of ['legacy', 'canonical']) {
   assert.deepEqual([seen.tmdb_9.answer.verdict, seen.tmdb_7.answer.verdict, seen.tmdb_8.answer.verdict, seen.tmdb_555.answer.verdict, seen['film%3Aloopa'].answer.verdict], ['retired', 'conflict', 'unverified', 'absent', 'cycle']);
   assert.equal(seen.tmdb_10.answer.display.state, 'unavailable', 'a too deep retired-id set is refused by the readers, not by this batch');
   for (const segment of ['tmdb_1', 'l1', 'film%3Amovie', 'film%3Aold', 'only', 'tmdb_2', 'tmdb_3', 'tmdb_4']) assert.equal(seen[segment].trips, 3, mode + ' ' + segment + ' round trips');
-  for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'tmdb_555', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
+  for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
+  // AIR-1302: only an absent movie id asks once more, whether a Film replaced it (ADR 0305 decision 6).
+  assert.equal(seen.tmdb_555.trips, 3, mode + ' tmdb_555 round trips');
   assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 21 : 20);
   // the HTML document asks for the status only
   const db = d1Standin(file), status = await filmDetailVerdict({DB: db}, 'tmdb_1', {statusOnly: true});

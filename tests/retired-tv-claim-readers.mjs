@@ -76,7 +76,8 @@ const ID='film:1IUo';
  // personal history / diary attribution: by lid, with or without the old movie id beside it
  for(const tmdbId of [undefined,'17266']){
   const [item]=await resolveConsumerItems(env,[{key:'1IUo',letterboxd:'1IUo',tmdbId}]);
-  assert.deepEqual([item.filmId,item.sourceKeys],[ID,['letterboxd:1IUo']],'personal, stated movie '+tmdbId);
+  // AIR-1302: the retired movie id is no claim, but listing evidence stored under it is still this Film's.
+  assert.deepEqual([item.filmId,item.sourceKeys],[ID,['letterboxd:1IUo','tmdb:17266']],'personal, stated movie '+tmdbId);
  }
  const recovery=(await readCanonicalFilmRows(env,[ID])).films.get(ID);
  assert.deepEqual([recovery.claimConflict,recovery.tmdb,recovery.lid],[false,null,'1IUo']);
