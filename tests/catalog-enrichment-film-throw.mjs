@@ -135,4 +135,34 @@ const {CatalogEnrichmentDrain,CatalogEnrichmentSources,UpstreamCooldown}=await i
  assert.deepEqual([result.state,result.report.transport,progress.stage],['done',[{source:'tmdb',reason:'network_error',cooldown:false}],'credits']);
  assert.deepEqual(lines.map(line=>JSON.parse(line)),[{event:'catalog_enrichment_film_failed',filmId:id(741),stage:'fetch',name:'TypeError',code:null,class:'program_error',source:'tmdb'}]);
 }
+// ---- E. AIR-1290: the storage that fails the Film also refuses its backoff ----
+{
+ // `refused` statements of the deferral are answered overloaded before the storage recovers
+ const overloaded=(number,refused)=>{const state={left:refused};return text=>{
+  if(/^SELECT year,runtime,synopsis/.test(text)&&text.includes("'"+id(number)+"'"))throw new Error('D1 DB is overloaded.');
+  if((text.startsWith('SELECT MAX(transport_streak)')||text.startsWith('UPDATE catalog_enrichment_state SET transport_streak='))&&state.left>0){state.left--;throw new Error('D1 DB is overloaded.');}
+ };};
+ const run=async(w,runId,waits)=>warned(()=>sourceDrain(w.env,{runId,clock:ticker().clock,tools:{},handoff:async()=>({ok:true,present:false}),paceSleep:async ms=>{waits.push(ms);},fetchImpl:upstream(()=>res(200,'{"results":{"bindings":[]}}'))}));
+ const backoff=(w,number)=>rows(w.file,`SELECT retry_at,transport_streak FROM catalog_enrichment_state WHERE film_id='${id(number)}' AND part='film'`)[0];
+ {
+  const w=world([761,762],'',{onQuery:overloaded(761,2)}),waits=[];
+  const {result,lines}=await run(w,'defer-retry',waits);
+  assert.deepEqual([result.counts.errors,result.counts.deferred],[1,1]);
+  assert.ok(waits.includes(2000)&&waits.includes(8000)&&!waits.includes(20000),'two delayed retries');
+  assert.equal(backoff(w,761).transport_streak,1,'one failure, counted once');
+  assert.ok(backoff(w,761).retry_at>NOW,'the backoff is durable');
+  assert.equal(lines.filter(line=>line.includes('catalog_enrichment_defer_failed')).length,0);
+  assert.equal((await run(w,'defer-next',[])).result.counts.errors,0,'a fresh instance does not pick the Film again');
+ }
+ {
+  const w=world([771,772],'',{onQuery:overloaded(771,Infinity)}),waits=[];
+  const {result,lines}=await run(w,'defer-refused',waits);
+  assert.deepEqual([result.counts.errors,result.counts.deferred],[1,0]);
+  assert.ok(waits.includes(20000));
+  assert.equal(rows(w.file,`SELECT COUNT(*) AS n FROM film_metadata WHERE film_id='${id(772)}'`)[0].n,1,'the other Film is worked');
+  assert.equal(backoff(w,772).transport_streak,0,'a healthy Film is not counted');
+  const failed=lines.filter(line=>line.includes('catalog_enrichment_defer_failed')).map(line=>JSON.parse(line));
+  assert.deepEqual(failed.map(({tick,...rest})=>rest),[{event:'catalog_enrichment_defer_failed',filmId:id(771),class:'d1_overloaded',attempts:4}]);
+ }
+}
 console.log('catalog enrichment film throw: ok');

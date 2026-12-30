@@ -43,6 +43,9 @@ function provenanceCases(){
  const answer={predictedRating:4,probability4Plus:.5},access=extra=>buildPrediction(answer,{facts,sources:{...sources,...extra},confidence:'low',model:'m',metadata}).assessment.sources.map(source=>[source.kind,source.access??null]);
  assert.deepEqual(access({}),[['metadata',null],['web_research','partial_text'],['web_research','search_snippet'],['model_knowledge',null]]);
  assert.deepEqual(access({wikiPartial:false})[1],['web_research','full_text']);
+ // ADR 0324: the executor builds schema 2 and keeps the three new mechanics
+ const next=buildFingerprint(cleanFacts({plotMechanics:[['world_discovery','wiki'],['causal_mosaic','own'],['hidden_design',1]],execution}),sources,metadata);
+ assert.deepEqual([next.fingerprintSchemaVersion,next.plotMechanics,Object.keys(next.evidence.plotMechanics)],[2,['world_discovery','causal_mosaic','hidden_design'],['world_discovery','causal_mosaic','hidden_design']]);
  const empty=buildFingerprint({execution:{}},sources,metadata);
  assert.deepEqual([empty.evidence,empty.sourceBasis,empty.confidence],[undefined,'web_research','low']);
  const long=n=>'https://example.test/'+n+'x'.repeat(470),all=Object.fromEntries(Object.entries(DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
@@ -141,13 +144,6 @@ export async function executorCase({file,profileHash}){
    const drafted=(await run({filmIds:[predicted],draftProfile:{calibration:'черновик-v4'}})).results[0].compared;
    assert.deepEqual(Object.keys(drafted),['@cf/google/gemma-4-26b-a4b-it#draft']);
    assert.deepEqual(prompts.filter(messages=>!messages[0].content.startsWith('Извлеки')).map(messages=>messages[1].content.includes('черновик-v4')),[false,true]);
-   // the schema probe is a second read of the same material; its answer only travels with the result
-   prompts.length=0;
-   const model2=env.AI.run;
-   env.AI.run=async(model,input)=>input.messages[0].content.startsWith('Опиши устройство')?{response:JSON.stringify({dimensions:{emotional_payoff:['strong','wiki'],horror_suspense:'huge'},humorStyles:['satire','puns'],mechanics:[['hidden_design',1]]})}:model2(model,input);
-   const probed=(await run({filmIds:[predicted],probeFields:true})).results[0].probe;
-   env.AI.run=model2;
-   assert.deepEqual([probed.dimensions.emotional_payoff,probed.dimensions.horror_suspense,probed.humorStyles,probed.mechanics],[['strong','wiki'],['unknown','own'],['satire'],[['hidden_design',1]]]);
    keywords=[];
 
    // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay

@@ -1,4 +1,4 @@
-// AIR-1289 (ADR 0325): one confirmed packet of independent «Лимб» answers. No writer of its own: each item goes through the confirm and execute of the single
+// AIR-1289 (ADR 0326): one confirmed packet of independent «Лимб» answers. No writer of its own: each item goes through the confirm and execute of the single
 // action (diConfirmApply / diExecuteApply / notFilmApply), so every guard, lease, fence and receipt is the single action's. The manifest is immutable; progress
 // is kept beside it, so a repeated run continues the unexecuted items and never executes a finished one again.
 const PACKET_MAX=50;

@@ -24,7 +24,12 @@ const baseEnv={TMDB_REQUEST_INTERVAL_MS:0,BUCKET:store};
 const sha256=text=>createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex');
 const plain=value=>JSON.parse(JSON.stringify(value));
 const domain=['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
-const enrichmentSource=fs.readFileSync('src/enrichment.js','utf8');
+const currentSource=fs.readFileSync('src/enrichment.js','utf8');
+// The releases below are synthetic: they start from schema 1 with an empty registry, so the current source is taken back there.
+const registryStart=currentSource.indexOf('const FINGERPRINT_TRANSITIONS=['),registryEnd=currentSource.indexOf('\n];',registryStart)+3;
+assert.match(currentSource,/const FINGERPRINT_SCHEMA_VERSION=2;/);assert.ok(registryStart>0&&registryEnd>registryStart);
+const enrichmentSource=(currentSource.slice(0,registryStart)+'const FINGERPRINT_TRANSITIONS=[];'+currentSource.slice(registryEnd))
+ .replace('const FINGERPRINT_SCHEMA_VERSION=2;','const FINGERPRINT_SCHEMA_VERSION=1;').replace("'multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];","'multi_party_conflict'];");
 assert.match(enrichmentSource,/const FINGERPRINT_SCHEMA_VERSION=1;/);assert.match(enrichmentSource,/const FINGERPRINT_TRANSITIONS=\[\];/);assert.match(enrichmentSource,/'chase_escape',/);
 
 // The declared transition of release 2, approved by the owner (digest over the canonical declaration).
@@ -52,6 +57,15 @@ function release(patch){
 }
 const R1=release(source=>source);
 const R2=release(source=>source.replace('const FINGERPRINT_SCHEMA_VERSION=1;','const FINGERPRINT_SCHEMA_VERSION=2;').replace('const FINGERPRINT_TRANSITIONS=[];','const FINGERPRINT_TRANSITIONS='+JSON.stringify([split])+';').replace("'chase_escape',","'chase','escape',"));
+// ADR 0324: the release as shipped. The registry over the frozen base gives its vocabulary, and every schema 1 fingerprint is stale.
+{
+ const R=release(()=>currentSource),target={fingerprintSchemaVersion:2,fingerprintPromptVersion:1};
+ const derived=R.T.fingerprintSchemaVocabulary(R.T.FINGERPRINT_TRANSITIONS,2,R.T.FINGERPRINT_SCHEMA_BASE);
+ assert.deepEqual(plain(derived.mechanics),plain(R.T.MECHANICS));
+ assert.deepEqual(plain(R.T.MECHANICS.slice(-3)),['world_discovery','causal_mosaic','hidden_design']);
+ const verdict=vm.runInContext('fingerprintCompatibility',R.ctx)({fingerprintSchemaVersion:1,plotMechanics:['heist'],execution:{}},{genres:['Драма']},R.T.FINGERPRINT_TRANSITIONS,target,'selective',{vocabulary:R.T.FINGERPRINT_SCHEMA_BASE,digest:sha256});
+ assert.deepEqual(plain([verdict.outcome,verdict.reason,verdict.migration]),['stale','transition_global','global']);
+}
 const read=key=>records.has(key)?JSON.parse(records.get(key)):null;
 const write=(key,value)=>{records.set(key,JSON.stringify(value));etags.set(key,'etag-'+(++revision));};
 const keysUnder=prefix=>[...records.keys()].filter(key=>key.startsWith(prefix)).sort();

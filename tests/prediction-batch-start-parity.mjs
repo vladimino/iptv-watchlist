@@ -14,6 +14,8 @@ const baseline=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-batch-s
 const {results}=await runParity();
 const omitSchedule=value=>{
  const clone=JSON.parse(JSON.stringify(value||null));
+ // AIR-1283 (ADR 0324): the stored fingerprint of the world is schema 2, and the schema version is part of its hash; only its presence is compared.
+ if(Array.isArray(clone?.body?.films))for(const film of clone.body.films)if(film.fingerprintHash)film.fingerprintHash='set';
  if(clone?.body){delete clone.body.nextCatchUpAt;delete clone.body.nextScheduledRunAt;delete clone.body.bytes;delete clone.body.drained;delete clone.body.contractSha;delete clone.body.manifestHash;delete clone.body.manifestBytes;delete clone.body.largestFilmBytes;}
  if(Array.isArray(clone?.state?.runs))for(const run of clone.state.runs){delete run.manifestBytes;delete run.manifestHash;}
  return clone;
@@ -34,13 +36,14 @@ for(const name of Object.keys(results)){
 {
  const was=baseline.results.missing_admission_far,now=results.missing_admission_far;
  assert.equal(now.status,was.status);
- assert.deepEqual(now.body.films,was.body.films,'the same films, in the same order');
+ assert.deepEqual(omitSchedule(now).body.films,omitSchedule(was).body.films,'the same films, in the same order');
  assert.equal(was.body.queueSettled,2);assert.equal(now.body.queueSettled,1);
  assert.equal(now.queue.pending.length,was.queue.pending.length+1,'the far film is still queued');
  assert.deepEqual(now.queue.pending.filter(id=>!was.queue.pending.includes(id)).length,1);
  assert.deepEqual(omitSchedule({state:now.state}),omitSchedule({state:was.state}),'run, lease and diagnostics state are the same except schedule-derived manifestBytes');
  const {queueSettled,eligible,pendingCount,hotRemaining,nextCatchUpAt,nextScheduledRunAt,drained,contractSha,manifestHash,manifestBytes,...restNow}=now.body,{queueSettled:a,eligible:b,pendingCount:c,hotRemaining:d,nextCatchUpAt:e,nextScheduledRunAt:f,contractSha:g,manifestHash:h,manifestBytes:i,...restWas}=was.body;
  assert.equal(nextCatchUpAt,null);assert.equal(nextScheduledRunAt,null);
+ delete restNow.films;delete restWas.films;
  assert.deepEqual(restNow,restWas,'every other response field is the same');
 }
 // The one contract change: every running scenario still carries a well-formed contract and manifest hash (their values moved with the reworded schema text).

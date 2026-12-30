@@ -1,6 +1,6 @@
 # Airing Rarity fill and calibration (AIR-1271)
 
-**Not run.** [`scripts/airing-rarity-fill.mjs`](../../scripts/airing-rarity-fill.mjs) is the one-off fill of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md) section 6, its verification and its calibration. A deploy or a schedule never runs it. ADR 0322 section 6 words the fill as run by the maintenance step once approved; it is an operator script that reuses that step's writer, so that the start is an explicit owner-approved act with a dry run, the fill does not spend the hourly invocation's query budget, and completion waits for verification. Each production write needs the owner's operation-specific approval (ADR 0322 phase 4).
+**Run on 30 December 2026** ([evidence](../evidence/air-1271-1275-airing-rarity-fill-activation-2026-12-30.md)). [`scripts/airing-rarity-fill.mjs`](../../scripts/airing-rarity-fill.mjs) is the one-off fill of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md) section 6, its verification and its calibration. A deploy or a schedule never runs it. ADR 0322 section 6 words the fill as run by the maintenance step once approved; it is an operator script that reuses that step's writer, so that the start is an explicit owner-approved act with a dry run, the fill does not spend the hourly invocation's query budget, and completion waits for verification. Each production write needs the owner's operation-specific approval (ADR 0322 phase 4).
 
 ## Preconditions
 
@@ -55,7 +55,7 @@ Catalogue and Watchlist slices: Films by airing days in the window (0 to 5, `6pl
 
 The numbers are an estimate from airing days: they apply no episode hold and no reliability gate, and take today as the episode day. Show them to the owner before phases 5 and 6.
 
-Reads are keyset pages and reads by film id, plus a few whole reads of small sets (redirects, Watchlist, the pinned run). The apply reads the history of the catalogue three times (fill, verification, calibration). Its cost in production is not measured; the report states it.
+Reads are keyset pages and reads by film id, plus a few whole reads of small sets (redirects, Watchlist, the pinned run). The apply reads the history of the catalogue three times (fill, verification, calibration). Each report states its run's cost; the [30 December 2026 run](../evidence/air-1271-1275-airing-rarity-fill-activation-2026-12-30.md) did not sum the total over all runs.
 
 ## Stop and recovery
 

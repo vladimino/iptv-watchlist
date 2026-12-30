@@ -161,11 +161,13 @@ const drain = async schema => {
 };
 const old = await drain(119), fresh = await drain(120);
 assert.deepEqual(fresh.stops, old.stops);
-const settled = file => sql(file, 'SELECT ' + OLD_COLUMNS + " FROM catalog_enrichment_state ORDER BY film_id,part,source,slot").map(row => ({...row, code_version: null}));
+const settled = file => sql(file, 'SELECT ' + OLD_COLUMNS + " FROM catalog_enrichment_state WHERE part<>'release' ORDER BY film_id,part,source,slot").map(row => ({...row, code_version: null, due_since: null, updated_at: null, film_json: row.film_json?.replace(/"anchorCheckedAt":"[^"]*"/, '') ?? null})); // the release writer asks the clock too
 assert.ok(settled(old.file).length >= 9 && settled(old.file).some(row => row.status === 'complete'), 'the run did real work');
 assert.deepEqual(settled(fresh.file), settled(old.file), 'the same state rows');
-assert.equal(sql(fresh.file, "SELECT COUNT(*) n FROM catalog_enrichment_state WHERE part='release' OR recheck_at IS NOT NULL")[0].n, 0, 'current code writes no release part');
-assert.equal(sql(fresh.file, 'SELECT COUNT(*) n FROM film_release')[0].n, 0);
+// The release writer (AIR-1267) adds its own settled rows on 120 and nothing on 119.
+assert.equal(sql(old.file, "SELECT COUNT(*) n FROM catalog_enrichment_state WHERE part='release'")[0].n, 0);
+assert.equal(sql(fresh.file, "SELECT COUNT(*) n FROM catalog_enrichment_state WHERE part='release' AND status='complete'")[0].n, ids.length);
+assert.equal(sql(fresh.file, 'SELECT COUNT(*) n FROM film_release')[0].n, ids.length);
 assert.ok(old.statements.length > 10, 'statements of the state table were seen');
 const plan = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'EXPLAIN QUERY PLAN ' + text.trim().replace(/;$/, '') + ';', encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr + text); return String(r.stdout); };
 for (const text of old.statements) assert.equal(plan(fresh.file, text), plan(old.file, text), 'the same query plan: ' + text.slice(0, 200));

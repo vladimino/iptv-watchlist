@@ -231,7 +231,7 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 | `discovery_reconsider` | `key`, `pin?` | `key`, `pin` | decision digest ([contract](#discovery-reconsideration-discovery_reconsider1)) |
 | `discovery_identity_correct` | `key`, `pin?` | `key`, `pin`, `effect`, `tmdbId`, `basis`, `supersedes?`, `manualChoice?`, `addFilm?` ([ADR 0320](../../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md)) | decision digest |
 | `discovery_not_film` | `key` | `key`, `notFilm`, `expectedDecisionHash` | decision hash |
-| `discovery_answer_packet` | `items` | `items` (each with `expectedDecisionHash`; [ADR 0325](../../adr/0325-one-confirmation-may-answer-a-packet-of-limb-records.md), [contract](mcp.md)) | digest of the list; one hour |
+| `discovery_answer_packet` | `items` | `items` (each with `expectedDecisionHash`; [ADR 0326](../../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [contract](mcp.md)) | digest of the list; one hour |
 | `discovery_added_film_remove` | `key`, `requestId` | `key`, `requestId` | the assign is revoked and the Film's removal conditions |
 | `discovery_identity_revoke` | `key`, `requestId` | `key`, `pin`, `requestId`, `basis` | decision digest and revoke provenance |
 | `discovery_identity_group_assign` | `tmdbId` | `tmdbId`, `pin`, `keys`, `basis` | per-key digest and the group barrier |
@@ -312,6 +312,8 @@ The action takes a **list** of 1 to 200 channels (one entry is the ordinary case
 An entry already as asked is reported as unchanged, not refused; a list with nothing to change is `noop` without a write, so a repeat is idempotent. A replay of an executed `run` answers `replayed: true` with the current memberships. At run, a channel that is not as asked and whose membership moved since the confirmation refuses the whole list with `stale_state` and its `channelIds`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added. The ids are those `programme_search` returns. As on the route, they are not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals (each refuses the whole list, nothing written): `invalid_channel`, `invalid_change`, `duplicate_channel`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write batch are separate: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state. A list over the 64 KiB request limit (very long multi-byte ids) is refused before anything is read; split it.
 
 ### «Особо жду» bell (AIR-1124)
+
+The [Collections actions](collections.md#mcpsite) `collection_*` are owner actions outside `/api/admin/` too.
 
 `anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It takes a **list** of 1 to 25 Films: one confirm, one run, **all or nothing**. It writes through `setAnticipationsVisible`, the list form in the module of the [`POST /api/anticipated`](anticipated.md#write) writer: every changed subscription and its Event land in one D1 batch with the same Events authority fence and witness. The cap is 25, not 200, because one Film costs about 35 D1 statements in a run (batched ones included) and D1 allows 1000 queries an invocation.
 

@@ -1,5 +1,7 @@
 # Predictions change capture and old-writer closure (ADR 0245 node P18)
 
+> **Removed (AIR-892). `src/prediction-change-capture.js` and its test were deleted after the cutover; this page is the historical record of the first P18 iteration.**
+
 Status: **dormant, offline, read-only. Superseded in part by the [migration-control contract](prediction-migration-control-contract.md): detection here is not closure, and the decision below that no marker is needed was withdrawn after review (G1-G3 are prerequisites, tracked as cards S1-S3).** Delivered by [AIR-834](https://trello.com/c/efleulCT). Nothing in the Worker, the runner, a route or an MCP tool imports `src/prediction-change-capture.js`; it reads the old authority and writes nothing. It grants no production operation. Contract source: [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decisions 9, 10, 12 and 16 (node P18). Evidence: [AIR-834 evidence](../../evidence/prediction/air-834-p18-change-capture-and-closure-2026-12-05.md). Procedure for the operator that will use it: [Predictions cutover closure runbook](../../runbooks/prediction-cutover-closure.md).
 
 "Old authority" here is the D1 prediction domain as it runs today (ADR 0078, `prediction_domain_authority` in mode `d1`): pointer, lineage and fingerprint rows keyed by a legacy storage key, the queue document (which holds the retry or hold records), leases, runs, stage, manifests and recovery state. P8 shadow-copies it by `film.id`; P11 closes it and flips the marker.

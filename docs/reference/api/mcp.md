@@ -106,7 +106,7 @@ Writes go through `admin_preview` and `admin_execute`. The single actions take o
 | `discovery_identity_revoke` | `pin`, `requestId`, `basis` |
 | `discovery_added_film_remove` | `requestId` of the revoked assign (the Film is removed only when that answer added it) |
 
-For several records use `discovery_answer_packet` (AIR-1289, [ADR 0325](../../adr/0325-one-confirmation-may-answer-a-packet-of-limb-records.md), [`src/mcp-tools/discovery-packet.js`](../../../src/mcp-tools/discovery-packet.js)):
+For several records use `discovery_answer_packet` (AIR-1289, [ADR 0326](../../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [`src/mcp-tools/discovery-packet.js`](../../../src/mcp-tools/discovery-packet.js)):
 
 1. `admin_preview` with `items`: up to 50 of `{key, effect: assign|reject|not_film, tmdbId?, basis?, manualChoice?, addFilm?}`, one per record. Each row answers `eligible`, `reason`, `expectedDecisionHash` and `filmInCatalog`, with totals. Nothing is written. `reject` of an id the record does not propose is refused only at run (`not_on_decision`).
 2. `admin_execute` step `confirm` with the eligible items, each with `expectedDecisionHash` and, for assign and reject, `basis`. One ineligible or changed item refuses the whole confirmation. It lasts one hour.
@@ -145,6 +145,10 @@ mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server
 - To publish a definition of `MCP_TOOLS` on another publication, reuse its `MCP_TOOLS` definition and delegate to `mcpCallTool({name,arguments:args},protocolVersion,env,execution)`.
 - A tool annotated `readOnlyHint: true` is called by `tests/get-write-audit.mjs` and must have no effect; put required arguments in `MCP_PUBLICATION_ARGUMENTS`.
 - Test the module in its own `tests/*.mjs` and register it in `scripts/test-classification.mjs`.
+
+### Collections on `/mcp/site` (AIR-1260)
+
+`src/mcp-tools/collections.js`: the read tools `collection_list`, `collection_get`, `collection_exclusions`, `collection_import_get` and the admin actions `collection_create`, `collection_rename`, `collection_delete`, `collection_member`, `collection_global_exclusion`, `collection_import`, `collection_import_close` ([contract](collections.md#mcpsite)).
 
 ### Films, Persons and taste on `/mcp/site`
 

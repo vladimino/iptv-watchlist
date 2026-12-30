@@ -19,7 +19,7 @@ The Worker loads the module and calls it once, when submit writes a new predicti
 
 `coverage`: `mechanicsAsserted`, `mechanicsSupported`, `keyApplicable`, `keyConcrete`, `keySupported`, `keyUnknown`, `keyNotApplicable`, `genrePresent`, `genreSupported`.
 
-A missing `evidence` key is `legacy` / `low` / `legacy_no_evidence`. `null`, a non-object, an empty map, or a map with no supported mechanic and no supported key dimension is `insufficient` / `low`. `fingerprintSchemaVersion` other than `1` is `insufficient` / `low` / `unsupported_schema`, and the map is not scored. `legacy` and `insufficient` are never `medium` or `high`.
+A missing `evidence` key is `legacy` / `low` / `legacy_no_evidence`. `null`, a non-object, an empty map, or a map with no supported mechanic and no supported key dimension is `insufficient` / `low`. `fingerprintSchemaVersion` other than `1` or `2` (schema 2 only adds mechanics, so stored schema 1 evidence stays readable) is `insufficient` / `low` / `unsupported_schema`, and the map is not scored. `legacy` and `insufficient` are never `medium` or `high`.
 
 `evidence_shape`, `duplicate_ref` and `metadata_only_execution` reject the whole map. The result is `insufficient` / `low` even when other claims in the same fingerprint are usable. Those reason codes and the coverage counts stay on the result; the usable subset is not returned as `evidenced` or `medium`. `unknown` and `not_applicable` with no evidence items are gaps: they do not set `evidence_shape`, and a valid map can still be `evidenced` at `high` or `medium`. A metadata-only mechanic is valid and can stay `evidenced`.
 

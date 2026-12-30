@@ -37,6 +37,7 @@ INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_
 INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;
 INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:a','core','tmdb',0,'needs_attention','x',3,'${T}','${T}');
 INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at,film_json) VALUES ('film:a','film','*',0,'active','${T}','${T}','{}');
+INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) VALUES ('film:a','release','tmdb',0,'complete','${T}','${T}');
 INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,last_reason,updated_at) VALUES ('Leg1','x',1,'terminal',6,'not_found','t-Leg1');`);
  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_SITE_ACCESS_AUD:AUD,ADMIN_ACCESS_AUD:ADMIN_AUD,ADMIN_OWNER_EMAIL:OWNER,TMDB_API_READ_ACCESS_TOKEN:'fixture-token'};
  return {file,env};
@@ -250,6 +251,14 @@ const viaWeb=await browser(web.env,'/api/admin/letterboxd/lid-recheck','letterbo
 assert.equal(rechecked.result.data.outcome,viaWeb.outcome,JSON.stringify([rechecked.result.data,viaWeb]));
 const calls=sourceCalls,replay=await unchanged(env,()=>run(env,'letterboxd_lid_recheck',rechecked.confirmation));
 if(rechecked.result.data.terminal){assert.equal(replay.error,false);assert.equal(sourceCalls,calls,'a settled request asks no source again');}
+
+// ---- a Film with a release row (AIR-1267): the preview rows are accepted back as they are ----
+{
+ const shown=await preview(env,{action:'catalog_enrichment_retry',enrichmentFilmId:'film:a'});
+ assert.deepEqual(shown.rows.map(row=>row.part),['core','film']);
+ const retried=await done(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:shown.rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt}))});
+ assert.equal(retried.result.data.outcome,'applied',JSON.stringify(retried.result.data));
+}
 
 probe.restore();
 console.log('MCP channel, settings, identity and lid actions: '+MINE.length+' capabilities; browser parity; stale, expired, forged and unauthorised calls change nothing; replays write nothing');

@@ -10,7 +10,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 const source=fs.readFileSync('src/worker.js','utf8');
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222';
 const profile={version:1,profileHash:'p1'};
-const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1});
+const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:1});
 const show=start=>({channelId:'c1',channel:'One',start,end:start+2*hour});
 let branch='legacy';
 
@@ -18,7 +18,7 @@ const records=new Map();const puts=[];
 const film={id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Document title',original:'Original Seven',year:2020,runtime:100,genres:['Драма'],poster:null,url:null,aliases:[],directors:[],actors:[],shows:[show(now-hour)],showsProgrammeRunId:G1,discoveredAt:new Date(now).toISOString()};
 const catalogDoc={tmdb_7:film};
 const watchlistDoc={updatedAt:new Date(now).toISOString(),films:[],retention:'watchlist'};
-const indexDoc={tmdb_7:{prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}},retention:'index'}};
+const indexDoc={tmdb_7:{prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}},retention:'index'}};
 const bucket={
  async get(key){
   if(key.endsWith('discovered-films.json'))return {etag:'e',json:async()=>catalogDoc};

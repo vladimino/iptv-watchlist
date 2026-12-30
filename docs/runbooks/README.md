@@ -22,7 +22,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Prediction Scheduled Tasks and safe diagnostics](prediction-operations.md)
 - [Prediction incident response: RCA, controlled diagnostic experiments and staged recovery](prediction-incident-response.md)
 - [Predictions cutover closure and catch-up (ADR 0245 P18 mechanism; **not executable until P11**, no production step authorized)](prediction-cutover-closure.md)
-- [Predictions P8 shadow operator (inert production caller of the existing cycle; no ENABLE, no corpus read, no shadow write authorized)](prediction-shadow-operator.md)
+- [Predictions P8 shadow operator (historical and non-executable; removed by AIR-892)](prediction-shadow-operator.md)
 - [Prediction auxiliary state in D1: checkpoint and outbox recovery and the AIR-554 handoff (D1 authority since 24 Nov 2026; the cutover procedure is **historical and non-executable** since the AIR-591 retirement)](prediction-aux-state-cutover.md)
 - [Ratings projection fact-key index, migration 0055: prerequisites, window, readback and forward-only rollback (applied 28 Nov 2026)](ratings-view-fact-key-index-0055-apply.md)
 - [Personal consumer exits: read-only operator report for the legacy generation pins (ADR 0246 node I6b, adopted AIR-915 G5; no production operation authorized)](personal-consumer-exits.md)
@@ -170,10 +170,12 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 - [Original-name index of the Person aliases: apply migration 0118 (applied)](person-alias-original-index-apply.md)
 - [Collections schema: apply migration 0119 (applied 30 Dec 2026)](collections-schema-apply.md)
+- [Collections import: preview, steps, resumption and closing (no production import without the owner's approval)](collections-import.md)
 - [Release facts schema: apply migration 0120 (applied 30 Dec 2026)](film-release-apply.md)
+- [Release facts: writer, backfill, rollback](film-release-facts.md)
 - [Airing Rarity schema: apply migration 0122 (applied)](airing-rarity-schema-apply.md)
-- [Airing Rarity fill and calibration (not run)](airing-rarity-backfill.md)
-- [Airing Rarity activation of the rare notifications (not run)](airing-rarity-activation.md)
+- [Airing Rarity fill and calibration (run 30 December 2026)](airing-rarity-backfill.md)
+- [Airing Rarity activation of the rare notifications (activated 30 December 2026)](airing-rarity-activation.md)
 - [Unused v1 show tables: apply migration 0121 (applied)](v1-show-tables-retirement-0121-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

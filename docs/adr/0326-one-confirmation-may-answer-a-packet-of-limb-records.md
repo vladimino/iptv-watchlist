@@ -1,4 +1,4 @@
-# ADR 0325: One confirmation may answer a packet of independent «Лимб» records
+# ADR 0326: One confirmation may answer a packet of independent «Лимб» records
 
 **Status:** Proposed  
 **Original decision date:** not decided  

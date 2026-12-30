@@ -18,9 +18,9 @@ const db=openSqlite(database);
 await db.run("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:zz-film',1,'Original Title','2026-10-19T01:00:00.000Z')");
 const repo=createPredictionRepository(db);
 const profile={version:1,profileHash:'profile-1',createdAt:'2026-10-19T01:00:00.000Z',r2Key:'r2/profile/1',contentSha256:'sha-profile-1'};
-const fingerprint={filmId:'film:zz-film',schemaVersion:1,fingerprintHash:'print-1',generatedAt:'2026-10-19T02:00:00.000Z',invalidatedAt:null,r2Key:'r2/fingerprint/print-1',contentSha256:'sha-print-1'};
+const fingerprint={filmId:'film:zz-film',schemaVersion:2,fingerprintHash:'print-1',generatedAt:'2026-10-19T02:00:00.000Z',invalidatedAt:null,r2Key:'r2/fingerprint/print-1',contentSha256:'sha-print-1'};
 const rating={filmId:'film:zz-film',rating:4.5,source:'letterboxd',recordedAt:'2026-10-19T03:00:00.000Z'};
-const predictionA={filmId:'film:zz-film',tasteProfileVersion:1,tasteProfileHash:'profile-1',fingerprintHash:'print-1',fingerprintSchemaVersion:1,predictionPromptVersion:1,predictedRating:3.5,r2Key:'r2/prediction/a',contentSha256:'sha-prediction-a',updatedAt:'2026-10-20T01:00:00.000Z'};
+const predictionA={filmId:'film:zz-film',tasteProfileVersion:1,tasteProfileHash:'profile-1',fingerprintHash:'print-1',fingerprintSchemaVersion:2,predictionPromptVersion:1,predictedRating:3.5,r2Key:'r2/prediction/a',contentSha256:'sha-prediction-a',updatedAt:'2026-10-20T01:00:00.000Z'};
 const predictionB={...predictionA,tasteProfileVersion:2,tasteProfileHash:'profile-2',predictedRating:4,r2Key:'r2/prediction/b',contentSha256:'sha-prediction-b',updatedAt:'2026-10-21T01:00:00.000Z'};
 const predictionC={...predictionB,predictedRating:4.5,r2Key:'r2/prediction/c',contentSha256:'sha-prediction-c',updatedAt:'2026-10-22T01:00:00.000Z'};
 
@@ -104,7 +104,7 @@ const delayed=await repo.savePrediction(raceB);
 assert.equal(JSON.stringify(delayed),JSON.stringify(raced));
 
 await db.run("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:zz-print',1,'Print Title','2026-10-19T01:00:00.000Z')");
-const newerPrint={filmId:'film:zz-print',schemaVersion:1,fingerprintHash:'print-2',generatedAt:'2026-10-23T02:00:00.000Z',invalidatedAt:null,r2Key:'r2/fingerprint/print-2',contentSha256:'sha-print-2'};
+const newerPrint={filmId:'film:zz-print',schemaVersion:2,fingerprintHash:'print-2',generatedAt:'2026-10-23T02:00:00.000Z',invalidatedAt:null,r2Key:'r2/fingerprint/print-2',contentSha256:'sha-print-2'};
 await repo.saveFingerprint(newerPrint);
 await repo.savePrediction({...predictionC,filmId:'film:zz-print',fingerprintHash:'print-2',r2Key:'r2/prediction/print-2',contentSha256:'sha-prediction-print-2',updatedAt:'2026-10-23T03:00:00.000Z'});
 const latePrint=await repo.saveFingerprint({...fingerprint,filmId:'film:zz-print'});
@@ -136,7 +136,7 @@ assert.equal(newerRating.rating,5);
 assert.equal(newerRating.recordedAt,'2026-10-19T13:00:00.000Z');
 
 await db.run("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:zz-null',1,'Null Title','2026-10-19T01:00:00.000Z')");
-const undated={filmId:'film:zz-null',schemaVersion:1,fingerprintHash:'new-hash',generatedAt:null,invalidatedAt:null,r2Key:'r2/fingerprint/new-hash',contentSha256:'sha-new-hash'};
+const undated={filmId:'film:zz-null',schemaVersion:2,fingerprintHash:'new-hash',generatedAt:null,invalidatedAt:null,r2Key:'r2/fingerprint/new-hash',contentSha256:'sha-new-hash'};
 const staleUndated={...undated,fingerprintHash:'stale-hash',r2Key:'r2/fingerprint/stale-hash',contentSha256:'sha-stale-hash'};
 const keptUndated=await repo.saveFingerprint(undated);
 assert.equal(keptUndated.fingerprintHash,'new-hash');
@@ -155,7 +155,7 @@ assert.equal(undatedAfterDated.generatedAt,'2026-10-23T02:00:00.000Z');
 const delayedUndated=await repo.saveFingerprint(staleUndated);
 assert.equal(JSON.stringify(delayedUndated),JSON.stringify(undatedAfterDated));
 await db.run("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:zz-void',1,'Void Title','2026-10-19T01:00:00.000Z')");
-const voidPrint={filmId:'film:zz-void',schemaVersion:1,fingerprintHash:'void-hash',generatedAt:null,invalidatedAt:null,r2Key:'r2/fingerprint/void-hash',contentSha256:'sha-void-hash'};
+const voidPrint={filmId:'film:zz-void',schemaVersion:2,fingerprintHash:'void-hash',generatedAt:null,invalidatedAt:null,r2Key:'r2/fingerprint/void-hash',contentSha256:'sha-void-hash'};
 await repo.saveFingerprint(voidPrint);
 const voidInvalid=await repo.saveFingerprint({...voidPrint,invalidatedAt:'2026-10-23T04:00:00.000Z'});
 assert.equal(voidInvalid.fingerprintHash,'void-hash');
@@ -164,7 +164,7 @@ assert.equal(voidInvalid.invalidatedAt,'2026-10-23T04:00:00.000Z');
 
 await db.run("INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:zz-part',1,'Partial Title','2026-10-19T01:00:00.000Z')");
 await db.run("INSERT INTO prediction_current (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at) VALUES ('film:zz-part',1,NULL,'print-1',1,1,3.5,'r2/prediction/partial','sha-prediction-partial','2026-10-20T01:00:00.000Z')");
-const partialNext={filmId:'film:zz-part',tasteProfileVersion:1,tasteProfileHash:'profile-1',fingerprintHash:'print-1',fingerprintSchemaVersion:1,predictionPromptVersion:1,predictedRating:3.5,r2Key:'r2/prediction/partial',contentSha256:'sha-prediction-partial',updatedAt:'2026-10-21T01:00:00.000Z'};
+const partialNext={filmId:'film:zz-part',tasteProfileVersion:1,tasteProfileHash:'profile-1',fingerprintHash:'print-1',fingerprintSchemaVersion:2,predictionPromptVersion:1,predictedRating:3.5,r2Key:'r2/prediction/partial',contentSha256:'sha-prediction-partial',updatedAt:'2026-10-21T01:00:00.000Z'};
 const archivedPartial=await repo.savePrediction(partialNext);
 assert.equal(archivedPartial.history.length,1);
 assert.equal(archivedPartial.history[0].payload.tasteProfileHash,null);

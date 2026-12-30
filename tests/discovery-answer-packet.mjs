@@ -1,4 +1,4 @@
-// AIR-1289 (ADR 0325): the packet of independent «Лимб» answers on /mcp/site, through the built Worker bundle, the real migrated schema and a signed Access JWT.
+// AIR-1289 (ADR 0326): the packet of independent «Лимб» answers on /mcp/site, through the built Worker bundle, the real migrated schema and a signed Access JWT.
 // TMDB is a local stub. Offline.
 import assert from 'node:assert/strict';
 import {loadBundle,Probe,TEAM,ADMIN_AUD,AUD,OWNER,SITE} from './get-write-audit-lib.mjs';
