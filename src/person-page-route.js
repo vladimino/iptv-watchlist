@@ -108,7 +108,7 @@ export async function personPageDetail(rawEnv,segment){
   const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),readPersonCounters(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
   await still(gate);
-  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),latinName:latinNameOf(person.name.original,person.aliases),roles:person.roles,counters:counts,portrait:portraitOf(person.portrait)}}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),latinName:latinNameOf(person.name.original,person.aliases),roles:person.roles,...(person.gender?{gender:person.gender}:{}),counters:counts,portrait:portraitOf(person.portrait)}}));
  }catch(error){return refusalOf(contract,error);}
 }
 

@@ -54,7 +54,8 @@ Every command is a set-state or keyed by an id, so a repeated call repeats nothi
 - Sorting: name, progress and remainder, each progress and remainder direction.
 - The limits, filters and sorting are in the address and remembered in the browser (`iptv.filters.lists`).
 - Create, rename and delete; delete asks first. A repeated submit of one «Новый список» dialog sends the same id.
-- A filter that cannot be answered is shown as unavailable with a retry, never as an empty list.
+- A filter that cannot be answered is shown as unavailable with a retry, never as an empty list. Under «Показы», a partly read programme (`sources.programme` `incomplete`) is said to make the result possibly incomplete, empty or not.
+- Closing a dialog while its command is on the way still reads the list again.
 
 ## Import
 

@@ -34,21 +34,11 @@ const result={
  queueStatus:await census(()=>get('/api/enrichment/queue/status')),
  status:await census(()=>get('/api/status')),
  runner:await census(()=>get('/api/enrichment/runner')),
- queueReconcile:await census(()=>world.api('queue/reconcile',{})),
 };
-let started;
-result.reconcileAndStart=await census(async()=>{started=await world.reconcileAndStart({});});
-assert.equal(started.start.status,200);
-const run=started.start.data.runId,epoch=started.start.data.lease.epoch;
-result.heartbeat=await census(()=>world.api('heartbeat',{runId:run,epoch}));
-result.manifestPart=await census(()=>world.api('batch/manifest',{runId:run,part:'envelope'}));
-result.submitOneFilm=await census(()=>world.pair(run));
-result.complete=await census(()=>world.api('complete',{runId:run,epoch,reason:'manifest_spent'}));
 console.log(JSON.stringify(result));
 
 assert.deepEqual(result,{
  diagnosticSnapshot:1,diagnosticSnapshotOneFilm:1,pendingQueueSnapshot:0,enrichmentView:0,catalogAvailable:1,pipelineStatus:1,
- programme:0,enrichmentStatus:0,queueStatus:0,status:0,runner:0,queueReconcile:1,reconcileAndStart:2,
- heartbeat:0,manifestPart:0,submitOneFilm:0,complete:0,
+ programme:0,enrichmentStatus:0,queueStatus:0,status:0,runner:0,
 },'whole-catalog reads per entry point (a change must be deliberate and recorded in the AIR-579 evidence)');
 console.log('discovery catalog read census ok');

@@ -68,7 +68,7 @@ async function factsOf(env,ids,deps,{overview=false,wanted={}}={}){
    started:started?started.has(row.id):null,anticipated:anticipated?anticipated.has(row.id):null,prediction:forecast?.ratings.get(row.id)??null}];
  }));
  const prediction=forecast?(forecast.unknown.size?'incomplete':'read'):'unavailable';
- return {films,sources:{watchlist:authorities.watchlist.ok===true,programme:programme.state,release:release?'read':'unavailable',...(wanted.prediction?{prediction}:{}),...(wanted.started?{started:started?'read':'unavailable'}:{}),...(wanted.anticipated?{anticipated:anticipated?'read':'unavailable'}:{})}};
+ return {films,sources:{watchlist:authorities.watchlist.ok===true&&[...watchlist.values()].every(mark=>mark!==null),programme:programme.state,release:release?'read':'unavailable',...(wanted.prediction?{prediction}:{}),...(wanted.started?{started:started?'read':'unavailable'}:{}),...(wanted.anticipated?{anticipated:anticipated?'read':'unavailable'}:{})}};
 }
 const membersOf=(list,films)=>list.filter(member=>films.has(member.filmId)).map(member=>({...films.get(member.filmId),sources:member.sources,manual:member.manual,addedAt:member.addedAt}));
 

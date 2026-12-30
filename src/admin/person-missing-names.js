@@ -23,7 +23,7 @@ function adminNamelessHeld() {
 function adminNamelessRow(row) {
   const href = adminUrl({view: 'people', kind: 'person', id: row.id, q: '', sort: ''});
   const name = row.name || (row.phase === 'loading' ? 'Читаю…' : 'Имя неизвестно');
-  return `<li data-nameless-row="${adminEscape(row.id)}">${adminPersonRowLink(row.id, href, adminNameless.current === row.id ? ' aria-current="true"' : '', name, row.roles)}</li>`;
+  return `<li data-nameless-row="${adminEscape(row.id)}">${adminPersonRowLink(row.id, href, adminNameless.current === row.id ? ' aria-current="true"' : '', name, row.roles, '', row.gender)}</li>`;
 }
 function adminNamelessFoot(model) {
   if (model.status === 'loading') {
@@ -85,6 +85,7 @@ async function adminNamelessRead(row) {
   if (person) {
     row.name = adminPersonLatinName(person.originalName, person.aliases) || person.originalName || row.name;
     row.roles = person.roles;
+    row.gender = person.gender;
   }
   row.phase = 'ready';
   return 'kept';
