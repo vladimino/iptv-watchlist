@@ -1,10 +1,9 @@
 // GET /api/admin/limbo: the live programme Film records (a stand-in for `AdminLiveReader` here; the real reader is covered by
-// tests/admin-live-limbo.mjs) plus two bounded enrichment objects (the prediction queue and the view index), evaluated by the
-// pure data health model and paged by keyset with no pin (ADR 0273 S7). Covers the card's cases: 14+ days without progress,
-// a retry due tomorrow, progress today, projection lag, observations without a Film, changes between pages, missing evidence, a changing generation, partial pages, and no bucket listing, no write, no outbound request.
+// tests/admin-live-limbo.mjs) plus the computed prediction facts (ADR 0245 P12: the stored queue document is never read), evaluated by the
+// pure data health model and paged by keyset with no pin (ADR 0273 S7). Covers the card's cases: outstanding work,
+// a retry due tomorrow, an overdue one, observations without a Film, changes between pages, missing evidence, a changing generation, partial pages, and no bucket listing, no write, no outbound request.
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {installViewIndexFixture} from './view-index-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHash} from 'node:crypto';
@@ -14,8 +13,7 @@ import * as DI from '../src/domain/discovery-observation-index.js';
 
 const source=fs.readFileSync('src/admin/limbo.js','utf8');
 assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|discovery-latest|discovery-resolution|discovered-films|enrichment\/films|get\('programme\.json'|\.prepare\(|readFilmState|refreshPredictionQueue/,'the limb read never writes, lists, scans films, falls back or reaches another store');
-assert.match(source,/ENRICHMENT_KEY\+'prediction-queue\.json'/);
-assert.match(source,/ENRICHMENT_KEY\+'view-index\.json'/);
+assert.doesNotMatch(source,/prediction-queue|view-index|derivedViewIndex/,'no stored queue document and no view index');
 assert.doesNotMatch(source,/adminLoadSnapshot|stale_pin|limboEncodePin/,'no snapshot and no list pin');
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/admin\/limbo'\)return await adminLimboRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
@@ -32,7 +30,7 @@ let gets=[],heads=[],puts=[],lists=0,fetches=[];
 const streams={opened:[],consumed:[],cancelled:[]};
 const bucket={
  async get(key){
-  if(key!=='enrichment/view-index.json')gets.push(key); // AIR-558: the view index is D1-derived, never an R2 read
+  gets.push(key);
   if(!records.has(key))return null;
   const text=JSON.stringify(records.get(key)),etag=etags.get(key);
   streams.opened.push(key);
@@ -70,14 +68,11 @@ vm.runInContext(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),con
 vm.runInContext(scoped('src/domain/identity-work-inventory.js','IdentityWorkInventory'),context);
 vm.runInContext(fs.readFileSync('src/admin/identity-work.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
-installViewIndexFixture(context);
-// AIR-558: the real token is a D1 read (D1 stays up when R2 fails); the seam's token opens an R2 body, so cancel it and tolerate an R2 outage.
-vm.runInContext("viewIndexD1Version=async function(env){let object=null;try{object=await env.BUCKET.get('enrichment/view-index.json');}catch{}try{await object?.body?.cancel?.();}catch{}return 'fixture:'+(object?.etag??'none');}",context);
 const worker=context.worker;
 context.AdminLiveReader=standinProgramme(()=>{const pointer=records.get(POINTER),programme=pointer&&records.get(programmeKey(pointer.programmeRunId));return programme?{runId:pointer.programmeRunId,publishedAt:pointer.publishedAt,films:programme.films}:null;});
 const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null;ADMIN_LIMBO_CACHE=null',context);
 
-const POINTER='epg/published-generation.json',QUEUE='enrichment/prediction-queue.json',INDEX='enrichment/view-index.json';
+const POINTER='epg/published-generation.json',QUEUE='enrichment/prediction-queue.json';
 const G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222';
 const programmeKey=run=>'epg/generations/'+run+'/programme.json';
 const NOW='2026-10-30T12:00:00.000Z',H=3600000,D=86400000;
@@ -97,44 +92,32 @@ function programmeOf(run){
  for(let index=0;index<30;index++)films.push({id:'p'+String(index).padStart(2,'0'),tmdbId:String(7000+index),title:'Маяк '+index,original:'Beacon '+index,titleRu:'Маяк '+index,titleStatus:'verified',directors:[],actors:[],shows:[]});
  return {runId:run,updatedAt:at(-5*H),watchlistCount:films.length,films,people:{directors:[],actors:[]},stats:{}};
 }
-function queueOf(run){
- return {schemaVersion:3,programmeRunId:run,refreshedAt:at(-H),lastCheckAt:at(-H),lastBatch:{finishedAt:at(-H),stage:'complete',reason:null},
-  hotPending:['stalled4','tomorrow5','today6','noevidence7','overdue8','beyond9'],coldPending:['tmdb_5551'],pending:['stalled4','tomorrow5','today6','noevidence7','overdue8','beyond9'],
-  retries:{tomorrow5:{attempts:2,retryAt:Date.parse(NOW)+3*H,kind:'parse_error',scope:'item',failedAt:at(-2*H),lastRunId:'run-7'},beyond9:{attempts:1,retryAt:Date.parse(NOW)+D,kind:'parse_error',scope:'item',failedAt:at(-H),lastRunId:'run-8'},overdue8:{attempts:1,retryAt:Date.parse(NOW)-5*H,kind:'parse_error',scope:'item',failedAt:at(-6*H),lastRunId:'run-6'}},
-  work:{stalled4:{class:'prediction_only',requiredWork:'prediction_only'},today6:{class:'fingerprint_and_prediction',requiredWork:'fingerprint_and_prediction'},noevidence7:{class:'missing',requiredWork:'fingerprint_and_prediction'}},
-  priority:{},metrics:{}};
-}
-function indexOf(){
- return {
-  stalled4:{fingerprintHash:'f4',prediction:{generatedAt:at(-20*D),predictedRating:3.5}},
-  tomorrow5:{fingerprintHash:'f5',prediction:{generatedAt:at(-3*D)}},
-  today6:{fingerprintHash:'f6',prediction:{generatedAt:at(-2*H)}},
-  overdue8:{fingerprintHash:'f8',prediction:{generatedAt:at(-D)}},
-  beyond9:{fingerprintHash:'f9',prediction:{generatedAt:at(-D)}},
-  fresh1:{fingerprintHash:'f1',prediction:{generatedAt:at(-D)}},
-  tmdb_5551:{fingerprintHash:'c1',prediction:{generatedAt:at(-30*D)}},
- };
-}
-function seed({run=G1,queueRun=run,queue=true,index=true}={}){
- records.clear();etags.clear();uploaded.clear();gets=[];heads=[];puts=[];lists=0;fetches=[];resetCache();resetStreams();clockNow=Date.parse(NOW);
+// The computed overlay (the real reader is proven by tests/film-prediction-computed-diagnostics.mjs): the outstanding programme Films by stored id, and one catalog Film.
+const fact=(status,retry={})=>({outstanding:true,lane:'hot',status,...retry});
+const failed=(attempts,retryAt)=>({attempts,retryAt:at(retryAt),failedAt:at(-2*H),kind:'parse_error',lastRunId:'run-7'});
+let computed=null;
+const computedOf=()=>({byStoredId:{stalled4:fact('stale'),tomorrow5:fact('missing',failed(2,3*H)),today6:fact('missing'),noevidence7:fact('missing'),overdue8:fact('missing',failed(1,-5*H)),beyond9:fact('missing',failed(1,D)),fresh1:{outstanding:false,lane:'cold',status:null}},
+ extras:[{filmId:'tmdb_5551',status:'stale',attempts:0}],counts:{provenEligible:null,eligible:null,unclassified:null,deferred:1,exhausted:0,recoveryWaiting:0,staged:0},sample:[],sampleFrontier:[],frontier:null});
+context.PredictionComputedDiagnostics={readerFor:()=>computed===undefined?null:{operation:async({filmId})=>filmId(),limboOverlay:async()=>computed}};
+function seed({run=G1}={}){
+ records.clear();etags.clear();uploaded.clear();gets=[];heads=[];puts=[];lists=0;fetches=[];resetCache();resetStreams();clockNow=Date.parse(NOW);computed=computedOf();
  records.set(POINTER,{phase:'published',programmeRunId:run,publishedAt:at(-5*H)});etags.set(POINTER,'ptr-'+run);uploaded.set(POINTER,new Date(NOW));
  records.set(programmeKey(run),programmeOf(run));etags.set(programmeKey(run),'prog-'+run);uploaded.set(programmeKey(run),new Date(NOW));
  records.set('programme.json',{runId:'root-must-not-be-read',films:[]});etags.set('programme.json','root');
  records.set('titles.json',{});etags.set('titles.json','titles-1');uploaded.set('titles.json',new Date(NOW));
  records.set('people.json',{});etags.set('people.json','people-1');uploaded.set('people.json',new Date(NOW));
  records.set('epg/discovery-resolution.json',{'must|not':{status:'needs_verification'}});etags.set('epg/discovery-resolution.json','ledger');
- if(queue){records.set(QUEUE,queueOf(queueRun));etags.set(QUEUE,'queue-1');uploaded.set(QUEUE,new Date(NOW));}
- if(index){records.set(INDEX,indexOf());etags.set(INDEX,'index-1');uploaded.set(INDEX,new Date(NOW));}
+ records.set(QUEUE,{hotPending:['fresh1'],pending:['fresh1']});etags.set(QUEUE,'queue-1');
 }
 const openStreams=()=>streams.opened.length-streams.consumed.length-streams.cancelled.length;
 const resetStreams=()=>{streams.opened.length=0;streams.consumed.length=0;streams.cancelled.length=0;};
 const call=async(path,init)=>{const response=await worker.fetch(new Request('https://iptv.example'+path,init),env,{waitUntil(){throw new Error('background work on a GET');}});assert.equal(openStreams(),0,'every opened R2 body is consumed or cancelled after '+path);return {status:response.status,body:await response.json()};};
 const manifestKey=run=>DI.observationIndexManifestKey(run);
-const READ_KEYS=[QUEUE,POINTER,manifestKey(G1)];
+const READ_KEYS=[POINTER,manifestKey(G1)];
 const byId=(r,id)=>r.body.items.find(item=>item.id===id);
 const q=object=>'?'+new URLSearchParams(object).toString();
 
-// 1. The whole inventory: the prediction queue, then the pointer and the observation index manifest; no list,
+// 1. The whole inventory: the pointer and the observation index manifest; no list,
 // no write, no request, no ledger; the pin, the snapshot and the vocabularies.
 seed();
 let r=await call('/api/admin/limbo');
@@ -145,8 +128,8 @@ assert.ok(!gets.includes('epg/discovery-resolution.json')&&!gets.includes('progr
 assert.deepEqual([Object.hasOwn(r.body,'pin'),Object.hasOwn(r.body,'snapshot')],[false,false],'no snapshot and no pin');
 assert.equal(r.body.filmRead.runId,G1);
 assert.equal(r.body.filmRead.evaluatedAt,NOW);
-assert.equal(r.body.filmRead.queuePresent,true);assert.equal(r.body.filmRead.queueRefreshedAt,at(-H));assert.equal(r.body.filmRead.queueProgrammeRunId,G1);assert.equal(r.body.filmRead.indexPresent,true);
-assert.deepEqual(r.body.filmRead.sources,['published_epg_authority','published_epg_member','film_facts','prediction facts (computed diagnostics, or '+QUEUE+' and '+INDEX+')','epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json']);
+assert.equal(r.body.filmRead.queuePresent,true);
+assert.deepEqual(r.body.filmRead.sources,['published_epg_authority','published_epg_member','film_facts','prediction facts (computed diagnostics)','epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json']);
 assert.equal(r.body.attention.mode,'all');
 assert.equal(r.body.filmStates.comparable,true);
 assert.equal(r.body.filmStates.programmeRunId,G1);
@@ -161,7 +144,7 @@ assert.deepEqual(r.body.vocabulary.causes,['retry_eligible','stalled','backoff',
 assert.equal(r.body.limit,25);assert.equal(r.body.kind,null);assert.equal(r.body.age,null);
 assert.deepEqual(r.body.coverage.observations,{available:false,reason:'index_missing',state:'missing',programmeRunId:G1},'no index: unavailable, never none');
 assert.equal(r.body.coverage.films,'partial');
-assert.equal(r.body.coverage.filmsObserved,40,'39 programme films and one catalog film from the queue');
+assert.equal(r.body.coverage.filmsObserved,40,'39 programme films and one catalog film from the computed overlay');
 assert.equal(r.body.total,r.body.counts.total);
 assert.ok(r.body.total<=25?r.body.nextCursor===null:typeof r.body.nextCursor==='string');
 
@@ -170,27 +153,16 @@ const all=[];let cursor=null;
 do{r=await call('/api/admin/limbo'+q({...(cursor?{cursor}:{})}));assert.equal(r.status,200,JSON.stringify(r.body));all.push(...r.body.items);cursor=r.body.nextCursor;}while(cursor);
 assert.equal(new Set(all.map(item=>item.id)).size,all.length,'no duplicates across pages');
 const find=id=>all.find(item=>item.id===id);
-// 14+ days without progress: a queued film whose last prediction is 20 days old and has no retry is stalled.
-const stalled=find('prediction/stuck/film:film:stalled4');
-assert.ok(stalled,JSON.stringify(all.map(item=>item.id)));
-assert.deepEqual([stalled.cause,stalled.kind,stalled.subsystem,stalled.reason,stalled.progress.status,stalled.age.days,stalled.film.title,stalled.film.storedId,stalled.film.inProgramme,stalled.links.film],['stalled','film','prediction','no_progress','stalled',20,'Застрявший','stalled4',true,'/admin?kind=film&id=film%3Astalled4']);
-assert.equal(stalled.age.lastProgressAt,at(-20*D));
-assert.deepEqual(stalled.action,{suggested:'investigate',code:'prediction_retry',eligible:false,reason:'already_queued'},'a queued film is not re-queued; the queue itself is the question');
-assert.equal(stalled.film.identity.canonicalIdentity,'tmdb:1004');
-assert.equal(find('fingerprint/stuck/film:film:stalled4'),undefined,'prediction_only work keeps the fingerprint current');
+// Outstanding work the overlay names carries no clock: progress unknown, nothing re-queued and no eligibility claimed (stale or missing alike).
+const noEvidence=find('prediction/incomplete/film:film:noevidence7');
+assert.deepEqual([noEvidence.cause,noEvidence.progress.status,noEvidence.reason,noEvidence.age.ms,noEvidence.action.eligible,noEvidence.action.reason,noEvidence.film.inProgramme],['unknown','unknown','work_queued',null,false,'already_queued',true]);
+const outdated=find('prediction/incomplete/film:film:stalled4');
+assert.deepEqual([outdated.cause,outdated.film.storedId,outdated.film.title,outdated.film.identity.canonicalIdentity,outdated.links.film,outdated.links.filmUnavailable],['unknown','stalled4','Застрявший','tmdb:1004','/admin?kind=film&id=film%3Astalled4',null]);
 // Retry later: a retry inside the six-hour prediction cap is a valid backoff, never stuck; one scheduled a day ahead is beyond the policy.
 const tomorrow=find('prediction/incomplete/film:film:tomorrow5');
-assert.deepEqual([tomorrow.cause,tomorrow.progress.status,tomorrow.progress.retryAt,tomorrow.progress.attempts,tomorrow.diagnostics.failureReason,tomorrow.diagnostics.retryScope,tomorrow.diagnostics.lastRunId,tomorrow.action.reason],['backoff','waiting',at(3*H),2,'parse_error','item','run-7','in_backoff']);
+assert.deepEqual([tomorrow.cause,tomorrow.progress.status,tomorrow.progress.retryAt,tomorrow.progress.attempts,tomorrow.diagnostics.failureReason,tomorrow.diagnostics.retryScope,tomorrow.diagnostics.lastRunId,tomorrow.action.reason],['backoff','waiting',at(3*H),2,'parse_error',null,'run-7','in_backoff']);
 const beyond=find('prediction/stuck/film:film:beyond9');
 assert.deepEqual([beyond.cause,beyond.progress.status,beyond.reason,beyond.threshold.code],['retry_eligible','overdue','backoff_beyond_policy','predictionMaxBackoffMs']);
-// Moved today: recent progress is pending, and the fingerprint work is listed beside the prediction.
-const today=find('prediction/incomplete/film:film:today6');
-assert.deepEqual([today.cause,today.progress.status,today.reason,today.age.days,today.action.reason],['pending','progressing','work_queued',0,'already_queued']);
-const todayFingerprint=find('fingerprint/incomplete/film:film:today6');
-assert.deepEqual([todayFingerprint.cause,todayFingerprint.reason,todayFingerprint.diagnostics.nextAction],['pending','work_queued','fingerprint_and_prediction']);
-// Missing evidence: queued, no index entry, no retry: progress unknown and no eligibility claimed.
-const noEvidence=find('prediction/incomplete/film:film:noevidence7');
-assert.deepEqual([noEvidence.cause,noEvidence.progress.status,noEvidence.reason,noEvidence.age.ms,noEvidence.action.eligible,noEvidence.evidence.completeness],['unknown','unknown','work_queued',null,false,'complete']);
 // Overdue retry: due five hours ago, beyond the two-hour grace, eligible now.
 const overdue=find('prediction/stuck/film:film:overdue8');
 assert.deepEqual([overdue.cause,overdue.progress.status,overdue.reason,overdue.progress.overdueMs,overdue.action],['retry_eligible','overdue','retry_overdue',5*H,{suggested:'bounded_action',code:'prediction_retry',eligible:true,reason:'eligible'}]);
@@ -200,16 +172,15 @@ assert.equal(find('metadata/incomplete/film:film:blank3').cause,'retry_eligible'
 assert.equal(all.some(item=>item.subjectId==='film:fresh1'),false,'a healthy film is not in limb');
 assert.equal(all.some(item=>item.subjectId==='film:blank3'&&item.subsystem==='identity'),false,'a Letterboxd film kept without TMDB is not an identity defect');
 assert.equal(all.some(item=>item.subsystem==='poster'),false,'posters are not limb items');
-// A catalog film the programme does not carry: a minimal record with the queue's generation, no programme link claims.
-const catalog=find('prediction/stuck/film:film:tmdb:5551');
-assert.deepEqual([catalog.cause,catalog.film.storedId,catalog.film.inProgramme,catalog.film.title,catalog.film.identity.status,catalog.age.days],['stalled','tmdb_5551',false,null,null,30]);
+// A catalog film the programme does not carry: a minimal record, no programme link claims.
+const catalog=find('prediction/incomplete/film:film:tmdb:5551');
+assert.deepEqual([catalog.cause,catalog.film.storedId,catalog.film.inProgramme,catalog.film.title,catalog.film.identity.status],['unknown','tmdb_5551',false,null,null]);
 assert.deepEqual([catalog.links.film,catalog.links.filmUnavailable],[null,'not_in_programme'],'the catalogue detail reads the programme only: no link that would answer 404');
-assert.deepEqual([stalled.links.film,stalled.links.filmUnavailable],['/admin?kind=film&id=film%3Astalled4',null]);
 // Counts cover the whole inventory and agree with the items.
 assert.equal(r.body.counts.total,all.length);
-assert.equal(r.body.counts.byCause.stalled,all.filter(item=>item.cause==='stalled').length);
+assert.equal(r.body.counts.byCause.backoff,all.filter(item=>item.cause==='backoff').length);
 assert.equal(r.body.counts.byKind.observation,0);
-assert.deepEqual(r.body.context.map(issue=>[issue.id,issue.severity,issue.reason]),[['prediction_queue/incomplete/queue:prediction','info','work_pending']],'a fresh programme and a recently checked queue leave only the pending-work note');
+assert.deepEqual(r.body.context.map(issue=>[issue.id,issue.severity,issue.reason]),[['prediction_queue/incomplete/queue:prediction','warning','progress_unknown']],'a fresh programme leaves only the queue note: without a census its progress is unknown');
 assert.deepEqual(r.body.unread.map(entry=>entry.subsystem),['discovery','letterboxd_archive'],'what this read does not load is named, not shown as healthy');
 assert.equal(r.body.thresholds.stalledMs,14*D);
 
@@ -247,9 +218,8 @@ r=await call('/api/admin/limbo?kind=observation');
 assert.equal(r.status,200);assert.deepEqual(r.body.items,[]);assert.equal(r.body.total,0);assert.equal(r.body.coverage.observations.available,false,'no observation is claimed healthy: the source is unavailable');
 const walkAll=async path=>{const out=[];let next=null;do{const page=await call(path+(next?'&cursor='+encodeURIComponent(next):''));assert.equal(page.status,200,JSON.stringify(page.body));out.push(...page.body.items);next=page.body.nextCursor;}while(next);return out;};
 const aged=await walkAll('/api/admin/limbo?age=14');
-assert.ok(aged.some(item=>item.id==='prediction/stuck/film:film:stalled4'));
 assert.ok(aged.some(item=>item.id==='prediction/incomplete/film:film:noevidence7'),'an unknown age is kept by an age filter');
-assert.equal(aged.some(item=>item.id==='prediction/incomplete/film:film:today6'),false);
+assert.equal(aged.some(item=>item.id==='prediction/stuck/film:film:overdue8'),false,'a known young age is not');
 assert.ok(aged.every(item=>item.age.ms===null||item.age.ms>=14*D));
 r=await call('/api/admin/limbo?age=0');assert.equal(r.body.total,all.length);
 r=await call('/api/admin/limbo?cause=retry_eligible&subsystem=prediction&kind=film&age=0');
@@ -274,12 +244,12 @@ r=await call('/api/admin/limbo?limit=2');assert.equal(r.body.filmRead.evaluatedA
 clockNow=Date.parse(NOW);
 
 // 5. No pin: facts may change between pages and the walk goes on. The cursor starts after the key of the last item served, so a
-// changed queue version, view index, dictionary or publication never answers 409, and a removed or added item shifts no page.
+// changed computed overlay, dictionary or publication never answers 409, and a removed or added item shifts no page.
 const COMBINED=()=>walkAll('/api/admin/limbo?limit=25');
 seed();const before=(await COMBINED()).map(item=>item.id);
 r=await call('/api/admin/limbo?limit=3');const served=r.body.items.map(item=>item.id),next=r.body.nextCursor;
 assert.deepEqual(served,before.slice(0,3));
-etags.set(QUEUE,'queue-2');etags.set(INDEX,'index-2');etags.set('titles.json','titles-2');
+computed.byStoredId.today6=fact('stale');etags.set('titles.json','titles-2');
 records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:NOW});etags.set(POINTER,'ptr-'+G2);
 records.set(programmeKey(G2),programmeOf(G2));etags.set(programmeKey(G2),'prog-'+G2);
 r=await call('/api/admin/limbo?limit=3&cursor='+encodeURIComponent(next));
@@ -288,7 +258,7 @@ assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.filmRead.r
 seed();r=await call('/api/admin/limbo?limit=3');const cursor2=r.body.nextCursor,first=r.body.items;
 const gone=new Set(first.filter((item,index)=>index!==1).map(item=>item.film.storedId));
 records.set(programmeKey(G1),{...programmeOf(G1),films:programmeOf(G1).films.filter(film=>!gone.has(film.id))});
-const queueNow=queueOf(G1);for(const name of ['hotPending','coldPending','pending'])queueNow[name]=queueNow[name].filter(id=>!gone.has(id));records.set(QUEUE,queueNow);etags.set(QUEUE,'queue-4');
+for(const id of gone)delete computed.byStoredId[id];
 const remaining=(await COMBINED()).map(item=>item.id);
 r=await call('/api/admin/limbo?limit=3&cursor='+encodeURIComponent(cursor2));
 assert.equal(r.status,200);
@@ -296,71 +266,44 @@ const expected=before.slice(3).filter(id=>remaining.includes(id)).slice(0,3);
 assert.deepEqual(r.body.items.map(item=>item.id),expected,'no item is skipped or repeated when items before the cursor leave');
 assert.equal(r.body.total,remaining.length,'totals are those of this request');
 
-// 6. Projection lag: the queue was built for the previous generation. Its films are stale projections, not eligible, and the context says so.
-seed({queueRun:G2});
-r=await call('/api/admin/limbo');
-assert.equal(r.status,200);
-assert.ok(r.body.context.some(issue=>issue.id==='prediction_queue/stale/queue:prediction'&&issue.reason==='projection_generation_differs'),JSON.stringify(r.body.context));
-assert.equal(r.body.filmRead.queueProgrammeRunId,G2);
-const lagging=await walkAll('/api/admin/limbo?limit=25');
-const laggingCatalog=lagging.find(item=>item.id==='prediction/stuck/film:film:tmdb:5551');
-assert.deepEqual([laggingCatalog.cause,laggingCatalog.action.reason,laggingCatalog.evidence.anomalies],['stale_projection','generation_changed',['projection_generation_differs']]);
-// Fail closed: every per-film diagnosis derived from that queue is a stale projection, never an eligible action, even for a
-// programme film of the published generation (its overdue retry, its stalled prediction, its queued work).
-const queueDerived=lagging.filter(item=>item.subsystem==='prediction'||item.subsystem==='fingerprint');
-assert.ok(queueDerived.length>=6,JSON.stringify(queueDerived.map(item=>item.id)));
-for(const item of queueDerived){
- assert.equal(item.cause,'stale_projection',item.id);
- assert.deepEqual(item.action,{suggested:'wait',code:'reread_snapshot',eligible:false,reason:'generation_changed'},item.id);
- assert.ok(item.evidence.anomalies.includes('projection_generation_differs'),item.id);
-}
-for(const id of ['prediction/stuck/film:film:overdue8','prediction/stuck/film:film:beyond9','prediction/stuck/film:film:stalled4'])assert.ok(queueDerived.some(item=>item.id===id),id);
-assert.equal(lagging.some(item=>item.action.eligible===true&&(item.subsystem==='prediction'||item.subsystem==='fingerprint')),false,'no queue-derived item is actionable');
-// Programme-derived diagnoses of the published generation keep their own verdict.
-const laggingMeta=lagging.find(item=>item.id==='metadata/incomplete/film:film:blank3');
-assert.deepEqual([laggingMeta.cause,laggingMeta.action.eligible,laggingMeta.evidence.anomalies],['retry_eligible',true,[]]);
-r=await walkAll('/api/admin/limbo?cause=stale_projection&limit=25');
-assert.deepEqual(r.map(item=>item.id).sort(),queueDerived.map(item=>item.id).sort());
-
 // 7. A new publication without its programme is unavailable: nothing stands in.
 seed();records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:NOW});etags.set(POINTER,'ptr-'+G2);
 r=await call('/api/admin/limbo');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
 assert.ok(!gets.includes('programme.json'));
 records.set(programmeKey(G2),programmeOf(G2));etags.set(programmeKey(G2),'prog-'+G2);
 r=await call('/api/admin/limbo');assert.equal(r.status,200);assert.equal(r.body.filmRead.runId,G2);
-assert.ok(r.body.context.some(issue=>issue.id==='prediction_queue/stale/queue:prediction'),'the queue of the old generation is now a stale projection');
 
-// 8. Missing objects: no queue is reported as missing evidence, never as a clear queue; no index leaves predictions without a clock.
-seed({queue:false});
-r=await call('/api/admin/limbo');
-assert.equal(r.status,200);
-assert.equal(r.body.filmRead.queuePresent,false);
-assert.ok(r.body.unread.some(entry=>entry.subsystem==='prediction_queue'&&entry.evidence==='object_missing'),JSON.stringify(r.body.unread));
-assert.equal(r.body.context.some(issue=>issue.subsystem==='prediction_queue'),false,'an absent queue is unread, not a clear queue');
-assert.equal(r.body.items.some(item=>item.subsystem==='prediction'),false,'without the queue no prediction state is observed');
-assert.ok((await walkAll('/api/admin/limbo?limit=25')).some(item=>item.id==='metadata/incomplete/film:film:blank3'),'the programme part still answers');
-// AIR-558: an absent view-index object is no longer a state (the D1-derived index is always present, possibly empty), so the indexPresent=false assertions were removed.
+// 8. No computed facts (the `legacy` route, or no reader module): no queue is supplied and no prediction state is observed, never a clear queue. The stored queue document is not read.
+for(const route of ['legacy','no_module']){
+ const module=context.PredictionComputedDiagnostics;
+ if(route==='legacy')context.PredictionComputedDiagnostics={readerFor:()=>({operation:async({legacy})=>legacy()})};else delete context.PredictionComputedDiagnostics;
+ try{
+  seed();r=await call('/api/admin/limbo');
+  assert.equal(r.status,200,route);assert.deepEqual(gets,READ_KEYS,route+': the queue document is not read');
+  assert.equal(r.body.filmRead.queuePresent,false,route);
+  assert.ok(r.body.unread.some(entry=>entry.subsystem==='prediction_queue'&&entry.evidence==='not_supplied'),JSON.stringify(r.body.unread));
+  assert.equal(r.body.context.some(issue=>issue.subsystem==='prediction_queue'),false,'an absent queue is unread, not a clear queue');
+  assert.equal(r.body.items.some(item=>item.subsystem==='prediction'),false,route+': no prediction state is observed');
+  assert.ok((await walkAll('/api/admin/limbo?limit=25')).some(item=>item.id==='metadata/incomplete/film:film:blank3'),'the programme part still answers');
+ }finally{context.PredictionComputedDiagnostics=module;}
+}
+seed();computed=undefined;r=await call('/api/admin/limbo');
+assert.equal(r.status,503);assert.equal(r.body.error,'storage_unavailable','an unavailable reader is not an empty inventory');
+assert.equal(gets.includes(QUEUE),false);
 
 // 9. Unavailable programme and storage: the same codes as the admin read.
 seed();records.delete(POINTER);resetCache();
 r=await call('/api/admin/limbo');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
-seed();const failing={...bucket,async get(key){gets.push(key);if(key===QUEUE)throw new Error('r2 down');return bucket.get(key);}};
-const response=await worker.fetch(new Request('https://iptv.example/api/admin/limbo'),{BUCKET:failing},{waitUntil(){throw new Error('background');}});
-assert.equal(response.status,503);assert.equal((await response.json()).error,'storage_unavailable');
 seed();
 r=await call('/api/admin/limbo',{method:'POST'});assert.equal(r.status,405);assert.equal(r.body.error,'method_not_allowed');
 
-// 10. Warm isolate: the queue body is reused while its etag stands, and reparsed when it moves.
+// 10. Warm isolate: nothing of the prediction facts is held between requests; only the observation index is.
 seed();await call('/api/admin/limbo');
 resetStreams();gets=[];
 r=await call('/api/admin/limbo');
 assert.deepEqual(gets,READ_KEYS);
 assert.deepEqual(streams.consumed.sort(),[POINTER],'only the observation pointer is parsed on a warm read');
-// The isolate keeps one snapshot: the three view index facts the inventory reads, not whole entries.
-assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(ADMIN_LIMBO_CACHE.index.body.stalled4)',context)),{prediction:{generatedAt:at(-20*D)},fingerprintHash:'f4'});
-etags.set(QUEUE,'queue-3');resetStreams();
-r=await call('/api/admin/limbo');
-assert.deepEqual(streams.consumed.sort(),[POINTER,QUEUE].sort());
+assert.equal(vm.runInContext('Object.keys(ADMIN_LIMBO_CACHE).join()',context),'observations');
 
 // 11. The observation index of the published generation: observation items with their titles, the index's own coverage,
 // shards read only where the manifest names records, the resolution map and the ledger compared by `head` only, and
@@ -646,26 +589,4 @@ assert.equal(r.status,200);assert.equal(r.body.coverage.epg_observation.state,'p
 setIndexMode('real');
 r=await call('/api/admin/limbo');assert.equal(r.body.coverage.observations.available,true,'the index is read again once the generation settles');
 
-// ADR 0183: the raw index object is never read. The index body comes from the D1-derived reader (stubbed here with the same fixture) and is reused while the D1 token stands.
-{
- const realDerived=context.derivedViewIndex,realVersion=context.viewIndexD1Version;
- let token='d1:p1.q1.r1',derivedCalls=0;
- context.derivedViewIndex=async()=>{derivedCalls++;return indexOf();};
- context.viewIndexD1Version=async()=>token;
- try{
-  seed({index:false});
-  r=await call('/api/admin/limbo');
-  assert.equal(r.status,200,JSON.stringify(r.body));
-  assert.equal(gets.includes(INDEX),false,'the raw index is not read under d1');
-  assert.ok(derivedCalls>=1,'the D1 derived index was used');
-  assert.ok(r.body.coverage&&r.body.items.length>0,'the inventory is built from the derived body');
-  const callsBefore=derivedCalls;
-  r=await call('/api/admin/limbo');
-  assert.equal(derivedCalls,callsBefore,'the cached body is reused while the token is unchanged');
-  token='d1:p2.q1.r1';
-  r=await call('/api/admin/limbo');
-  assert.equal(r.status,200);assert.equal(derivedCalls,callsBefore+1,'a committed prediction or ratings write is read again');
- }finally{context.derivedViewIndex=realDerived;context.viewIndexD1Version=realVersion;resetCache();}
-}
-
-console.log('Admin limb API: reads, causes, filters, keyset pages, changes between pages, projection lag, missing objects, warm isolate and the observation index passed');
+console.log('Admin limb API: reads, causes, filters, keyset pages, changes between pages, missing computed facts, warm isolate and the observation index passed');

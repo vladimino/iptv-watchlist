@@ -290,9 +290,11 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  await assert.rejects(()=>context.adminLimboLoad({BUCKET:bucket},NOW),/prediction_computed_diagnostics_unavailable/);
  assert.equal(gets.length,0,'a missing reader reads nothing');
  delete context.PredictionComputedDiagnostics;
- const legacy=await context.adminLimboLoad({BUCKET:bucket},NOW);
- assert.ok(gets.some(key=>String(key).includes('prediction-queue.json')));
- assert.equal(legacy.queuePresent,true);
+ // ADR 0245 P12: without a computed reader there is no prediction fact source; the stored queue document is not read.
+ const unwired=await context.adminLimboLoad({BUCKET:bucket},NOW);
+ assert.equal(gets.length,0);
+ assert.equal(unwired.queuePresent,false);
+ assert.equal(unwired.queueBody,null);
 }
 
 {
