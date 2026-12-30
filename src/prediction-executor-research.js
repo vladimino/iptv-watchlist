@@ -47,7 +47,7 @@ export function relevantPage(row,metadata,titles=[]){
  // the Film's own title may hold a year or a word such as "interview"
  const [restHead,restPath]=[head,path].map(value=>names.reduce((rest,name)=>rest.replaceAll(name,' '),value));
  const host=url.hostname.toLowerCase();
- if(NOT_A_PUBLICATION.test(host)&&!DATABASE.test(host)||NOT_A_REVIEW_HOST.test(host)||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
+ if(NOT_A_PUBLICATION.test(host)&&!DATABASE.test(host)&&!REDDIT.test(host)||NOT_A_REVIEW_HOST.test(host)||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
  const year=String(metadata.year??''),years=restHead.match(/(?<= )(?:19|20)\d\d(?= )/g)??[];
  if(year&&years.length&&!years.includes(year))return false;
  const surnames=[metadata.directors??[]].flat().flatMap(one=>String(one?.name??one).split(',')).map(one=>phrase(one).trim().split(' ').at(-1)).filter(Boolean);
@@ -140,14 +140,17 @@ export function cleanAspects(answer,wiki,count,excerpts=count){
  }));
 }
 // Databases and aggregators hold both reviews and bare title cards (their pages are never fetched). A page there is a review by its address
-// (`/reviews`, `/review/`), or when its excerpt visibly speaks as a reviewer; a title card or cast list is input but no review.
+// (`/reviews`, `/review/`), or when its excerpt visibly speaks as a reviewer; a title card or cast list is input but no review. A Reddit page is input
+// too, and a review only by how its excerpt speaks.
 const DATABASE=/(^|\.)(imdb|rottentomatoes|metacritic|letterboxd|themoviedb|trakt|justwatch|filmaffinity|kinopoisk|allocine)\.[a-z.]+$/;
+const REDDIT=/(^|\.)reddit\.com$/;
 const REVIEW_PATH=/\/(?:(?:user|critic)-)?reviews?(?:\/|$)/i;
 const REVIEW_VOICE=/(?<![\p{L}])(?:мне|на мой взгляд|по-моему|понравил[а-яё]*|впечатлил[а-яё]*|in my opinion|I (?:think|thought|found|loved|liked|enjoyed))(?![\p{L}])/iu;
 export function reviewPage(row,metadata,titles){
  if(!relevantPage(row,metadata,titles))return false;
- const url=new URL(row.url);
- return !DATABASE.test(url.hostname.toLowerCase())||REVIEW_PATH.test(url.pathname)||REVIEW_VOICE.test(row.text);
+ const url=new URL(row.url),host=url.hostname.toLowerCase();
+ if(REDDIT.test(host))return REVIEW_VOICE.test(row.text);
+ return !DATABASE.test(host)||REVIEW_PATH.test(url.pathname)||REVIEW_VOICE.test(row.text);
 }
 // Whether anything about execution came from a read page or from the excerpt of a review page; the encyclopedia and title cards tell the plot.
 // A plot-only excerpt of a real review site still counts: nothing here reads what the excerpt says.

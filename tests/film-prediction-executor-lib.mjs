@@ -156,7 +156,11 @@ function relevanceCases(){
  for(const one of [row('https://a.org/x','Noahs Ark (2014)'),row('https://a.org/x','A review','Noah 2014'),row('https://a.org/noah','Noah review','no year, no director'),
   row('https://a.org/x','Noah (1998) review','2014'),row('https://en.wikipedia.org/wiki/Noah','Noah 2014'),row('https://www.ozon.ru/noah','Noah 2014'),row('https://a.org/shop/noah','Noah 2014'),
   row('https://a.org/x','Noah interview, 2014'),row('https://a.org/x','Интервью: «Ной» 2014')])assert.ok(!relevantPage(one,film),one.url+' '+one.name);
- assert.ok(!relevantPage(row('https://www.reddit.com/noah','Noah (2014)'),film),'a social network is no page about the Film');
+ assert.ok(!relevantPage(row('https://x.com/noah','Noah (2014)'),film),'a social network is no page about the Film');
+ // Reddit is input; only an excerpt that speaks as a reviewer counts, whatever its address
+ const thread='https://www.reddit.com/r/reviews/comments/1/noah/';
+ assert.ok(relevantPage(row(thread,'Noah (2014)','Official discussion.'),film)&&!reviewPage(row(thread,'Noah (2014)','Official discussion.'),film));
+ assert.ok(reviewPage(row(thread,'Noah (2014)','I thought the ending was quiet.'),film));
  // a database: a review page or visible review text counts, a title card or cast list is input only
  for(const url of ['https://www.kinopoisk.ru/film/1/reviews/','https://www.kinopoisk.ru/review/2/','https://www.imdb.com/title/tt1/reviews','https://www.imdb.com/review/rw1/','https://www.rottentomatoes.com/m/noah/reviews','https://www.metacritic.com/movie/noah/critic-reviews/'])
   assert.ok(reviewPage(row(url,'Noah (2014)','The ark.'),film),url);
