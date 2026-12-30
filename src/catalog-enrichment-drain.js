@@ -18,6 +18,7 @@ import {DEAD_IDS_PER_RUN} from './catalog-enrichment-dead-tmdb.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 import {notRemoved} from './film-removal-sql.js';
+import {deferRelease,dueReleaseRows,recheckRelease} from './film-release.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
@@ -528,14 +529,32 @@ export async function epgPublicationWindow(env,nowMs){
 // pending_since, consumes no failure and sets no cooldown: the 72 h fallback never counts a local failure. The Film resumes by itself when the retry is due.
 // `nextTick` (Watchlist first-core): retry_at is now, so the next C1 tick can fetch again inside the ten-minute Sync ceiling. Ordinary Films keep the ladder.
 export const DEFER_MINUTES=Object.freeze([1,5,15,60]);
-export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false,priorStreak=0}){
- const row=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
+export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false,priorStreak=0,memo={}}){
+ // `memo` keeps the streak of the first successful read, so a retry after a write whose answer was lost does not count the same failure twice.
+ const row=memo.row??=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
  const streak=Math.max(Number(row?.streak??0),priorStreak)+1;
  const delayMin=nextTick?0:DEFER_MINUTES[Math.min(streak-1,DEFER_MINUTES.length-1)];
  const retryAt=new Date(Date.parse(now)+delayMin*60000).toISOString();
  const guard=await repairGuard(null,leaseId,generation,now);
  await database(env).prepare(`UPDATE catalog_enrichment_state SET transport_streak=?,retry_at=?,updated_at=? WHERE film_id=? AND ((part<>'film' AND status IN ('due','deferred_repair')) OR (part='film' AND reason='check_anchors')) AND ${guard.sql}`).bind(streak,retryAt,now,filmId,...guard.params).run();
  return retryAt;
+}
+// AIR-1290: the storage that failed the Film usually refuses the deferral too, and an unwritten backoff lets the next instance pick the same Film again. The write is retried after growing waits under the same lease and control guards.
+// Engineering default. Bounded: an outage longer than these waits still leaves the Film undeferred, and that is logged. -> boolean
+export const DEFER_RETRY_MS=Object.freeze([2000,8000,20000]);
+async function deferFilmDurably(env,{clock,sleep,tick,...args}){
+ const memo={};
+ for(let attempt=0;;attempt++){
+  try{await deferFilm(env,{...args,now:clock(),memo});return true;}
+  catch(error){
+   if(attempt>=DEFER_RETRY_MS.length){
+    console.warn(JSON.stringify({event:'catalog_enrichment_defer_failed',filmId:args.filmId,class:filmFailure(error).class,attempts:attempt+1,tick}));
+    return false;
+   }
+  }
+  await sleep(DEFER_RETRY_MS[attempt]);
+  try{await renewLease(env,{leaseId:args.leaseId,now:clock()});}catch{/* the write guard still requires a live lease */}
+ }
 }
 // Rows held back by an owner lock on the metadata or by an identity disagreement are not due work for anyone but the owner: they are deferred DURABLY for an hour (guarded by the lease and the control generation) so they leave the head
 // of the index. They carry `reason = 'owner_blocked'`, which keeps them out of the due-time wake: nothing is waiting for the clock, only for the owner. The release of the lock or the anchor change reopens them at once (the reopening effect clears the retry time and the reason). At most DEFER_BLOCKED_LIMIT Films per pick, so the cleanup itself is bounded.
@@ -578,6 +597,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
  if(state.schema==='malformed'||state.schema==='unavailable')return false;
  const universal=state.enabled;
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
+ if((await dueReleaseRows(env,{now,limit:1})).length)return true;
  if(universal){
   if(await mootPending(env)>0)return true;
   const catchup=await readCatchup(env);
@@ -625,7 +645,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -676,6 +696,22 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   const hold=shouldYield?await shouldYield():await epgPublicationWindow(env,nowMs);
   holdCache.at=nowMs;holdCache.value=hold||null;
   return holdCache.value;
+ }
+
+ async function releaseLane(){
+  const rows=await dueReleaseRows(env,{now:clock()});
+  if(!rows.length)return {done:0};
+  const held=await publicationHold();
+  if(held){counts.yields++;return {held,done:0};}
+  let done=0;
+  for(const row of rows){
+   if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))break;
+   done++;counts.releaseChecks++;
+   try{if(await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator})==='transport')break;}
+   catch(error){logFilmFailure(row.film_id,filmFailure(error,'fetch'),{part:'release'});await deferRelease(env,{row,leaseId,generation,now:clock()});}
+  }
+  // a batch the budget cut to nothing is handed over by the loop head
+  return {done:done||1};
  }
 
  async function loop(){
@@ -755,6 +791,10 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
+    // ADR 0321 decision 5: release rechecks have the lowest priority: a small batch only when no other work is runnable.
+    const releases=await releaseLane();
+    if(releases.held)return finish('yield',{wakeAt:new Date(Math.max(releases.held.until??0,Date.parse(clock())+1000)).toISOString(),reason:releases.held.evidence??'epg_publication'});
+    if(releases.done)continue;
     const wakeAt=await earliestWake(env,{now:clock(),universal,reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }
@@ -787,7 +827,8 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     const failure=filmFailure(error,progress.stage);
     logFilmFailure(pick.filmId,failure,{tick:tickId});
     counts.errors++;skip.add(pick.filmId);counts.lastError=((failure.code||failure.name||'error')+'@'+failure.stage).slice(0,80);
-    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore,priorStreak:progress.streak??0});counts.deferred++;}catch{/* the in-run skip still holds */}
+    // a write that stays refused leaves only the in-run skip
+    if(await deferFilmDurably(env,{filmId:pick.filmId,leaseId,generation,clock,sleep:paceSleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms))),tick:tickId,nextTick:firstCore,priorStreak:progress.streak??0}))counts.deferred++;
     if(counts.errors>=3)return finish('error_backoff');
     continue;
    }

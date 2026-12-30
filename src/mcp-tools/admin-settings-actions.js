@@ -151,7 +151,7 @@ register({
 
 const enrichmentRows=async(filmId,env)=>{
  if(!env.DB)return refuse('unavailable',503);
- const rows=(await env.DB.prepare('SELECT part,source,slot,status,reason,updated_at FROM catalog_enrichment_state WHERE film_id=? ORDER BY part,source,slot').bind(filmId).all()).results||[];
+ const rows=(await env.DB.prepare("SELECT part,source,slot,status,reason,updated_at FROM catalog_enrichment_state WHERE film_id=? AND part<>'release' ORDER BY part,source,slot").bind(filmId).all()).results||[];
  return Response.json({filmId,rows:rows.map(row=>({part:row.part,source:row.source,slot:Number(row.slot),status:row.status,reason:row.reason,updatedAt:row.updated_at}))});
 };
 const retryInput=(args,requestId)=>catalogEnrichmentRequest({action:'retry',filmId:args.enrichmentFilmId,part:args.enrichmentPart,source:args.enrichmentSource,expectedRows:args.enrichmentRows,requestId});

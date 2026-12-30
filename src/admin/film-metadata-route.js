@@ -189,7 +189,7 @@ async function filmMetaRefresh(env,filmId,command,digest,at){
  const db=env.DB;
  // the core rows (at most one per source) are the only rows a refresh compares; any state row at all puts the Film in scope
  const stored=(await db.prepare("SELECT part,source,slot,status,updated_at,refresh_epoch,plan_epoch FROM catalog_enrichment_state WHERE film_id=? AND part='core' AND slot=0").bind(filmId).all()).results||[];
- if(!stored.length&&!(await db.prepare('SELECT 1 AS present FROM catalog_enrichment_state WHERE film_id=? LIMIT 1').bind(filmId).first()))return {status:409,body:{error:'not_in_scope',outcome:'rejected'}};
+ if(!stored.length&&!(await db.prepare("SELECT 1 AS present FROM catalog_enrichment_state WHERE film_id=? AND part<>'release' LIMIT 1").bind(filmId).first()))return {status:409,body:{error:'not_in_scope',outcome:'rejected'}};
  const core=new Map(stored.map(row=>[row.source,row]));
  for(const row of command.expectedRows){
   const current=core.get(row.source);

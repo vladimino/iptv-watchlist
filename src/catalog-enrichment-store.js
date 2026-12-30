@@ -525,6 +525,9 @@ function catchupGuard({generation,leaseId,now,row}){
  return {sql:`${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL} AND EXISTS (SELECT 1 FROM catalog_enrichment_catchup WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL)`,params:[...control.params,...lease.params,row.revision,row.cursor]};
 }
 const SEED_COLUMNS="(film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch)";
+// ADR 0321 decision 5: an existing Film with a TMDB id gets its release row from the same page. A Watchlist Film is asked at once; the others are spread over RELEASE_SPREAD_HOURS by rowid, so a pass never becomes one burst of TMDB requests.
+export const RELEASE_SPREAD_HOURS=168;
+const RELEASE_SEED=`INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at,recheck_at) SELECT f.id,'release','tmdb',0,'complete',?,?,CASE WHEN EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) THEN ? ELSE strftime('%Y-%m-%dT%H:00:00.000Z',?,'+'||(1+f.rowid%${RELEASE_SPREAD_HOURS})||' hours') END FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('tmdb','tmdb_tv') AND c.trusted=1 AND c.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)`;
 // -> {progress, state, ...}. One page, or the end of the pass. Idempotent: a repeated or raced step finds the cursor moved and writes nothing.
 export async function catchupStep(env,{generation,leaseId,now,window=CATCHUP_WINDOW}){
  instant(now);
@@ -550,10 +553,12 @@ export async function catchupStep(env,{generation,leaseId,now,window=CATCHUP_WIN
   return {progress:true,state:'open',restarted:true,residual,wakeAt:next};
  }
  const json=JSON.stringify(films),G=guard.sql,last=films[films.length-1];
+ const release=await readSchemaFact(handle,'film_release',async()=>!!await one(handle,"SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_release'"));
  const statements=[
   [`INSERT OR IGNORE INTO catalog_enrichment_state ${SEED_COLUMNS} SELECT f.id,'film','*',0,'active','check_anchors',?,?,0 FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND ${G}`,[now,now,json,...guard.params]],
   [`UPDATE catalog_enrichment_state SET reason='check_anchors',retry_at=NULL,plan_epoch=plan_epoch+1,updated_at=? WHERE ${SETTLED_FILM_ROW} AND film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=catalog_enrichment_state.film_id) AND ${missingExpr('catalog_enrichment_state')} AND ${G}`,[now,json,...guard.params]],
   [`UPDATE catalog_enrichment_state SET held=0 WHERE held=1 AND film_id IN (SELECT value FROM json_each(?)) AND ${G}`,[json,...guard.params]],
+  ...(release?[[RELEASE_SEED+` AND ${G}`,[now,now,now,now,json,...guard.params]]]:[]),
   [`UPDATE catalog_enrichment_catchup SET cursor=?,next_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[last,now,row.revision,row.cursor,...control.params,...lease.params]],
  ];
  try{await batch(env,statements);}catch{return {progress:false,state:'open',reason:'batch_failed'};}

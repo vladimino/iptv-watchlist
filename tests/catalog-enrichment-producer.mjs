@@ -452,7 +452,7 @@ function file0(w){return w.file;}
  assert.equal(meta(w.file),null,'the stale plan wrote no metadata');
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE state='applied'")[0].n,appliedBefore,'and no canonical unit was applied (every unit answered stale; its reservation is abandoned)');
  assert.ok(out.report.units.length>=1&&out.report.units.every(unit=>unit.state==='stale'),'every unit is stale, none failed the Film');
- const partRows=after.filter(row=>row.part!=='film');
+ const partRows=after.filter(row=>row.part!=='film'&&row.part!=='release'); // the release part is never due
  assert.ok(partRows.length>0&&partRows.every(row=>row.status==='due'&&row.refresh_epoch===0),'the part rows created before the move stay due and untouched: nothing was settled by the stale plan: '+JSON.stringify(partRows.map(row=>row.status)));
  void before;
 }
@@ -465,7 +465,7 @@ function file0(w){return w.file;}
  merging.calls=up.calls;
  const snapshot=JSON.stringify(rows(w.file,'SELECT part,source,slot,status,refresh_epoch FROM catalog_enrichment_state ORDER BY 1,2,3'));
  await step(w,merging,at(12));
- const settled=rows(w.file,"SELECT part,status FROM catalog_enrichment_state WHERE part<>'film' AND status NOT IN ('due')");
+ const settled=rows(w.file,"SELECT part,status FROM catalog_enrichment_state WHERE part NOT IN ('film','release') AND status NOT IN ('due')");
  assert.deepEqual(settled,[],'a Film that was merged during the plan has no part row settled by that plan');
  void snapshot;
  assert.equal(meta(w.file),null);
@@ -483,7 +483,7 @@ function file0(w){return w.file;}
  const pending=rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='anchor_changed' AND subject='"+FILM+"' AND state='pending'")[0].n;
  assert.ok(pending>=1,'the anchor change is still an unconsumed inbox event');
  assert.equal(meta(w.file),null,'the plan whose anchors changed wrote no metadata');
- const settled=rows(w.file,"SELECT part,status FROM catalog_enrichment_state WHERE part<>'film' AND status NOT IN ('due')");
+ const settled=rows(w.file,"SELECT part,status FROM catalog_enrichment_state WHERE part NOT IN ('film','release') AND status NOT IN ('due')");
  assert.deepEqual(settled,[],'and settled no part row as current: '+JSON.stringify(out.state));
  assert.ok((out.report?.units||[]).every(unit=>unit.state==='stale'),'every unit answered stale, none failed the Film');
 }
@@ -1545,7 +1545,7 @@ const fresh=async(w,when,name)=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:
 // ---- ADR 0219 amendment 2026-12-26: a part that answers `not found` is not woken by source recovery and stops at the 20th failure ----
 {
  const gone=(()=>{const inner=upstream({});const impl=async url=>String(url).startsWith('https://api.themoviedb.org/')?(impl.calls.push(String(url)),res(404,'{}')):inner(url);impl.calls=[];return impl;});
- const tmdbRows=file=>rows(file,`SELECT part,status,reason,failures,retry_at FROM catalog_enrichment_state WHERE film_id='${FILM}' AND source='tmdb' ORDER BY part`);
+ const tmdbRows=file=>rows(file,`SELECT part,status,reason,failures,retry_at FROM catalog_enrichment_state WHERE film_id='${FILM}' AND source='tmdb' AND part<>'release' ORDER BY part`);
  // a step days later needs its own lease: an expired one writes nothing and would prove nothing
  const later=async(w,fetchImpl,day,over={})=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:'lease-gone-'+(n++)+'-aaaaaaaa',now:at(day*86400)})).leaseId;return step(w,fetchImpl,at(day*86400),over);};
  const set=(file,sql)=>assert.equal(sqlite(file,sql).status,0);
