@@ -3,6 +3,7 @@
 import {database,many} from './film-person-authority.js';
 import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
 import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
+import {readFilmReleaseStates,releaseReady} from './film-release.js';
 import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
 
@@ -11,12 +12,18 @@ export const PAGE_MAX=200;
 const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,at)=>list.slice(at*size,(at+1)*size));
 const fail=(code,detail)=>new CollectionsError(code,detail);
 
-async function titlesOf(env,ids,read){
+export async function titlesOf(env,ids,read=displayTitles){
  const out=new Map();
  for(const part of chunks(ids,CANONICAL_READ_MAX_IDS))for(const [id,entry] of (await read(env,part)).titles)out.set(id,entry);
  return out;
 }
-// The owners' facts of the given Films. `deps` replaces an owner's reader (tests); `readRelease(env,ids) -> Map(filmId -> state)` is the release facts reader, absent until one exists.
+// The release facts of Catalog Enrichment (ADR 0321 decision 5), computed at read time. -> Map(filmId -> 'released'|'unreleased'|'unknown'), or null where the store does not exist: then release filters are refused.
+export async function readReleaseMarks(env,filmIds,{nowMs}={}){
+ if(!await releaseReady(env))return null;
+ const states=await readFilmReleaseStates(env,filmIds,nowMs===undefined?{}:{now:new Date(nowMs).toISOString()});
+ return new Map([...states].map(([id,facts])=>[id,facts.state]));
+}
+// The owners' facts of the given Films. `deps` replaces an owner's reader (tests).
 // The overview shows no Film, so it loads no title or year.
 async function factsOf(env,ids,deps,{overview=false}={}){
  const db=database(env),json=JSON.stringify(ids);
@@ -26,7 +33,7 @@ async function factsOf(env,ids,deps,{overview=false}={}){
   readPersonalMarks(env,ids),
   readFactAuthorities(env),
   ids.length?(deps.readProgramme??readProgrammeSet)(env,{nowMs:deps.nowMs??Date.now()}):{state:'complete',marks:new Map()},
-  deps.readRelease&&ids.length?deps.readRelease(env,ids):null,
+  (deps.readRelease??readReleaseMarks)(env,ids,{nowMs:deps.nowMs}),
  ]);
  const watchlist=await readWatchlistMarks(env,ids,authorities,{wholeSet:true});
  const films=new Map(rows.map(row=>{
@@ -34,7 +41,7 @@ async function factsOf(env,ids,deps,{overview=false}={}){
   return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:readable?own.watched.mark==='watched':null,rated:readable?own.rating.state==='rated':null,watchlist:watchlist.get(row.id)??null,
    programme:programme.marks.get(row.id)??null,release:release?release.get(row.id)??'unknown':null}];
  }));
- return {films,sources:{watchlist:authorities.watchlist.ok===true,programme:programme.state,release:release?'read':'unavailable'}};
+ return {films,sources:{watchlist:authorities.watchlist.ok===true&&[...watchlist.values()].every(mark=>mark!==null),programme:programme.state,release:release?'read':'unavailable'}};
 }
 const membersOf=(list,films)=>list.filter(member=>films.has(member.filmId)).map(member=>({...films.get(member.filmId),sources:member.sources,manual:member.manual,addedAt:member.addedAt}));
 
@@ -60,7 +67,7 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  const facts=await factsOf(env,[...new Set([...members.values()].flat().map(member=>member.filmId))],deps,{overview:true});
  const all=rows.map(row=>{
   const list=membersOf(members.get(row.id),facts.films);
-  return {...row,progress:progressOf(list),segments:segmentsOf(list),members:list};
+  return {...row,progress:progressOf(list),segments:segmentsOf(list),sourceCount:new Set(list.flatMap(member=>member.sources)).size,members:list};
  });
  const unread=all.some(item=>item.progress.state!=='known');
  if(Object.keys(filters).length)requireSources(filters,facts.sources,!unread);

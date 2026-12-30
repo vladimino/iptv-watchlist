@@ -62,7 +62,7 @@ async function claimOwner(db,scheme,value){
  return rows.length===1?survivor(db,rows[0].film_id):null;
 }
 // What the catalogue already holds for the supplied identities: -> {filmId} | {admit:tmdb} | {outcome,reason}.
-async function resolveItem(db,item){
+export async function resolveItem(db,item){
  const supplied=[item.tmdb_id&&['tmdb',item.tmdb_id],item.external_scheme&&[item.external_scheme,item.external_value]].filter(Boolean);
  const held=[],unheld=[];
  if(item.supplied_film_id){const film=await survivor(db,item.supplied_film_id);if(film)held.push(film);}

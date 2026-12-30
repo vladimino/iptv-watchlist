@@ -117,8 +117,8 @@ assert.deepEqual([report.counts.already_member,report.newlyAdmittedFilms,count('
  const before=dump();
  const one=ok(await api('/api/collections/collection:1?sort=added'));
  assert.deepEqual([one.progress.total,one.collectionSources,one.imports.map(item=>item.importKey).sort()],[4,[{sourceKey:'s1',name:'One',url:source.url,films:recommendations}],['k1','k2']]);
- assert.equal(one.sources.release,'unavailable');
- assert.equal((await api('/api/collections/collection:1?release=released')).body.error,'collections_filter_unavailable');
+ assert.equal(one.sources.release,'read');
+ assert.equal(ok(await api('/api/collections/collection:1?release=unknown')).total,one.total);
  assert.equal(ok(await api('/api/collections?sort=name')).total,1);
  assert.equal(ok(await api('/api/collections/exclusions?collectionId=collection:1')).global.length,1);
  assert.equal(ok(await api('/api/collections/imports/k1?outcome=refused')).items.length,3);

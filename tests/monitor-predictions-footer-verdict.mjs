@@ -31,8 +31,12 @@ function world({telegram=false}={}){
  const store=attachMonitor({ctx,env,bucket});
  const M=g(ctx,'Monitor');
  const at=ms=>{clock.now=ms;};
- // A run as the Worker starts it: the lease first (the real acquire), then the run record, latest-run.json and its diagnostic checkpoint (the run objects and the real diagnostic checkpoint).
- const save=async(target,run)=>{const body=JSON.stringify(run);await target.BUCKET.put('enrichment/runs/'+run.runId+'.json',body);await target.BUCKET.put('enrichment/latest-run.json',body);await ctx.diagnosticCheckpoint(target,run);};
+ // Outside D1 authority the run history is the stored R2 diagnostics, which nothing writes any more (AIR-892): the stand-in row carries what the judgement reads.
+ const diagnose=async(target,run)=>{const results=Object.values(run.results);await target.BUCKET.put('enrichment/run-diagnostics/'+String(9999999999999-Date.parse(run.createdAt)).padStart(13,'0')+'-'+run.runId+'.json',JSON.stringify({
+  runId:run.runId,trigger:run.trigger,startedAt:run.createdAt,endedAt:run.completedAt||null,state:run.status==='complete'?'completed':run.status==='partial'?'blocked':run.status,stopReason:run.stopReason||null,
+  leaseAcquiredAt:run.leaseAcquiredAt,firstSubmitAt:run.firstSubmitAt||null,added:results.filter(value=>value==='created').length,updated:results.filter(value=>value==='recalculated').length,failed:Object.keys(run.failures).length}));};
+ // A run as the Worker starts it: the lease first (the real acquire), then the run record and latest-run.json.
+ const save=async(target,run)=>{const body=JSON.stringify(run);await target.BUCKET.put('enrichment/runs/'+run.runId+'.json',body);await target.BUCKET.put('enrichment/latest-run.json',body);await diagnose(target,run);};
  const start=async(runId,ms)=>{at(ms);const lease=await ctx.runnerLease(env,runId,'acquire');assert.equal(lease.status,'owned',runId+' takes the free lease');
   const run={runId,status:'running',trigger:'scheduled',mode:'queued',protocol:'batch_v2',createdAt:iso(ms),leaseAcquiredAt:iso(ms),selectedIds:['h1','h2','h3','h4','h5','h6','h7'],batchSize:7,results:{},failures:{},baseline:{},selectionKind:{}};
   await save(env,run);return run;};

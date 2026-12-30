@@ -32,6 +32,10 @@ for(const name of ['person-card','person-catalog','person-page']){assets['/'+nam
 // AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
 assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8')+'\n'+rareComet,type:'text/javascript'};
+// AIR-1261: «Списки», the Collections overview. The page reads and commands /api/collections.
+assets['/collections']={body:fs.readFileSync('public/collections.html','utf8'),type:'text/html'};
+assets['/collections.js']={body:fs.readFileSync('public/collections.js','utf8'),type:'text/javascript'};
+assets['/collections.css']={body:fs.readFileSync('public/collections.css','utf8'),type:'text/css'};
 // AIR-1251: the events feed beside the notifications. The event lines are public/app.js's own renderer, taken by name with what it uses, not a second copy.
 assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
@@ -61,6 +65,9 @@ assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-a
 assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html','utf8'),type:'text/html'};
 // The owner's archive import page (ADR 0292): the two requests and the pure view over the job read.
 assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
+// AIR-1264: the owner's section «Списки»: exclusions with restore, sources and imports, unsettled import items.
+assets['/admin/collections']={body:fs.readFileSync('public/admin-collections.html','utf8'),type:'text/html'};
+assets['/admin-collections.js']={body:bundleAdmin([fs.readFileSync('src/admin/collections-client.js','utf8'),fs.readFileSync('public/admin-collections.js','utf8')]),type:'text/javascript'};
 // Every page carries the one site header (src/site-header.html); a page without its marker fails the build.
 for(const asset of new Set(Object.values(assets)))if(asset.type==='text/html')asset.body=withSiteHeader(asset.body);
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
@@ -802,6 +809,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scoped('src/domain/collections.js','CollectionsDomain'),
  scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+  'const {readFilmReleaseStates,releaseReady}=FilmRelease;\n'+
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
   'const {CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
@@ -809,7 +817,9 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget}=CallBudget;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
- scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
+  'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
+ scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
   'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
   'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
  fs.readFileSync('src/collections-route.js','utf8'),

@@ -189,6 +189,11 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.doesNotMatch(shown, /data-step|data-reset|<input/);
   assert.match(page.node('#settings-status').textContent, /база ещё не обновлена/);
   assert.doesNotMatch(page.node('#settings-notifications').innerHTML, /Люди/, 'person only when the server lists it');
+  // Every switch has the mark of its reason once the notifications script is on the page.
+  const marks = vm.createContext({Notifications: {icon: kind => `<i>${kind}</i>`}, document: {querySelector: () => ({addEventListener() {}})}, fetch: async () => new Response('{}', {status: 503}), Response});
+  vm.runInContext(script, marks);
+  const all = vm.runInContext(`settingsSwitchesHtml({anticipated: true, find: true, person: true, rare: true, rare_find: true}, false)`, marks);
+  for (const kind of ['anticipated', 'find', 'person', 'rare', 'rare_find']) assert.ok(all.includes(`<span class="set-mark is-${kind}"><i>${kind}</i></span>`), kind);
   await page.toggle('find', false);
   assert.deepEqual(page.calls.at(-1), ['POST', '/api/notification-settings', {kind: 'find', enabled: false}]);
   const lost = await open({lost: true});
