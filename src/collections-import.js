@@ -2,7 +2,7 @@
 // verified TMDB movie through the one admission coordinator. A title and a year are never identity. No queue or scheduler: the owner repeats the call until nothing is pending.
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
-import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem} from './collections-store.js';
+import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,rejectImportItem,settleImportItem} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
@@ -37,8 +37,7 @@ export function importItems(items){
 export async function startImport(env,{importKey,collectionId,source,items,at}){
  const list=importItems(items);
  await getCollection(env,collectionId);
- const {source:stored}=await registerSource(env,{sourceKey:source?.sourceKey,name:source?.name,url:source?.url,at});
- return openImport(env,{importKey,collectionId,sourceKey:stored.sourceKey,items:list,at});
+ return openImport(env,{importKey,collectionId,source:{sourceKey:source?.sourceKey,name:source?.name,url:source?.url},items:list,at});
 }
 
 async function survivor(db,id){

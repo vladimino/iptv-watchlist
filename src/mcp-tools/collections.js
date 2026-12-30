@@ -36,7 +36,8 @@ function action({name,summary,properties,preview,previewRead,confirm,optional=[]
    const state=answer.body,digest=await adminDigest(JSON.stringify([args,state]));
    return {pin:'collection.'+digest.slice(0,32),subject:{kind:'collection',id:name},records:[{id:name,version:digest}],details:state,state};
   },
-  applied:stored=>Boolean(stored.executedAt),
+  // An import step writes, so past the expiry its execution mark proves nothing to replay: the run is refused and the import is read with collection_import_get.
+  applied:stored=>!repeat&&Boolean(stored.executedAt),
   async run(confirmation,env,stored){
    // An executed confirmation is only replayed, so it never undoes a later change. An import is the exception: each run of it takes the next bounded step of the same items.
    if(stored.executedAt&&!repeat)return Response.json({...stored.outcome,replayed:true});

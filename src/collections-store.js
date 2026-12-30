@@ -76,10 +76,11 @@ export async function listCollectionRows(env){
 }
 
 // ---- sources ----
+const sourceInsert=({sourceKey,name,url},now)=>['INSERT INTO collection_source (source_key,name,url,created_at) VALUES (?,?,?,?) ON CONFLICT(source_key) DO NOTHING',[text(sourceKey,200,'sourceKey'),text(name,300,'name'),text(url,2000,'url'),now]];
 // A source is one logical publication: a later edition uses the same key. The first stored name and URL stay; the stored row is returned.
 export async function registerSource(env,{sourceKey,name,url,at}){
- const db=handle(env),key=text(sourceKey,200,'sourceKey');
- const [changed]=await write(db,[['INSERT INTO collection_source (source_key,name,url,created_at) VALUES (?,?,?,?) ON CONFLICT(source_key) DO NOTHING',[key,text(name,300,'name'),text(url,2000,'url'),stamp(at)]]]);
+ const db=handle(env),insert=sourceInsert({sourceKey,name,url},stamp(at)),key=insert[1][0];
+ const [changed]=await write(db,[insert]);
  const row=await one(db,'SELECT source_key,name,url FROM collection_source WHERE source_key=?',[key]);
  return {changed:changed>0,source:{sourceKey:row.source_key,name:row.name,url:row.url}};
 }
@@ -190,17 +191,22 @@ function itemChunks(list){
  return out;
 }
 // Idempotent by key: the same content answers the stored import (whatever its state), a different content is refused. Items are stored before anything is resolved.
-export async function openImport(env,{importKey,collectionId,sourceKey,items,at}){
+// `source` registers the publication in the same batch, so a refused import leaves no source behind.
+export async function openImport(env,{importKey,collectionId,sourceKey:known,source,items,at}){
  const db=handle(env),key=text(importKey,200,'importKey'),list=itemsOf(items),now=stamp(at);
  await requireCollection(db,collectionId);
- if(!(await one(db,'SELECT source_key FROM collection_source WHERE source_key=?',[sourceKey])))throw fail('collection_source_unknown',sourceKey);
+ const insert=source&&sourceInsert(source,now),sourceKey=insert?insert[1][0]:known;
+ if(!insert&&!(await one(db,'SELECT source_key FROM collection_source WHERE source_key=?',[sourceKey])))throw fail('collection_source_unknown',sourceKey);
  const digest=sha256Hex(JSON.stringify({collectionId,sourceKey,items:list}));
+ const held=await importRow(db,key);
+ if(held&&held.content_digest!==digest)throw fail('collection_import_conflict',key);
  let changed;
  try{
-  [changed]=await write(db,[
+  [changed]=(await write(db,[
+   ...(insert?[insert]:[]),
    ['INSERT INTO collection_import (import_key,collection_id,source_key,content_digest,started_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(import_key) DO NOTHING',[key,collectionId,sourceKey,digest,now,now]],
    ...itemChunks(list).map(json=>["INSERT INTO collection_import_item (import_key,item_key,supplied_film_id,tmdb_id,external_scheme,external_value,title,year) SELECT ?,json_extract(value,'$.itemKey'),json_extract(value,'$.filmId'),json_extract(value,'$.tmdbId'),json_extract(value,'$.externalScheme'),json_extract(value,'$.externalValue'),json_extract(value,'$.title'),json_extract(value,'$.year') FROM json_each(?) WHERE EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open' AND content_digest=?) ON CONFLICT(import_key,item_key) DO NOTHING",[key,json,key,digest]]),
-  ]);
+  ])).slice(insert?1:0);
  }catch(error){
   if(/constraint failed|cannot store/i.test(String(error?.message)))throw fail('collection_invalid','items');
   throw error;

@@ -100,6 +100,13 @@ const settled=dump(),requests=asked.length;
 report=ok(await api('/api/collections',run));
 assert.deepEqual([report.changed,report.newlyAdmittedFilms,asked.length,dump()===settled],[false,2,requests,true]);
 assert.equal((await api('/api/collections',{...run,items:items.slice(1)})).body.error,'collection_import_conflict');
+// A refused import registers no source.
+{
+ const sources=count('collection_source'),fresh={sourceKey:'refused',name:'Refused',url:'https://example.com/r'};
+ for(const [over,error] of [[{importKey:'k1'},'collection_import_conflict'],[{importKey:'r2',items:[{itemKey:'x',tmdbId:'100'},{itemKey:'x',tmdbId:'101'}]},'collection_invalid'],[{importKey:'r3',items:[{itemKey:'x',title:'t'.repeat(5000)}]},'collection_invalid']])
+  assert.equal((await api('/api/collections',{...run,items:items.slice(1),source:fresh,...over})).body.error,error);
+ assert.equal(count('collection_source'),sources);
+}
 // A later edition of the same source and the same films: no second Film, no second recommendation.
 const recommendations=count('collection_recommendation');
 report=ok(await api('/api/collections',{...run,importKey:'k2',items:[{itemKey:'x',tmdbId:'100'},{itemKey:'y',tmdbId:'100'}]}));
@@ -160,6 +167,18 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.deepEqual([first.counts,first.newlyAdmittedFilms,first.import.state],[{added:5,pending:2},5,'open']);
  const second=good(await go('collection_import',confirmation));
  assert.deepEqual([second.counts,second.newlyAdmittedFilms,second.import.state,second.size],[{added:7},7,'processed',{before:1,after:8}]);
+ // Past the expiry a run takes no further step, whether or not items are still pending.
+ {
+  const late=await confirm('collection_import',{collectionImportKey:'m3',collectionId:id,collectionSource:source,collectionItems:ids.map((_,at)=>({itemKey:'e'+at,tmdbId:String(400+at)}))});
+  for(let at=0;at<ids.length;at++)movies.set(String(400+at),movie(String(400+at)));
+  assert.equal(good(await go('collection_import',late)).counts.pending,2);
+  const before=dump(),asks=asked.length,RealDate=Date,later=RealDate.now()+11*60000;
+  globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[later]));}static now(){return later;}};
+  let refused;
+  try{refused=await go('collection_import',late);}finally{globalThis.Date=RealDate;}
+  assert.deepEqual([refused.error,refused.data.error,asked.length,dump()===before],[true,'confirmation_expired',asks,true]);
+  await act('collection_import_close',{collectionImportKey:'m3'});
+ }
  const open=await confirm('collection_import',{collectionImportKey:'m2',collectionId:id,collectionSource:source,collectionItems:[{itemKey:'z',tmdbId:'999999'}]});
  movies.set('999999',500);
  assert.equal(good(await go('collection_import',open)).counts.pending,1);

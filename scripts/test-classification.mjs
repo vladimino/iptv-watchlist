@@ -88,6 +88,10 @@ export const FILES={
  "collections-api.mjs": {
   "suite": "core",
   "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds."
+  },
+ "film-release.mjs": {
+  "suite": "core",
+  "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
  },
  "collections.mjs": {
   "suite": "core",
