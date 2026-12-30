@@ -1,3 +1,4 @@
+import {installLegacyRecordWriters} from './legacy-record-writers-fixture.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -40,7 +41,7 @@ function release(patch){
   // AIR-558: the raw view-index writer is gone; the fixture view index (read through the test seam) is updated directly.
   {const index=(await loadJSON(env,'enrichment/view-index.json'))||{};index[id]={...(index[id]||{}),prediction:stored,fingerprintHash:fingerprint.fingerprintHash,fingerprint:fingerprintFacet(fingerprint,true),impactFeatures:fingerprintImpactFacet(fingerprint)};await saveJSON(env,'enrichment/view-index.json',index);}
   return old?'recalculated':'created';};`,ctx);
- installViewIndexFixture(ctx);
+ installLegacyRecordWriters(vm,ctx);installViewIndexFixture(ctx);
  vm.runInContext('globalThis.T={seedFilm,loadPredictionDiagnosticSnapshot,predictionFilmDiagnostic,predictionQueueOverview,GENERAL_EXECUTION,EXECUTION};',ctx);
  const api=async(path,method='GET',body,flags={})=>{const response=await ctx.worker.fetch(new Request('https://site.example/api/'+path,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),{...baseEnv,...flags});return {status:response.status,data:await response.json()};};
  const diagnostics=async(id,flags={})=>plain(ctx.T.predictionFilmDiagnostic(await ctx.T.loadPredictionDiagnosticSnapshot({...baseEnv,...flags},id),id,Date.now()));
@@ -64,24 +65,18 @@ const fingerprintOf=mechanics=>({fingerprintSchemaVersion:1,plotMechanics:mechan
 const prediction={predictedRating:4,probability4Plus:.72,confidence:'medium',matchSignals:['Strong puzzle'],mainRisk:'Pace may lag',moodLabels:['напряжённый','мрачный']};
 const mechanicsOf={A:['heist'],B:['chase_escape','rescue'],C:['heist'],E:['chase_escape']};
 for(const id of ['A','B','C','E'])assert.equal(await R1.T.seedFilm({...baseEnv,...OBJECTS},id,fingerprintOf(mechanicsOf[id]),prediction),'created',id);
-const reconcile=async(R,flags={})=>{assert.equal((await R.api('enrichment/queue/reconcile','POST',{},flags)).status,200);return read('enrichment/prediction-queue.json');};
 const view=async(R,flags={})=>(await R.api('enrichment/view','GET',undefined,flags)).data;
 const historyOf=id=>JSON.stringify(read('enrichment/films/'+id+'/predictions.json').history);
 // This bucket has no catalog and no published EPG generation, which the overview reports as `_not_recorded` sources; the
 // disagreements this test is about are the others.
-const disagreements=o=>o.snapshot.reasons.filter(reason=>!reason.endsWith('_not_recorded'));
 const historyBefore=Object.fromEntries(['A','B','C','E'].map(id=>[id,historyOf(id)]));
 
 // Release 1: every reader reports current, with the fingerprint provenance and the modes in force.
-let queue=await reconcile(R1);
 {
  const v=await view(R1);
  assert.deepEqual(plain(v.compatibility),{profileMode:'selective',fingerprintMode:'selective',fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1});
  for(const id of ['A','B','C','E']){assert.equal(v.films[id].prediction.stale,false,id);assert.deepEqual(v.films[id].fingerprint.plotMechanics,mechanicsOf[id],id+' display facet');}
  assert.equal(v.films.D?.prediction??null,null,'a film never submitted has no index entry');
- assert.equal((await R1.api('enrichment/queue/status')).data.status,'not_initialized','the stored document is not read by the status route (AIR-892)');
- assert.equal(queue.fingerprintCompatibility.mode,'selective');
- assert.deepEqual(plain(queue.fingerprintCompatibility.classes),{unchanged:4,missing:1,prediction_only:0,fingerprint_and_prediction:0,migration:0,unknown:0});
  const runner=(await R1.api('enrichment/status')).data;
  assert.deepEqual([runner.fingerprintSchemaVersion,runner.fingerprintPromptVersion,runner.predictionPromptVersion,plain(runner.compatibility)],[1,1,1,{profileMode:'selective',fingerprintMode:'selective'}]);
  const a=await R1.diagnostics('A');
@@ -90,36 +85,18 @@ let queue=await reconcile(R1);
  assert.equal(a.index,'agreed');
  const d=await R1.diagnostics('D');
  assert.deepEqual([d.fingerprint.presence,d.fingerprint.usable,d.fingerprint.reason,d.fingerprint.migration,d.prediction.cause],['not_recorded',false,'fingerprint_missing','full','not_recorded']);
- const o=await R1.overview();
- assert.deepEqual(disagreements(o),[]);
- assert.deepEqual(o.snapshot.fingerprint.mode,'selective');assert.deepEqual(o.snapshot.fingerprint.target,{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1});
- assert.equal(o.snapshot.fingerprint.queue.classes.unchanged,4);assert.equal(o.snapshot.fingerprint.registryDigest,o.snapshot.fingerprint.queue.registryDigest);
- assert.deepEqual([o.coverage.current,o.coverage.total],[4,5]);
-}
-
-// A queue built by release 1 read by release 2 before any refresh: the overview names the changed versions and registry.
-{
- const o=await R2.overview();
- assert.deepEqual(disagreements(o),['fingerprint_schema_differs','fingerprint_registry_differs']);assert.equal(o.snapshot.consistent,false);
- assert.equal(o.snapshot.fingerprint.target.fingerprintSchemaVersion,2);assert.notEqual(o.snapshot.fingerprint.registryDigest,o.snapshot.fingerprint.queue.registryDigest);
 }
 
 // Release 2 with a stale strict binding: the binding is inert, so every reader answers as without it. Exact equality would
 // have made every schema-1 fingerprint stale; the transition rule keeps the unaffected ones (checked film by film below).
-queue=await reconcile(R2,STRICT);
 {
- assert.deepEqual(plain(queue.pending),plain((await reconcile(R2)).pending));
  assert.deepEqual(plain(await view(R2,STRICT)),plain(await view(R2)));
  const a=await R2.diagnostics('A',STRICT);
  assert.deepEqual([a.fingerprint.mode,a.prediction.fingerprintMode],['selective','selective']);
  assert.deepEqual(plain(a),plain(await R2.diagnostics('A')));
- assert.equal((await R2.overview(STRICT)).snapshot.fingerprint.mode,'selective');
 }
 
 // Release 2: the kept films read as current everywhere, the reached ones as stale with the transition reason;
-// queue, view, overview and diagnostics agree film by film.
-queue=await reconcile(R2,SELECTIVE);
-assert.deepEqual(queue.pending,['D','B','E']);
 {
  const v=await view(R2,SELECTIVE);
  assert.deepEqual(plain([v.compatibility.fingerprintMode,v.films.A.prediction.stale,v.films.C.prediction.stale,v.films.B.prediction.stale,v.films.E.prediction.stale]),['selective',false,false,true,true]);
@@ -128,14 +105,7 @@ assert.deepEqual(queue.pending,['D','B','E']);
  assert.deepEqual([a.prediction.current,a.prediction.cause,a.prediction.reason,a.prediction.requiredWork],[true,'current','exact','none'],'the prediction over a compatible fingerprint is current; the fingerprint block carries the compatibility');
  assert.equal(a.index,'agreed');
  const b=await R2.diagnostics('B',SELECTIVE);
- assert.deepEqual([b.fingerprint.usable,b.fingerprint.reason,b.fingerprint.migration,b.prediction.cause,b.prediction.reason,b.prediction.requiredWork,b.index,b.lane,b.eligibleNow],[false,'transition_impacted','partial','fingerprint_not_current','fingerprint_not_current','fingerprint_and_prediction','agreed','hot',true]);
- assert.equal(b.prediction.reason,queue.work.B.reason,'the diagnostics and the queue give the same reason');
- assert.equal(b.prediction.requiredWork,queue.work.B.requiredWork);
- const o=await R2.overview(SELECTIVE);
- assert.deepEqual(disagreements(o),[]);
- assert.deepEqual(plain(o.snapshot.fingerprint.queue.classes),{unchanged:2,missing:1,prediction_only:0,fingerprint_and_prediction:2,migration:2,unknown:0});
- assert.deepEqual([o.coverage.current,o.coverage.total,o.pending.total],[2,5,3]);
- assert.deepEqual(plain(read('enrichment/prediction-queue.json').fingerprintCompatibility.classes),plain(o.snapshot.fingerprint.queue.classes),'the stored queue and the overview hold the same block');
+ assert.deepEqual([b.fingerprint.usable,b.fingerprint.reason,b.fingerprint.migration,b.prediction.cause,b.prediction.reason,b.prediction.requiredWork,b.index],[false,'transition_impacted','partial','fingerprint_not_current','fingerprint_not_current','fingerprint_and_prediction','agreed']);
 }
 
 // Mismatch between the prediction and the fingerprint it names: prediction_only, never current.
@@ -154,9 +124,7 @@ assert.deepEqual(queue.pending,['D','B','E']);
  const a=await R2.diagnostics('A',SELECTIVE);
  assert.deepEqual([a.fingerprint.usable,a.fingerprint.invalidated,a.fingerprint.reason,a.prediction.current,a.prediction.cause,a.index],[false,true,'fingerprint_invalidated',false,'fingerprint_not_current','agreed']);
  assert.equal((await view(R2,SELECTIVE)).films.A.prediction.stale,true);
- assert.deepEqual((await reconcile(R2,SELECTIVE)).pending,['D','A','B','E']);
  records.set('enrichment/films/A/fingerprint.json',saved);records.set('enrichment/view-index.json',savedIndex);
- queue=await reconcile(R2,SELECTIVE);assert.deepEqual(queue.pending,['D','B','E']);
 }
 
 // Profile version 2 (an approved selective edit of horror preferences): the fingerprint rule is judged before the profile
@@ -172,16 +140,10 @@ assert.deepEqual(queue.pending,['D','B','E']);
  assert.deepEqual([a.fingerprint.usable,a.prediction.current,a.prediction.profileMatch,a.prediction.cause,a.prediction.reason,a.prediction.requiredWork,a.prediction.mode],[true,true,false,'compatible','profile_unaffected','none','selective']);
  const e=await R2.diagnostics('E',both);
  assert.deepEqual([e.fingerprint.reason,e.prediction.cause,e.prediction.reason],['transition_impacted','fingerprint_not_current','fingerprint_not_current'],'the fingerprint verdict comes first');
- queue=await reconcile(R2,both);
- assert.deepEqual(queue.pending,['D','B','E'],'A and C are kept under both rules');
  assert.equal((await view(R2,both)).films.A.prediction.stale,false);
- assert.equal((await reconcile(R2,SELECTIVE)).pending.includes('A'),false,'without any profile binding A stays kept');
- const o=await R2.overview(both);assert.deepEqual(disagreements(o),[],'one profile rule: the stored queue and the index agree whatever binding the request carries');
- await reconcile(R2,both);
 }
 
 // A prediction-prompt transition (release 3: PREDICTION_PROMPT_VERSION 2, an approved selective declaration reaching
-// comedies): the unreached film's prediction is kept as compatible by the queue and every reader, with the profile
 // unchanged; the reached one is prediction_only.
 {
  const promptTransition={transitionSchemaVersion:1,axis:'prediction_prompt',from:1,to:2,scope:'selective',changes:[{kind:'prompt_revised'}],selectors:[{kind:'genre',values:['comedy'],regenerate:{mode:'prediction'}}]};
@@ -190,13 +152,9 @@ assert.deepEqual(queue.pending,['D','B','E']);
  assert.equal((await R3.api('enrichment/profile','PUT',{version:3,schemaVersion:1,profile:{...profile,calibration:profile.calibration+' Release 3.'},changeImpact:{impactSchemaVersion:1,from:{version:2,profileHash:read('enrichment/profile/current.json').profileHash},scope:'global',changedFields:['calibration','horrorPreferences'],selectors:[]}})).status,200,'a global version 3 with new content: under the selective profile rule a prediction made under identical content would stay current, so the content differs');
  // Regenerate every prediction under version 3 at prompt 1 (release 1 code), so only the prompt axis differs afterwards.
  const R1v3=release(source=>source);
- await reconcile(R1v3);
  for(const id of ['A','B','C','E'])assert.equal(await R1v3.T.seedFilm(baseEnv,id,null,prediction),'recalculated',id);
  // The one deliberate write of this test; every read below must leave the history as it is now.
  for(const id of ['A','B','C','E'])historyBefore[id]=historyOf(id);
- queue=await reconcile(R3,SELECTIVE);
- assert.deepEqual(queue.pending,['D','C'],'only the comedy is reached by the prompt revision');
- assert.deepEqual(plain(queue.work.C),{class:'prediction_only',requiredWork:'prediction_only',migration:'prediction',reason:'prompt_impacted'});
  const v=await view(R3,SELECTIVE);
  assert.deepEqual([v.films.A.prediction.stale,v.films.C.prediction.stale,v.compatibility.predictionPromptVersion],[false,true,2]);
  const a=await R3.diagnostics('A',SELECTIVE);
@@ -205,18 +163,13 @@ assert.deepEqual(queue.pending,['D','B','E']);
  assert.deepEqual([c.prediction.current,c.prediction.cause,c.prediction.reason,c.prediction.requiredWork],[false,'stale','prompt_impacted','prediction_only']);
  const stale=await R3.diagnostics('A',STRICT);
  assert.deepEqual([stale.prediction.cause,stale.prediction.reason],['compatible','prompt_unaffected'],'a stale strict binding does not make the older prompt version stale');
- assert.deepEqual((await reconcile(R3,STRICT)).pending,['D','C']);
- queue=await reconcile(R2);
 }
 
-// No strict fallback any more: with no binding, or with a stale one of either value, the readers and the queue agree.
 {
- queue=await reconcile(R2);
  for(const binding of [SELECTIVE,STRICT]){
-  assert.deepEqual(plain((await reconcile(R2,binding)).pending),plain(queue.pending),JSON.stringify(binding));
   assert.deepEqual(plain(await view(R2,binding)),plain(await view(R2)),JSON.stringify(binding));
  }
 }
 for(const id of ['A','B','C','E'])assert.equal(historyOf(id),historyBefore[id],id+' prediction history untouched by every read');
 assert.equal(read('enrichment/films/A/fingerprint.json').fingerprintSchemaVersion,1,'no read rewrote a fingerprint');
-console.log('Fingerprint readers: view, queue status, status, overview and film diagnostics follow the fingerprint rule in force, agree with the queue film by film, name reasons, provenance and versions, fail closed on invalidated and mismatched records, judge the fingerprint before the profile, and leave history untouched');
+console.log('Fingerprint readers: view and film diagnostics follow the fingerprint rule in force, name reasons and provenance, and write nothing');

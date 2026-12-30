@@ -3073,6 +3073,10 @@ export const FILES={
  "film-prediction-held-recovery-lib.mjs": {
   "suite": "core"
  },
+ "legacy-record-writers-fixture.mjs": {
+  "suite": "support",
+  "note": "AIR-892 library: the retired per-film record writers, kept for seeding reader tests. Not a test."
+ },
  "legacy-prediction-runner-retired.mjs": {
   "suite": "core"
  },
