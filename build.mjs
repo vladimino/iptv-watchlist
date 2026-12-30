@@ -679,6 +679,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/domain/canonical-person-membership.js','DomainPersonMembership','const {canonicalPersons,nativeKey}=DomainCanonicalPerson;\n'+
   'const {stableJson}=PersonKeys;'),
  scopedImports('src/person-same-film-facts.js','PersonSameFilmFacts','const {many}=FilmPersonAuthority;\n'+
+  'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
   'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),

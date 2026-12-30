@@ -174,8 +174,8 @@ export function connectedStep({links = [], personOfRecord = {}, personIds = [], 
   return basisJoin && new Set(personIds.map(find)).size === 1;
 }
 
-// TMDB often stores a Cyrillic string as `original_name` (ADR 0296 context): it is a localization, not the original, so it says nothing about two originals differing. Every other
-// script counts: two originals in different scripts are still two different names, and stay with the owner.
+// A side's originals are TMDB's `original_name` where a record holds a non-Cyrillic one (`readSameFilmFacts`), else the derived original of the search index, which prefers a Cyrillic credit name.
+// A Cyrillic value is a Russian spelling, so it says nothing about two originals differing. Every other script counts: two originals in different scripts are two names, and stay with the owner.
 const CYRILLIC = /\p{Script=Cyrillic}/u;
 const comparableOriginals = person => (person.originals || []).filter(name => !CYRILLIC.test(name));
 

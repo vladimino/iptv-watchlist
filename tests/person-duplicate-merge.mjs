@@ -58,7 +58,7 @@ assert.equal(access.seen.written, 0);
   const source = ['client', 'person-name-client', 'person-client', 'person-owner-client', 'person-view', 'person-merge-view', 'person-merge-client', 'person-duplicates'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
   const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
   const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, Intl, Date, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-  vm.runInContext(escapeSource + '\n' + source + '\nglobalThis.api={adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
+  vm.runInContext(escapeSource + '\n' + source + '\nglobalThis.api={adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick,adminDuplicatesMarkup};', ctx);
   const host = {innerHTML: '', hidden: true, addEventListener() {}};
   const wait = async done => { for (let i = 0; i < 500 && !done(); i += 1) await new Promise(resolve => setTimeout(resolve, 20)); };
   ctx.api.adminDuplicatesBind(host, () => {}, {fetch});
@@ -69,6 +69,9 @@ assert.equal(access.seen.written, 0);
   await ctx.api.adminDuplicatesClick({target: {closest: selector => (selector === '[data-auto-list]' ? {} : null)}});
   assert.match(host.innerHTML, /data-duplicate="person:actor\/jet-li"/);
   assert.match(host.innerHTML, />Скрыть объединяемые</);
+  // With nothing left to the owner, the auto line is not followed by «no duplicates».
+  assert.doesNotMatch(ctx.api.adminDuplicatesMarkup({...ctx.api.adminDuplicates, pairs: [], dismissed: []}), /дублей нет/);
+  assert.match(ctx.api.adminDuplicatesMarkup({...ctx.api.adminDuplicates, pairs: [], auto: [], dismissed: [['a', 'b']]}), /дублей нет/);
   assert.match(host.innerHTML, /2 фильма · 2 фильма<\/span>/, 'both counts of a pair, on the role line');
 }
 
@@ -238,6 +241,20 @@ assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
   const verdict = (a, b) => judgeSameFilmName({persons: [person('person:a', a), person('person:b', b)]})[0].refused;
   assert.equal(verdict(['jet li'], ['джет ли']), null);
   assert.equal(verdict(['李连杰'], ['jet li']), 'originals_differ', 'two scripts are two names: the owner decides');
+}
+
+// ---- TMDB's own original_name decides, not the derived Cyrillic one ----
+{
+  const A = 'person:actor/lee-way', B = 'person:tmdb_actor/502';
+  const file = await duplicatesWorld({films: [['film:hero', 'Hero'], ['film:kingdom', 'Kingdom']], published: ['hero'],
+    people: [[A, 'Ли Вэй', 'actor', 'film:hero'], [B, 'Ли Вэй', 'actor', 'film:kingdom']], credits: [[A, 'film:kingdom', 'actor', 3], [B, 'film:hero', 'actor', 3]]});
+  const view = async () => (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
+  const merging = async () => (await view()).auto.some(pair => pair.includes(A));
+  assert.equal(await merging(), true, 'no stored original: the derived one is compared as before');
+  for (const [id, value] of [[A, 'Lee Way'], [B, 'Li Wei']]) exec(file, `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('${id}','${id}','original_name','${value}','tmdb','original_name','${AT}');`);
+  const answer = await view();
+  assert.equal(await merging(), false, 'two different originals never merge');
+  assert.ok(answer.pairs.some(pair => pair.includes(A) && pair.includes(B)), 'the owner is still offered the pair');
 }
 
 // ---- the film count beside a name: in the pair lines and in the Person search rows ----

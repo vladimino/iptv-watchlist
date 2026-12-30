@@ -70,7 +70,8 @@ function adminDuplicatesMarkup(model) {
   const rows = model.pairs.slice(0, model.shown).map(adminDuplicatesRow).join('');
   // Pairs whose People could not be read are not «no duplicates». The answer covers the People of the programme only.
   const empty = model.pairs.length ? '<p class="pl-note" role="alert">Имена не прочитаны. <button type="button" class="pc-link" data-duplicates-restart>Повторить</button></p>'
-    : '<p class="pl-note" role="status">Среди людей из программы возможных дублей нет.</p>';
+    // Nothing is left to the owner, but the pairs above are still duplicates.
+    : model.auto.length ? '' : '<p class="pl-note" role="status">Среди людей из программы возможных дублей нет.</p>';
   const list = !rows ? empty
     : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
   // What merges by itself stands above the manual lines, so a long list does not bury it.
