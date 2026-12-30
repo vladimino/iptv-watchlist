@@ -1484,7 +1484,8 @@ async function refreshQueueCounts(env,{after=null,retryBy=0,keep=null,pause=ms=>
    census=await reader.operation({legacy:async()=>null,filmId:()=>reader.census()});
    break;
   }catch(error){
-   const again=!retried&&d1Overloaded(error)&&Date.now()+DISPLAY_CENSUS_RETRY_PAUSE_MS<=retryBy;
+   // the computed reader reports a route read that D1 refused as `route_unreadable` and drops the cause, so that code is repeated too
+   const again=!retried&&(d1Overloaded(error)||error?.code==='route_unreadable')&&Date.now()+DISPLAY_CENSUS_RETRY_PAUSE_MS<=retryBy;
    report({written:false,reason:'failed',error:code(error),...(again?{retry:true}:{})});
    if(!again)return null;
    retried=true;await pause(DISPLAY_CENSUS_RETRY_PAUSE_MS);
