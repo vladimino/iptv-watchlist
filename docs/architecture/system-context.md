@@ -25,7 +25,7 @@ flowchart LR
     worker -->|authorized EPG requests| epg
     worker -->|authorized discovery requests| tmdb
     github -->|verified Worker build| worker
-    worker -.->|named shadow run, arm D only; ADR 0329 Proposed| pages
+    worker -.->|named shadow run, arm D only; ADR 0329| pages
     legacy -.->|historical archive only; no live sync| r2
     classDef boundary fill:#eef5ff,stroke:#5279a9,color:#142c45
     class accessWeb,accessMcp boundary
@@ -37,6 +37,6 @@ All browser and MCP HTTP routes use **one Worker**, but the exact `/mcp` path ha
 
 The dotted legacy line signifies *historical transfer provenance*, **not** an active data replication process or an operational path. The historical Site remains a separate reserve and must not be used as a writer. Authority is per domain: D1 `iptv` is authoritative for canonical Film/Person, the metadata cache, mutable predictions, published EPG and watchlist, Discovery, ratings documents and owner reviews, and R2 holds immutable bodies, raw inputs, archive segments and compatibility mirrors. See [authority per domain](persistence-and-migration.md#authority-per-domain).
 
-A named prediction shadow run of research arm `D` fetches third-party publication pages as untrusted input and stores none of their text ([reading a publication](prediction-pipeline.md#worker-executor-adr-0318-disabled), [ADR 0329](../adr/0329-a-shadow-arm-may-read-author-publications.md), Proposed). No other run does.
+A named prediction shadow run of research arm `D` fetches third-party publication pages as untrusted input and stores none of their text ([reading a publication](prediction-pipeline.md#worker-executor-adr-0318-disabled), [ADR 0329](../adr/0329-a-shadow-arm-may-read-author-publications.md)). No other run does.
 
 See [MCP security ADR](../adr/0004-mcp-access-boundary.md), [external tasks ADR](../adr/0005-external-chatgpt-tasks.md) and [migration boundary](../adr/0017-staged-d1-migration.md).

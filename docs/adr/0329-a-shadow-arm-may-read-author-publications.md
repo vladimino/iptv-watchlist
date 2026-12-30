@@ -1,9 +1,9 @@
 # ADR 0329: A named shadow run may read third-party author publications
 
-**Status:** Proposed  
-**Original decision date:** unknown (not decided)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** not documented  
+**Approval source:** [owner decision recorded on PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591#issuecomment-8224254193)  
 **Related work:** [AIR-1282](https://trello.com/c/dof8QdSQ), [PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591)  
 **Supersedes:** None (would amend [ADR 0318](0318-the-worker-computes-predictions-on-workers-ai.md) decisions 2 and 5 for this run only)  
 **Superseded by:** None
@@ -23,6 +23,8 @@ Only a named `shadow` run whose research arm is `D` may fetch publication pages:
 
 `on` runs, ordinary `shadow` runs and arms `A`–`C` fetch no publication. Not decided: whether a computing run may ever read publications.
 
+**Selected option:** arm `D` of a named shadow run reads up to three author publications per Film; no full text is stored; the short excerpts of arms `A`–`D` stay in the Workflow output.
+
 ## Alternatives considered
 
 - **Search excerpts only (arms `A`–`C`).** No new outbound host; the directive's arm `D` cannot be measured.
@@ -40,7 +42,7 @@ Reverting the code removes the path; no stored data depends on it. A run still n
 
 ## Evidence
 
-- **Original decision:** not documented
+- **Original decision:** [owner decision recorded on PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591#issuecomment-8224254193)
 - **Implementation:** [PR 2591](https://github.com/vladimino/iptv-watchlist/pull/2591)
 - **Dated verification:** not recorded; offline tests only
 - **Uncertainty:** whether the publications improve research or prediction (that is what E3a measures)
