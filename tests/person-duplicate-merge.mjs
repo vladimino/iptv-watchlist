@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {duplicatesWorld, adminHarness, LB, TMDB, OTHER} from './support/person-duplicates-fixture.mjs';
-import {exec, rows, rev, ownerName, reindex, AT} from './support/person-search-fixture.mjs';
+import {exec, rows, rev, ownerName, reindex, bulkPersons, AT} from './support/person-search-fixture.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {mergeDuplicatePeople, PERSON_DUPLICATE_PROJECTION} from '../src/person-duplicate-sweep.js';
 import {mergePersons} from '../src/canonical-person-membership.js';
 import {readNamesakes} from '../src/person-same-film-facts.js';
 import {PersonSearchIndex} from '../src/person-search-index-access.js';
+import {judgeSameFilmName} from '../src/domain/canonical-person-membership.js';
 import {previewOwnerCommand} from '../src/canonical-person-owner-preview.js';
 import {confirmOwnerCommand} from '../src/canonical-person-owner-preview.js';
 
@@ -186,6 +187,37 @@ assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
   assert.deepEqual(crowded, [{term: 'x', ids: [F, G], auto: false}]);
   const query = PersonSearchIndex.namesakesOf(JSON.stringify([F]), 1);
   assert.deepEqual((await db.prepare(query.sql).bind(...query.params).all()).results.map(row => [row.person_id, row.other_id]), [[F, null]], 'the real statement answers a crowded name with no other holder');
+}
+
+// ---- second review of PR 2620 ----
+{
+  const id = n => 'person:tmdb_actor/' + n;
+  const J = 'person:actor/jo-kim', K = id(2006), L = 'person:actor/lee-one', M = id(2007);
+  const file = await duplicatesWorld({films: [['film:hero', 'Hero']], published: ['hero'],
+    people: [[J, 'Jo Kim', 'actor', 'film:hero'], [K, 'Jo Kim', 'actor', 'film:hero'], [L, 'Lee One', 'actor', 'film:hero'], [M, 'Lee Two', 'actor', 'film:hero']]});
+  // one machine-written Russian name over two different originals
+  ownerName(file, L, 'Общее Имя');
+  ownerName(file, M, 'Общее Имя');
+  await reindex(file, [L, M]);
+  // fifty more holders of the name of J and K
+  bulkPersons(file, Array.from({length: 50}, (_, n) => ['person:actor/crowd-' + n, null]));
+  exec(file, Array.from({length: 50}, (_, n) => `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','jo kim','person:actor/crowd-${n}',0,4);`).join('\n'));
+  const view = await (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
+  for (const [a, b] of [[J, K], [L, M]]) {
+    assert.ok(sorted(view.pairs).includes([a, b].sort().join(' | ')), 'offered to the owner: ' + a);
+    assert.ok(!sorted(view.auto).includes([a, b].sort().join(' | ')), 'never merged by itself: ' + a);
+    await assert.rejects(mergePersons(env(file), {mergeId: 'y:' + a, personIds: [a, b].sort(), expectedRevisions: {[a]: rev(file, a), [b]: rev(file, b)}, basis: 'co_credit', sameFilmName: true, at: AT}), {code: 'person_merge_unproven'});
+  }
+  const film = ['film:x'], person = (pid, names, originals) => ({id: pid, names, originals, films: film, keys: [], rejected: [], split: false});
+  assert.equal(judgeSameFilmName({persons: [person('person:a', ['n'], ['one']), person('person:b', ['n'], ['two'])]})[0].refused, 'originals_differ');
+  assert.equal(judgeSameFilmName({persons: [person('person:a', ['n'], ['one']), person('person:b', ['n'], [])]})[0].refused, null);
+
+  // The cap sits inside the lookup value: a crowded name seeks no holder at all.
+  const query = PersonSearchIndex.namesakesOf(JSON.stringify([J]), 50);
+  assert.match(query.sql, /n\.term=CASE WHEN a\.holders<=\? THEN a\.term END/);
+  assert.doesNotMatch(query.sql, /ON a\.holders<=\?/);
+  const db = d1Standin(file);
+  assert.deepEqual((await db.prepare(query.sql).bind(...query.params).all()).results.map(row => row.other_id), [null]);
 }
 
 console.log('person duplicate merge OK');

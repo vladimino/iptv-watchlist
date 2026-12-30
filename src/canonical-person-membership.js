@@ -35,7 +35,7 @@ import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readNamesakes, readSameFilmFac
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
-import {AUTO_NAME_MASK, MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, judgeSameFilmName, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
+import {AUTO_NAME_MASK, MERGE_PERSON_CAP, PERSON_NAMESAKE_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, judgeSameFilmName, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
 // `owner` is not a basis a caller can claim on its own word: it is accepted only when the owner-review authority STORED an owner `same` between the decided records (src/canonical-person-owner.js).
@@ -411,7 +411,7 @@ async function sameFilmNameProof(db, ids) {
   ];
   const named = group.edges.flatMap(edge => edge.personIds.map(id => [edge.name, id]));
   const credited = group.edges.flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
-  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0))=?", [boundedJson(named), named.length]));
+  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x2 WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x2.value,'$[0]') AND t.person_id=json_extract(x2.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0) AND (SELECT COUNT(*) FROM (SELECT 1 FROM person_search_term x WHERE x.kind='name' AND x.term=json_extract(x2.value,'$[0]') LIMIT " + (PERSON_NAMESAKE_CAP + 1) + "))<=" + PERSON_NAMESAKE_CAP + ")=?", [boundedJson(named), named.length]));
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
   return {human: {links: group.edges}, statements};
 }

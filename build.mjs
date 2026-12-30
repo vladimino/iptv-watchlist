@@ -690,14 +690,14 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-same-film-facts.js','PersonSameFilmFacts','const {many}=FilmPersonAuthority;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
-  'const {AUTO_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
+  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
   'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
   'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
-  'const {AUTO_NAME_MASK,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
+  'const {AUTO_NAME_MASK,PERSON_NAMESAKE_CAP,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-evidence-writer.js','CanonicalPersonEvidenceWriter','const {assertWritable,database,failed,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

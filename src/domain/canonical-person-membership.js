@@ -18,6 +18,7 @@ export const NAMESAKE_PAGE = 2000;
 // The `src_mask` bits of the term index a merge may stand on: the current preferred name (1) and the original-alphabet name (4). A stored alias (8), and a name fact that is not the
 // preferred one (2: unaccepted, or replaced by the owner), only offers a pair to the owner.
 export const AUTO_NAME_MASK = 5;
+export const ORIGINAL_NAME_MASK = 4;
 export const SCOPED_FACT_KINDS = ['owner_name', 'owner_preferred', 'ai_localization', 'person_decision'];
 const SCHEME_RANK = ['tmdb_person', 'letterboxd_person'];
 
@@ -173,32 +174,43 @@ export function connectedStep({links = [], personOfRecord = {}, personIds = [], 
   return basisJoin && new Set(personIds.map(find)).size === 1;
 }
 
-// AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK), films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
+// AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK, never a crowded one), originals, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
 export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false} = {}) {
   const list = [...persons].sort((a, b) => text(a.id, b.id));
   const shared = (left, right) => sorted(left).find(value => right.includes(value)) ?? null;
-  const edges = [], parent = new Map(list.map(item => [item.id, item.id]));
+  const parent = new Map(list.map(item => [item.id, item.id]));
   const find = id => { while (parent.get(id) !== id) id = parent.get(id); return id; };
-  for (let a = 0; a < list.length; a += 1) for (let b = a + 1; b < list.length; b += 1) {
-    const name = shared(list[a].names, list[b].names), filmId = name === null ? null : shared(list[a].films, list[b].films);
-    if (filmId === null) continue;
-    edges.push({basis: 'co_credit', personIds: [list[a].id, list[b].id], name, filmId});
-    parent.set(find(list[b].id), find(list[a].id));
+  // Only holders of one name are ever compared.
+  const byName = new Map(), linked = new Map();
+  for (const item of list) for (const name of new Set(item.names)) byName.set(name, [...(byName.get(name) || []), item]);
+  for (const name of sorted(byName.keys())) {
+    const held = byName.get(name);
+    for (let a = 0; a < held.length; a += 1) for (let b = a + 1; b < held.length; b += 1) {
+      const pair = held[a].id + '\u0000' + held[b].id;
+      const filmId = linked.has(pair) ? null : shared(held[a].films, held[b].films);
+      if (filmId === null) continue;
+      linked.set(pair, {basis: 'co_credit', personIds: [held[a].id, held[b].id], name, filmId});
+      parent.set(find(held[b].id), find(held[a].id));
+    }
   }
+  const edges = [...linked.values()];
   const groups = new Map();
   for (const item of list) groups.set(find(item.id), [...(groups.get(find(item.id)) || []), item]);
   return [...groups.values()].filter(members => members.length > 1).map(members => {
     const ids = members.map(item => item.id);
     const values = new Map();
     for (const key of members.flatMap(item => item.keys)) values.set(key.scheme, (values.get(key.scheme) || new Set()).add(key.value));
-    const pairs = members.flatMap((left, at) => members.slice(at + 1).map(right => [left, right]));
+    // an oversized group is refused before its pairs are built
+    const pairs = members.length > MERGE_PERSON_CAP ? [] : members.flatMap((left, at) => members.slice(at + 1).map(right => [left, right]));
     const refused = members.length > MERGE_PERSON_CAP ? 'too_many'
       : [...values.values()].some(set => set.size > 1) ? 'keys_differ'
       : pairs.some(([left, right]) => dismissed.has(left.id + '\u0000' + right.id)) ? 'declared_different'
       : members.some(item => item.split) ? 'undone'
       : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
+      // two original names that do not match are two people, however alike the displayed (possibly machine-written) name is
+      : pairs.some(([left, right]) => left.originals?.length && right.originals?.length && shared(left.originals, right.originals) === null) ? 'originals_differ'
       : pairs.some(([left, right]) => shared(left.names, right.names) === null) ? 'names_differ'
       : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
       : null;
