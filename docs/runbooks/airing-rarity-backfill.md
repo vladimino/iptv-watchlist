@@ -4,7 +4,7 @@
 
 ## Preconditions
 
-1. The [projection schema](airing-rarity-schema-apply.md) is numbered and applied. Without the tables `--apply` and `--close` stop with `schema_absent`; the dry run still reads.
+1. The [projection schema](airing-rarity-schema-apply.md) (migration 0122) is applied. Without the tables `--apply` and `--close` stop with `schema_absent`; the dry run still reads.
 2. The maintenance step is deployed (it is inert until the fill starts).
 3. The [history attach](airing-history-attach.md) is done as far as identity is proven. The dry run reports `windowUnattached`; unattached slots make a Film look rarer than it is.
 4. No history repair is in progress (`repair_run` is NULL).

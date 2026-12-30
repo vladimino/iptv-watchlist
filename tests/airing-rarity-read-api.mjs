@@ -28,7 +28,7 @@ const row=(film,days,extra={})=>{
 
 // ---- the reader and the Finds page ----
 {
- const file=migrated(),db=d1Standin(file),env={DB:db},G='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ const file=migrated(121),db=d1Standin(file),env={DB:db},G='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
  const run=text=>rawSql(file,text);
  run(STAGE_A_OPEN_SQL);
  run(`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('${G}','published','${iso(now)}','x','${iso(now)}');
@@ -117,6 +117,7 @@ const row=(film,days,extra={})=>{
 {
  const bundle=await loadBundle();
  const scenario=await buildScenario('d1',{byFilm:true}),file=scenario.dbFile,run=text=>d1Standin(file).sql(text);
+ run('DROP TABLE film_airing_rarity;DROP TABLE film_airing_rarity_state;'); // the schema before 0122
  run(STAGE_A_OPEN_SQL);
  const bucket=new MemoryBucket();
  for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});

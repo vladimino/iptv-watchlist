@@ -30,7 +30,7 @@ const T='2026-12-01T00:00:00.000Z';
 let worlds=0;
 function world({carrier=true,headers=60,films=['a','b','c','d','e','f']}={}){
  const file=path.join(root,'w-'+(worlds++)+'.sqlite');
- migratedCopy(file);
+ migratedCopy(file,121);  // the predecessor of 0122: the tables are added below, or absent
  const cli=text=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim();};
  const exec=text=>{cli('BEGIN;'+text+';COMMIT;');};
  const select=text=>{const out=cli(text+';');return out?JSON.parse(out):[];};
