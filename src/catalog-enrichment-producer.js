@@ -3,6 +3,7 @@
 //   anchors -> applicable sources -> (one request round per applicable source, in parallel) -> decideCore / localization / credits (pure planner) -> receipted units (fill-only, add-only, every guard inside the batch) -> state.
 // Every state write asserts the lease and the control generation; the units additionally assert the anchor set, the plan epoch and the metadata lock. A stale plan therefore writes nothing and is replanned.
 import {writeFilmTmdbDetail,missingSchema} from './film-tmdb-detail.js';
+import {ensureReleaseRow,releaseAnchor,releaseReady,writeFilmRelease} from './film-release.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
@@ -230,7 +231,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const sameWork=!!previous.tmdb&&!!await one(db(env),'SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[filmId,DEAD_SCHEME,previous.tmdb])&&previous.letterboxd===nowAnchors.letterboxd;
    const superseded=context.rows.filter(row=>row.part==='credits'&&row.status!=='not_applicable'&&row.film?.wroteCredits);
    next.writtenUnderSupersededAnchor=[...(known.writtenUnderSupersededAnchor||[]),...(known.writtenFields||[]).map(field=>({field,anchor:previous}))];
-   for(const row of context.rows.filter(item=>item.part!=='film')){
+   for(const row of context.rows.filter(item=>item.part!=='film'&&item.part!=='release')){
     const held=!sameWork&&row.part==='credits'&&row.film?.wroteCredits;
     await putRow(env,ctx,{...row,status:held?'needs_attention':'due',reason:held?'superseded_credits':null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
    }
@@ -277,6 +278,18 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  for(const row of need){await putRow(env,ctx,row);byKey.set(key(row),row);}
  if(clearMarker){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});writeWait.filmRow=filmRow;}
  const rowOf=(part,source,slot=0)=>byKey.get([part,source,slot].join('|'));
+ // ADR 0321 decision 5: the release part, apart from the queue parts (its row is never due).
+ const releaseOn=await releaseReady(env);
+ const releaseId=releaseOn?await releaseAnchor(env,filmId,context.anchors):null;
+ if(releaseOn)await ensureReleaseRow(env,{filmId,anchor:releaseId,row:rowOf('release','tmdb'),leaseId,generation,now});
+ // A failed or held write leaves the part to its own recheck and never stops the step.
+ const captureRelease=async(anchor,release)=>{
+  if(!releaseOn||!anchor||!release)return null;
+  const stop=await mayWrite();if(stop)return stop;
+  try{await writeFilmRelease(env,{filmId,anchor,release,leaseId,generation,now});}
+  catch(error){logFilmFailure(filmId,filmFailure(error,'core'),{part:'release'});}
+  return null;
+ };
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
  const dueNow=()=>[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
  let dueRows=dueNow();
@@ -472,6 +485,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   try{await writeFilmTmdbDetail(env,{filmId,tmdbId:tmdbAnchor.value,detail:answers.tmdb.detail,now});}
   catch(error){if(!missingSchema(error))logFilmFailure(filmId,filmFailure(error,'core'),{part:'tmdb_detail'});}
  }
+ if(answers.tmdb?.status==='ok'&&releaseId?.scheme==='tmdb'){const stop=await captureRelease(releaseId,answers.tmdb.release);if(stop)return partial(report,stop);}
  progress.stage='core';
  const letterboxdAnswer=answers.letterboxd;
  let agreed=known.agreedAnchorDigest===digest;
@@ -870,6 +884,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
        report.fetched.push('tmdb');
+       if(tv&&answer.status==='ok')await captureRelease(releaseId,answer.release);
       }
       const result=lbList&&answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:lbList,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);

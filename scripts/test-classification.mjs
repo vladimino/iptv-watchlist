@@ -85,6 +85,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-860 / ADR 0248 decision 14. Numbered 0121: refusals, populated predecessor over the real chain, only the five objects dropped, D1 engine."
  },
+ "film-release.mjs": {
+  "suite": "core",
+  "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
+ },
  "collections.mjs": {
   "suite": "core",
   "note": "AIR-1259, ADR 0321. Collections writer and read model: idempotency, exclusions and restore, imports, merge, progress and filters, query plans, no write on read."

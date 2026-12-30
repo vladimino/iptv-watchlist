@@ -95,7 +95,7 @@ for(const [tv,director,actors] of [['8042','David Blair',['Gemma Arterton','Eddi
  assert.ok(films(w.file).every(row=>!row.person_id.includes('tmdb_')),'no TMDB credit is written');
  assert.equal(films(w.file).length,4);
  assert.equal(liveRow(w.file).status,'complete');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE source IN ('tmdb','wikidata')")[0].n,0,'TMDB TV is not an enrichment source');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE source IN ('tmdb','wikidata') AND part<>'release'")[0].n,0,'TMDB TV is not an enrichment source');
 }
 
 // ---- namesakes: a guest of one episode with the same original name, or a second director, keeps the pair unlinked ----

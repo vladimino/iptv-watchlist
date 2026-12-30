@@ -121,7 +121,7 @@ for(const [old,next] of [['1370704','1168720'],['494058','1889702'],['1382341','
  assert.deepEqual([opened.state,opened.film.tmdbId],['found',next]);
  const up=upstream({old});
  assert.equal((await step(w,up,30)).state,'replan');
- const reopened=rows(w.file,"SELECT part,source,status,failures FROM catalog_enrichment_state WHERE part<>'film' AND source<>'letterboxd' ORDER BY part,source");
+ const reopened=rows(w.file,"SELECT part,source,status,failures FROM catalog_enrichment_state WHERE part NOT IN ('film','release') AND source<>'letterboxd' ORDER BY part,source");
  assert.deepEqual(reopened.map(r=>[r.part,r.source,r.status,r.failures].join(' ')),['core tmdb due 0','credits tmdb due 0','localization tmdb due 0','localization wikidata due 0']);
  await step(w,up,31);
  assert.equal(rows(w.file,"SELECT status FROM catalog_enrichment_state WHERE part='core' AND source='tmdb'")[0].status,'complete');
