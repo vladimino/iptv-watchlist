@@ -8,6 +8,8 @@
 **Supersedes:** None (amends in part [ADR 0320](0320-owner-assistant-may-choose-manually-and-add-a-film.md): decision 2, "one confirmation is still one record and one movie")  
 **Superseded by:** None
 
+**Amended by ADR 0330:** [ADR 0330](0330-one-bulk-core-writes-owner-decisions.md) replaces the single confirm and execute per item of decision 2 with one bulk core shared by the single action, and adopts the set-based writers that were rejected below.
+
 ## Context
 
 Under ADR 0320 every record needs its own confirm and run, and the client asks the owner for permission on each write. With a queue of more than a thousand records this is too slow. The owner wants to review about fifty records at a time and write the approved ones together.

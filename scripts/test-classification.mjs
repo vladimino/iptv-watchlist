@@ -455,6 +455,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-answer-packet-bulk.mjs": {
+  "suite": "core"
+ },
  "discovery-answer-packet.mjs": {
   "suite": "core"
  },

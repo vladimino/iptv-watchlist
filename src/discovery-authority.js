@@ -37,11 +37,10 @@ const ASSIGNED_ROWS_DELETE="DELETE FROM published_epg_show WHERE programme_run_i
 // ADR 0267: until the pinned run is replayed the readers also serve the previous run's rows, so an owner write deletes there too the rows of its observation that
 // name another Film than the decision now verifies; otherwise a rejected or replaced Film would keep showing. One run by its primary-key prefix; no carry run, no row.
 const CARRY_COLUMN_SQL="SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'";
-async function carriedRowsDelete(db,key,next){
+async function carriedRows(db){
  const carry=carryRunSql('(SELECT programme_run_id FROM published_epg_authority WHERE id=1)');
- if(!carry||Number((await one(db,CARRY_COLUMN_SQL))?.n)!==1)return [];
- const kept=assignedIdentity(next)===null?'':String(next.filmId??'');
- return [["DELETE FROM published_epg_show WHERE programme_run_id="+carry+" AND basis='discovery' AND match_reason=? AND film_id<>?",[key,kept]]];
+ if(!carry||Number((await one(db,CARRY_COLUMN_SQL))?.n)!==1)return ()=>[];
+ return (key,next)=>[["DELETE FROM published_epg_show WHERE programme_run_id="+carry+" AND basis='discovery' AND match_reason=? AND film_id<>?",[key,assignedIdentity(next)===null?'':String(next.filmId??'')]]];
 }
 function assignedIdentity(decision){
  if(!decision||typeof decision!=='object'||decision.status!=='verified'||decision.tmdbId==null||mediaKind(decision)!=='movie')return null;
@@ -722,6 +721,26 @@ export async function routeWrite(env,key,value,context={}){
 function fence(gate,lease,extraSql='',extraParams=[]){
  return ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?)'+extraSql,[gate.generation,lease.id,nowMs(),...extraParams]];
 }
+// ADR 0330: independent writes that share one fenced batch. A unit is {guardSql, guardParams, statements}: `guardSql` is the unit's own condition (' AND ...') and
+// `statements` its writes. A batch of one is the single write's own statement list (the condition is part of the generation fence); a batch of several moves the
+// generation once and asserts each condition in front of its writes. A refused batch writes nothing, so its caller resends the units one by one.
+const PROGRAMME_GUARD=' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)';
+const assertUnit=condition=>'UPDATE discovery_cas SET ok=CASE WHEN 1=1'+condition+' THEN 1 ELSE 0 END WHERE id=1';
+function commitUnits(db,gate,lease,units){
+ if(units.length===1)return commit(db,[fence(gate,lease,PROGRAMME_GUARD+units[0].guardSql,units[0].guardParams),[FENCE_SQL,[]],...units[0].statements]);
+ return commit(db,[fence(gate,lease,PROGRAMME_GUARD),[FENCE_SQL,[]],...units.flatMap(unit=>[[assertUnit(unit.guardSql),unit.guardParams],...unit.statements])]);
+}
+// Greedy packing under STATEMENT_CAP; a unit that does not fit a shared batch goes alone and `commit` judges it.
+function packUnits(units){
+ const chunks=[];let size=STATEMENT_CAP;
+ for(const unit of units){
+  if(size+unit.statements.length+1>STATEMENT_CAP){chunks.push([]);size=2;}
+  chunks[chunks.length-1].push(unit);
+  size+=unit.statements.length+1;
+ }
+ return chunks;
+}
+
 async function writeDecisions(env,map,gate,context){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
@@ -1754,6 +1773,15 @@ export async function readActiveDecision(env,key,{channels=false,live=false}={})
  if(!row)return null;
  return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null,...(channels?{channels:JSON.parse(row.channels_json)}:{}),...(live?{live:liveFacts(row.live_json,gate)}:{})};
 }
+// The same stored observation and decision for a set of keys, one read. -> Map key -> {observation, decision, decisionHash}; an absent key has no entry.
+export async function readActiveDecisions(env,keys){
+ assertOpen(await readAuthority(env));
+ const out=new Map();
+ if(!keys.length)return out;
+ const rows=await many(database(env),"SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json, d.decision_hash FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key IN (SELECT value FROM json_each(?))",[JSON.stringify(keys)]);
+ for(const row of rows)out.set(row.observation_key,{observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null});
+ return out;
+}
 // The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
 // statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).
 export const STUCK_WINDOW_SQL="SELECT o.observation_key, o.residence, o.payload_json, d.payload_json AS decision_json FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?";
@@ -1784,6 +1812,7 @@ export async function readOwnerAnswers(env,{limit}){
  if(ids.length)for(const film of await many(db,OWNER_ANSWER_FILMS_SQL,[JSON.stringify(ids)]))films.set(String(film.tmdb_id),{title:film.title||film.original_title||null,year:film.year??null});
  return {handled:true,gate,films,rows:rows.slice(0,limit),truncated:rows.length>limit};
 }
+// `context.together` packs the changes into shared batches (ADR 0330); the resolver leaves it unset and every change is its own batch.
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
@@ -1794,46 +1823,65 @@ export async function writeDecisionDelta(env,changes,context={}){
  assertOpen(gate);
  const written=[],skipped=[];
  const fenceState=entries.length?await fenceStatus(env):null;
- for(const [key,change] of entries){
+ const historyWriter=context.writer||'resolver_chunk';
+ // -> the unit of one change under the current generation, or null when it records nothing.
+ const unitOf=async([key,change])=>{
   const next=change?.next;
   if(!next||typeof next!=='object'||Array.isArray(next))throw failed('discovery_conflict');
   const previous=change.previous&&typeof change.previous==='object'?change.previous:null;
   const expected=previous?await decisionHash(previous):null;
   const hash=await decisionHash(next);
-  if(hash===expected){skipped.push({key,reason:'unchanged'});continue;}
+  if(hash===expected){skipped.push({key,reason:'unchanged'});return null;}
   const kind=mediaKind(next),evidence=next.evidenceKey??null;
   const cas=expected==null?'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=?)':'EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)';
-  const live=' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=? AND (? IS NULL OR evidence_key IS NULL OR evidence_key=?)) AND '+cas;
+  const live=' AND EXISTS (SELECT 1 FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=? AND (? IS NULL OR evidence_key IS NULL OR evidence_key=?)) AND '+cas;
   const generation=gate.generation+1,at=new Date().toISOString();
   const payload=JSON.stringify(next);
-  const historyWriter=context.writer||'resolver_chunk';
   const evidenceRows=await decisionEvidence(env,key,next,hash,at,previous,{check:typeof change.check==='boolean'?change.check:undefined,payload,fenceState,historyWriter});
+  return {entry:[key,change],key,expected,hash,evidence,guardSql:live,guardParams:[key,evidence,evidence,key,...(expected==null?[]:[expected])],statements:[
+   ...evidenceRows.before,
+   ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,historyWriter,payload,key,hash]],
+   ...evidenceRows.after,
+   ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[key,gate.programmeRunId,generation,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,evidence,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,hash,JSON.stringify(next)]],
+   [FENCE_SQL,[]],
+   ...assignedRowsDelete(key,previous,next),
+  ]};
+ };
+ // One change in its own batch; a failed one is settled from the stored rows.
+ const writeOne=async unit=>{
+  const {key,expected,hash,evidence}=unit;
   try{
-   await commit(db,[
-    fence(gate,lease,live,[key,evidence,evidence,key,...(expected==null?[]:[expected])]),
-    [FENCE_SQL,[]],
-    ...evidenceRows.before,
-    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,historyWriter,payload,key,hash]],
-    ...evidenceRows.after,
-    ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[key,gate.programmeRunId,generation,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,evidence,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,hash,JSON.stringify(next)]],
-    [FENCE_SQL,[]],
-    ...assignedRowsDelete(key,previous,next),
-   ]);
-   gate={...gate,generation};
+   await commitUnits(db,gate,lease,[unit]);
+   gate={...gate,generation:gate.generation+1};
    written.push(key);
   }catch(error){
    try{
-     const after=await readAuthority(env);
-     assertOpen(after);
-     const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
-     if(stored?.decision_hash===hash){gate=after;written.push(key);continue;}
-     const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
-     if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});continue;}
-     if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});continue;}
-     if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});continue;}
-     throw error.code?error:failed('discovery_unavailable',error);
+    const after=await readAuthority(env);
+    assertOpen(after);
+    const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
+    if(stored?.decision_hash===hash){gate=after;written.push(key);return;}
+    const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
+    if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});return;}
+    if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});return;}
+    if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});return;}
+    throw error.code?error:failed('discovery_unavailable',error);
    }catch(secondary){throw keepFirstFailure(secondary,error);}
   }
+ };
+ if(!context.together){
+  for(const entry of entries){const unit=await unitOf(entry);if(unit)await writeOne(unit);}
+  return {written,skipped};
+ }
+ const units=[];
+ for(const entry of entries){const unit=await unitOf(entry);if(unit)units.push(unit);}
+ for(const chunk of packUnits(units)){
+  // Planned again for the generation the earlier batches left.
+  const current=[];for(const unit of chunk)current.push(await unitOf(unit.entry));
+  if(current.length>1){
+   try{await commitUnits(db,gate,lease,current);gate={...gate,generation:gate.generation+1};written.push(...current.map(unit=>unit.key));continue;}
+   catch{gate=await readAuthority(env);assertOpen(gate);}
+  }
+  for(const unit of current)await writeOne(current.length>1?await unitOf(unit.entry):unit);
  }
  return {written,skipped};
 }
@@ -1901,92 +1949,118 @@ function slotInsert(run,film,key,tmdb,hash,slot,refs){
 // (`channel:start`), so selecting by `start_ms` over the existing `(programme_run_id, start_ms)` index returns every row it can use, while the former
 // `programme_run_id` + `basis` + `match_reason` statement had no usable index and walked every row of the run (about 20 k) per call, twice per observation.
 // The `basis` and `match_reason` predicates are kept, so the map holds exactly the rows of the former statement that lie at these start times.
+// A list of keys (one bound JSON parameter) answers a map keyed by observation and coordinates.
 export async function heldSlotRows(db,run,key,slots){
- const starts=[...new Set(slots.map(slot=>slot.startMs))],held=new Map();
+ const several=Array.isArray(key),starts=[...new Set(slots.map(slot=>slot.startMs))],held=new Map();
  for(let index=0;index<starts.length;index+=BIND_CAP-3){
   const chunk=starts.slice(index,index+BIND_CAP-3);
-  for(const item of await many(db,"SELECT channel_id, start_ms, film_id FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND match_reason=? AND start_ms IN ("+marks(chunk.length)+")",[run,key,...chunk]))held.set(item.channel_id+':'+item.start_ms,item.film_id);
+  for(const item of await many(db,"SELECT "+(several?'match_reason, ':'')+"channel_id, start_ms, film_id FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND match_reason"+(several?' IN (SELECT value FROM json_each(?))':'=?')+" AND start_ms IN ("+marks(chunk.length)+")",[run,several?JSON.stringify(key):key,...chunk]))held.set((several?item.match_reason+'|':'')+item.channel_id+':'+item.start_ms,item.film_id);
  }
  return held;
 }
 export async function assignObservationSlots(env,spec,context={}){
+ return (await assignSlotsMany(env,[spec],context))[0];
+}
+// The one attachment of verified observations to their showings, for a list (ADR 0330): set reads, then the same guarded insert per slot in fenced batches of
+// `SLOT_BATCH`. The budget hooks (`shouldStop`, `beforeBatch`, `timedCommit`) are those of the first spec. -> one result per spec.
+export async function assignSlotsMany(env,specs,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
- const db=database(env),key=String(spec?.observationKey??'');
- const outcomes={assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0,statement_deferred:0};
- const result={assigned:[],skipped:[],outcomes,reason:null};
- const stop=reason=>{result.reason=reason;return result;};
+ const db=database(env);
+ const jobs=specs.map(spec=>({spec,key:String(spec?.observationKey??''),result:{assigned:[],skipped:[],outcomes:{assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0,statement_deferred:0},reason:null},done:false}));
+ const results=()=>jobs.map(job=>job.result);
+ const stop=(job,reason,outcome=reason)=>{if(outcome)job.result.outcomes[outcome]++;job.result.reason=reason;job.done=true;};
+ const open=()=>jobs.filter(job=>!job.done);
+ if(!jobs.length)return results();
  let gate=await readAuthority(env);
  assertOpen(gate);
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const run=published?.programme_run_id??null;
- if(!run||(spec.programmeRunId&&spec.programmeRunId!==run)){outcomes.stale_run++;return stop('stale_run');}
- const row=await one(db,'SELECT payload_json, decision_hash, status, media_kind, tmdb_id, film_id FROM discovery_decision WHERE observation_key=?',[key]);
- let decision=null;
- try{decision=row?JSON.parse(row.payload_json):null;}catch{decision=null;}
- if(!row||!decision||row.status!=='verified'||row.media_kind!=='movie'||!row.film_id||!row.tmdb_id){outcomes.decision_changed++;return stop('decision_changed');}
- // AIR-697: a targeted caller binds the Film it selected the observation for; a decision that now names another Film assigns nothing.
- if(spec.expectedFilmId!==undefined&&String(row.film_id)!==String(spec.expectedFilmId)){outcomes.decision_changed++;return stop('decision_changed');}
- const observation=await one(db,"SELECT confirmed_tmdb_id, payload_json, programme_run_id, seen_in_latest FROM discovery_observation WHERE source_key='active' AND residence='active' AND observation_key=?",[key]);
- if(!observation||observation.seen_in_latest!==1){outcomes.observation_inactive++;return stop('observation_inactive');}
- if(observation.programme_run_id!==run){outcomes.stale_run++;return stop('stale_run');}
- const film=String(row.film_id),tmdb=String(row.tmdb_id);
- const member=await one(db,"SELECT 1 AS present FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?",[run,film]);
- const binding=await typedBinding(db,context);
- if(!binding)return stop('source_refs_unavailable');
- let payload=null;try{payload=observation.payload_json?JSON.parse(observation.payload_json):null;}catch{payload=null;}
- const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:observation.confirmed_tmdb_id};
- const slots=(await many(db,"SELECT channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? ORDER BY ordinal",[key])).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
- const held=await heldSlotRows(db,run,key,slots);
- // The typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film, and duplicate detection uses that same storage key.
- const isMember=!!member;
- const storage=storageKeyOf(isMember,film,tmdb);
- const pending=[];
- for(const slot of slots){
-  if(held.get(slot.channelId+':'+slot.startMs)===storage){outcomes.present++;continue;}
-  if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
-  pending.push(slot);
+ for(const job of jobs)if(!run||(job.spec.programmeRunId&&job.spec.programmeRunId!==run))stop(job,'stale_run');
+ if(!open().length)return results();
+ const keyed=async sql=>new Map((await many(db,sql,[JSON.stringify(open().map(job=>job.key))])).map(row=>[row.observation_key,row]));
+ const rows=await keyed('SELECT observation_key, payload_json, decision_hash, status, media_kind, tmdb_id, film_id FROM discovery_decision WHERE observation_key IN (SELECT value FROM json_each(?))');
+ for(const job of open()){
+  const row=rows.get(job.key);
+  let decision=null;
+  try{decision=row?JSON.parse(row.payload_json):null;}catch{decision=null;}
+  if(!row||!decision||row.status!=='verified'||row.media_kind!=='movie'||!row.film_id||!row.tmdb_id){stop(job,'decision_changed');continue;}
+  // AIR-697: a targeted caller binds the Film it selected the observation for; a decision that now names another Film assigns nothing.
+  if(job.spec.expectedFilmId!==undefined&&String(row.film_id)!==String(job.spec.expectedFilmId)){stop(job,'decision_changed');continue;}
+  Object.assign(job,{decision,hash:row.decision_hash,film:String(row.film_id),tmdb:String(row.tmdb_id)});
  }
- if(!pending.length)return result;
+ if(!open().length)return results();
+ const observations=await keyed("SELECT observation_key, confirmed_tmdb_id, payload_json, programme_run_id, seen_in_latest FROM discovery_observation WHERE source_key='active' AND residence='active' AND observation_key IN (SELECT value FROM json_each(?))");
+ for(const job of open()){
+  job.observation=observations.get(job.key);
+  if(!job.observation||job.observation.seen_in_latest!==1){stop(job,'observation_inactive');continue;}
+  if(job.observation.programme_run_id!==run)stop(job,'stale_run');
+ }
+ if(!open().length)return results();
+ const members=new Set((await many(db,"SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN (SELECT value FROM json_each(?))",[run,JSON.stringify([...new Set(open().map(job=>job.film))])])).map(row=>String(row.film_id)));
+ const binding=await typedBinding(db,context);
+ if(!binding){for(const job of open())stop(job,'source_refs_unavailable',null);return results();}
+ const shows=await many(db,"SELECT observation_key, channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key IN (SELECT value FROM json_each(?)) ORDER BY observation_key, ordinal",[JSON.stringify(open().map(job=>job.key))]);
+ for(const job of open())job.slots=shows.filter(item=>item.observation_key===job.key).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
+ const held=await heldSlotRows(db,run,open().map(job=>job.key),open().flatMap(job=>job.slots));
+ for(const job of open()){
+  let payload=null;try{payload=job.observation.payload_json?JSON.parse(job.observation.payload_json):null;}catch{payload=null;}
+  const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:job.observation.confirmed_tmdb_id};
+  // The typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film, and duplicate detection uses that same storage key.
+  job.isMember=members.has(job.film);
+  job.storage=storageKeyOf(job.isMember,job.film,job.tmdb);
+  job.pending=[];
+  for(const slot of job.slots){
+   if(held.get(job.key+'|'+slot.channelId+':'+slot.startMs)===job.storage){job.result.outcomes.present++;continue;}
+   if(!slotEligibility(job.decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){job.result.outcomes.evidence_drift++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
+   job.pending.push(slot);
+  }
+  if(!job.pending.length)job.done=true;
+ }
+ if(!open().length)return results();
  // ELIGIBILITY is the shared resolver's verdict alone.
- const tuple=slotTuple(isMember,film,tmdb);
- const resolved=(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null;
- if(resolved===null){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
- const hash=row.decision_hash;
- const refs={lid:tuple.lid,bound:resolved,binding,decisionFilm:film};
+ for(const job of open())job.tuple=slotTuple(job.isMember,job.film,job.tmdb);
+ const resolved=await resolveSlotTuples(env,binding,[...new Map(open().map(job=>[tupleId(job.tuple),job.tuple])).values()]);
  // The ACTUAL statements (SQL plus real parameters) are built here and a slot whose statement does not fit the cap is deferred, not written.
  const built=[],writable=[];
- for(const slot of pending){
-  const statement=slotInsert(run,storage,key,tmdb,hash,slot,refs);
-  if(!slotStatementFits(statement,binding)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
-  built.push(statement);writable.push(slot);
+ for(const job of open()){
+  const bound=resolved.get(tupleId(job.tuple))||null;
+  if(bound===null){job.result.outcomes.film_absent+=job.pending.length;for(const slot of job.pending)job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});stop(job,'film_absent',null);continue;}
+  const refs={lid:job.tuple.lid,bound,binding,decisionFilm:job.film};
+  for(const slot of job.pending){
+   const statement=slotInsert(run,job.storage,job.key,job.tmdb,job.hash,slot,refs);
+   if(!slotStatementFits(statement,binding)){job.result.outcomes.statement_deferred++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
+   built.push(statement);writable.push({job,slot});
+  }
  }
+ const spec=specs[0];
  const budgetStop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
  const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
  const sent=[];
+ const stopped=()=>{for(const job of open())job.result.reason='stopped';return results();};
  for(let index=0;index<built.length;index+=SLOT_BATCH){
-  if(budgetStop()){result.reason='stopped';return result;}
+  if(budgetStop())return stopped();
   if(typeof spec.beforeBatch==='function')await spec.beforeBatch();
-  if(budgetStop()){result.reason='stopped';return result;}
+  if(budgetStop())return stopped();
   await timed(()=>commit(db,[
-   fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
+   fence(gate,lease,PROGRAMME_GUARD),
    [FENCE_SQL,[]],
    ...built.slice(index,index+SLOT_BATCH),
   ]));
   gate={...gate,generation:gate.generation+1};
   sent.push(...writable.slice(index,index+SLOT_BATCH));
  }
- if(!sent.length)return result;
- const after=await heldSlotRows(db,run,key,sent);
- for(const slot of sent){
-  if(after.get(slot.channelId+':'+slot.startMs)===storage){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
+ if(!sent.length)return results();
+ const after=await heldSlotRows(db,run,[...new Set(sent.map(item=>item.job.key))],sent.map(item=>item.slot));
+ for(const {job,slot} of sent){
+  if(after.get(job.key+'|'+slot.channelId+':'+slot.startMs)===job.storage){job.result.outcomes.assigned++;job.result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
   const holder=await one(db,'SELECT film_id FROM published_epg_show WHERE programme_run_id=? AND channel_id=? AND start_ms=?',[run,slot.channelId,slot.startMs]);
-  if(holder){outcomes.slot_taken++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
-  const live=await one(db,"SELECT end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel_id=? AND start_ms=?",[key,slot.channelId,slot.startMs]);
+  if(holder){job.result.outcomes.slot_taken++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
+  const live=await one(db,"SELECT end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel_id=? AND start_ms=?",[job.key,slot.channelId,slot.startMs]);
   const reason=(!live||live.end_ms!==slot.endMs)?'slot_absent':'decision_changed';
-  outcomes[reason]++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason});
+  job.result.outcomes[reason]++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason});
  }
- return result;
+ return results();
 }
 // AIR-523. Batched replay of the assigned rows of a NEW programme generation. `assignObservationSlots` costs about ten sequential D1 round trips for one
 // observation, so the replay that rode on the 38-key `touches` page restored a few dozen observations per chunk while a new run holds thousands of
@@ -2997,27 +3071,48 @@ export async function readObservationIndex(env,options={}){
 }
 function indexShell(gate,state){return {programmeRunId:gate.programmeRunId,manifest:null,manifestEtag:'d1:'+gate.generation,records:[],state,reasons:[state],generation:{phase:'published',programmeRunId:gate.programmeRunId,identityAuthority:'d1'},indexScope:'current_unresolved_with_decision',resolutionEtag:'d1:'+gate.generation};}
 
-export async function putIntent(env,spec){
- const gate=await readAuthority(env);
- assertOpen(gate);
+const INTENT_INSERT_SQL="INSERT INTO discovery_intent (idempotency_key, kind, state, observation_key, before_json, receipt_json, issued_json, command_json, expected_hash, expires_at, generation) VALUES (?,?,'approved',?,NULL,NULL,?,?,?,?,?)";
+function intentInsert(spec,generation){
  if(!spec?.idempotencyKey||!spec.observationKey)throw failed('discovery_conflict');
  const issued=spec.issued&&typeof spec.issued==='object'?JSON.stringify(spec.issued):null;
  const command=spec.command&&typeof spec.command==='object'?JSON.stringify(spec.command):null;
- const expected=typeof spec.expectedHash==='string'?spec.expectedHash:null;
- const expires=Number.isFinite(spec.expiresAt)?spec.expiresAt:null;
- try{
-  await commit(database(env),[['INSERT INTO discovery_intent (idempotency_key, kind, state, observation_key, before_json, receipt_json, issued_json, command_json, expected_hash, expires_at, generation) VALUES (?,?,\'approved\',?,NULL,NULL,?,?,?,?,?)',[spec.idempotencyKey,spec.kind,spec.observationKey,issued,command,expected,expires,gate.generation]]]);
- }catch(error){if(error.code==='discovery_conflict')return {saved:false};throw error;}
- return {saved:true};
+ return [INTENT_INSERT_SQL,[spec.idempotencyKey,spec.kind,spec.observationKey,issued,command,typeof spec.expectedHash==='string'?spec.expectedHash:null,Number.isFinite(spec.expiresAt)?spec.expiresAt:null,generation]];
+}
+function intentFromRow(row){
+ let issued=null,command=null,receipt=null,before=null;
+ try{issued=row.issued_json?JSON.parse(row.issued_json):null;command=row.command_json?JSON.parse(row.command_json):null;receipt=row.receipt_json?JSON.parse(row.receipt_json):null;before=row.before_json?JSON.parse(row.before_json):null;}catch{throw failed('discovery_unavailable');}
+ return {idempotencyKey:row.idempotency_key,kind:row.kind,state:row.state,observationKey:row.observation_key,before,receipt,issued,command,expectedHash:row.expected_hash??null,expiresAt:row.expires_at==null?null:Number(row.expires_at),generation:row.generation==null?null:Number(row.generation)};
+}
+export async function putIntent(env,spec){
+ return (await putIntentEach(env,[spec]))[0];
+}
+// Independent approved intents in shared batches (ADR 0330); a refused batch is resent one by one. -> [{saved}] in the order given.
+export async function putIntentEach(env,specs){
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const db=database(env),out=[];
+ for(let at=0;at<specs.length;at+=STATEMENT_CAP){
+  const chunk=specs.slice(at,at+STATEMENT_CAP),statements=chunk.map(spec=>intentInsert(spec,gate.generation));
+  if(chunk.length>1){
+   try{await commit(db,statements);out.push(...chunk.map(()=>({saved:true})));continue;}catch{/* one by one */}
+  }
+  for(const [index,statement] of statements.entries()){
+   try{await commit(db,[statement]);out.push({saved:true});}
+   catch(error){
+    if(error.code!=='discovery_conflict')throw error;
+    // A shared batch whose reply was lost left the row itself: the same issued confirmation.
+    const own=chunk.length>1&&(await one(db,'SELECT issued_json FROM discovery_intent WHERE idempotency_key=?',[chunk[index].idempotencyKey]))?.issued_json===statement[1][3];
+    out.push({saved:own});
+   }
+  }
+ }
+ return out;
 }
 export async function readIntent(env,idempotencyKey){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,intent:null};
  const row=await one(database(env),'SELECT idempotency_key, kind, state, observation_key, before_json, receipt_json, issued_json, command_json, expected_hash, expires_at, generation FROM discovery_intent WHERE idempotency_key=?',[idempotencyKey]);
- if(!row)return {handled:true,intent:null};
- let issued=null,command=null;
- try{issued=row.issued_json?JSON.parse(row.issued_json):null;command=row.command_json?JSON.parse(row.command_json):null;}catch{throw failed('discovery_unavailable');}
- return {handled:true,intent:{idempotencyKey:row.idempotency_key,kind:row.kind,state:row.state,observationKey:row.observation_key,before:row.before_json?JSON.parse(row.before_json):null,receipt:row.receipt_json?JSON.parse(row.receipt_json):null,issued,command,expectedHash:row.expected_hash??null,expiresAt:row.expires_at==null?null:Number(row.expires_at),generation:row.generation==null?null:Number(row.generation)}};
+ return {handled:true,intent:row?intentFromRow(row):null};
 }
 // AIR-1200 (ADR 0313 decision 6): adds `filmAdded` to the command of a still approved intent. A compare-and-swap on the stored command; false when it did not land.
 export async function amendIntentCommand(env,idempotencyKey,previous,next){
@@ -3152,13 +3247,7 @@ export async function putIntents(env,specs,cap){
  const gate=await readAuthority(env);
  assertOpen(gate);
  if(!Array.isArray(specs)||!specs.length||specs.length>cap||specs.length>STATEMENT_CAP)throw failed('discovery_conflict');
- const statements=[];
- for(const spec of specs){
-  if(!spec?.idempotencyKey||!spec.observationKey)throw failed('discovery_conflict');
-  const issued=spec.issued&&typeof spec.issued==='object'?JSON.stringify(spec.issued):null;
-  const command=spec.command&&typeof spec.command==='object'?JSON.stringify(spec.command):null;
-  statements.push(['INSERT INTO discovery_intent (idempotency_key, kind, state, observation_key, before_json, receipt_json, issued_json, command_json, expected_hash, expires_at, generation) VALUES (?,?,\'approved\',?,NULL,NULL,?,?,?,?,?)',[spec.idempotencyKey,spec.kind,spec.observationKey,issued,command,typeof spec.expectedHash==='string'?spec.expectedHash:null,Number.isFinite(spec.expiresAt)?spec.expiresAt:null,gate.generation]]);
- }
+ const statements=specs.map(spec=>intentInsert(spec,gate.generation));
  try{await commit(database(env),statements);}
  catch(error){if(error.code==='discovery_conflict')return {saved:false};throw error;}
  return {saved:true};
@@ -3169,25 +3258,28 @@ export async function readIntents(env,keys){
  if(!gate.ready)return {handled:false,intents:[]};
  const list=[...new Set(Array.isArray(keys)?keys:[])];
  if(!list.length)return {handled:true,intents:[]};
- const rows=await many(database(env),'SELECT idempotency_key, kind, state, observation_key, receipt_json, issued_json, command_json, expected_hash, expires_at, generation FROM discovery_intent WHERE idempotency_key IN ('+list.map(()=>'?').join(',')+')',list);
- const byKey=new Map();
- for(const row of rows){
-  let issued=null,command=null,receipt=null;
-  try{issued=row.issued_json?JSON.parse(row.issued_json):null;command=row.command_json?JSON.parse(row.command_json):null;receipt=row.receipt_json?JSON.parse(row.receipt_json):null;}catch{throw failed('discovery_unavailable');}
-  byKey.set(row.idempotency_key,{idempotencyKey:row.idempotency_key,kind:row.kind,state:row.state,observationKey:row.observation_key,receipt,issued,command,expectedHash:row.expected_hash??null,expiresAt:row.expires_at==null?null:Number(row.expires_at),generation:row.generation==null?null:Number(row.generation)});
- }
+ const rows=await many(database(env),'SELECT idempotency_key, kind, state, observation_key, before_json, receipt_json, issued_json, command_json, expected_hash, expires_at, generation FROM discovery_intent WHERE idempotency_key IN (SELECT value FROM json_each(?))',[JSON.stringify(list)]);
+ const byKey=new Map(rows.map(row=>[row.idempotency_key,intentFromRow(row)]));
  return {handled:true,intents:list.map(key=>byKey.get(key)).filter(Boolean)};
 }
-export async function markIntentRunning(env,spec){
+// The approved -> running transition of one or several intents (each with the stored decision it replaces), under the lease. One intent is the single fence
+// statement; several move the generation once and assert each transition by its own row count.
+const RUNNING_SQL='UPDATE discovery_intent SET state=\'running\', before_json=? WHERE idempotency_key=? AND state=\'approved\'';
+async function markIntentsRunning(env,items,lease){
  const gate=await readAuthority(env);
  assertOpen(gate);
- const lease=spec.lease||leaseOf(env);
- if(!lease)throw failed('discovery_lease');
- await commit(database(env),[
-  ['UPDATE discovery_intent SET state=\'running\', before_json=? WHERE idempotency_key=? AND state=\'approved\'',[JSON.stringify(spec.before??null),spec.idempotencyKey]],
+ const update=item=>[RUNNING_SQL,[JSON.stringify(item.before??null),item.idempotencyKey]];
+ await commit(database(env),items.length===1?[
+  update(items[0]),
   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1 AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?)',[gate.generation,lease.id,nowMs()]],
   [FENCE_SQL,[]],
- ]);
+ ]:[fence(gate,lease),[FENCE_SQL,[]],...items.flatMap(item=>[update(item),[FENCE_SQL,[]]])]);
+}
+export async function markIntentRunning(env,spec){
+ assertOpen(await readAuthority(env));
+ const lease=spec.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ await markIntentsRunning(env,[spec],lease);
  return {running:true};
 }
 // AIR-1187 (ADR 0142 amendment): an owner assign attaches the observation's showings at once, through the same guarded slot writer the chunk uses, under the caller's
@@ -3195,85 +3287,176 @@ export async function markIntentRunning(env,spec){
 const carriesAssign=(decision,requestId)=>decision?.status==='verified'&&decision.ownerIdentity?.effect==='assign'&&decision.ownerIdentity.requestId===requestId;
 function logUnattached(requestId,reason){console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId,reason}));}
 export async function attachOwnerAssign(env,key,decision,requestId,lease){
- if(!carriesAssign(decision,requestId))return;
- try{
-  const result=await assignObservationSlots(env,{observationKey:key,expectedFilmId:decision.filmId},{lease});
-  if(!result.outcomes.assigned&&!result.outcomes.present)logUnattached(requestId,result.reason||Object.keys(result.outcomes).find(name=>result.outcomes[name])||'no_slot');
- }catch(error){logUnattached(requestId,error?.code||'failed');}
+ await attachOwnerAssigns(env,[{key,decision,requestId}],lease);
+}
+// The same for a list: one shared attachment; when it fails each observation is attached alone, so one failure does not lose the others.
+export async function attachOwnerAssigns(env,list,lease){
+ const items=list.filter(item=>carriesAssign(item.decision,item.requestId));
+ if(!items.length)return;
+ let results;
+ try{results=await assignSlotsMany(env,items.map(item=>({observationKey:item.key,expectedFilmId:item.decision.filmId})),{lease});}
+ catch(error){
+  if(items.length===1){logUnattached(items[0].requestId,error?.code||'failed');return;}
+  for(const item of items)await attachOwnerAssigns(env,[item],lease);
+  return;
+ }
+ for(const [index,result] of results.entries())if(!result.outcomes.assigned&&!result.outcomes.present)logUnattached(items[index].requestId,result.reason||Object.keys(result.outcomes).find(name=>result.outcomes[name])||'no_slot');
 }
 // A repeated confirmation (receipt or replay path): the decision to attach for, or null when it no longer carries this request or no slot of the observation is
 // without a row. One keyed read, so a finished replay takes no lease and writes nothing.
-const UNATTACHED_SQL="SELECT d.payload_json FROM discovery_decision d JOIN discovery_observation o ON o.source_key='active' AND o.observation_key=d.observation_key JOIN published_epg_authority a ON a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=o.programme_run_id WHERE d.observation_key=? AND o.residence='active' AND o.seen_in_latest=1 AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=a.programme_run_id AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms))";
+const UNATTACHED_SQL="SELECT d.observation_key, d.payload_json FROM discovery_decision d JOIN discovery_observation o ON o.source_key='active' AND o.observation_key=d.observation_key JOIN published_epg_authority a ON a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=o.programme_run_id WHERE d.observation_key IN (SELECT value FROM json_each(?)) AND o.residence='active' AND o.seen_in_latest=1 AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=a.programme_run_id AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms))";
 export async function unattachedOwnerAssign(env,key,requestId){
+ return (await unattachedOwnerAssigns(env,[{key,requestId}]))[0]?.decision??null;
+}
+// -> the {key, requestId, decision} of the list that still have a showing to attach.
+export async function unattachedOwnerAssigns(env,list){
+ if(!list.length)return [];
  try{
-  const row=await one(database(env),UNATTACHED_SQL,[key]);
-  const decision=row?JSON.parse(row.payload_json):null;
-  return carriesAssign(decision,requestId)?decision:null;
- }catch{return null;}
+  const rows=new Map((await many(database(env),UNATTACHED_SQL,[JSON.stringify(list.map(item=>item.key))])).map(row=>[row.observation_key,JSON.parse(row.payload_json)]));
+  return list.map(item=>({...item,decision:rows.get(item.key)??null})).filter(item=>carriesAssign(item.decision,item.requestId));
+ }catch{return [];}
 }
 export async function ownerDecision(env,spec){
+ const [result]=await ownerDecisionMany(env,[spec]);
+ if(result.error)throw result.error;
+ return result;
+}
+// The one owner decision writer (ADR 0330), for a list of independent intents. Each item is atomic and judged alone; the reads are set reads and the writes are
+// packed into fenced batches. -> one {outcome, receipt?} per spec, or {error} for one whose evidence could not be prepared.
+export async function ownerDecisionMany(env,specs){
  const gate=await readAuthority(env);
  assertOpen(gate);
- const existing=await readIntent(env,spec.idempotencyKey);
- if(!existing.handled)throw failed('discovery_not_authoritative');
- if(!existing.intent)return {outcome:'missing'};
- if(existing.intent.receipt){
-  const lease=spec.lease||leaseOf(env);
-  if(lease)await attachOwnerAssign(env,existing.intent.observationKey,await unattachedOwnerAssign(env,existing.intent.observationKey,spec.idempotencyKey),spec.idempotencyKey,lease);
-  return {outcome:'replay',receipt:existing.intent.receipt};
- }
- if(existing.intent.state==='running')return {outcome:'unknown'};
- const storedExpires=existing.intent.expiresAt;
- if(storedExpires!=null){if(storedExpires<=nowMs())return {outcome:'expired'};}
- else if(spec.expiresAt!=null&&spec.expiresAt<=nowMs())return {outcome:'expired'};
- const key=existing.intent.observationKey;
- if(spec.key&&spec.key!==key)return {outcome:'conflict'};
- if(existing.intent.expectedHash&&spec.expectedHash&&spec.expectedHash!==existing.intent.expectedHash)return {outcome:'conflict'};
- const expectedHash=existing.intent.expectedHash||spec.expectedHash;
- let superseded=null;
- if(existing.intent.command&&spec.next){
-  const command=existing.intent.command;
-  if(command.effect==='assign'&&(String(spec.next.tmdbId)!==String(command.tmdbId)||spec.next.status!=='verified'))return {outcome:'conflict'};
-  if(command.effect==='reject'){
-   const ids=Array.isArray(spec.next.rejectedTmdbIds)?spec.next.rejectedTmdbIds.map(String):[];
-   if(!ids.includes(String(command.tmdbId)))return {outcome:'conflict'};
+ const results=specs.map(()=>null);
+ if(!specs.length)return results;
+ const db=database(env);
+ const stored=async ids=>{
+  const read=await readIntents(env,ids);
+  if(!read.handled)throw failed('discovery_not_authoritative');
+  return new Map(read.intents.map(intent=>[intent.idempotencyKey,intent]));
+ };
+ const intents=await stored(specs.map(spec=>spec.idempotencyKey));
+ const originalIds=[...intents.values()].map(intent=>intent.receipt?null:intent.command?.supersedes?.requestId).filter(id=>typeof id==='string');
+ const originals=originalIds.length?await stored(originalIds):new Map();
+ let pending=[];const replayed=[];
+ for(const [index,spec] of specs.entries()){
+  const intent=intents.get(spec.idempotencyKey);
+  const settle=outcome=>{results[index]=outcome;};
+  if(!intent){settle({outcome:'missing'});continue;}
+  if(intent.receipt){
+   settle({outcome:'replay',receipt:intent.receipt});
+   replayed.push({key:intent.observationKey,requestId:spec.idempotencyKey,lease:spec.lease||leaseOf(env)});
+   continue;
   }
-  // ADR 0178: a revoke has its own typed branch and is never passed through the assign/reject checks above.
-  if(command.effect==='revoke'&&(existing.intent.kind!=='identity_revoke'||!revokeWriteMatches(command,spec.next)))return {outcome:'conflict'};
-  // A supersede is bound to the original same-observation action and to the exact current hash, or it is refused.
-  if(command.supersedes){
-   const sup=command.supersedes;
-   if(existing.intent.kind==='identity_revoke'||!sup||typeof sup.requestId!=='string'||typeof sup.decisionHash!=='string'||sup.decisionHash!==expectedHash)return {outcome:'conflict'};
-   const original=await readIntent(env,sup.requestId);
-   if(!original.intent||original.intent.observationKey!==key||original.intent.state!=='receipt'||!original.intent.receipt||!['identity_assign','identity_reject'].includes(original.intent.kind))return {outcome:'conflict'};
-   superseded=original.intent;
+  if(intent.state==='running'){settle({outcome:'unknown'});continue;}
+  if(intent.expiresAt!=null){if(intent.expiresAt<=nowMs()){settle({outcome:'expired'});continue;}}
+  else if(spec.expiresAt!=null&&spec.expiresAt<=nowMs()){settle({outcome:'expired'});continue;}
+  const key=intent.observationKey;
+  if(spec.key&&spec.key!==key){settle({outcome:'conflict'});continue;}
+  if(intent.expectedHash&&spec.expectedHash&&spec.expectedHash!==intent.expectedHash){settle({outcome:'conflict'});continue;}
+  const expectedHash=intent.expectedHash||spec.expectedHash;
+  let superseded=null,refused=false;
+  if(intent.command&&spec.next){
+   const command=intent.command;
+   if(command.effect==='assign'&&(String(spec.next.tmdbId)!==String(command.tmdbId)||spec.next.status!=='verified'))refused=true;
+   if(command.effect==='reject'){
+    const ids=Array.isArray(spec.next.rejectedTmdbIds)?spec.next.rejectedTmdbIds.map(String):[];
+    if(!ids.includes(String(command.tmdbId)))refused=true;
+   }
+   // ADR 0178: a revoke has its own typed branch and is never passed through the assign/reject checks above.
+   if(command.effect==='revoke'&&(intent.kind!=='identity_revoke'||!revokeWriteMatches(command,spec.next)))refused=true;
+   // A supersede is bound to the original same-observation action and to the exact current hash, or it is refused.
+   if(!refused&&command.supersedes){
+    const sup=command.supersedes,original=originals.get(sup?.requestId);
+    if(intent.kind==='identity_revoke'||!sup||typeof sup.requestId!=='string'||typeof sup.decisionHash!=='string'||sup.decisionHash!==expectedHash
+     ||!original||original.observationKey!==key||original.state!=='receipt'||!original.receipt||!['identity_assign','identity_reject'].includes(original.kind))refused=true;
+    else superseded=original;
+   }
   }
+  if(refused||intent.kind==='identity_revoke'&&intent.command?.effect!=='revoke'){settle({outcome:'conflict'});continue;}
+  pending.push({index,spec:{...spec,key,expectedHash},intent,superseded,key});
  }
- if(existing.intent.kind==='identity_revoke'&&existing.intent.command?.effect!=='revoke')return {outcome:'conflict'};
- const bound={...spec,key,expectedHash};
- const row=await one(database(env),'SELECT decision_hash, payload_json FROM discovery_decision WHERE observation_key=?',[key]);
- let previous=null;try{previous=row?JSON.parse(row.payload_json):null;}catch{return {outcome:'malformed'};}
- if(!row||await decisionHash(previous)!==row.decision_hash||row.decision_hash!==expectedHash)return {outcome:'conflict'};
- // ADR 0178, section 3: a supersede replaces the LIVE effective assertion. The original must still be carried by the decision this write is about to replace (same CAS hash, same fence).
- if(existing.intent.command?.supersedes){
-  const original=await readIntent(env,existing.intent.command.supersedes.requestId);
-  if(!original.intent||!originalStillEffective(original.intent,previous))return {outcome:'conflict'};
+ if(pending.length){
+  const rows=new Map((await many(db,'SELECT observation_key, decision_hash, payload_json FROM discovery_decision WHERE observation_key IN (SELECT value FROM json_each(?))',[JSON.stringify(pending.map(item=>item.key))])).map(row=>[row.observation_key,row]));
+  const next=[];
+  for(const item of pending){
+   const row=rows.get(item.key);
+   let previous=null;try{previous=row?JSON.parse(row.payload_json):null;}catch{results[item.index]={outcome:'malformed'};continue;}
+   if(!row||await decisionHash(previous)!==row.decision_hash||row.decision_hash!==item.spec.expectedHash){results[item.index]={outcome:'conflict'};continue;}
+   // ADR 0178, section 3: a supersede replaces the LIVE effective assertion. The original must still be carried by the decision this write is about to replace (same CAS hash, same fence).
+   if(item.superseded&&!originalStillEffective(item.superseded,previous)){results[item.index]={outcome:'conflict'};continue;}
+   const lease=item.spec.lease||leaseOf(env);
+   if(!lease){results[item.index]={outcome:'lease'};continue;}
+   next.push({...item,previous,lease});
+  }
+  pending=next;
  }
- const lease=spec.lease||leaseOf(env);
- if(!lease)return {outcome:'lease'};
- // ADR 0215 decision 6 (E2c): the evidence statements of this owner step are prepared BEFORE the intent turns `running`, so a failure here leaves the intent approved.
- let evidence;
- try{evidence=await ownerEvidence(env,{intent:existing.intent,superseded,key,next:spec.next,historyWriter:spec.writer||'owner',expectedHash});}
- catch(error){throw failed('discovery_unavailable',error);}
- if(evidence.refused)return {outcome:'conflict'};
- bound.evidence=evidence;
- try{await markIntentRunning(env,{idempotencyKey:spec.idempotencyKey,before:previous,lease});}
- catch{return {outcome:'unknown'};}
- try{await commitOwnerWrite(env,bound,previous);}
- catch{return {outcome:'unknown'};}
- await attachOwnerAssign(env,key,spec.next,spec.idempotencyKey,lease);
- const after=await readIntent(env,spec.idempotencyKey);
- return {outcome:'written',receipt:after.intent?.receipt||spec.receipt||null};
+ const written=[];
+ const settleWritten=(unit,receipt)=>{results[unit.index]={outcome:'written',receipt};written.push({key:unit.key,decision:unit.spec.next,requestId:unit.spec.idempotencyKey,lease:unit.lease});};
+ const unknown=unit=>{results[unit.index]={outcome:'unknown'};};
+ if(pending.length){
+  const carried=await carriedRows(db);
+  // ADR 0215 decision 6 (E2c): the evidence statements of an owner step are prepared BEFORE the intent turns `running`, so a failure here leaves the intent approved.
+  const plan=async items=>{
+   const revisions=new Map((await many(db,'SELECT observation_key, MAX(revision) AS revision FROM discovery_decision_history WHERE observation_key IN (SELECT value FROM json_each(?)) GROUP BY observation_key',[JSON.stringify(items.map(item=>item.key))])).map(row=>[row.observation_key,Number(row.revision)]));
+   const units=[];
+   for(const item of items){
+    let evidence;
+    try{evidence=await ownerEvidence(env,{intent:item.intent,superseded:item.superseded,key:item.key,next:item.spec.next,historyWriter:item.spec.writer||'owner',expectedHash:item.spec.expectedHash,revision:(revisions.get(item.key)??0)+1});}
+    catch(error){results[item.index]={error:failed('discovery_unavailable',error)};continue;}
+    if(evidence.refused){results[item.index]={outcome:'conflict'};continue;}
+    const nextHash=await decisionHash(item.spec.next);
+    const unit={...item,evidence,nextHash,receipt:item.spec.receipt||{state:'applied',decisionHash:nextHash}};
+    // The statement count does not depend on the generation, which is bound when the batch is sent.
+    unit.statements=ownerStatements(unit,carried,{generation:0,programmeRunId:null}).statements;
+    units.push(unit);
+   }
+   return units;
+  };
+  const commitChunk=async(chunk,running=false)=>{
+   const lease=chunk[0].lease,failedChunk=()=>chunk.length===1?unknown(chunk[0]):alone(chunk);
+   try{if(!running)await markIntentsRunning(env,chunk.map(unit=>({idempotencyKey:unit.spec.idempotencyKey,before:unit.previous})),lease);}
+   catch{return failedChunk();}
+   try{
+    const fresh=await readAuthority(env);
+    await commitUnits(db,fresh,lease,chunk.map(unit=>ownerStatements(unit,carried,fresh)));
+   }catch{return failedChunk();}
+   for(const unit of chunk)settleWritten(unit,JSON.parse(JSON.stringify(unit.receipt)));
+  };
+  // A refused shared batch: each item is settled from its stored intent (a lost reply left a receipt) or written alone, with its evidence planned again.
+  const alone=async chunk=>{
+   for(const unit of chunk){
+    try{
+     const intent=(await readIntent(env,unit.spec.idempotencyKey)).intent;
+     if(intent?.receipt){settleWritten(unit,intent.receipt);continue;}
+     const [again]=await plan([unit]);
+     if(again)await commitChunk([again],intent?.state==='running');
+    }catch{unknown(unit);}
+   }
+  };
+  for(const chunk of packUnits(await plan(pending)))await commitChunk(chunk);
+ }
+ // The attachment follows the committed decisions; the items of one lease share one attachment.
+ const attach=[...written,...await unattachedOwnerAssigns(env,replayed.filter(item=>item.lease))];
+ for(const lease of new Set(attach.map(item=>item.lease)))await attachOwnerAssigns(env,attach.filter(item=>item.lease===lease),lease);
+ return results;
+}
+function ownerStatements(unit,carried,gate){
+ const {spec,previous,evidence,nextHash,receipt}=unit,next=spec.next,kind=mediaKind(next);
+ return {
+  guardSql:' AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?) AND EXISTS (SELECT 1 FROM discovery_intent WHERE idempotency_key=? AND state=\'running\')',
+  guardParams:[spec.key,spec.expectedHash,spec.idempotencyKey],
+  statements:[
+   ...evidence.before,
+   ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[spec.key,spec.key,gate.generation,new Date().toISOString(),spec.writer||'owner',JSON.stringify(next),spec.key,spec.expectedHash]],
+   ['UPDATE discovery_decision SET programme_run_id=?, generation=?, status=?, attempts=?, evidence_key=?, terminal_reason=?, retry_at=?, tmdb_id=?, media_kind=?, film_id=?, decision_hash=?, payload_json=? WHERE observation_key=? AND decision_hash=?',[gate.programmeRunId,gate.generation+1,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,next.evidenceKey??null,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,nextHash,JSON.stringify(next),spec.key,spec.expectedHash]],
+   [FENCE_SQL,[]],
+   ...evidence.after,
+   ...assignedRowsDelete(spec.key,previous,next),
+   ...carried(spec.key,next),
+   ['UPDATE discovery_intent SET state=\'receipt\', receipt_json=?, generation=? WHERE idempotency_key=? AND state=\'running\'',[JSON.stringify(receipt),gate.generation+1,spec.idempotencyKey]],
+   [FENCE_SQL,[]],
+  ],
+ };
 }
 async function policyExcludePlan(env,filmId){
  const gate=await readAuthority(env);
@@ -3355,9 +3538,7 @@ export async function ownerPolicyExclude(env,spec={}){
 // The `discovery_owner` evidence of one owner step (src/discovery-owner-evidence.js): the history revision the batch will write, the planned rows and the statements to splice
 // into the batch. `refused` is an eligible step that cannot yield a valid row while the writer is active: it is refused before anything is written. When the writer is `off`
 // or absent the statements insert nothing and the step commits exactly as before.
-async function ownerEvidence(env,{intent,superseded,key,next,historyWriter,expectedHash}){
- const row=await one(database(env),'SELECT COALESCE(MAX(revision),0)+1 AS revision FROM discovery_decision_history WHERE observation_key=?',[key]);
- const revision=Number(row?.revision);
+async function ownerEvidence(env,{intent,superseded,key,next,historyWriter,expectedHash,revision}){
  if(!Number.isSafeInteger(revision)||revision<1)throw failed('discovery_unavailable');
  const plan=await planOwnerEvidence({intent,superseded,key,next,revision});
  if(plan.eligible&&plan.plans===null&&(await readWriter(env,OWNER_WRITER)).state!=='off')return {refused:true,before:[],after:[]};
@@ -3365,29 +3546,6 @@ async function ownerEvidence(env,{intent,superseded,key,next,historyWriter,expec
   historyWhen:{sql:'EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,expectedHash]}});
  return {refused:false,...statements};
 }
-async function commitOwnerWrite(env,spec,previous){
- const gate=await readAuthority(env);
- const lease=spec.lease||leaseOf(env);
- const nextHash=await decisionHash(spec.next);
- const kind=mediaKind(spec.next);
- const receipt=spec.receipt||{state:'applied',decisionHash:nextHash};
- const carried=await carriedRowsDelete(database(env),spec.key,spec.next);
- await commit(database(env),[
-  fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?) AND EXISTS (SELECT 1 FROM discovery_intent WHERE idempotency_key=? AND state=\'running\')',[spec.key,spec.expectedHash,spec.idempotencyKey]),
-  [FENCE_SQL,[]],
-  ...(spec.evidence?.before||[]),
-  ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[spec.key,spec.key,gate.generation,new Date().toISOString(),spec.writer||'owner',JSON.stringify(spec.next),spec.key,spec.expectedHash]],
-  ['UPDATE discovery_decision SET programme_run_id=?, generation=?, status=?, attempts=?, evidence_key=?, terminal_reason=?, retry_at=?, tmdb_id=?, media_kind=?, film_id=?, decision_hash=?, payload_json=? WHERE observation_key=? AND decision_hash=?',[gate.programmeRunId,gate.generation+1,spec.next.status??null,Number.isInteger(spec.next.attempts)?spec.next.attempts:null,spec.next.evidenceKey??null,spec.next.terminalReason??null,spec.next.retryAt??null,spec.next.tmdbId==null?null:String(spec.next.tmdbId),spec.next.tmdbId==null?null:kind,spec.next.filmId??null,nextHash,JSON.stringify(spec.next),spec.key,spec.expectedHash]],
-  [FENCE_SQL,[]],
-  ...(spec.evidence?.after||[]),
-  ...assignedRowsDelete(spec.key,previous,spec.next),
-  ...carried,
-  ['UPDATE discovery_intent SET state=\'receipt\', receipt_json=?, generation=? WHERE idempotency_key=? AND state=\'running\'',[JSON.stringify(receipt),gate.generation+1,spec.idempotencyKey]],
-  [FENCE_SQL,[]],
- ]);
- if(previous)return;
-}
-
 // AIR-1059 / AIR-1061 / ADR 0034 amendment: the current-manifest pointer of the Discovery archive is the head on the marker row (migration 0097,
 // docs/reference/data/discovery-archive-head.md). There is no other pointer: every failed read is a failure. `absent` is answered only by the explicit
 // local stand-in without a Discovery domain (no database or no table); the writer refuses it like any other state than `d1`.

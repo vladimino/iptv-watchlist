@@ -122,7 +122,7 @@ const issued=await confirm(manifest);
 assert.equal(issued.error,false,issued.text);
 assert.deepEqual([intents(),films('500')],[0,0],'confirm writes no answer');
 assert.match((await run({...issued.body.confirmation,pin:'x'.repeat(64)})).text,/confirmation_mismatch|invalid_request/);
-env.DISCOVERY_PACKET_QUERY_BUDGET=900;
+env.DISCOVERY_PACKET_QUERY_BUDGET=400;
 const before=env.DB.calls.queries;
 const first=await run(issued.body.confirmation);
 // Query ceiling of one add and one existing Film: 798 before the run reused its gate, schema and TMDB answers, 502 after; then one enrichment wake per call.

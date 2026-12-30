@@ -1,12 +1,13 @@
-// AIR-1289 (ADR 0326): one confirmed packet of independent «Лимб» answers. No writer of its own: each item goes through the confirm and execute of the single
-// action (diConfirmApply / diExecuteApply / notFilmApply), so every guard, lease, fence and receipt is the single action's. The manifest is immutable; progress
-// is kept beside it, so a repeated run continues the unexecuted items and never executes a finished one again.
+// AIR-1289 (ADR 0326, amended by ADR 0330): one confirmed packet of independent «Лимб» answers. No writer of its own: the answers go through the same confirm
+// and execute lists as a single action (diConfirmMany / diExecuteMany / notFilmMany, where a single action is a list of one), so every guard, lease, fence and
+// receipt is the single action's. Each item is written whole or not at all. The manifest is immutable; progress is kept beside it, so a repeated run continues
+// the unexecuted items and never executes a finished one again.
 const PACKET_MAX=50;
-// One invocation answers items up to these budgets and reports the rest. Weights are D1 queries per item, above what a 50-item packet measured offline
-// (about 330 with a film addition, 220 for a film in the catalogue, 150 for «Не фильм»); 7,500 keeps a quarter of the 10,000 queries of one Workers Paid
+// One invocation answers items up to these budgets and reports the rest. Weights are D1 queries per item (batched statements included), above what packets
+// measured offline: about 22 for an existing film, 145 for a new one, under 10 for «Не фильм». 7,500 keeps a quarter of the 10,000 queries of one Workers Paid
 // invocation free. The time budget keeps one client call short.
 const PACKET_QUERY_BUDGET=7500,PACKET_TIME_BUDGET_MS=45000;
-const packetCost=item=>item.addFilm?420:item.effect==='not_film'?200:280;
+const packetCost=item=>item.addFilm?200:item.effect==='not_film'?20:40;
 const PACKET_FIELDS=['key','effect','expectedDecisionHash','tmdbId','basis','manualChoice','addFilm'];
 const packetRefusal=(refusal,status,extra={})=>Response.json({error:refusal,refusal,...extra},{status});
 
@@ -113,8 +114,6 @@ const PACKET_FINAL=['record_changed','film_absent','film_removed','policy_exclud
  'conflicting_identity','title_only','invalid_movie_id','invalid_effect','basis_required'];
 const PACKET_COMMON=['writer_active','writer_closed','lease_held','lease_unknown','lease_unread','not_authoritative','generation_changed','storage_unavailable'];
 
-async function packetReadback(env,key){const stored=await DiscoveryAuthority.readActiveDecision(env,key);return {status:stored?.decision?.status??null,decisionHash:stored?.decisionHash??null};}
-
 const packetResponse=async response=>({status:response.status,body:await response.json()});
 function packetRefused({body,status}){
  const reason=body.reason||body.refusal||body.error||'refused';
@@ -122,75 +121,87 @@ function packetRefused({body,status}){
  if(PACKET_COMMON.includes(reason)||PACKET_COMMON.includes(body.refusal??body.error))return {stop:reason,reason};
  return PACKET_FINAL.includes(reason)?{outcome:'refused',reason}:{later:reason};
 }
+const PACKET_UNREAD={stop:'unknown_outcome',reason:'storage_unavailable',unknown:true};
+const packetReadback=(stored,key)=>({status:stored.get(key)?.decision?.status??null,decisionHash:stored.get(key)?.decisionHash??null});
 
-// The approved answer of an assign or reject item: the stored one of this item, or a new confirm. -> {requestId, confirmation} | {done}
-async function packetIntent(env,item,base,current,expired,read,refused){
+// The approved answer of each assign or reject row: the stored one of this item, or a new confirm. Sets `row.done` or `row.requestId` and `row.confirmation`.
+async function packetIntents(env,rows,stored,expired){
  // One id per attempt: an approved confirmation that expired unused is left alone and the next id is taken.
- let requestId,earlier=null;
- for(let attempt=0;attempt<10;attempt++){
-  requestId=base+'-'+attempt;
-  earlier=(await DiscoveryAuthority.readIntent(env,requestId)).intent??null;
-  if(!earlier||earlier.receipt||earlier.state==='running'||Date.parse(earlier.issued.expiresAt)>Date.now())break;
+ const ids=row=>Array.from({length:10},(_,attempt)=>row.base+'-'+attempt);
+ const known=new Map((await DiscoveryAuthority.readIntents(env,rows.flatMap(ids))).intents.map(intent=>[intent.idempotencyKey,intent]));
+ const fresh=[];
+ for(const row of rows){
+  const {item}=row;
+  let requestId,earlier=null;
+  for(requestId of ids(row)){
+   earlier=known.get(requestId)??null;
+   if(!earlier||earlier.receipt||earlier.state==='running'||Date.parse(earlier.issued.expiresAt)>Date.now())break;
+  }
+  // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
+  if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))row.done={outcome:'refused',reason:'request_id_conflict'};
+  else if(earlier&&!earlier.receipt&&earlier.state==='running')row.done={stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId};
+  // After the packet expired a begun item is only settled: its receipt is replayed, nothing is confirmed or executed.
+  else if(expired&&!earlier?.receipt)row.done={outcome:'unknown',reason:'confirmation_expired'};
+  else if(earlier)Object.assign(row,{requestId,confirmation:earlier.issued??null});
+  else if(stored.get(item.key)?.decisionHash!==item.expectedDecisionHash)row.done={outcome:'refused',reason:'record_changed'};
+  else fresh.push(Object.assign(row,{requestId}));
  }
- // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
- if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))return {done:{outcome:'refused',reason:'request_id_conflict'}};
- if(earlier&&!earlier.receipt&&earlier.state==='running')return {done:{stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId}};
- // After the packet expired a begun item is only settled: its receipt is replayed, nothing is confirmed or executed.
- if(expired&&!earlier?.receipt)return {done:{outcome:'unknown',reason:'confirmation_expired'}};
- if(earlier)return {requestId,confirmation:earlier.issued??null};
- if(current?.decisionHash!==item.expectedDecisionHash)return {done:{outcome:'refused',reason:'record_changed'}};
+ if(!fresh.length)return;
  const {bucket,versions}=drReadOnly(env.BUCKET);
- const observation=await drObserve(bucket,versions,item.key,Date.now(),null,env);
- const issued=await read(await diConfirmApply(env,{key:item.key,pin:observation.pin,effect:item.effect,tmdbId:item.tmdbId,basis:item.basis,manualChoice:item.manualChoice===true,idempotencyKey:requestId,accepted:true},{manual:item.manualChoice===true,add:item.addFilm===true,observation}));
- if(!issued.body.confirmation)return {done:refused(issued)};
- return {requestId,confirmation:issued.body.confirmation};
+ const observed=await drObserveMany(bucket,versions,fresh.map(row=>row.item.key),Date.now(),null,env);
+ const issued=await diConfirmMany(env,fresh.map(({item,requestId})=>{
+  const observation=observed.get(item.key);
+  return {body:{key:item.key,pin:observation.pin,effect:item.effect,tmdbId:item.tmdbId,basis:item.basis,manualChoice:item.manualChoice===true,idempotencyKey:requestId,accepted:true},manual:item.manualChoice===true,add:item.addFilm===true,observation};
+ }));
+ for(const [index,row] of fresh.entries()){
+  if(!(issued[index] instanceof Response)){row.done=PACKET_UNREAD;continue;}
+  const answer=await packetResponse(issued[index]);
+  if(answer.body.confirmation)row.confirmation=answer.body.confirmation;else row.done=packetRefused(answer);
+ }
 }
 
-// How many new films are confirmed and admitted together before their answers are written: a cut call leaves at most these added and unanswered.
-const PACKET_ADD_GROUP=5;
-
-// -> {outcome, ...} for a finished item, or {stop, reason, unknown?} when the packet must not go on. `started` says an earlier call began this item and
-// recorded no result: it is then settled from stored proof, never retried blindly.
-async function packetItem(env,item,base,started,expired){
- const read=packetResponse,refused=packetRefused;
- const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
- if(item.effect==='not_film'){
-  if(current?.decision?.ownerNotFilm&&current.decision.status!=='verified')return {outcome:'already_applied',readback:await packetReadback(env,item.key)};
+// Answers the rows of one group and sets `row.done` on each: {outcome, ...} for a finished item, {stop, reason, unknown?} when the packet must not go on, or
+// {later}. A `begun` row was started by an earlier call that recorded no result: it is settled from stored proof, never retried blindly.
+async function packetGroup(env,rows,expired){
+ const keys=rows.map(row=>row.item.key);
+ const stored=await DiscoveryAuthority.readActiveDecisions(env,keys);
+ const marks=[];
+ for(const row of rows.filter(row=>row.item.effect==='not_film')){
+  const {item}=row,current=stored.get(item.key);
+  if(current?.decision?.ownerNotFilm&&current.decision.status!=='verified')row.done={outcome:'already_applied',readback:packetReadback(stored,item.key)};
   // The mark has no receipt of its own: a begun one that is not there now may have been written and undone, so it is not written again.
-  if(started)return {outcome:'unknown',reason:'outcome_unproven',readback:await packetReadback(env,item.key)};
-  if(current?.decisionHash!==item.expectedDecisionHash)return {outcome:'refused',reason:'record_changed'};
-  const answer=await read(await notFilmApply(env,{key:item.key,notFilm:true,expectedDecisionHash:item.expectedDecisionHash}));
-  return answer.status===200?{outcome:'applied',readback:await packetReadback(env,item.key)}:refused(answer);
+  else if(row.begun)row.done={outcome:'unknown',reason:'outcome_unproven',readback:packetReadback(stored,item.key)};
+  else if(current?.decisionHash!==item.expectedDecisionHash)row.done={outcome:'refused',reason:'record_changed'};
+  else marks.push(row);
  }
- const intent=await packetIntent(env,item,base,current,expired,read,refused);
- if(intent.done)return intent.done;
- const {requestId,confirmation}=intent;
- const answer=await read(await diExecuteApply(env,{confirmation}));
- if(answer.body.state!=='applied')return refused(answer);
- return {outcome:'applied',requestId,...(answer.body.receipt?.filmAdded?{filmAdded:true}:{}),readback:await packetReadback(env,item.key)};
+ const applied=[];
+ if(marks.length){
+  const answers=await notFilmMany(env,marks.map(({item})=>({key:item.key,notFilm:true,expectedDecisionHash:item.expectedDecisionHash})));
+  for(const [index,row] of marks.entries()){
+   const answer=await packetResponse(answers[index]);
+   if(answer.status===200)applied.push(row);else row.done=packetRefused(answer);
+  }
+ }
+ const films=rows.filter(row=>row.item.effect!=='not_film');
+ if(films.length)await packetIntents(env,films,stored,expired);
+ const ready=films.filter(row=>!row.done);
+ if(ready.length){
+  const answers=await diExecuteMany(env,ready.map(row=>row.confirmation));
+  for(const [index,row] of ready.entries()){
+   if(!(answers[index] instanceof Response)){row.done=PACKET_UNREAD;continue;}
+   const answer=await packetResponse(answers[index]);
+   if(answer.body.state!=='applied')row.done=packetRefused(answer);
+   else{row.filmAdded=!!answer.body.receipt?.filmAdded;applied.push(row);}
+  }
+ }
+ if(!applied.length)return;
+ const after=await DiscoveryAuthority.readActiveDecisions(env,applied.map(row=>row.item.key));
+ for(const row of applied)row.done={outcome:'applied',...(row.requestId?{requestId:row.requestId}:{}),...(row.filmAdded?{filmAdded:true}:{}),readback:packetReadback(after,row.item.key)};
 }
 
-// Confirms the next new films of this call and admits them together. Whatever fails here is met again by the item itself, which reports it.
-async function packetAdmit(env,items,from,results,idOf,queries){
- const list=[],movies=new Set();
- for(let index=from,left=queries;index<items.length&&list.length<PACKET_ADD_GROUP;index++){
-  const item=items[index];
-  if(results[index])continue;
-  left-=packetCost(item);
-  if(left<0)break;
-  // One item per movie: a second key of the same film must not take it for added by itself.
-  if(item.addFilm!==true||movies.has(item.tmdbId))continue;
-  movies.add(item.tmdbId);
-  try{
-   const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
-   const intent=await packetIntent(env,item,idOf(index),current,false,packetResponse,packetRefused);
-   if(intent.requestId&&!intent.done)list.push({requestId:intent.requestId,tmdbId:item.tmdbId,key:item.key,index});
-  }catch{/* the item reports it */}
- }
- // One film alone is admitted by its own execute.
- if(list.length>1)try{await addFilmAdmitMany(env,list);}catch{/* each execute admits its own */}
- return new Set(list.map(row=>row.index));
-}
+// A group is answered whole once it is taken: the budgets are asked before it, never between the admission of its films and their answers. New films are slow
+// (a TMDB read and an admission each, about 80 sequential round trips), so a group takes at most as many of them as the time left is expected to hold.
+const PACKET_ADD_GROUP=5,PACKET_ADD_MS=4000;
 
 const packetProgressKey=key=>MCP_ADMIN_PREFIX+key+'.progress.json';
 // A run holds the packet this long after its last save; a dead one frees it by itself.
@@ -236,36 +247,39 @@ async function packetWrite(confirmation,env,stored){
  };
  const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(key+JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
  const budget=CallBudget.callBudget({queries:queryBudget,ms:timeBudget,started});
- let stopped=null,spent=0,admitted=new Set();
- const later={},idOf=index=>base+'-'+String(index).padStart(2,'0');
- for(const [index,item] of items.entries()){
-  // A finished item is never run again. An unsettled one (begun, or unknown) is looked at again, from stored proof only.
-  const before=results[index];
-  if(before&&!before.started)continue;
-  if(expired&&!before){stopped='confirmation_expired';break;}
-  if(!budget.take(packetCost(item))){stopped='call_budget';break;}
-  if(!before&&!expired&&item.addFilm===true&&!admitted.has(index)&&typeof addFilmAdmitMany==='function'){
-   // The hold is taken before anything is written.
-   if(!await save(results)){stopped='concurrent_run';break;}
-   const run=await DiscoveryAuthority.readGateSnapshot(env);
-   if(run.programmeRunId===stored.state?.programmeRunId)admitted=new Set([...admitted,...await packetAdmit(env,items,index,results,idOf,queryBudget-spent)]);
+ const later={},queue=[...items.entries()].filter(([index])=>!results[index]||results[index].started);
+ let stopped=null,at=0;
+ while(!stopped&&at<queue.length){
+  const rows=[];let adds=0;
+  const addRoom=Math.max(1,Math.min(PACKET_ADD_GROUP,Math.floor((timeBudget-(Date.now()-started))/PACKET_ADD_MS)));
+  for(;at<queue.length;at++){
+   const [index,item]=queue[at],before=results[index];
+   if(expired&&!before){stopped='confirmation_expired';break;}
+   if(item.addFilm===true&&adds>=addRoom)break;
+   if(!budget.take(packetCost(item))){stopped='call_budget';break;}
+   if(item.addFilm===true)adds++;
+   rows.push({index,item,before,begun:!!before,base:base+'-'+String(index).padStart(2,'0')});
   }
-  spent+=packetCost(item);
-  // The item is marked before its writer is reached; a lost reply or a dead run is then never taken for «not started».
-  if(!await save({...results,[index]:{outcome:'unknown',started:true}})){stopped='concurrent_run';break;}
-  let done;
-  try{
-   const run=(await DiscoveryAuthority.readGateSnapshot(env)).programmeRunId;
-   done=run===stored.state?.programmeRunId?await packetItem(env,item,idOf(index),!!before,expired):{stop:'generation_changed',reason:'generation_changed'};
-  }catch{done={stop:'unknown_outcome',reason:'storage_unavailable',unknown:true};}
-  let next;
-  if(done.outcome)next={...results,[index]:done};
-  // An unknown outcome is reported as such and stops this call; the next one settles it from stored proof or passes it by.
-  else if(done.unknown)next={...results,[index]:{outcome:'unknown',reason:done.reason,...(done.requestId?{requestId:done.requestId}:{}),...(before?{}:{started:true})}};
-  // Nothing was written by this call: the item is as it was before it.
-  else{next={...results};if(before)next[index]=before;else delete next[index];if(done.later)later[index]=done.later;}
-  if(!await save(next)){stopped='concurrent_run';break;}
-  if(done.stop){stopped=done.stop;break;}
+  if(!rows.length)break;
+  let run;
+  try{run=(await DiscoveryAuthority.readGateSnapshot(env)).programmeRunId;}catch{stopped='unknown_outcome';break;}
+  if(run!==stored.state?.programmeRunId){stopped='generation_changed';break;}
+  // The items are marked before a writer is reached; a lost reply or a dead run is then never taken for «not started».
+  const marked={...results};
+  for(const row of rows)marked[row.index]=row.before??{outcome:'unknown',started:true};
+  if(!await save(marked)){stopped='concurrent_run';break;}
+  try{await packetGroup(env,rows,expired);}catch{for(const row of rows)row.done??=PACKET_UNREAD;}
+  const next={...results};
+  for(const {index,before,done,requestId} of rows){
+   if(done.outcome)next[index]=done;
+   // An unknown outcome is reported as such and stops this call; the next one settles it from stored proof or passes it by.
+   else if(done.unknown)next[index]={outcome:'unknown',reason:done.reason,...(done.requestId?{requestId:done.requestId}:{}),...(before?{}:{started:true})};
+   // Nothing was written by this call: the item is as it was before it.
+   else{if(before)next[index]=before;else delete next[index];if(done.later)later[index]=done.later;}
+  }
+  const halt=rows.find(row=>row.done.stop);
+  if(!await save(next))stopped='concurrent_run';
+  else if(halt)stopped=halt.done.stop;
  }
  if(etag&&stopped!=='concurrent_run')await save(results,0);
  return Response.json(packetReport(items,results,stopped,later));

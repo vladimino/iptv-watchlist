@@ -15,7 +15,7 @@
 //   coverage start), `deactivate` (`pending|on -> off`) and `break` (`pending|on -> off` with the deployment that broke the interval). Each is ONE statement: the change row,
 //   whose trigger applies the transition to the control row (history and control are inseparable), compare-and-swap on `generation` (the triggers of migration 0042 enforce
 //   it). Each is an owner-approved production operation when run for real.
-import {database,failed,many,one} from './film-person-authority.js';
+import {database,failed,many,one,reuseSchemaFact} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {evidenceKeyOf,normalizeEvidence,KNOWN_ALIAS_SCOPES} from './identity-evidence.js';
 import {FENCED_WRITERS,readFenceDefinitions,readFenceStatus} from './identity-evidence-fence.js';
@@ -52,6 +52,10 @@ const writerName=writer=>{if(!WRITERS.includes(writer))throw invalid('writer');r
 // `absent` (no control tables, the legitimate state before migration 0042: every writer reads as `off`), `ready`, or `film_person_unavailable` for anything else (an
 // unreadable database, version 42 or later with a table missing, or control tables without the ledger): fail closed, never read a damaged schema as "no control".
 export async function identityEvidenceControlStatus(env){
+ // ADR 0330: installed control tables only move forward, so a call that writes several effects reads them once (inside an operation-scoped gateReuse).
+ return reuseSchemaFact(env,'identity_evidence_control',()=>readControlStatus(env),value=>value==='ready');
+}
+async function readControlStatus(env){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let row;

@@ -161,7 +161,7 @@ const classes={
  'takeDiscoveryLease@src/discovery.js':'discovery file (the legacy R2 lease record)',
  'writeObservationIndex@src/discovery.js':'discovery file',
  'diCommitShard@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
- 'diConfirmApply@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
+ 'diConfirmMany@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'diExecuteApply@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'diReconcileRunning@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'diRetarget@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',

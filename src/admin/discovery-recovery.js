@@ -640,84 +640,124 @@ async function diConfirm(request,env,url){
  return diConfirmApply(env,await drBody(request),{manual:true});
 }
 // `manual` honours the manual choice of ADR 0306 and `add` the film adding of ADR 0313. The browser route above sets both; MCP sets each one only when the
-// call asks for it (ADR 0320); every other caller gets neither.
+// call asks for it (ADR 0320); every other caller gets neither. A single action is a list of one (ADR 0330).
 // `observation` is a caller's own read of this key, made just before: it is used instead of a second one (the packet).
 async function diConfirmApply(env,body,{manual=false,add=manual,observation=null}={}){
- if(!body)return drRefused('invalid_request',400);
- const key=drKey(body.key);
- if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
- if(body.accepted!==true)return drRefused('confirmation_missing',400);
+ return diOne(await diConfirmMany(env,[{body,manual,add,observation}]));
+}
+// The answer of a list of one: an item that failed throws to the route, as a single action does.
+function diOne([answer]){
+ if(answer instanceof Response)return answer;
+ throw answer;
+}
+// Confirm for a list: set reads shared by the items, then the rules item by item, then the approved intents in shared batches. -> one Response or Error per request.
+async function diConfirmMany(env,requests){
+ const out=requests.map(()=>null);
+ let items=[];
+ for(const [index,{body,manual=false,add=manual,observation=null}] of requests.entries()){
+  if(!body){out[index]=drRefused('invalid_request',400);continue;}
+  const key=drKey(body.key);
+  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey)){out[index]=drRefused('invalid_request',400);continue;}
+  if(body.accepted!==true){out[index]=drRefused('confirmation_missing',400);continue;}
+  items.push({index,body,key,add,observed:observation,manualChoice:manual&&body.manualChoice===true});
+ }
+ const refuse=(item,response)=>{out[item.index]=response;};
+ const open=()=>items.filter(item=>out[item.index]===null);
+ if(!items.length)return out;
  const {bucket,versions}=drReadOnly(env.BUCKET);
- let observed=observation??await drObserve(bucket,versions,key,Date.now(),null,env);
- if(observed.pin!==body.pin)return drRefused('stale_pin',409,{pin:observed.pin,reason:'stale_pin'});
- const manualChoice=manual&&body.manualChoice===true;
- let offer=diOfferFor(observed.identity,{manualChoice});
+ const observe=async(list,leaseId=null)=>{
+  const read=await drObserveMany(bucket,versions,[...new Set(list.map(item=>item.key))],Date.now(),leaseId,env);
+  for(const item of list)item.observed=read.get(item.key);
+ };
+ const unread=items.filter(item=>!item.observed);
+ if(unread.length)await observe(unread);
+ for(const item of items){
+  if(item.observed.pin!==item.body.pin){refuse(item,drRefused('stale_pin',409,{pin:item.observed.pin,reason:'stale_pin'}));continue;}
+  item.offer=diOfferFor(item.observed.identity,{manualChoice:item.manualChoice});
+ }
  // ADR 0317: a running chunk is not a reason to refuse the owner. It gives the lease up, and the offer is judged again while this request holds it.
- if(offer?.reason==='writer_active'){
+ const busy=open().filter(item=>item.offer?.reason==='writer_active');
+ if(busy.length){
   const free=await acquireOwnerDiscoveryLease(env);
   if(free){
-   const seen=observed.record?.decisionHash??null;
+   const seen=new Map(busy.map(item=>[item,item.observed.record?.decisionHash??null]));
    // A failed re-read keeps the ordinary `writer_active` refusal.
-   try{observed=await drObserve(bucket,versions,key,Date.now(),free.id,env);offer=diOfferFor(observed.identity,{manualChoice});}catch{}
+   try{await observe(busy,free.id);for(const item of busy)item.offer=diOfferFor(item.observed.identity,{manualChoice:item.manualChoice});}catch{}
    finally{try{await releaseDiscoveryLease(env,free);}catch{/* the lease lapses by itself */}}
    // The chunk may have answered this very record while the request waited: the owner looks again.
-   if((observed.record?.decisionHash??null)!==seen)return drRefused('record_changed',409,{pin:observed.pin});
+   for(const item of busy)if((item.observed.record?.decisionHash??null)!==seen.get(item))refuse(item,drRefused('record_changed',409,{pin:item.observed.pin}));
   }
  }
- if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});
- const film=body.effect==='assign'?await diCatalogFilm(env,typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'')):{status:'recorded',film:null};
- if(film.status==='unavailable')return drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'});
- // ADR 0313: the movie id that the answer names, only when the Worker can add films (D1 authority and the module are present).
- const assignId=body.effect==='assign'?DiscoveryIdentity.identityMovieId(body.tmdbId):null;
- let addFilm=false,entry=null;
- if(assignId&&typeof addFilmRemovedId==='function'){
-  const removed=await addFilmRemovedId(env,assignId);
-  if(removed)return drRefused('not_eligible',409,{pin:observed.pin,reason:'film_removed',filmId:removed});
+ for(const item of open())if(!item.offer?.available)refuse(item,drRefused('not_eligible',409,{pin:item.observed.pin,reason:item.offer?.reason||'not_eligible'}));
+ if(!open().length)return out;
+ // Set reads of the movies the answers name.
+ for(const item of open()){
+  item.tmdbId=item.body.effect==='assign'?(typeof item.body.tmdbId==='string'?item.body.tmdbId:String(item.body.tmdbId??'')):null;
+  // ADR 0313: the movie id that the answer names, only when the Worker can add films (D1 authority and the module are present).
+  item.assignId=item.body.effect==='assign'?DiscoveryIdentity.identityMovieId(item.body.tmdbId):null;
+ }
+ const assigns=open().filter(item=>item.body.effect==='assign');
+ const films=assigns.length?await diCatalogFilms(env,[...new Set(assigns.map(item=>item.tmdbId))]):new Map();
+ const gate=typeof DiscoveryAuthority!=='undefined'?await DiscoveryAuthority.readAuthority(env):null;
+ const removed=typeof addFilmRemovedIds==='function'?await addFilmRemovedIds(env,[...new Set(assigns.map(item=>item.assignId).filter(Boolean))]):new Map();
+ const mayAdd=item=>item.add&&item.assignId&&typeof addFilmRemovedId==='function'&&!removed.get(item.assignId)&&gate?.ready===true&&typeof FilmAdmissionUnified!=='undefined';
+ const adding=open().filter(item=>mayAdd(item)&&films.get(item.tmdbId).status!=='unavailable');
+ const stored=adding.length?await DiscoveryAuthority.readActiveDecisions(env,adding.map(item=>item.key)):new Map();
+ const intents=[];
+ for(const item of open())try{
+  const {body,key,observed,offer,manualChoice,assignId}=item;
+  const film=body.effect==='assign'?films.get(item.tmdbId):{status:'recorded',film:null};
+  if(film.status==='unavailable'){refuse(item,drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'}));continue;}
+  let addFilm=false,entry=null;
+  if(assignId&&removed.get(assignId)){refuse(item,drRefused('not_eligible',409,{pin:observed.pin,reason:'film_removed',filmId:removed.get(assignId)}));continue;}
   // Only an owner answer that may add does; the other callers keep their answers.
-  if(add&&typeof DiscoveryAuthority!=='undefined'&&typeof FilmAdmissionUnified!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready){
+  if(mayAdd(item)){
    if(!film.film){
-    const stored=await DiscoveryAuthority.readActiveDecision(env,key);
-    const built=await addFilmEntry(env,{tmdbId:assignId,key,observation:stored?.observation??observed.record});
-    if(built.refused)return drRefused('not_eligible',409,{pin:observed.pin,reason:built.refused});
+    const built=await addFilmEntry(env,{tmdbId:assignId,key,observation:stored.get(key)?.observation??observed.record});
+    if(built.refused){refuse(item,drRefused('not_eligible',409,{pin:observed.pin,reason:built.refused}));continue;}
     addFilm=true;entry=built.entry;
    }else if(film.film.observationKey===key&&await addFilmEarlier(env,key,assignId))addFilm=true;
   }
- }
- const command=DiscoveryIdentity.identityCommand(observed.record,{...body,manualChoice},entry??film.film);
- if(!command.ok)return drRefused('not_eligible',409,{pin:observed.pin,reason:command.reason});
- const version=DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId);
- const issue=DiscoveryIdentity.identityIssue(key,offer,command);
- const preview=AdminActions.previewAction(DR_REGISTRY,{capability:DI_CAPABILITY.id,version:DI_CAPABILITY.version,subject:{kind:'observation',id:key},pin:observed.pin,ids:[key]},{pin:observed.pin,now:observed.now,records:[{id:key,version}],issues:[issue]});
- const issued=AdminActions.confirmAction(preview,{now:observed.now,idempotencyKey:body.idempotencyKey,accepted:true});
- if(issued.error)return drRefused(issued.error,409,{pin:observed.pin,reason:command.reason});
- // ADR 0178, section 3: a supersede names the saved action it replaces. It is proven here and again at execute, and the D1 writer enforces it.
- let supersedes=null;
- if(body.supersedes!==undefined){
-  const original=body.supersedes&&typeof body.supersedes==='object'&&typeof body.supersedes.requestId==='string'&&DR_IDEMPOTENCY.test(body.supersedes.requestId)?body.supersedes.requestId:null;
-  if(!original||original===body.idempotencyKey)return drRefused('invalid_request',400);
-  if(!await dvGate(env))return drRefused('not_authoritative',409);
-  const proof=await dvEvidence(env,key,original);
-  if(!proof.provenance.ok)return drRefused('not_eligible',409,{pin:observed.pin,reason:proof.provenance.reason});
-  if(proof.evidence.decisionHash!==observed.record.decisionHash)return drRefused('record_changed',409,{pin:observed.pin});
-  supersedes={requestId:original,decisionHash:proof.evidence.decisionHash};
- }
- const application=DiscoveryIdentity.identityApplication(command.effect,offer,command);
- const plan=diPlan(observed.record,command);
- const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.manualChoice?{manualChoice:true}:{}),...(addFilm?{addFilm:true}:{})};
- const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:stored,application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
-  provenance:{actor:'owner',authority:'cloudflare_access',programmeRunId:observed.index.programmeRunId,manifestEtag:observed.index.manifestEtag,observationKey:key},
-  beforeImage:null,afterImage:null,receipt:null,index:null};
- if(typeof DiscoveryAuthority!=='undefined'){
-  const gate=await DiscoveryAuthority.readAuthority(env);
-  if(gate.ready){
-   const intent=await DiscoveryAuthority.putIntent(env,{idempotencyKey:body.idempotencyKey,kind:command.effect==='assign'?'identity_assign':'identity_reject',observationKey:key,issued,command:{...stored,...(supersedes?{supersedes}:{})},expectedHash:observed.record?.decisionHash??null,expiresAt:Date.parse(issued.expiresAt)});
-   if(!intent.saved)return drRefused('idempotency_conflict',409);
-   return json({confirmation:issued,command:{...stored,...(supersedes?{supersedes}:{})},plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
+  const command=DiscoveryIdentity.identityCommand(observed.record,{...body,manualChoice},entry??film.film);
+  if(!command.ok){refuse(item,drRefused('not_eligible',409,{pin:observed.pin,reason:command.reason}));continue;}
+  const version=DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId);
+  const issue=DiscoveryIdentity.identityIssue(key,offer,command);
+  const preview=AdminActions.previewAction(DR_REGISTRY,{capability:DI_CAPABILITY.id,version:DI_CAPABILITY.version,subject:{kind:'observation',id:key},pin:observed.pin,ids:[key]},{pin:observed.pin,now:observed.now,records:[{id:key,version}],issues:[issue]});
+  const issued=AdminActions.confirmAction(preview,{now:observed.now,idempotencyKey:body.idempotencyKey,accepted:true});
+  if(issued.error){refuse(item,drRefused(issued.error,409,{pin:observed.pin,reason:command.reason}));continue;}
+  // ADR 0178, section 3: a supersede names the saved action it replaces. It is proven here and again at execute, and the D1 writer enforces it.
+  let supersedes=null;
+  if(body.supersedes!==undefined){
+   const original=body.supersedes&&typeof body.supersedes==='object'&&typeof body.supersedes.requestId==='string'&&DR_IDEMPOTENCY.test(body.supersedes.requestId)?body.supersedes.requestId:null;
+   if(!original||original===body.idempotencyKey){refuse(item,drRefused('invalid_request',400));continue;}
+   if(!await dvGate(env)){refuse(item,drRefused('not_authoritative',409));continue;}
+   const proof=await dvEvidence(env,key,original);
+   if(!proof.provenance.ok){refuse(item,drRefused('not_eligible',409,{pin:observed.pin,reason:proof.provenance.reason}));continue;}
+   if(proof.evidence.decisionHash!==observed.record.decisionHash){refuse(item,drRefused('record_changed',409,{pin:observed.pin}));continue;}
+   supersedes={requestId:original,decisionHash:proof.evidence.decisionHash};
   }
- }
- const saved=await env.BUCKET.put(diActionKey(body.idempotencyKey),JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
- if(saved===null)return drRefused('idempotency_conflict',409);
- return json({confirmation:issued,command:stored,plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
+  const application=DiscoveryIdentity.identityApplication(command.effect,offer,command);
+  const plan=diPlan(observed.record,command);
+  const action={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.manualChoice?{manualChoice:true}:{}),...(addFilm?{addFilm:true}:{})};
+  const scope={key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash};
+  if(gate?.ready){
+   const full={...action,...(supersedes?{supersedes}:{})};
+   intents.push({item,spec:{idempotencyKey:body.idempotencyKey,kind:command.effect==='assign'?'identity_assign':'identity_reject',observationKey:key,issued,command:full,expectedHash:observed.record?.decisionHash??null,expiresAt:Date.parse(issued.expiresAt)},
+    answer:{confirmation:issued,command:full,plan,application,scope}});
+   continue;
+  }
+  const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:action,application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
+   provenance:{actor:'owner',authority:'cloudflare_access',programmeRunId:observed.index.programmeRunId,manifestEtag:observed.index.manifestEtag,observationKey:key},
+   beforeImage:null,afterImage:null,receipt:null,index:null};
+  const saved=await env.BUCKET.put(diActionKey(body.idempotencyKey),JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
+  if(saved===null){refuse(item,drRefused('idempotency_conflict',409));continue;}
+  refuse(item,json({confirmation:issued,command:action,plan,application,scope}));
+ }catch(error){out[item.index]=error;}
+ if(intents.length)try{
+  const saved=await DiscoveryAuthority.putIntentEach(env,intents.map(intent=>intent.spec));
+  for(const [index,{item,answer}] of intents.entries())refuse(item,saved[index].saved?json(answer):drRefused('idempotency_conflict',409));
+ }catch(error){for(const {item} of intents)out[item.index]=error;}
+ return out;
 }
 function diReceiptBody(record,extra){
  return {replayed:extra.replayed===true,reconciled:extra.reconciled===true,receipt:record.receipt,durable:true,state:record.state,application:record.application??null,index:record.index??null};
@@ -780,104 +820,163 @@ async function diReconcileRunning(env,stored,confirmation,submitted){
  return diUnstoredReceipt(env,submitted,confirmation,stored.record);
 }
 // AIR-1187: a repeated confirmation of a stored assign attaches what the first answer could not. `held` is the caller's lease, if it has one.
-async function diReattach(env,intent,held=null){
- if(intent.kind!=='identity_assign')return;
+async function diReattach(env,intents,held=null){
+ const assigns=intents.filter(intent=>intent.kind==='identity_assign').map(intent=>({key:intent.observationKey,requestId:intent.idempotencyKey}));
+ if(!assigns.length)return;
+ const none=(list,reason)=>{for(const item of list)console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId:item.requestId,reason}));};
  try{
-  const key=intent.observationKey,requestId=intent.idempotencyKey;
-  const decision=await DiscoveryAuthority.unattachedOwnerAssign(env,key,requestId);
-  if(!decision)return;
+  const waiting=await DiscoveryAuthority.unattachedOwnerAssigns(env,assigns);
+  if(!waiting.length)return;
   const lease=held??await acquireDiscoveryLease(env);
-  if(!lease){console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId,reason:'lease_held'}));return;}
-  try{await DiscoveryAuthority.attachOwnerAssign(env,key,decision,requestId,lease);}
+  if(!lease){none(waiting,'lease_held');return;}
+  try{await DiscoveryAuthority.attachOwnerAssigns(env,waiting,lease);}
   finally{if(!held)await releaseDiscoveryLease(env,lease);}
- }catch{console.log(JSON.stringify({event:'discovery_owner_attach_none',requestId:intent.idempotencyKey,reason:'failed'}));}
+ }catch{none(assigns,'failed');}
 }
 async function diExecuteD1(env,body){
- const confirmation=body?.confirmation;
- const submitted=AdminActions.validateConfirmation(confirmation);
- if(!submitted||submitted.capability!==DI_CAPABILITY.id)return drRefused(submitted?'unsupported_capability':'invalid_request',400);
- const parsed=DiscoveryIdentity.parseIdentityVersion(submitted.records?.[0]?.version);
- if(!parsed)return drRefused('invalid_request',400);
- const intent=await DiscoveryAuthority.readIntent(env,submitted.idempotencyKey);
- if(!intent.intent)return drRefused('confirmation_missing',409);
- if(intent.intent.receipt){
-  // The stored receipt is answered as before; only the issued confirmation itself (also after its expiry) may write the missing showings.
-  const replayBound=AdminActions.bindIssuance(intent.intent.issued,confirmation,new Date().toISOString());
-  if(replayBound.ok||replayBound.refusal==='confirmation_expired')await diReattach(env,intent.intent);
-  return json({replayed:true,receipt:intent.intent.receipt,state:'applied',durable:true});
+ return diOne(await diExecuteMany(env,[body?.confirmation]));
+}
+// Execute for a list (ADR 0330): set reads, every check of every item, then ONE lease held from the film admissions through the owner decisions (ADR 0313
+// decision 5), so no chunk writes between them. Each item is judged and written alone inside the shared batches. -> one Response or Error per confirmation.
+async function diExecuteMany(env,confirmations){
+ const out=confirmations.map(()=>null);
+ let items=[];
+ for(const [index,confirmation] of confirmations.entries()){
+  const submitted=AdminActions.validateConfirmation(confirmation);
+  if(!submitted||submitted.capability!==DI_CAPABILITY.id){out[index]=drRefused(submitted?'unsupported_capability':'invalid_request',400);continue;}
+  const parsed=DiscoveryIdentity.parseIdentityVersion(submitted.records?.[0]?.version);
+  if(!parsed){out[index]=drRefused('invalid_request',400);continue;}
+  items.push({index,confirmation,submitted,parsed});
  }
- if(intent.intent.state==='running')return drRefused('in_progress',409,{state:'unknown',note:'An earlier submission with this key started and left no receipt. Its outcome is unknown: read the observation again; nothing is retried.'});
- const bound=AdminActions.bindIssuance(intent.intent.issued,confirmation,new Date().toISOString());
- if(!bound.ok)return drRefused(bound.refusal,409);
- if(intent.intent.kind!==(parsed.effect==='assign'?'identity_assign':'identity_reject'))return drRefused('confirmation_mismatch',409);
- if(!intent.intent.command||intent.intent.command.effect!==parsed.effect||String(intent.intent.command.tmdbId)!==String(parsed.tmdbId))return drRefused('confirmation_mismatch',409);
- if(intent.intent.observationKey!==submitted.subject.id)return drRefused('confirmation_mismatch',409);
+ const refuse=(item,response)=>{out[item.index]=response;};
+ const open=()=>items.filter(item=>out[item.index]===null);
+ if(!items.length)return out;
+ const stored=new Map((await DiscoveryAuthority.readIntents(env,items.map(item=>item.submitted.idempotencyKey))).intents.map(intent=>[intent.idempotencyKey,intent]));
+ const replayed=[];
+ for(const item of items){
+  const {confirmation,submitted,parsed}=item,intent=stored.get(submitted.idempotencyKey);
+  if(!intent){refuse(item,drRefused('confirmation_missing',409));continue;}
+  item.intent=intent;
+  if(intent.receipt){
+   // The stored receipt is answered as before; only the issued confirmation itself (also after its expiry) may write the missing showings.
+   const replayBound=AdminActions.bindIssuance(intent.issued,confirmation,new Date().toISOString());
+   if(replayBound.ok||replayBound.refusal==='confirmation_expired')replayed.push(intent);
+   refuse(item,json({replayed:true,receipt:intent.receipt,state:'applied',durable:true}));continue;
+  }
+  if(intent.state==='running'){refuse(item,drRefused('in_progress',409,{state:'unknown',note:'An earlier submission with this key started and left no receipt. Its outcome is unknown: read the observation again; nothing is retried.'}));continue;}
+  const bound=AdminActions.bindIssuance(intent.issued,confirmation,new Date().toISOString());
+  if(!bound.ok){refuse(item,drRefused(bound.refusal,409));continue;}
+  if(intent.kind!==(parsed.effect==='assign'?'identity_assign':'identity_reject')){refuse(item,drRefused('confirmation_mismatch',409));continue;}
+  if(!intent.command||intent.command.effect!==parsed.effect||String(intent.command.tmdbId)!==String(parsed.tmdbId)){refuse(item,drRefused('confirmation_mismatch',409));continue;}
+  if(intent.observationKey!==submitted.subject.id)refuse(item,drRefused('confirmation_mismatch',409));
+ }
+ if(replayed.length)await diReattach(env,replayed);
+ if(!open().length)return out;
  const {bucket,versions}=drReadOnly(env.BUCKET);
- const observed=await drObserve(bucket,versions,submitted.subject.id,Date.now(),null,env);
- if(!observed.record)return drRefused('not_eligible',409);
- const adding=parsed.effect==='assign'&&intent.intent.command.addFilm===true&&typeof addFilmApply==='function';
- if(parsed.effect==='assign'&&typeof addFilmRemovedId==='function'&&await addFilmRemovedId(env,parsed.tmdbId))return drRefused('not_eligible',409,{reason:'film_removed'});
- let film=parsed.effect==='assign'?await diCatalogFilm(env,parsed.tmdbId):{status:'recorded',film:null};
- let entry=null;
- if(adding&&film.status!=='unavailable'&&!film.film){
+ const observe=(list,leaseId=null)=>drObserveMany(bucket,versions,[...new Set(list.map(item=>item.submitted.subject.id))],Date.now(),leaseId,env);
+ const seen=await observe(open());
+ for(const item of open()){
+  item.observed=seen.get(item.submitted.subject.id);
+  if(!item.observed.record)refuse(item,drRefused('not_eligible',409));
+  item.adding=item.parsed.effect==='assign'&&item.intent.command.addFilm===true&&typeof addFilmApplyMany==='function';
+ }
+ const assigns=open().filter(item=>item.parsed.effect==='assign');
+ const removed=typeof addFilmRemovedIds==='function'?await addFilmRemovedIds(env,[...new Set(assigns.map(item=>item.parsed.tmdbId))]):new Map();
+ for(const item of assigns)if(removed.get(item.parsed.tmdbId))refuse(item,drRefused('not_eligible',409,{reason:'film_removed'}));
+ const named=open().filter(item=>item.parsed.effect==='assign');
+ const films=named.length?await diCatalogFilms(env,[...new Set(named.map(item=>item.parsed.tmdbId))]):new Map();
+ for(const item of named)item.film=films.get(item.parsed.tmdbId);
+ const absent=named.filter(item=>item.adding&&item.film.status!=='unavailable'&&!item.film.film);
+ const current=absent.length?await DiscoveryAuthority.readActiveDecisions(env,absent.map(item=>item.submitted.subject.id)):new Map();
+ for(const item of absent)try{
   // Execute reads TMDB again; the D1 refusals are repeated under the lease.
-  const observation=(await DiscoveryAuthority.readActiveDecision(env,submitted.subject.id))?.observation??observed.record;
-  const built=await addFilmEntry(env,{tmdbId:parsed.tmdbId,key:submitted.subject.id,observation});
-  if(built.refused)return drRefused('not_eligible',409,{reason:built.refused});
-  entry=built.entry;
-  film={status:'recorded',film:entry};
- }
- const command=DiscoveryIdentity.identityCommand(observed.record,intent.intent.command,film.film);
- if(!command.ok)return drRefused('not_eligible',409,{reason:command.reason});
- // A supersede is proven again against the live decision before any lease is taken (ADR 0178, section 3).
- const sup=intent.intent.command.supersedes;
- if(sup){
-  const proof=await dvEvidence(env,intent.intent.observationKey,sup.requestId);
-  if(!proof.provenance.ok)return drRefused(proof.provenance.reason==='old_action_not_effective'||proof.provenance.reason==='already_revoked'?proof.provenance.reason:'not_eligible',409,{reason:proof.provenance.reason});
-  if(proof.evidence.decisionHash!==intent.intent.expectedHash||sup.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
- }
+  const key=item.submitted.subject.id;
+  const built=await addFilmEntry(env,{tmdbId:item.parsed.tmdbId,key,observation:current.get(key)?.observation??item.observed.record});
+  if(built.refused){refuse(item,drRefused('not_eligible',409,{reason:built.refused}));continue;}
+  item.entry=built.entry;
+  item.film={status:'recorded',film:built.entry};
+ }catch(error){out[item.index]=error;}
+ for(const item of open())try{
+  item.command=DiscoveryIdentity.identityCommand(item.observed.record,item.intent.command,(item.film??{film:null}).film);
+  if(!item.command.ok){refuse(item,drRefused('not_eligible',409,{reason:item.command.reason}));continue;}
+  // A supersede is proven again against the live decision before any lease is taken (ADR 0178, section 3).
+  const sup=item.intent.command.supersedes;
+  if(sup){
+   const proof=await dvEvidence(env,item.intent.observationKey,sup.requestId);
+   if(!proof.provenance.ok)refuse(item,drRefused(proof.provenance.reason==='old_action_not_effective'||proof.provenance.reason==='already_revoked'?proof.provenance.reason:'not_eligible',409,{reason:proof.provenance.reason}));
+   else if(proof.evidence.decisionHash!==item.intent.expectedHash||sup.decisionHash!==item.intent.expectedHash)refuse(item,drRefused('record_changed',409));
+  }
+ }catch(error){out[item.index]=error;}
+ if(!open().length)return out;
  const lease=await acquireOwnerDiscoveryLease(env);
- if(!lease)return drRefused('lease_held',409);
+ if(!lease){for(const item of open())refuse(item,drRefused('lease_held',409));return out;}
  try{
-  let added={};
-  if(adding){
-   // Nothing is added for an answer that could no longer be written.
-   // Read again under the lease: a chunk that gave way (ADR 0317) may have written this observation meanwhile.
-   if(observed.record.decisionHash!==intent.intent.expectedHash||(await DiscoveryAuthority.readActiveDecision(env,intent.intent.observationKey))?.decisionHash!==intent.intent.expectedHash)return drRefused('record_changed',409);
-   const done=await addFilmApply(env,{intent:intent.intent,tmdbId:parsed.tmdbId,key:intent.intent.observationKey,built:entry,lease});
-   if(done.refused)return done.refused==='lease_held'?drRefused('lease_held',409):drRefused('not_eligible',409,{reason:done.refused});
-   added={filmAdded:done.filmAdded};
-  }
-  // ADR 0178 section 1a: the identity basis (title, year, confirmed id) of this observation is recorded as provenance.
-  const identityBasis=await adminDigest(DiscoveryIdentity.identityBasisText(observed.record));
-  const next=DiscoveryIdentity.appliedIdentityDecision(observed.record.decision,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,programmeRunId:observed.index.programmeRunId,identityBasis});
-  // AIR-849 (review P1.4): the correction's pin and old Film are captured BEFORE the fenced batch, from the decision being replaced and the published marker it
-  // was addressed to; after the batch they are only re-checked, never re-derived from a possibly moved external id.
-  let availabilityPin=null,availabilityOldFilmId=null,availabilityOldReason=null;
-  if(parsed.effect==='assign'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'&&typeof AvailabilityBinding.resolveAttachments==='function'){
-   try{
-    availabilityPin=typeof DiscoveryAuthority.readPublishedPin==='function'?await DiscoveryAuthority.readPublishedPin(env):null;
-    const prevTmdb=DiscoveryIdentity.identityMovieId(observed.record.decision?.tmdbId);
-    if(prevTmdb){const old=await AvailabilityBinding.resolveAttachments(env,[{lid:null,tmdb:prevTmdb}]);availabilityOldFilmId=old.attached[0]?.survivor??null;if(!availabilityOldFilmId)availabilityOldReason=old.unattached[0]?.reason||'previous_unresolved';}
-    else availabilityOldReason='no_previous_film';
-   }catch{availabilityPin=null;availabilityOldReason='correction_unavailable';}
-  }
-  const result=await DiscoveryAuthority.ownerDecision(env,{idempotencyKey:submitted.idempotencyKey,key:intent.intent.observationKey,expectedHash:intent.intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.intent.command.effect,tmdbId:intent.intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next),...added}});
-  if(result.outcome==='written'||result.outcome==='replay'){
-   // AIR-849 / ADR 0248 decision 6 (E1c): after this fenced batch, the named availability correction moves the pinned run's rows attached to the previously resolved
-   // Film onto the corrected survivor, only while the pinned run/generation still holds, every typed reference of a row is an authorized claim of the corrected
-   // survivor, and the captured read-set still guards (see src/availability-binding.js `correctAvailabilityBinding`). Inert unless the typed columns exist; the decision receipt is already durable, so a correction refusal is reported beside it, never instead of it.
-   let availabilityCorrection=null;
-   if(result.outcome==='written'&&parsed.effect==='assign'&&typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'){
-    try{
-     availabilityCorrection=availabilityOldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availabilityOldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availabilityPin,lease}):{moved:0,survivor:null,reason:availabilityPin?availabilityOldReason||'no_previous_film':'no_published_pin'};
-    }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
+  const adding=open().filter(item=>item.adding);
+  if(adding.length){
+   // Nothing is added for an answer that could no longer be written. Read again under the lease, every check of the record included: a chunk that gave way
+   // (ADR 0317) may have written or dropped this observation meanwhile.
+   const now=await observe(adding,lease.id);
+   const live=await DiscoveryAuthority.readActiveDecisions(env,adding.map(item=>item.submitted.subject.id));
+   for(const item of adding){
+    const key=item.submitted.subject.id,record=now.get(key).record;
+    if(item.observed.record.decisionHash!==item.intent.expectedHash||live.get(key)?.decisionHash!==item.intent.expectedHash){refuse(item,drRefused('record_changed',409));continue;}
+    if(!record){refuse(item,drRefused('not_eligible',409));continue;}
+    const again=DiscoveryIdentity.identityCommand(record,item.intent.command,item.film.film);
+    if(!again.ok)refuse(item,drRefused('not_eligible',409,{reason:again.reason}));
    }
-   return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,diOfferFor(observed.identity,command),command),availabilityCorrection});
+   const admit=adding.filter(item=>out[item.index]===null);
+   const done=await addFilmApplyMany(env,admit.map(item=>({intent:item.intent,tmdbId:item.parsed.tmdbId,key:item.intent.observationKey,built:item.entry??null})),lease);
+   for(const [index,item] of admit.entries()){
+    const result=done[index];
+    if(result.error)out[item.index]=result.error;
+    else if(result.refused)refuse(item,result.refused==='lease_held'?drRefused('lease_held',409):drRefused('not_eligible',409,{reason:result.refused}));
+    else item.added={filmAdded:result.filmAdded};
+   }
+   // The admissions took their time; the decisions are written under the same lease, renewed.
+   if(admit.length&&!await renewDiscoveryLease(env,lease))for(const item of open())refuse(item,drRefused('lease_held',409));
   }
-  if(result.outcome==='unknown')return drRefused('in_progress',409,{state:'unknown'});
-  if(result.outcome==='expired')return drRefused('confirmation_expired',409);
-  return drRefused('record_changed',409);
+  // AIR-849 (review P1.4): the correction's pin and old Film are captured BEFORE the fenced batches, from the decisions being replaced and the published marker they
+  // were addressed to; afterwards they are only re-checked, never re-derived from a possibly moved external id.
+  const canCorrect=typeof AvailabilityBinding!=='undefined'&&typeof AvailabilityBinding.correctAvailabilityBinding==='function'&&typeof AvailabilityBinding.resolveAttachments==='function';
+  let pin=null,pinFailed=false;
+  if(canCorrect&&open().some(item=>item.parsed.effect==='assign'))try{pin=typeof DiscoveryAuthority.readPublishedPin==='function'?await DiscoveryAuthority.readPublishedPin(env):null;}catch{pinFailed=true;}
+  const writes=[];
+  for(const item of open())try{
+   const {observed,submitted,parsed,intent,command}=item;
+   // ADR 0178 section 1a: the identity basis (title, year, confirmed id) of this observation is recorded as provenance.
+   const identityBasis=await adminDigest(DiscoveryIdentity.identityBasisText(observed.record));
+   const next=DiscoveryIdentity.appliedIdentityDecision(observed.record.decision,command,{at:new Date().toISOString(),requestId:submitted.idempotencyKey,programmeRunId:observed.index.programmeRunId,identityBasis});
+   item.availability={pin,oldFilmId:null,reason:null};
+   if(parsed.effect==='assign'&&canCorrect)try{
+    if(pinFailed)throw new Error('published pin unread');
+    const prevTmdb=DiscoveryIdentity.identityMovieId(observed.record.decision?.tmdbId);
+    if(prevTmdb){const old=await AvailabilityBinding.resolveAttachments(env,[{lid:null,tmdb:prevTmdb}]);item.availability.oldFilmId=old.attached[0]?.survivor??null;if(!item.availability.oldFilmId)item.availability.reason=old.unattached[0]?.reason||'previous_unresolved';}
+    else item.availability.reason='no_previous_film';
+   }catch{item.availability={pin:null,oldFilmId:null,reason:'correction_unavailable'};}
+   writes.push({item,spec:{idempotencyKey:submitted.idempotencyKey,key:intent.observationKey,expectedHash:intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.command.effect,tmdbId:intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next),...item.added}}});
+  }catch(error){out[item.index]=error;}
+  let results=[];
+  try{results=await DiscoveryAuthority.ownerDecisionMany(env,writes.map(write=>write.spec));}
+  catch(error){for(const {item} of writes)out[item.index]=error;return out;}
+  for(const [index,{item}] of writes.entries()){
+   const result=results[index],{parsed,observed,command,availability}=item;
+   if(result.error){out[item.index]=result.error;continue;}
+   if(result.outcome==='written'||result.outcome==='replay'){
+    // AIR-849 / ADR 0248 decision 6 (E1c): after the fenced batch, the named availability correction moves the pinned run's rows attached to the previously resolved
+    // Film onto the corrected survivor, only while the pinned run/generation still holds, every typed reference of a row is an authorized claim of the corrected
+    // survivor, and the captured read-set still guards (see src/availability-binding.js `correctAvailabilityBinding`). Inert unless the typed columns exist; the decision receipt is already durable, so a correction refusal is reported beside it, never instead of it.
+    let availabilityCorrection=null;
+    if(result.outcome==='written'&&parsed.effect==='assign'&&canCorrect){
+     try{
+      availabilityCorrection=availability.oldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availability.oldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availability.pin,lease}):{moved:0,survivor:null,reason:availability.pin?availability.reason||'no_previous_film':'no_published_pin'};
+     }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
+    }
+    refuse(item,json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,diOfferFor(observed.identity,command),command),availabilityCorrection}));
+    continue;
+   }
+   refuse(item,result.outcome==='unknown'?drRefused('in_progress',409,{state:'unknown'}):result.outcome==='expired'?drRefused('confirmation_expired',409):drRefused('record_changed',409));
+  }
+  return out;
  }finally{await releaseDiscoveryLease(env,lease);}
 }
 async function diExecute(request,env,url){
@@ -1211,41 +1310,58 @@ async function adminNotFilmRoute(request,env,url){
  if(!(typeof assertion==='string'&&assertion.length>0&&assertion.length<=8192&&request.headers.get('Origin')===url.origin&&request.headers.get('X-IPTV-Admin-Action')==='discovery_not_film'&&type==='application/json'))return drRefused('access_denied',403);
  return await notFilmApply(env,await drBody(request));
 }
-// The write behind the route above and behind the MCP action `discovery_not_film`.
+// The write behind the route above and behind the MCP action `discovery_not_film`; a single mark is a list of one (ADR 0330).
 async function notFilmApply(env,body){
- try{return await notFilmWrite(env,body);}catch(error){return drFailed('not-film',error);}
+ try{return (await notFilmMany(env,[body]))[0];}catch(error){return drFailed('not-film',error);}
 }
-async function notFilmWrite(env,body){
- const key=drKey(body?.key);
- if(!key||typeof body.notFilm!=='boolean'||typeof body.expectedDecisionHash!=='string')return drRefused('invalid_request',400);
- if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
+// Marks of distinct observations under one lease: one set read, each mark judged and written alone inside shared batches. -> one Response per body.
+async function notFilmMany(env,bodies){
+ const out=bodies.map(()=>null);
+ let items=[];
+ for(const [index,body] of bodies.entries()){
+  const key=drKey(body?.key);
+  if(!key||typeof body.notFilm!=='boolean'||typeof body.expectedDecisionHash!=='string'){out[index]=drRefused('invalid_request',400);continue;}
+  items.push({index,key,body});
+ }
+ if(!items.length)return out;
+ if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready){for(const item of items)out[item.index]=drRefused('not_authoritative',409);return out;}
  const lease=await acquireOwnerDiscoveryLease(env);
- if(!lease)return drRefused('lease_held',409);
+ if(!lease){for(const item of items)out[item.index]=drRefused('lease_held',409);return out;}
  try{
-  const stored=await DiscoveryAuthority.readActiveDecision(env,key);
-  if(!stored?.decision)return adminError('not_found',404);
-  const previous=stored.decision,marked=!!previous.ownerNotFilm&&previous.status!=='verified';
-  const answer=(decisionHash,changed)=>json({key,notFilm:body.notFilm,changed,decisionHash});
-  if(marked===body.notFilm)return answer(stored.decisionHash,false);
-  if(stored.decisionHash!==body.expectedDecisionHash)return drRefused('record_changed',409);
-  if(previous.status==='verified')return drRefused('not_eligible',409,{reason:'already_resolved'});
-  const at=new Date().toISOString();
-  let next;
-  if(body.notFilm){
-   const carried=ownerMarkerCarry(previous);
-   delete carried.ownerIsFilm;
-   next={status:'excluded_nonfilm',reason:'owner_not_film',checkedAt:at,...carried,ownerNotFilm:{at,previous}};
-  }else{
-   // Marks the owner made on this observation after «Не фильм» stay: only the mark itself is taken back.
-   const {ownerNotFilm,...current}=ownerMarkerCarry(previous);
-   next={...(ownerNotFilm.previous||{status:'needs_verification',attempts:0,checkedAt:at}),...current};
+  const stored=await DiscoveryAuthority.readActiveDecisions(env,items.map(item=>item.key));
+  const answer=(item,decisionHash,changed)=>{out[item.index]=json({key:item.key,notFilm:item.body.notFilm,changed,decisionHash});};
+  const marks=[];
+  for(const item of items){
+   const {body,key}=item,row=stored.get(key);
+   if(!row?.decision){out[item.index]=adminError('not_found',404);continue;}
+   const previous=row.decision,marked=!!previous.ownerNotFilm&&previous.status!=='verified';
+   if(marked===body.notFilm){answer(item,row.decisionHash,false);continue;}
+   if(row.decisionHash!==body.expectedDecisionHash){out[item.index]=drRefused('record_changed',409);continue;}
+   if(previous.status==='verified'){out[item.index]=drRefused('not_eligible',409,{reason:'already_resolved'});continue;}
+   const at=new Date().toISOString();
+   let next;
+   if(body.notFilm){
+    const carried=ownerMarkerCarry(previous);
+    delete carried.ownerIsFilm;
+    next={status:'excluded_nonfilm',reason:'owner_not_film',checkedAt:at,...carried,ownerNotFilm:{at,previous}};
+   }else{
+    // Marks the owner made on this observation after «Не фильм» stay: only the mark itself is taken back.
+    const {ownerNotFilm,...current}=ownerMarkerCarry(previous);
+    next={...(ownerNotFilm.previous||{status:'needs_verification',attempts:0,checkedAt:at}),...current};
+   }
+   marks.push({...item,previous,next});
   }
-  const write=async value=>(await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next:value}},{lease,writer:'discovery_reconsider'})).written.includes(key);
-  let done=await write(next);
+  const write=async list=>new Set((await DiscoveryAuthority.writeDecisionDelta(env,Object.fromEntries(list.map(mark=>[mark.key,{previous:mark.previous,next:mark.next}])),{lease,writer:'discovery_reconsider',together:true})).written);
+  const written=marks.length?await write(marks):new Set();
   // The programme moved on since the mark: the old evidence key no longer fits, so the decision returns without it and without its holds.
-  if(!done&&!body.notFilm){const {evidenceKey,terminalReason,retryAt,...rest}=next;next=rest;done=await write(next);}
-  if(!done)return drRefused('record_changed',409);
-  return answer(await DiscoveryAuthority.decisionHash(next),true);
+  const again=marks.filter(mark=>!written.has(mark.key)&&!mark.body.notFilm);
+  for(const mark of again){const {evidenceKey,terminalReason,retryAt,...rest}=mark.next;mark.next=rest;}
+  if(again.length)for(const key of await write(again))written.add(key);
+  for(const mark of marks){
+   if(written.has(mark.key))answer(mark,await DiscoveryAuthority.decisionHash(mark.next),true);
+   else out[mark.index]=drRefused('record_changed',409);
+  }
+  return out;
  }finally{await releaseDiscoveryLease(env,lease);}
 }
 async function adminDiscoveryReconsiderRoute(request,env,url){
