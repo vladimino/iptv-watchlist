@@ -425,6 +425,7 @@ function adminDetail(view) {
     adminBindFilmCard(host);
     adminBindTmdbReplace(host);
     adminBindFilmCheck(host);
+    if (own && view.kind !== 'person' && typeof adminBindPrediction === 'function') adminBindPrediction(host);
     if (own && view.kind !== 'person' && typeof adminBindRemoval === 'function') adminBindRemoval(host);
     adminPlaceCatalog();
     return;
@@ -443,13 +444,14 @@ function adminDetail(view) {
   adminBindFilmCard(host);
   adminBindTmdbReplace(host);
   adminBindFilmCheck(host);
+  if (navigation && typeof adminBindPrediction === 'function') adminBindPrediction(host);
   if (navigation && typeof adminBindRemoval === 'function') adminBindRemoval(host);
   adminPlaceCatalog();
 }
 
 // The actions on the Film itself, apart from its names: a wrong match and removal from the catalogue.
 function adminFilmActions(filmId) {
-  return `<div class="fc-actions">${adminFilmCheckSlot(filmId)}${adminRemovalSlot(filmId)}</div>`;
+  return `<section class="fc-pred" data-film-prediction="${adminEscape(filmId)}" hidden></section><div class="fc-actions">${adminFilmCheckSlot(filmId)}${adminRemovalSlot(filmId)}</div>`;
 }
 // «ещё» of a long description and «Названия на других языках», which are read from TMDB on a press and kept only on this card.
 const ADMIN_TITLES_SHOW = 'Названия на других языках';
@@ -1130,6 +1132,7 @@ function adminRender() {
   if (typeof adminDuplicatesSync === 'function') adminDuplicatesSync(state);
   if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
   if (typeof adminMissingSync === 'function') adminMissingSync(state);
+  if (typeof adminStuckSync === 'function') adminStuckSync(state);
   if (typeof adminRemovedSync === 'function') adminRemovedSync(state);
   if (!state.id) adminDismissDetail();
   const seq = ++adminLive.seq;
@@ -1410,6 +1413,7 @@ function onAdminResult(event) {
   adminNote('');
   // A line of the list without a Russian name opens with the caret in the name field (not on a phone, where that raises the keyboard).
   if (link.closest && link.closest('#admin-nameless') && !adminNarrow()) return adminOpenPerson(link.getAttribute('data-admin-id'));
+  if (link.closest && link.closest('#admin-stuck') && !adminNarrow()) return adminOpenFilm(link.getAttribute('data-admin-id'));
   if (link.closest && link.closest('#admin-title-queue') && !adminNarrow()) return adminOpenFilm(link.getAttribute('data-admin-id'));
   const state = adminState();
   state.kind = link.getAttribute('data-admin-kind');
@@ -1466,6 +1470,7 @@ function startAdmin() {
     },
   });
   if (typeof adminDuplicatesBind === 'function') adminDuplicatesBind(document.querySelector('#admin-duplicates'), adminOfferMerge);
+  if (typeof adminStuckBind === 'function') adminStuckBind(document.querySelector('#admin-stuck'), onAdminResult);
   if (typeof adminMissingBind === 'function') adminMissingBind(document.querySelector('#admin-title-queue'), onAdminResult, row => {
     const state = adminState();
     if (state.view !== 'films' || state.removed || state.q || state.id || !window.matchMedia || adminNarrow()) return;

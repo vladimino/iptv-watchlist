@@ -22,7 +22,10 @@ export async function recoveryAtFilmId({file,profileHash}){
   const intentApi=(action,body)=>http('/api/admin/prediction-recovery-intent/'+action,body);
   const preview=async(films,mode='prediction_only')=>{const r=await intentApi('preview?films='+films+'&mode='+mode);assert.equal(r.status,200,JSON.stringify(r.data));return r.data;};
   const byId=data=>Object.fromEntries(data.films.map(f=>[f.filmId,f]));
-  const assess=async id=>{const r=await http('/api/admin/prediction-recovery?film='+id);assert.equal(r.status,200,JSON.stringify(r.data));return r.data;};
+  const card=async id=>{const r=await http('/api/admin/films/'+encodeURIComponent(id)+'/prediction');assert.equal(r.status,200,JSON.stringify(r.data));return r.data;};
+  const stuckList=async()=>(await http('/api/admin/films/prediction-stuck')).data;
+  const requeue=(id,command,headers={})=>http('/api/admin/films/'+encodeURIComponent(id)+'/prediction',command,{'X-IPTV-Admin-Action':'prediction_requeue',...headers});
+  const retryRows=()=>sql(copy,"SELECT attempts,updated_at FROM film_prediction_retry WHERE film_id='film:2'");
   const start=async taskId=>{const r=await tool('prediction_batch_start',{taskId,trigger:'scheduled',capacity:{remainingPercent:100}});assert.equal(r.isError,false,r.text);return r.data;};
   const score=async(taskId,run,filmIds)=>{
    const schema=(await tool('enrichment_schema',{})).data;
@@ -47,12 +50,15 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.deepEqual([seen.confirmable,seen.queue.status,seen.authority.prediction.mode],[true,'computed','d1']);
   assert.equal(byId(await preview('film--9,tmdb_9'))['tmdb_9'].reason,'duplicate_film');
 
-  // the read-only assessment answers from the computed facts
-  const exhausted=await assess('film--2');
-  assert.deepEqual([exhausted.assessment.cause,exhausted.snapshot.queue.status,exhausted.assessment.nextExpected.kind],['retry_exhausted','computed','owner_investigation'],JSON.stringify(exhausted));
-  const current=await assess('film--1');
-  assert.equal(current.assessment.cause,'prediction_current',JSON.stringify(current));
-  assert.ok(!current.assessment.evidence.missing.includes('queue_activity'),'the latest film_id run dates the activity');
+  // AIR-1298: the card and the list read D1 only and say why the Film is stuck.
+  const stuck=await card('film:2');
+  assert.deepEqual([stuck.state,stuck.failure.stuck,stuck.failure.attempts,stuck.failure.reason,stuck.queued],['ready',true,10,'bad_format',false],JSON.stringify(stuck));
+  assert.equal(stuck.prediction.rating,4,'the earlier prediction is still shown');
+  const list=await stuckList();
+  assert.deepEqual([list.state,list.total,list.items.map(item=>[item.filmId,item.reason])],['ready',1,[['film:2','bad_format']]],JSON.stringify(list));
+  const current=await card('film:1');
+  assert.deepEqual([current.prediction.rating,current.failure,current.queued],[4,null,false],JSON.stringify(current));
+  assert.equal((await card('film:404')).state,'absent');
 
   const body={films:['film--1','tmdb_9'],mode:'prediction_only',ttlHours:72,idempotencyKey:KEY};
   body.scopeHash=(await preview(body.films.join(','))).scopeHash;
@@ -64,8 +70,6 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.equal(byId(await preview('film--1'))['film--1'].reason,'active_intent');
   const cohort=async()=>(await intentApi('cohort?id='+confirmed.data.receipt.cohortId)).data.cohort.films.map(f=>f.status);
   assert.deepEqual(await cohort(),['pending','pending']);
-  const denied=await assess('film--1');
-  assert.deepEqual([denied.assessment.cause,denied.assessment.status],['queued_ready','wait'],JSON.stringify(denied));
 
   // the ordinary runner takes exactly the confirmed Films and its commit satisfies the intent
   const second=await start('task15');
@@ -81,10 +85,55 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.deepEqual(sql(copy,"SELECT state FROM prediction_recovery_intent WHERE canonical_film_id='film:1' ORDER BY created_at").map(r=>r.state),['settled','active']);
   assert.equal((await intentApi('cancel',{cohortId:next.data.receipt.cohortId})).data.status,'cancelled');
   assert.equal(byId(await preview('film--1'))['film--1'].outcome,'eligible');
+
+  // AIR-1298 «Вернуть в очередь»: owner only, and only the exhausted row the owner saw.
+  Object.assign(env,{ADMIN_OWNER_EMAIL:'owner@example.test',ADMIN_ACCESS_AUD:env.MCP_ACCESS_AUD});
+  const command={action:'requeue',requestId:'requeue-0000001',attempts:10,version:(await card('film:2')).failure.version};
+  for(const [headers,status,code] of [[{Origin:'https://elsewhere.example'},403,'Origin not allowed'],[{'X-IPTV-Admin-Action':'other'},403,'action_not_allowed'],[{'Cf-Access-Jwt-Assertion':'x.y.z'},403,'forbidden']]){
+   const refused=await requeue('film:2',command,headers);assert.deepEqual([refused.status,refused.data.error],[status,code]);
+  }
+  assert.equal((await requeue('film:2',{...command,extra:1})).status,400);
+  assert.equal((await requeue('film:2',{...command,version:'2026-01-01T00:00:00.000Z'})).data.result,'changed');
+  assert.equal(retryRows().length,1,'a refused or outdated command writes nothing');
+  const done=await requeue('film:2',command);
+  assert.deepEqual([done.status,done.data.result,done.data.requestId],[200,'requeued','requeue-0000001'],JSON.stringify(done.data));
+  assert.deepEqual(retryRows(),[]);
+  assert.equal((await requeue('film:2',command)).data.result,'not_stuck','a repeat finds nothing');
+  assert.equal((await stuckList()).total,0);
+  assert.equal((await card('film:2')).failure,null);
+
+  // a row below the budget is never removed; an unpredicted Film is «в очереди» only when the planner would select it
+  sql(copy,"INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) VALUES ('film:2',2,'2099-01-01T00:00:00.000Z','2026-12-15T09:00:00.000Z','parse_error','r','{\"stage\":\"caller_reported\",\"claimed\":{\"reason\":\"insufficient_evidence\"}}','2026-12-15T09:00:00.000Z')");
+  const retrying=await card('film:2');
+  assert.deepEqual([retrying.failure.stuck,retrying.failure.reason,retrying.queued],[false,'thin_facts',false]);
+  assert.equal((await requeue('film:2',{...command,attempts:2,version:retrying.failure.version})).data.result,'not_stuck');
+  assert.equal(retryRows().length,1);
+  assert.equal((await card('film:8')).queued,false,'a Film selection leaves out is not claimed queued');
+  sql(copy,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:7',1,'Film 7','2026-12-15T10:00:00.000Z')");
+  assert.deepEqual([(await card('film:7')).prediction,(await card('film:7')).queued],[null,false]);
+  sql(copy,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:6',1,'Film 6','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:6','tmdb','6',1,0);INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:6',1,2020,'[\"Drama\"]','{}','2026-12-15T10:00:00.000Z')");
+  await cardReadIsKeyed({env,card});
  }});
  await duringLiveRun({file,profileHash});
  await fiftyFilms({file,profileHash});
  console.log('film prediction recovery at film_id: ok');
+}
+
+// AIR-1298: the card read costs one Film. Every statement it issues is planned again: it walks no table and builds no index or materialized copy, so nothing depends on a restriction being pushed into a subquery.
+// Allowed walks: the JSON values of one row, the one-row subqueries of the policy text (`a0`, `b`), and `s`, the retirement decisions, read only when this Film itself has one.
+async function cardReadIsKeyed({env,card}){
+ const db=env.DB,seen=[];
+ const spy=Object.create(db);spy.prepare=text=>{seen.push(text);return db.prepare(text);};
+ env.DB=spy;
+ let answer;
+ try{answer=await card('film:6');}finally{env.DB=db;}
+ assert.equal(answer.queued,true,'an eligible Film with nothing stored is «в очереди»');
+ for(const table of ['film_metadata a WHERE a.film_id=?','FROM prediction_batch_stage WHERE film_id=?'])assert.ok(seen.some(text=>text.includes(table)),table);
+ for(const text of seen){
+  const binds=Array(text.split('?').length-1).fill('film:6');
+  const plan=(await db.prepare('EXPLAIN QUERY PLAN '+text).bind(...binds).all()).results.map(row=>row.detail);
+  assert.deepEqual(plan.filter(line=>/AUTOMATIC|MATERIALIZE|^SCAN (?!j VIRTUAL|json_each VIRTUAL|a0$|b$|s$)/.test(line)),[],text.slice(0,120)+'\n'+plan.join('\n'));
+ }
 }
 
 // The Admin routes and the batch runner over one scenario world.

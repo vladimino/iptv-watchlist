@@ -1,12 +1,12 @@
 // AIR-810: identity, holder and lineage fixtures (ADR 0245 decisions 1, 2 and 9) and the fingerprint-generation ledger oracle (decision 2, row "Fingerprint generation").
 //
 // STATUS: the fixtures are data. `resolveKey`, `inventoryOf`, `recordsOf` and `parityOf` are test oracles written from the accepted text; P4 delivers the real reconciler and P2 the repository.
-// The typed refusal names (`identity_unproven`, `identity_conflict`) are those that `src/prediction-identity-observation.js` returns today.
+// The typed refusal names (`identity_unproven`, `identity_conflict`) are those of the retired AIR-712 identity observation.
 import {contentHash,hashOf} from './det.mjs';
 import {candidate,reconcile} from './comparator.mjs';
 import {fingerprintFixture} from './assessor.mjs';
 
-// The Outbreak case: Film `film:tmdb:6950` with Letterboxd id `21io`. Both spellings appear in tests/prediction-work-key.mjs and tests/letterboxd-sync-bundle-open-authority.mjs.
+// The Outbreak case: Film `film:tmdb:6950` with Letterboxd id `21io`. Both spellings appear in tests/letterboxd-sync-bundle-open-authority.mjs.
 export const OUTBREAK=Object.freeze({filmId:'film:tmdb:6950',tmdbId:'6950',letterboxdId:'21io',spellings:Object.freeze(['tmdb_6950','21io'])});
 
 // The identity index a fixture resolves historical keys against. Predictions never creates a Film; it receives film.id from admission (AIR-775).

@@ -50,7 +50,6 @@ There are no writers of a stored view index. `updateViewIndex` (after a predicti
 | `GET /api/enrichment/view` at the `film_id` route (dormant, test seam only) | `canonicalEnrichmentView` (`src/enrichment.js`): the keys of the screen only (the Finds page, the current Watchlist and its verified movie TMDB holders); their Personal facts in one set-based read, `RatingsD1.factViewOfKeys`, under the same Ratings and Stage A gate before and after (not open refuses with `503`); then the prediction facts of those keys through `PredictionViewRead`. A Personal-only Film outside the screen is not listed | yes |
 | Admin health (`/api/admin/health`) | Derived body; the displayed version is the D1 token | no |
 | Admin limb (`/api/admin/limbo`) | Derived body; the index version in the pin and the snapshot cache is the D1 token | no |
-| Prediction recovery (`/api/admin/prediction-recovery`) | Derived through `loadJSON` on the get-only environment; the pin carries the D1 token | no |
 | `LetterboxdFacts.readJSON` (scan, reconciliation and archive consumers) | `derivedViewIndex` with `ratingsOnly`: no prediction table is read and the answer holds no alias (`ratings_view` is retired) | no |
 | Owner diagnostic export (`/api/enrichment/diagnostics/export`, group `global`) | No longer returns the view index | no |
 | Operator Letterboxd scripts and `scripts/r2-snapshot-export.mjs` | See [Operator tools](#operator-tools) | no |

@@ -24,7 +24,7 @@ The `prediction_hot_parity` tool was retired by [AIR-971](https://trello.com/c/z
 
 ## Recovery assessment of one film
 
-The owner admin API serves the same per-film diagnostic through `GET /api/admin/prediction-recovery?film=<id>` ([route contract](admin.md#prediction-recovery-get-apiadminprediction-recovery)). The route reads the objects listed above for one film plus `enrichment/runner-lease.json` and `enrichment/latest-run.json`, runs `predictionFilmDiagnostic` and passes it to the pure assessment in `src/domain/prediction-recovery.js`. The assessment adds a status (`no_action`, `wait`, `investigate`, `blocked`, `unknown`), one cause, the next expected step with its time when known, missing prerequisites, the evidence it could not read and whether the latest run has the film in flight. It never offers a targeted action: `targetedAction.available` is always `false`, with the reason the ordinary mechanism handles the film ([why](admin-actions.md#prediction-recovery)). The queue-wide `index_ahead_of_queue` reason does not block one film's verdict; every other disagreement reason makes it `blocked` / `snapshot_partial`. Like the MCP tools it returns no profile text, fingerprint body, prediction text or raw error text.
+The owner Admin card does not serve this diagnostic: its [film prediction read](admin.md#film-prediction-apiadminfilmsidprediction) answers the current rating, the retry record and one plain reason from D1. The per-film diagnostic stays on `/mcp/ops`.
 
 ## Production impact and rollback
 
