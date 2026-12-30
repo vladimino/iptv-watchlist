@@ -9,7 +9,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,cleanAspects,executionQuery,generalQuery,missingAspects,missingQuery,rankCandidates,readPublications,withoutPublicOpinion} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,cleanAspects,executionQuery,generalQuery,missingAspects,missingQuery,observedBy,rankCandidates,readPublications,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -178,7 +178,7 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  const raw=film.modelMetadata||{},tmdb=await readTmdbMovie(env,tmdbIdOf(raw),fetchImpl);
  // the synopsis is the only free text of the metadata
  const metadata={...raw,...(raw.synopsis?{synopsis:withoutPublicOpinion(raw.synopsis)}:{})};
- const page=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''},wiki={...page,text:withoutPublicOpinion(page.text)};
+ const page=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''},wiki={...page,text:withoutPublicOpinion(withoutPublicSections(page.text))};
  const searched=new Map();
  const search=async query=>{
   if(!searched.has(query)){
@@ -195,22 +195,21 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  // What every arm sends alike is returned once a Film (the Workflow output is limited): a final user message is its prefix followed by the arm's own part.
  const inputPrefix={extraction:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nМАТЕРИАЛЫ:\n',
   prediction:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'};
- // one extraction over numbered materials; `pages` replaces the excerpt of a read publication by its text
+ // one extraction over numbered materials: every search excerpt, then the text of each read publication under its own number
  const extract=async(rows,pages=[])=>{
-  const read=new Map(pages.map(one=>[one.candidate,one]));
-  const materialOf=record=>rows.map((row,index)=>{
-   const one=read.get(row.url),head='['+(index+1)+'] '+row.title;
-   if(!one)return head+' (выдержка поиска): '+row.text;
-   return head+' (публикация, '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?'[текст не сохраняется: '+one.text.length+' знаков, sha256 '+sha256Hex(one.text)+']':one.text);
-  }).join('\n');
+  const materialOf=record=>[...rows.map((row,index)=>'['+(index+1)+'] '+row.title+' (выдержка поиска): '+row.text),
+   ...pages.map((one,index)=>{const excerpt=rows.findIndex(row=>row.url===one.candidate);
+    return '['+(rows.length+index+1)+'] '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?'[текст не сохраняется: '+one.text.length+' знаков, sha256 '+sha256Hex(one.text)+']':one.text);})].join('\n');
   const answer=await ask(env,now,alive,[{role:'system',content:ARM_FACTS_SYSTEM},{role:'user',content:inputPrefix.extraction+(materialOf(false)||'(нет)')}],usableFacts,ARM_FACTS_TOKENS,patient,serial);
-  const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:rows.map(row=>row.url),webChars:rows.reduce((total,row)=>total+(read.get(row.url)?.text??row.text).length,0)};
+  const count=rows.length+pages.length;
+  const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:[...rows.map(row=>row.url),...pages.map(one=>one.candidate)],webChars:[...rows,...pages].reduce((total,one)=>total+one.text.length,0)};
   const listed=[...(sources.wiki?[{n:'wiki',url:sources.wiki,kind:'wikipedia',access:wiki.partial?'partial':'full',chars:wiki.text.length}]:[]),
-   ...rows.map((row,index)=>{const one=read.get(row.url);return {n:index+1,url:row.url,kind:one?'publication':'search',access:one?.access??'snippet',chars:(one?.text??row.text).length,query:row.query};})];
+   ...rows.map((row,index)=>({n:index+1,url:row.url,kind:'search',access:'snippet',chars:row.text.length,query:row.query})),
+   ...pages.map((one,index)=>({n:rows.length+index+1,url:one.candidate,kind:'publication',access:one.access,chars:one.text.length}))];
   const input=materialOf(true)||'(нет)';
   if(!answer)return {failed:'facts_unreadable',sources:listed,input:{extraction:input}};
-  const limit=rows.length+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,rows.length);
-  return {facts,aspects,missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
+  const limit=count+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length);
+  return {facts,aspects,observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
  };
  const predict=async found=>{
   if(found.failed)return found;

@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,executionQuery,generalQuery,hasPublicOpinion,missingQuery,originWords,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ASPECTS,cleanAspects,withoutPublicSections,executionQuery,generalQuery,hasPublicOpinion,missingQuery,originWords,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -54,11 +54,16 @@ async function armCases({env,run,prompts,predicted,count}){
   assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/English language.* film review character decisions/);assert.doesNotMatch(queries[0],/language/);
   assert.match(queries[2],/English language.* film review .*action sequences/);assert.doesNotMatch(queries[2],/humor|villain/,'only what is missing, never what does not apply');
   assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
+  assert.deepEqual(cleanAspects({competence:['seen',3]},true,3,2).competence.basis,'publication');
   assert.deepEqual(Object.values(arms).map(arm=>[arm.rating,arm.p4]),Array(4).fill([4,.6]));
   const access=arm=>Object.fromEntries(arm.sources.map(source=>[source.url,source.access]));
   assert.ok(Object.entries(access(arms.C)).every(([url,value])=>url.includes('wikipedia')?value!=='snippet':value==='snippet'),'before arm D only the article is read');
-  assert.equal(access(arms.D)['https://review-one.example.org/2'],'full');
-  assert.equal(access(arms.D)['https://paywalled.example.net/a'],'snippet');
+  const read=arms.D.sources.filter(source=>source.url==='https://review-one.example.org/2');
+  assert.deepEqual(read.map(source=>[source.kind,source.access]),[['search','snippet'],['publication','full']],'arm D keeps the excerpt and adds the page');
+  assert.ok(arms.D.input.extraction.startsWith(arms.C.input.extraction),'arm D is arm C plus reading');
+  assert.ok(asked.length<=3,'three page requests a Film, rejected ones included: '+asked.length);
+  assert.ok(arms.C.observedBy.snippet.length&&!arms.C.observedBy.publication.length,'an excerpt is never counted as a read review');
+  assert.ok(!arms.D.sources.some(source=>source.kind==='publication'&&source.url.includes('paywalled')));
   assert.equal(arms.D.sources.filter(source=>source.kind==='publication').length,1,'one publication per site');
   assert.ok(!asked.some(url=>url.includes('imdb')),'a database is never read');
   assert.ok(arms.D.assessment.sources.some(source=>source.access==='full_text'&&source.ref.startsWith('https://review-one.')));
@@ -90,6 +95,7 @@ async function armCases({env,run,prompts,predicted,count}){
 async function pageCases(){
  for(const url of ['http://a.example.org/','https://127.0.0.1/','https://2130706433/','https://0x7f.1/','https://[::1]/','https://localhost/','https://db.internal/','https://a.local/','https://user:pass@a.example.org/','https://a.example.org:8443/','file:///etc/passwd','nonsense'])assert.equal(safePageUrl(url),null,url);
  assert.ok(safePageUrl('https://a.example.org/x'));
+ filterCases();
  const text='Sentence about the plot of the film. '.repeat(60),visited=[];
  const via=answers=>async url=>{visited.push(url);return answers(url);};
  assert.deepEqual(await readPublication('https://a.example.org/',via(()=>new Response('',{status:302,headers:{location:'https://169.254.169.254/'}}))),{access:'snippet',text:''});
@@ -103,6 +109,9 @@ async function pageCases(){
  assert.equal(pageText('<p>a &amp; b<p>'+'<script'.repeat(3)),'a & b');
  const same=await readPublications(['https://a.one.org/','https://b.one.org/','https://two.org/','https://three.org/'],via(url=>page(url.includes('three')?'Another reading of the same film entirely, with its own words and scenes. '.repeat(10):text)));
  assert.deepEqual(same.map(one=>one.candidate),['https://a.one.org/','https://three.org/'],'one per site and a reprint is not independent');
+ const before=visited.length;
+ await readPublications(['https://1.org/','https://2.org/','https://3.org/','https://4.org/'],via(()=>new Response('',{status:403})));
+ assert.equal(visited.length-before,3,'rejected pages count against the three requests');
  assert.deepEqual(rankCandidates(['https://a.com/','https://b.fr/','https://en.wikipedia.org/x'],{language:'fr',countries:['FR']}),['https://b.fr/','https://a.com/']);
  const film={original:'Amélie',year:2001},origin={language:'fr',countries:['FR','DE']};
  assert.deepEqual(originWords(film,origin),['French language','France','Germany','2000s']);
@@ -110,6 +119,21 @@ async function pageCases(){
  assert.equal(generalQuery(film),'Amélie 2001 film plot ending review','arm A is the current query');
  assert.deepEqual(originWords({},{language:'xx',countries:['XC']}),[],'an unknown fact adds no word');
  assert.deepEqual(withoutPublicOpinion({a:'He escapes. Metascore 80.',b:['Получил премию зрителей.','Они бегут.']}),{a:'He escapes.',b:['Они бегут.']});
+}
+
+function filterCases(){
+ const {paragraphs,unseen}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-public-opinion.json',import.meta.url),'utf8'));
+ for(const paragraph of paragraphs){
+  const out=withoutPublicOpinion(paragraph.map(([,sentence])=>sentence).join(' '));
+  for(const [kind,sentence] of paragraph)assert.equal(out.includes(sentence),kind==='keep',sentence);
+ }
+ // the honest measure: sentences the patterns were not written against (reported, not a promise)
+ const removed=unseen.drop.filter(sentence=>!withoutPublicOpinion(sentence)).length,kept=unseen.keep.filter(sentence=>withoutPublicOpinion(sentence)).length;
+ console.log('public-opinion filter, unseen sentences: removed '+removed+'/'+unseen.drop.length+', plot kept '+kept+'/'+unseen.keep.length);
+ assert.equal(kept,unseen.keep.length);
+ for(const [heading,sub] of [['Reception','Box office'],['Отзывы','Награды'],['Accueil','Box-office'],['評価','興行']])
+  assert.equal(withoutPublicSections('Lead.\n\n== Plot ==\nHe runs.\n== '+heading+' ==\nA.\n=== '+sub+' ===\nB.\n== Cast ==\nC.'),'Lead.\n\n== Plot ==\nHe runs.\n== Cast ==\nC.',heading);
+ assert.equal(withoutPublicSections('== Production ==\nShot.\n=== Critical response ===\nA.\n=== Music ===\nB.'),'== Production ==\nShot.\n=== Music ===\nB.');
 }
 
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.

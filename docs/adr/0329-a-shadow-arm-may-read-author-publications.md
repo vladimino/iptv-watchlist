@@ -16,9 +16,10 @@
 
 Only a named `shadow` run whose research arm is `D` may fetch publication pages:
 
+- at most three page requests per Film, rejected pages included (up to three redirects each), so at most three publications; at most three Films per instance, and at most two searches per Film for arms `B`–`D` (arm `A` adds its one);
 - https on the default port of a public host name, without credentials; every redirect is checked; time, size, request and text caps apply;
 - the page text is untrusted data, used by one extraction call, and is neither stored nor returned; the access (`full`, `partial`, `snippet`), length and digest are recorded;
-- the result of a research arm does return the search excerpts, the Wikipedia article and the facts it sent to the model, so they stay in the Workflow instance output for as long as the platform keeps it. Nothing is written to D1 or R2 but the spend.
+- the result of every research arm `A`–`D` returns what it sent to the model: the raw search excerpts, the Wikipedia article, the facts, and the prediction input with the Taste Profile and the owner's example ratings. All of it stays in the Workflow instance output for as long as the platform keeps it. Facts and observations derived from a publication may carry fragments of its text. Nothing is written to D1 or R2 but the spend.
 
 `on` runs, ordinary `shadow` runs and arms `A`–`C` fetch no publication. Not decided: whether a computing run may ever read publications.
 
@@ -29,6 +30,7 @@ Only a named `shadow` run whose research arm is `D` may fetch publication pages:
 ## Consequences
 
 - The Worker's trust boundary includes arbitrary public pages. Host names are checked, their DNS answers are not.
+- The filter of public opinion is an English and Russian pattern list and lets most unfamiliar wordings through, so this run does not guarantee that the model input is free of reputation.
 - A page may refuse, truncate or hide text behind a paywall; `full` is a heuristic.
 - Excerpts in the Workflow output are a bounded exception to "raw search text is not stored".
 

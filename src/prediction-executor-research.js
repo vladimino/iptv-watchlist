@@ -8,7 +8,8 @@ export const ARMS=Object.freeze(['A','B','C','D']);
 // One result of a Film carries its model inputs; three Films keep a run's output within the Workflow limit.
 export const MAX_ARM_FILMS=3;
 export const ARM_FACTS_TOKENS=4000;
-const MAX_PUBLICATIONS=3,MAX_PAGE_ATTEMPTS=8;
+// The owner allowed up to three pages a Film: rejected ones count, redirect hops do not.
+const MAX_PAGE_REQUESTS=3;
 
 // The ten aspects of the owner's directive, each with its words for the second query.
 export const ASPECTS=Object.freeze({
@@ -45,37 +46,79 @@ ${Object.entries(ASPECTS).map(([key,[what]])=>key+' — '+what).join(';\n')}.`;
 export const ARM_PREDICT_SYSTEM=PREDICT_SYSTEM+`
 Не используй репутацию фильма (популярность, сборы, награды, оценки зрителей, критиков и площадок), в том числе из своей памяти, как основание прогноза.`;
 
-// Sentences that carry public scores, rankings, popularity or acclaim leave every external text before a model sees it (directive section 3).
+// Public scores, popularity and acclaim leave every external text before a model sees it (directive section 3): first whole Wikipedia sections by
+// their heading, then single sentences. The sentence patterns are English and Russian only, and no pattern list is complete.
+const PUBLIC_SECTION=new RegExp([
+ 'reception|critical re(?:sponse|action)|box[ -]?office|accolades|awards|nominations|legacy|ratings|reviews|commercial performance|viewership',
+ 'восприятие|критика|отзывы|оценки|рейтинг|сборы|прокат|награды|премии|номинации|признание|наследие',
+ 'accueil|critiques?$|distinctions|récompenses|réception|postérité|rezeption|^kritik|auszeichnungen|einspielergebnis|erfolg',
+ 'recepción|^crítica|taquilla|premios|recaudación|accoglienza|^critica$|incassi|riconoscimenti|premi$|recepção|bilheteria|prêmios',
+ '評価|興行|受賞|反響|评价|評價|票房|奖项|獎項|평가|흥행|수상|반응|mottagande|modtagelse|mottakelse|ontvangst|odbiór|nagrody|eleştiri|gişe|ödüller'].join('|'),'i');
+// `explaintext` keeps headings as `== Title ==`; a dropped section takes its subsections with it.
+export function withoutPublicSections(text){
+ let dropped=0;
+ return String(text??'').split('\n').filter(line=>{
+  const heading=/^\s*(={2,6})\s*(.*?)\s*\1\s*$/.exec(line);
+  if(heading){
+   if(dropped&&heading[1].length>dropped)return false;
+   dropped=PUBLIC_SECTION.test(heading[2])?heading[1].length:0;
+  }
+  return !dropped;
+ }).join('\n');
+}
+const WORDS='(?:\\d+(?:[.,]\\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)';
+const FILM='(?:films?|movies?|pictures?|thrillers?|comed(?:y|ies)|dramas?|horrors?|sequels?|remakes?|performances?|scripts?|direction|acting|screenplay|cinematography|finest|best)';
 const PUBLIC_OPINION=[
- /imdb|rotten\s*tomatoes|tomatometer|metacritic|metascore|cinemascore|posttrak|letterboxd|tmdb|allocin[eé]|filmaffinity|douban|кинопоиск/i,
- /\d(?:[.,]\d+)?\s*(?:\/|out of|из)\s*(?:4|5|10|100)(?![\d/])/i,
- /\d\s*%|per\s?cent\b|процент|★|⭐/i,
- /\b(?:\d(?:\.\d)?|one|two|three|four|five)[\s-]+stars?\b|\bstar rating\b|\d\s*(?:балл|звезд|звёзд)/i,
- /\bratings?\b|\brated\b|\b(?:average|audience|critics?'?|user|weighted)\s+scores?\b|рейтинг/i,
- /box[\s-]?office|\bgross(?:ed|es|ing)\b|blockbuster|\$\s?\d[\d.,]*\s*(?:million|billion|m\b|bn\b)|кассов|сборы|блокбастер/i,
- /popularity|popular (?:with|among|film|movie)|most[\s-]popular|\b(?:with|among) (?:audiences|viewers)\b|\d[\d,. ]*\s*(?:votes|голосов)|популярн|у зрителей|зрительск/i,
- /critic(?:al(?:ly)?)?[\s-]+(?:acclaim|reception|consensus|response|success|praise|panned|reviews)|\bcritics\b[^.!?]{0,60}\b(?:praised|panned|criticized|lauded|gave|were|was|consider)|acclaimed|\bwell[\s-]received\b|критик(?:и|ов)(?![а-яё])|высоко оценён|высоко оценен/i,
- /academy award|\boscars?\b|golden globe|\bbafta\b|palme d|\b(?:won|nominated|received|earned)\b[^.!?]{0,60}\b(?:awards?|prizes?|nominations?)\b|award[\s-]winning|оскар|номинац|лауреат|преми[юяи](?![а-яё])/i,
- /cult (?:classic|film|following)|\bone of the (?:best|greatest|worst)\b|greatest films|культов|шедевр|одним из лучших|одним из худших/i];
+ // aggregators, databases, critics by name
+ /imdb|internet movie database|rotten\s*tomatoes|tomatometer|metacritic|metascore|cinema\s?score|posttrak|letterboxd|tmdb|allocin[eé]|filmaffinity|douban|кинопоиск|\bebert\b/i,
+ // scores
+ /\d(?:[.,]\d+)?\s*\/\s*(?:4|5|10|100)(?![\d/])/,
+ new RegExp('\\b'+WORDS+'\\s+out of\\s+(?:four|five|ten|4|5|10|100)\\b(?!\\s+[a-z])','i'),
+ /\bout of (?:four|five|ten|4|5|10) stars\b/i,
+ new RegExp(WORDS+'\\s+из\\s+(?:пяти|десяти|5|10)(?![\\d])(?!\\s+[а-яё])','i'),
+ /\d\s*%[^.!?]{0,60}\b(?:approval|critics|reviews|rating|score)|\b(?:approval|score|rating|reviews)\b[^.!?]{0,60}\d\s*(?:%|per\s?cent)|%\s*(?:свежести|положительн)|★|⭐|½/i,
+ /\b(?:score|verdict|rating|grade)\s*[:\-–—]?\s*(?:\d|[A-F][+−-]?(?![\w]))|(?:оценка|балл)\s*[:\-–—]\s*\d/i,
+ /\b(?:[Gg]ives?|[Gg]ave|[Gg]iven|[Aa]ward(?:ed|s)?|[Gg]rad(?:e|ed))\b[^.!?]{0,40}(?:\s[A-F](?:[+−-]|-(?:plus|minus))(?![\w])|\bstars?\b)/,
+ new RegExp('\\b'+WORDS+'[\\s-]+stars?\\s+(?:out of|review|rating)|\\bstar rating\\b|and a half stars|\\d\\s*(?:балл(?:а|ов)?\\s+из|звезд[аы]?\\s+из|звёзд)','i'),
+ /\b(?:approval|audience|average|user|weighted|critics?'?|viewership)\s+(?:rating|score)|\brated\s+(?:PG|R\b|NC|\d)|\bratings\b|рейтинг/i,
+ // money and popularity
+ /box[\s-]?office|\bgross(?:ed|es|ing)\b|blockbuster|sleeper hit|\b(?:huge|surprise|major|smash|box.office|commercial|critical)\s+(?:hit|success|failure|flop|disappointment)|\bflop(?:ped)?\b|\bbombed\b/i,
+ /\b(?:made|earn(?:ed|ing|s)?|collected|took(?: in)?|raked|brought in)\b[^!?]{0,60}(?:worldwide|globally|domestically|against a budget|[$€£]\s?\d|\b(?:million|billion) (?:dollars|euros|pounds))|highest[\s-](?:earning|grossing)|opened (?:at|in) (?:number|no\.|first|second|third)/i,
+ /popularity|popular (?:with|among) (?:audiences|viewers|critics|fans|cinemagoers)|\b(?:was|became|remains) (?:\w+ ){0,2}popular (?:film|movie)|most[\s-](?:popular|watched|streamed|viewed)|\b(?:with|among) (?:audiences|viewers)\b|\b(?:audiences|viewers|moviegoers)\b[^.!?]{0,60}\b(?:made|loved|gave|voted|embraced|flocked|responded)|\d[\d,. ]*\s*(?:million )?(?:votes|views|tickets|admissions|viewers)\b|selling [^.!?]{0,30}tickets/i,
+ /кассов|сборы|блокбастер|в прокате[^.!?]{0,60}(?:\d|миллион|млн)|(?:собрал|заработал|окупил)[^.!?]{0,60}(?:миллион|млн|долл|рубл|прокат|бюджет|вчетверо|втрое|вдвое)|бюджет[^.!?]{0,60}(?:собрал|заработал|окупил)|хит(?:ом)? проката|стал[аио]? хитом|посмотрел[^.!?]{0,40}(?:миллион|млн|зрител)|популярн/i,
+ /(?:больш|коммерческ|зрительск|огромн)[а-яё]* успех|успех(?:ом)? у (?:публики|зрителей|критик)|зрительск|у зрителей|(?:зрители|публика)[^.!?]{0,40}(?:приняли|приняла|встретил|оценил|полюбил)/i,
+ // reviews, reputation, lists
+ /\b(?:positive|negative|mixed|favou?rable|unfavou?rable|rave|glowing|lukewarm)\b["”]?\s+(?:critical\s+)?(?:reviews?|reception|response)|\breviewers?\b(?! of\b)|\bcritics\b(?!\s+of\b)|\bcritic(?!s?\s+of\b)\b[^.!?]{0,40}\b(?:wrote|called|praised|said|noted|gave)|\bcritical(?:ly)?[\s-]+(?:acclaim|reception|consensus|response|success|praise|darling|panned|reviews)|\bconsensus\b|generally favou?rable/i,
+ new RegExp('\\b(?:widely|highly|universally|generally|critically)\\s+(?:praised|regarded|acclaimed|panned|considered)\\b|\\bacclaimed\\b|\\bwell[\\s-]received\\b|\\b(?:praised|lauded|panned|hailed)\\b[^.!?]{0,60}\\b'+FILM,'i'),
+ /\b(?:[Ww]riting (?:in|for)|[Ii]n (?:his|her|their) review)\b|\b(?:The Guardian|New York Times|Hollywood Reporter)\b|\b(?:Variety|Empire)\b[^.!?]{0,40}\b(?:wrote|called|gave|praised|said)/,
+ /\b(?:voted|ranked|listed|named)\b[^.!?]{0,60}\b(?:best|greatest|finest|worst|top)\b|\btop[\s-]\d{2,3}\b|\b(?:list|ranking) of (?:the )?(?:best|greatest)|masterpiece|fan[\s-]favou?rite|\bfans (?:love|adore)|\b(?:huge|large|cult|devoted|loyal) following|standing ovation|\bcult (?:classic|film|status)/i,
+ new RegExp('\\bone of the (?:best|greatest|finest|worst)\\b[^.!?]{0,30}\\b'+FILM+'|\\b(?:considered|regarded)\\b[^.!?]{0,40}\\b(?:classic|best|greatest|worst)\\b','i'),
+ /\bAwards?\b|\bOscars?\b|[Gg]olden [Gg]lobe|\bBAFTA\b|[Pp]alme d|\b(?:won|nominated|received|earned)\b[^.!?]{0,60}\b(?:awards?|prizes?|nominations?|Saturns?|Emmys?)\b|award[\s-]winning/,
+ /отзыв[а-яё]*|реценз[а-яё]*|критик(?!(?:и|ов|ам|ами)? (?:режима|власти|правительства|партии))|(?:тепло|прохладно|восторженно|холодно) (?:принят|встреч|приня|встрет)|шедевр|культов|классик(?:ой|а|ой) жанра|(?:считается|признан[аоы]?)[^.!?]{0,40}(?:лучш|худш|классик)|одн(?:им|ой|ого) из (?:лучших|худших)[^.!?]{0,30}(?:фильм|картин|лент|триллер|комеди)|наша оценка|оценк[ау] [«"]?\d/i,
+ /оскар|номинац|номинирован|лауреат|преми[юяий](?![а-яё])|кинопреми|удостоен[^.!?]{0,40}(?:наград|приз)|получил[^.!?]{0,40}(?:наград|приз[ыа]?(?![а-яё])|«сатурн»)/i];
 export const hasPublicOpinion=text=>PUBLIC_OPINION.some(pattern=>pattern.test(String(text??'')));
+// A sentence may end inside a quotation, so closing quotes stay with it.
 export function withoutPublicOpinion(value){
- if(typeof value==='string')return value.split(/(?<=[.!?…])\s+|\n+/).filter(sentence=>!hasPublicOpinion(sentence)).join(' ').trim();
+ if(typeof value==='string')return value.split(/(?<=[.!?…]["”»’)\]]?)\s+|\n+/).filter(sentence=>!hasPublicOpinion(sentence)).join(' ').trim();
  if(Array.isArray(value))return value.map(withoutPublicOpinion).filter(item=>item!=='');
  if(!value||typeof value!=='object')return value;
  return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,withoutPublicOpinion(item)]));
 }
 
 // An observation counts only when it names a source that was read; the model's own knowledge and bare metadata confirm nothing.
-export function cleanAspects(answer,wiki,count){
+// `count` numbered materials, of which the first `excerpts` are search excerpts and the rest publication texts.
+export function cleanAspects(answer,wiki,count,excerpts=count){
  return Object.fromEntries(Object.keys(ASPECTS).map(key=>{
   const entry=Array.isArray(answer?.[key])?answer[key]:[answer?.[key]],raw=typeof entry[0]==='string'?entry[0].trim():'';
   if(raw==='not_applicable')return [key,{status:'not_applicable'}];
   const text=withoutPublicOpinion(raw.slice(0,300));
   if(!text||text==='unknown')return [key,{status:'missing'}];
   const n=Number(entry[1]),source=Number.isInteger(n)&&n>0&&n<=count?n:entry[1]==='wiki'&&wiki?'wiki':null;
-  return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source}];
+  return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?'publication':'snippet'}];
  }));
 }
+// A search excerpt is not a read review: the three bases are counted apart.
+export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));
 
 // Author publications only: encyclopedias, databases, aggregators, social networks and shops are not.
@@ -173,11 +216,11 @@ export function isReprint(text,others){
  const own=shingles(text);
  return others.some(other=>{const theirs=shingles(other),small=Math.min(own.size,theirs.size);return small>0&&[...own].filter(run=>theirs.has(run)).length/small>0.3;});
 }
-// Up to three independent publications: one per site, reprints not counted, a bounded number of page requests.
+// At most three page requests a Film: one publication per site, reprints not counted.
 export async function readPublications(candidates,fetchImpl=fetch){
  const read=[],sites=new Set();let attempts=0;
  for(const candidate of candidates){
-  if(read.length>=MAX_PUBLICATIONS||attempts>=MAX_PAGE_ATTEMPTS)break;
+  if(attempts>=MAX_PAGE_REQUESTS)break;
   if(sites.has(siteOf(new URL(candidate).hostname)))continue;
   attempts++;
   const page=await readPublication(candidate,fetchImpl);
