@@ -135,7 +135,7 @@ The Admin `pin` and its content digest were removed with the snapshot. The consu
 | `sealedMemberTmdb` as a binding input | Retired (AIR-861); `tests/availability-source-refs.mjs` fails if it returns | A Film is assignable only by the shared resolver over its typed references; the sealed programme document and the admission record are no longer a Film test |
 | `scripts/availability-parity.mjs` and its test | Kept | It compares the live legacy answers with the `film.id` read; it goes with the last of them |
 | `discovery_admission` show fields | Live | Under the D1 published run Finds and the film page already take showings from the completed programme only, but the in-process R2 form and the Prediction queue's non-authoritative path still read a record's own `shows`, and no typed `film.id` replacement has switched those readers (AIR-1154) |
-| v1 tables `film_show`, `film_generation`, `film_epg_last_airing` and view `published_film_show` | Code retired (AIR-860); drop prepared as migration 0121, not applied | No runtime statement names them. The offline code that used them is deleted. The tables and their rows stay in a database until the owner approves the [apply](../../runbooks/v1-show-tables-retirement-0121-apply.md) |
+| v1 tables `film_show`, `film_generation`, `film_epg_last_airing` and view `published_film_show` | Retired (AIR-860; migration 0121 applied 30 Dec 2026) | Code, tables and rows are gone ([evidence](../../evidence/d1-migration/air-860-0121-apply-2026-12-30.md)) |
 
 ## Finds and coverage by `film.id` (AIR-1155)
 
