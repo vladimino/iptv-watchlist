@@ -121,6 +121,7 @@ The header of the programme document holds exactly six entries, in this order: �
 | Person loading; not found; unreadable | «Человек · В эфире» (the page heading); «Персона не найдена · В эфире»; «Персона временно недоступна · В эфире» |
 | `/films`; `/people` (the menu names) | «Фильмы · В эфире»; «Люди · В эфире» |
 | Events | «События · В эфире» |
+| `/collections` | «Списки · В эфире» |
 | «Программа» (`/guide`, any channel) | «Программа · В эфире» |
 | Admin | «Админка: <section> · В эфире» («Админка · В эфире» for a page without a section). Sections: Фильмы, Люди, Здоровье данных, Архив Letterboxd, Лимб, Идентификация, Каналы, Настройки (the admin navigation), and Группа совпадений, Отзыв коррекции, Ручные операции |
 
