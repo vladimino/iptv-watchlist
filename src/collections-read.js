@@ -8,6 +8,7 @@ import {normalizeFilmSearchText} from './domain/film-search.js';
 import {readCountriesByFilm} from './film-tmdb-detail.js';
 import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
 import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
+import {readFilmReleaseStates,releaseReady} from './film-release.js';
 import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
 
@@ -21,8 +22,12 @@ async function titlesOf(env,ids,read){
  for(const part of chunks(ids,CANONICAL_READ_MAX_IDS))for(const [id,entry] of (await read(env,part)).titles)out.set(id,entry);
  return out;
 }
-// The owners' facts of the given Films. `deps` replaces an owner's reader (tests); `readRelease(env,ids) -> Map(filmId -> state)` is the release facts reader, absent until one exists.
-// The overview shows no Film, so it loads no title or year.
+// The release facts of Catalog Enrichment (ADR 0321 decision 5), computed at read time. -> Map(filmId -> 'released'|'unreleased'|'unknown'), or null where the store does not exist: then release filters are refused.
+export async function readReleaseMarks(env,filmIds,{nowMs}={}){
+ if(!await releaseReady(env))return null;
+ const states=await readFilmReleaseStates(env,filmIds,nowMs===undefined?{}:{now:new Date(nowMs).toISOString()});
+ return new Map([...states].map(([id,facts])=>[id,facts.state]));
+}
 // «Начатые»: a mark in the D1 mark store, matched by the statement of /films. null when that store does not answer.
 async function startedSet(env,ids){
  try{
@@ -39,6 +44,7 @@ const anticipatedSet=async env=>{try{return new Set((await listAnticipated(env))
 // -> {ratings:Map,unknown:Set} of `deps.predictionRatings(env,ids)`, the reader of the Person page's «Прогноз» filter; null without it or at the legacy route.
 const forecastOf=async(env,ids,read)=>{if(!read)return null;try{return await read(env,ids);}catch{return null;}};
 
+// The owners' facts of the given Films. `deps` replaces an owner's reader (tests). The overview shows no Film, so it loads no title or year.
 // `wanted` names the facts only a filter needs (`started`, `anticipated`, `prediction`): they are read only then.
 async function factsOf(env,ids,deps,{overview=false,wanted={}}={}){
  const db=database(env),json=JSON.stringify(ids);
@@ -48,7 +54,7 @@ async function factsOf(env,ids,deps,{overview=false,wanted={}}={}){
   readPersonalMarks(env,ids),
   readFactAuthorities(env),
   ids.length?(deps.readProgramme??readProgrammeSet)(env,{nowMs:deps.nowMs??Date.now()}):{state:'complete',marks:new Map()},
-  deps.readRelease&&ids.length?deps.readRelease(env,ids):null,
+  (deps.readRelease??readReleaseMarks)(env,ids,{nowMs:deps.nowMs}),
   overview?new Map():readCountriesByFilm(env,ids),
   wanted.started?startedSet(env,ids):null,
   wanted.anticipated?anticipatedSet(env):null,

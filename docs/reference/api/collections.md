@@ -14,7 +14,7 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
 | `POST /api/collections` | one command |
 
-`release` is `unavailable` until a release reader is connected, so a release filter is refused.
+Release state is read from Film metadata (`film_release`) and computed at read time: `released`, `unreleased` or `unknown`. A Film with no stored facts is `unknown`, which matches `release=unknown` only. `sources.release` is `read`; only where the release store does not exist is it `unavailable`, members carry `release: null` and a release filter is refused.
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
 
