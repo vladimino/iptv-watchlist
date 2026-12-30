@@ -17,7 +17,14 @@ const chancePercent=value=>Number.isInteger(value)&&value>=1&&value<=99;
 const findsCards=value=>Number.isInteger(value)&&value>=1&&value<=12;
 export const HOME_FINDS_KEYS=Object.freeze({'home_finds.rating':'findsRating','home_finds.chance':'findsChance','home_finds.cards':'findsCards'});
 export const HOME_FINDS_DEFAULTS=Object.freeze({findsRating:4,findsChance:70,findsCards:5});
+// The limits of the «Списки» overview (AIR-1261): «почти завершены» is a remainder below this percent, «осталось мало» fewer films left than this.
+const nearPercent=value=>Number.isInteger(value)&&value>=1&&value<=50;
+const fewCount=value=>Number.isInteger(value)&&value>=1&&value<=999;
+export const COLLECTION_LIMIT_KEYS=Object.freeze({'collections.near_percent':'collectionsNearPercent','collections.few_count':'collectionsFewCount'});
+export const COLLECTION_LIMIT_DEFAULTS=Object.freeze({collectionsNearPercent:5,collectionsFewCount:5});
 export const OWNER_SETTINGS=Object.freeze({
+ 'collections.near_percent':nearPercent,
+ 'collections.few_count':fewCount,
  'home_finds.rating':rating,
  'home_finds.chance':chancePercent,
  'home_finds.cards':findsCards,
@@ -67,4 +74,13 @@ export async function readHomeFinds(env){
  const {rows}=await readOwnerSettings(env);
  const of=key=>rows[key]?.value??HOME_FINDS_DEFAULTS[HOME_FINDS_KEYS[key]];
  return {minRating:of('home_finds.rating'),minProbability:of('home_finds.chance')/100,cards:of('home_finds.cards'),custom:Object.entries(HOME_FINDS_KEYS).some(([key,name])=>of(key)!==HOME_FINDS_DEFAULTS[name])};
+}
+// -> {nearPercent, fewCount, state}. 'saved': at least one value is the owner's; 'default': nothing is saved; 'unavailable': the store could not be read, so the defaults are only a stand-in.
+// Unlike the other readers it does not throw: the limits only colour and group what is shown, and the page says when they are a stand-in.
+export async function readCollectionLimits(env){
+ let stored={available:false,reason:'unreadable',rows:{}};
+ try{stored=await readOwnerSettings(env);}catch{}
+ const of=key=>stored.rows[key]?.value??null,near=of('collections.near_percent'),few=of('collections.few_count');
+ const state=!stored.available&&stored.reason!=='schema_missing'?'unavailable':near===null&&few===null?'default':'saved';
+ return {nearPercent:near??COLLECTION_LIMIT_DEFAULTS.collectionsNearPercent,fewCount:few??COLLECTION_LIMIT_DEFAULTS.collectionsFewCount,state};
 }

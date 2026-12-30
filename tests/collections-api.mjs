@@ -124,6 +124,7 @@ assert.deepEqual([report.counts.already_member,report.newlyAdmittedFilms,count('
  assert.equal(ok(await api('/api/collections/imports/k1?outcome=refused')).items.length,3);
  assert.equal((await api('/api/collections/collection:none')).status,404);
  assert.equal((await api('/api/collections/imports/none')).status,404);
+ assert.deepEqual(ok(await api('/api/collections/limits')),{nearPercent:5,fewCount:5,state:'default'});
  assert.equal(dump(),before);
 }
 

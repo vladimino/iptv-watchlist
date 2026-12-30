@@ -25,6 +25,7 @@ async function collectionsRoute(request,env,url){
   const work=parts.length===1&&parts[0]==='selection'?()=>CollectionsApi.readSelected(env,{collectionIds:url.searchParams.getAll('collection')})
    :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)
    :!parts.length?()=>CollectionsApi.readOverview(env,query,collectionsReadDeps())
+   :parts.length===1&&parts[0]==='limits'?()=>CollectionsApi.readLimits(env)
    :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env):CollectionsApi.readExcluded(env,query)
    :parts.length===1&&parts[0]==='history'?()=>CollectionsApi.readImportHistory(env,query)
    :parts.length===1&&parts[0]==='unsettled'?()=>CollectionsApi.readOpenItems(env,query)
