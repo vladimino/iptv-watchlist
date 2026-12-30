@@ -32,6 +32,10 @@ for(const name of ['person-card','person-catalog','person-page']){assets['/'+nam
 // AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
 assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8')+'\n'+rareComet,type:'text/javascript'};
+// AIR-1261: «Списки», the Collections overview. The page reads and commands /api/collections.
+assets['/collections']={body:fs.readFileSync('public/collections.html','utf8'),type:'text/html'};
+assets['/collections.js']={body:fs.readFileSync('public/collections.js','utf8'),type:'text/javascript'};
+assets['/collections.css']={body:fs.readFileSync('public/collections.css','utf8'),type:'text/css'};
 // AIR-1251: the events feed beside the notifications. The event lines are public/app.js's own renderer, taken by name with what it uses, not a second copy.
 assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
@@ -804,6 +808,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scoped('src/domain/collections.js','CollectionsDomain'),
  scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+  'const {readFilmReleaseStates,releaseReady}=FilmRelease;\n'+
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
   'const {CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),

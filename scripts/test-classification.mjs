@@ -10,6 +10,10 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "collections-page.mjs": {
+  "suite": "core",
+  "note": "AIR-1261: the «Списки» overview page rules, served assets and navigation entry."
+ },
  "admin-collections.mjs": {
   "suite": "core",
   "note": "AIR-1264: the Admin section «Списки»: its owner reads write nothing and its page commands against the built Worker."

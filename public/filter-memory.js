@@ -9,6 +9,7 @@ const FilterMemory=(()=>{
   main:{keys:['shortlist','view','period','sort','genre','country','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','rare','director','actor','prediction','chance','rating'],search:['q','searchIn']},
   films:{keys:['cwatch','canticipated','cstarted','carchive','csoon','crare','cgenre','ccountry','cyfrom','cyto','cseen','crate','csort'],search:['q']},
   people:{keys:['role','subscribed','watched','watchlist','archive','soon','programme','sort','dir'],search:['q']},
+  lists:{keys:['view','shows','watchlist','future','nearPercent','fewCount','sort'],search:[]},
   person:{keys:['role','status','watchlist','programme','anticipated','started','min_prediction','genre','order'],search:[]},
  };
  // The page's own remembered part of a query string.
