@@ -32,8 +32,8 @@
 // A bare-id hash, a caller-supplied title, or a proof whose row is excluded or not a movie is refused. The raw payload is never stored on the claim.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {RETRY_POLICY,digestOf} from './canonical-receipts.js';
-import {filmWitnessSpecs,ownedAttemptCondition,runOperationKey} from './receipt-operation-key.js';
+import {RETRY_POLICY,digestOf,markFailedAttempt,reserveKeyedReceipts} from './canonical-receipts.js';
+import {OPERATION_KEY_ROUNDS,filmWitnessSpecs,keyedRequestIdOf,ownedAttemptCondition,reconcileOperationKey,runOperationKey} from './receipt-operation-key.js';
 import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated-admission-producer.js';
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {admissionOperationKey} from './letterboxd-admission-d1.js';
@@ -661,6 +661,8 @@ export function tmdbOnlyStatements({plan,proof,at,requestId,admissionCondition,m
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND NOT (trusted=1 AND conflicting=0))'),[id,'tmdb']]);
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
  statements.push([A(RETIRED_GUARD),[t,t]]);
+ // ADR 0321 decision 6: the import item of a Collections proof is still open when the batch runs
+ if(proof.source==='collections_import')statements.push([A('EXISTS ('+COLLECTIONS_ITEM_SQL+')'),[proof.importKey,proof.sourceKey,proof.itemKey,proof.tmdb]]);
  if(stored)statements.push([A("EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND canonical_identity=? AND generation=? AND observation_key IS ? AND payload_json=?)"),[t,proof.canonicalIdentity,proof.generation,proof.observationKey,proof.payloadJson]]);
  const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:key,requestId:mark.requestId,attempt:mark.attempt});
  statements.push([A(owned.sql),owned.params]);
@@ -681,115 +683,176 @@ async function storedTitleBlank(env,id){
  return !(typeof row?.original_title==='string'&&row.original_title.trim());
 }
 
-// The fenced commit of one TMDB-only admission. Throws the typed errors of the fenced writer; a lost fence, revision, generation or assertion rolls the batch back whole.
-export async function commitTmdbAdmission(env,{plan,proof,at,requestId,marks,authority=null}={}){
- const checked=await verifiedTmdbMovie(proof);
- if(!checked.ok)throw invalidBecause(checked.reason);
- const stored=checked.proof.source==='discovery';
- if(stored&&(typeof proof?.payloadJson!=='string'||!proof.payloadJson))throw invalidBecause('source_payload_missing');
- const normalized=stored?{...checked.proof,payloadJson:proof.payloadJson}:checked.proof;
- const digest=await tmdbAdmissionDigest({plan,proof:normalized});
- const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
- const admission=authority||await readAdmissionAuthority(env);
- if(admissionRoute(admission)!=='d1')throw admissionClosedError(admission.mode);
- const condition=d1BatchCondition(admission);
- const entities=[{kind:'film',id:plan.id,expected:plan.revision}];
- const statements=[...fenced.head(gate,entities),...tmdbOnlyStatements({plan,proof:normalized,at,requestId,admissionCondition:condition,marks,digest})];
- const index=await planFilmSearchIndexUnit(env,{id:plan.id,assertSql:fenced.assertSql,pending:{originalTitle:normalized.title,aliases:[],keepOriginalTitle:true}});
- await fenced.commit(env,gate,statements,entities,[],placeIndex(statements,index));
- return {id:plan.id,revision:plan.revision+1,minted:plan.outcome==='mint',added:[...plan.add]};
-}
-
 // A present TMDB plan whose stored title is blank and whose proof carries a title is a title fill, not a completed admission (the producer's blank-title write).
 async function tmdbTitleFill(env,plan,proof){
  return plan?.outcome==='present'&&!!proof.title&&await storedTitleBlank(env,plan.id);
 }
 
-// The direct TMDB-first entry (ADR 0256 decision 4): one reservation `admission:tmdb:<n>`, no hold and no acquire. The caller's proof is accepted only when it equals the
-// proof derived from the current stored row. A completed claim of that proof is `present` and writes nothing. A proof that does not match the row is refused, and a
-// stored claim is not rewritten. A single-key receipt does not settle a later pair: the pair witness still requires the lid, the admission row and the evidence.
-async function admitTmdbOnly(env,input,state){
+// Reads that are issued in the same turn travel as ONE D1 batch, so planning N Films costs the round trips of planning one, and every rule stays written once, per Film. Request-scoped: one instance per call.
+// A batch that fails is repeated statement by statement, so each caller receives its own answer or its own error. Writes do not go through the queue.
+function batchedReads(env){
+ const db=database(env);
+ if(!db||typeof db.batch!=='function')return env;
+ let queue=[];
+ const flush=async()=>{
+  const sent=queue;queue=[];
+  const alone=item=>item.statement().all().then(item.resolve,item.reject);
+  if(sent.length===1)return alone(sent[0]);
+  let answers=null;
+  try{answers=await db.batch(sent.map(item=>item.statement()));}catch{/* each statement reports for itself */}
+  if(!Array.isArray(answers)||answers.length!==sent.length||answers.some(answer=>!answer||answer.success===false||!Array.isArray(answer.results)))return Promise.all(sent.map(alone));
+  sent.forEach((item,index)=>item.resolve(answers[index]));
+ };
+ const read=statement=>new Promise((resolve,reject)=>{if(!queue.length)setTimeout(flush,0);queue.push({statement,resolve,reject});});
+ const wrap=statement=>({raw:statement,all:()=>read(statement),first:async()=>(await read(statement)).results[0]??null,run:()=>statement().run()});
+ const wrapped={[Symbol.for('iptv.d1.binding')]:db[Symbol.for('iptv.d1.binding')]??db,
+  prepare:sql=>({...wrap(()=>db.prepare(sql)),bind:(...params)=>wrap(()=>db.prepare(sql).bind(...params))}),
+  batch:list=>db.batch(list.map(item=>item.raw?item.raw():item))};
+ return {...env,DB:wrapped};
+}
+
+// How many Films one commit batch carries. A batch is one transaction: a refusal rolls all of them back and each is then committed alone.
+export const TMDB_CHUNK=5;
+
+// The reads of ONE TMDB-only admission before its write. -> {result} (nothing to write) | {write:{...}}
+// The caller's proof is accepted only when it equals the proof derived from the current stored row. A completed claim of that proof is `present` and writes nothing. A proof that does not match the row is
+// refused, and a stored claim is not rewritten. A single-key receipt does not settle a later pair: the pair witness still requires the lid, the admission row and the evidence.
+async function prepareTmdbOnly(env,input,trace){
+ const refuse=reason=>{const error=failed('admission_not_verified');error.reason=reason;throw error;};
  const named=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
  const checked=await verifiedTmdbMovie(input.proof);
- if(!checked.ok){const error=failed('admission_not_verified');error.reason=checked.reason;throw error;}
+ if(!checked.ok)refuse(checked.reason);
  // The Diary proof has no stored row: the verified TMDB document it binds is its authority.
  // A Collections proof stands only while the import item committed before it is still open (ADR 0321 decision 6).
  const listed=async()=>await one(database(env),COLLECTIONS_ITEM_SQL,[checked.proof.importKey,checked.proof.sourceKey,checked.proof.itemKey,checked.proof.tmdb])?{ok:true,proof:checked.proof}:{ok:false,reason:'source_unavailable'};
- const authoritative=()=>checked.proof.source==='letterboxd_diary'?{ok:true,proof:checked.proof}:checked.proof.source==='collections_import'?listed():authoritativeTmdbMovie(env,checked.proof.tmdb);
- const stored=await authoritative();
- if(!stored.ok){const error=failed('admission_not_verified');error.reason=stored.reason;throw error;}
- if(stored.proof.proofDigest!==checked.proof.proofDigest||stored.proof.title!==checked.proof.title||stored.proof.generation!==checked.proof.generation||stored.proof.observationKey!==checked.proof.observationKey||stored.proof.canonicalIdentity!==checked.proof.canonicalIdentity){
-  const error=failed('admission_not_verified');error.reason='proof_not_authoritative';throw error;
- }
+ const stored=await(checked.proof.source==='letterboxd_diary'?{ok:true,proof:checked.proof}:checked.proof.source==='collections_import'?listed():authoritativeTmdbMovie(env,checked.proof.tmdb));
+ if(!stored.ok)refuse(stored.reason);
+ if(['proofDigest','title','generation','observationKey','canonicalIdentity'].some(field=>stored.proof[field]!==checked.proof[field]))refuse('proof_not_authoritative');
  const proof=stored.proof;
- if(named!==proof.tmdb){const error=failed('admission_not_verified');error.reason='acquired_proof_tmdb_mismatch';throw error;}
+ if(named!==proof.tmdb)refuse('acquired_proof_tmdb_mismatch');
  const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
  const key=keyOfScheme('tmdb',proof.tmdb);
- Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
+ Object.assign(trace,{stage:STAGES.initialPlan,role:null,scheme:null});
  const plan=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
- if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
+ if(NON_COMMIT.has(plan.outcome))return {result:result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null})};
  const fill=await tmdbTitleFill(env,plan,proof);
- if(plan.outcome==='present'&&!fill)return result('present',{id:plan.id});
- if(plan.outcome!=='mint'&&!fill)return result('deferred',{reason:'contended',id:plan.id??null});
- const writing0=fill?{...plan,outcome:'attach',add:[],exists:true}:plan;
- const digest=await tmdbAdmissionDigest({plan:writing0,proof});
- const target={kind:'film',id:writing0.id};
- let outcome=null;
- Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:'tmdb'});
- const ran=await underKey(env,{operationKey:key,clock,policy,witness:async()=>{
+ if(plan.outcome==='present'&&!fill)return {result:result('present',{id:plan.id})};
+ if(plan.outcome!=='mint'&&!fill)return {result:result('deferred',{reason:'contended',id:plan.id??null})};
+ const writing=fill?{...plan,outcome:'attach',add:[],exists:true}:plan;
+ const digest=await tmdbAdmissionDigest({plan:writing,proof});
+ Object.assign(trace,{stage:STAGES.reserveFirst,role:'first',scheme:'tmdb'});
+ // the operation-key protocol: a live attempt is `wait`, a stale one is abandoned, an applied one settles only the CURRENT complete claim
+ const history=await reconcileOperationKey(env,{origin:UNIFIED_ADMISSION_ORIGIN,operationKey:key,now:clock},{witness:async()=>{
   const current=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
-  if(current.outcome!=='present')return null;
-  if(await tmdbTitleFill(env,current,proof))return null;
+  if(current.outcome!=='present'||await tmdbTitleFill(env,current,proof))return null;
   return filmWitnessSpecs(env,current.id);
- },build:async()=>({
-  target,expectedRevision:writing0.revision,digest,
-  run:async ctx=>{
-   Object.assign(state.trace,{stage:STAGES.freshPlan,role:null,scheme:null});
-   const fresh=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
-   const filling=await tmdbTitleFill(env,fresh,proof);
-   if(fresh.id!==writing0.id||fresh.revision!==ctx.currentRevision){
-    outcome=result('deferred',{reason:fresh.id!==writing0.id?'target_moved':'revision_moved',id:fresh.id??null});
-    return RELEASE;
+ }});
+ if(history.status==='wait')return {result:result('wait',{reason:history.reason??'in_flight',dueAt:history.dueAt??null,key})};
+ if(history.status==='settled')return {result:result('present',{id:history.currentTarget?.id??plan.id})};
+ const requestId=await keyedRequestIdOf({origin:UNIFIED_ADMISSION_ORIGIN,operation:FILM_ADMISSION_OPERATION,operationKey:key,ordinal:history.ordinal,source:digest});
+ const index=await planFilmSearchIndexUnit(env,{id:writing.id,assertSql:fenced.assertSql,pending:{originalTitle:proof.title,aliases:[],keepOriginalTitle:true}});
+ return {write:{plan:writing,proof,digest,key,requestId,index,policy,clock,fingerprint:history.fingerprint}};
+}
+
+// ONE fenced batch for the reserved Films: per Film every assertion, write, revision bump and applied tail of its own receipt. Each Film is written whole or not at all.
+async function commitTmdbChunk(env,gate,condition,writes){
+ const entities=writes.map(({plan})=>({kind:'film',id:plan.id,expected:plan.revision}));
+ const head=fenced.head(gate,entities);
+ const statements=[...head];
+ for(const {plan,proof,digest,key,requestId,index,at} of writes){
+  const own=tmdbOnlyStatements({plan,proof,at,requestId,admissionCondition:condition,marks:[{requestId,attempt:1,now:at,operationKey:key}],digest});
+  if(own.length+head.length>fenced.MUTATION_STATEMENT_CAP)throw failed('film_person_bounded');
+  if(index){const [position,list]=placeIndex(own,index).insert[0];own.splice(position,0,...list);}
+  statements.push(...own);
+ }
+ await fenced.commit(env,gate,statements,entities,[],[],statements.length);
+}
+
+// The direct TMDB-first admission of MANY verified movies (ADR 0256 decision 4: one key `admission:tmdb:<n>` each, no hold and no acquire); a single admission is a list of one. All Films are planned together,
+// then TMDB_CHUNK at a time: one batch reserves their receipts, one batch commits them. A refused batch writes nothing of the chunk: its receipts are settled as a failed attempt and each Film is planned again and
+// committed alone, so a refusal is one Film's only. A lost reply is systemic, as for one Film: the next call finds what landed `present`.
+// `entries[i]` receives {value} or {error} (a Film's own failure); a systemic failure is thrown and leaves the later entries empty. Past `deadline` (epoch ms) no further chunk starts.
+async function runTmdbOnly(env,inputs,authority,entries,traces,{deadline=null}={}){
+ const reads=batchedReads(env);
+ const items=inputs.map((input,index)=>({input,index,refused:0,lost:0,alone:false}));
+ const settle=(item,value)=>{entries[item.index]={value};};
+ const refusalOf=error=>error?.code==='admission_not_verified'?result('refused',{reason:error.reason??'not_verified'}):error?.code==='identity_collision'?result('conflict',{reason:'identity_collision'}):error?.code==='film_person_redirect'?result('redirect',{}):null;
+ const fail=(item,error)=>{
+  const refusal=refusalOf(error);
+  if(refusal)return settle(item,refusal);
+  if(SYSTEMIC.has(String(error?.code)))throw error;
+  entries[item.index]={error};
+ };
+ const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;
+ const movedMarker=async()=>{const now=await readAdmissionAuthority(env);return now.mode!==authority.mode||now.generation!==authority.generation;};
+ for(let pending=items;pending.length&&!late();pending=items.filter(item=>!entries[item.index])){
+  // the same movie twice in one list: the later one reads after the earlier one wrote
+  const taken=new Set(),turn=pending.filter(item=>{const id=String(item.input.tmdb);if(taken.has(id))return false;taken.add(id);return true;});
+  const prepared=await Promise.allSettled(turn.map(item=>prepareTmdbOnly(reads,item.input,traces[item.index])));
+  const ready=[];
+  for(const [at,item] of turn.entries()){
+   const outcome=prepared[at];
+   if(outcome.status==='rejected')fail(item,outcome.reason);
+   else if(outcome.value.result)settle(item,outcome.value.result);
+   else ready.push({item,write:outcome.value.write});
+  }
+  for(let start=0;start<ready.length&&!late();){
+   const chunk=ready.slice(start,start+(ready[start].item.alone?1:TMDB_CHUNK));
+   start+=chunk.length;
+   const single=chunk.length===1?chunk[0].item:null;
+   const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
+   const writes=chunk.map(({write})=>({...write,at:write.clock()}));
+   try{
+    await reserveKeyedReceipts(env,{gate,policy:writes[0].policy,items:writes.map(write=>({operationKey:write.key,history:write.fingerprint,now:write.at,request:{requestId:write.requestId,operation:FILM_ADMISSION_OPERATION,origin:UNIFIED_ADMISSION_ORIGIN,target:{kind:'film',id:write.plan.id},digest:write.digest,expectedRevision:write.plan.revision}}))});
+   }catch(error){
+    // another attempt moved or holds a key: nothing of the chunk was reserved
+    if(error?.code!=='operation_key_moved'&&error?.code!=='operation_key_in_flight'){if(single){fail(single,error);continue;}throw error;}
+    if(single&&++single.lost>=OPERATION_KEY_ROUNDS)settle(single,result('deferred',{reason:'contended'}));
+    for(const {item} of chunk)item.alone=true;
+    continue;
    }
-   if(!filling&&(NON_COMMIT.has(fresh.outcome)||fresh.outcome==='present')){
-    outcome=NON_COMMIT.has(fresh.outcome)?result(fresh.outcome,{reason:fresh.reason??null,id:fresh.id??null}):result('present',{id:fresh.id});
-    return RELEASE;
-   }
-   if(filling&&fresh.outcome!=='present'){outcome=result('deferred',{reason:'revision_moved',id:fresh.id??null});return RELEASE;}
-   if(!filling&&fresh.outcome!=='mint'){outcome=result('deferred',{reason:'target_moved',id:fresh.id??null});return RELEASE;}
-   const writing=filling?{...fresh,outcome:'attach',add:[],exists:true}:fresh;
-   const live=await authoritative();
-   if(!live.ok||live.proof.proofDigest!==proof.proofDigest){
-    outcome=result('deferred',{reason:'source_moved',id:writing.id??null});
-    return RELEASE;
-   }
-   const now=clock();
-   const marks=[{requestId:ctx.requestId,attempt:ctx.attempt,now,operationKey:key}];
-   state.trace.stage=STAGES.commit;
-   let committed;
-   try{committed=await commitTmdbAdmission(env,{plan:writing,proof:live.proof,at:now,requestId:ctx.requestId,marks,authority:state.authority});}
+   for(const {item} of chunk)Object.assign(traces[item.index],{stage:STAGES.commit,role:null,scheme:null});
+   try{await commitTmdbChunk(env,gate,d1BatchCondition(authority),writes);}
    catch(error){
     stageLog('film_admission_commit_failed',{code:inSet(ERROR_CODES,error?.code),temporary:error?.temporary===true,causeClass:causeClassOf(error?.cause?.message??error?.message)});
-    throw error;
+    for(const write of writes)await markFailedAttempt(env,{gate,requestId:write.requestId,attempt:1,error,clock:write.clock,policy:write.policy});
+    if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){
+     // a moved admission marker or generation is systemic: the attempt's pin is never refreshed under it
+     if(await movedMarker())throw failed('film_person_generation_moved');
+     if(single&&++single.refused>=ROUNDS)settle(single,result('deferred',{reason:error.code}));
+    }else if(single||SYSTEMIC.has(String(error?.code))){fail(chunk[0].item,error);continue;}
+    for(const {item} of chunk)item.alone=true;
+    continue;
    }
-   state.trace.stage=STAGES.receipt;
-   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx.requestId]});
-   return {revision:committed.revision};
-  },
- })});
- if(outcome){
-  const gaveUp=outcome.outcome!=='admitted'&&outcome.outcome!=='attached';
-  if(gaveUp&&ran.status==='reserved'&&!releasedOk(ran.outcome))return result('unknown',{reason:'release_uncertain'});
-  return outcome;
+   chunk.forEach(({item},n)=>{const {plan,requestId}=writes[n];settle(item,result(plan.outcome==='mint'?'admitted':'attached',{id:plan.id,added:[...plan.add],requestIds:[requestId]}));});
+  }
  }
- if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
- if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??plan.id});
- if(ran.status==='reserved'){
-  const o=ran.outcome||{};
-  if(o.state==='unknown')return result('unknown',{requestId:ran.requestId,errorClass:o.errorClass??null});
-  if(o.state==='failed'||(o.state==='abandoned'&&!releasedOk(o)))return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
+}
+
+const logOutcome=(value,trace)=>{if(value.outcome!=='admitted'&&value.outcome!=='attached'&&value.outcome!=='present')stageLog('film_admission_outcome',{outcome:inSet(OUTCOME_CODES,value.outcome),reason:value.reason==null?null:inSet(REASON_CODES,value.reason),errorClass:value.errorClass==null?null:inSet(ERROR_CODES,value.errorClass),...stageFields(trace),envelopeKept:false});};
+
+// The bulk entry. inputs: [{tmdb, proof, now?, policy?}]. -> {results:[{index, ...outcome}], stopped:null|{index, code}}. One Film's refusal or failure is its own result; a systemic failure stops the pass
+// (Films without a result were not written by it). A Film not started before `deadline` has no result.
+export async function admitTmdbMany(env,inputs,options={}){
+ if(!Array.isArray(inputs))throw failed('film_person_invalid');
+ const authority=await readAdmissionAuthority(env);
+ if(admissionRoute(authority)!=='d1')throw admissionClosedError(authority.mode);
+ const entries=new Array(inputs.length),traces=inputs.map(()=>({stage:STAGES.authority,role:null,scheme:null}));
+ let stopped=null;
+ try{await runTmdbOnly(env,inputs,authority,entries,traces,options);}
+ catch(error){
+  const index=inputs.findIndex((input,at)=>!entries[at]);
+  stageLog('film_admission_stage_failed',{...stageFields(traces[index]),code:inSet(ERROR_CODES,error?.code),temporary:error?.temporary===true});
+  stopped={index,code:String(error?.code||'unclassified')};
  }
- return result('deferred',{reason:'contended'});
+ const results=[];
+ for(const [index,entry] of entries.entries()){
+  if(!entry)continue;
+  const value=entry.value??result('failed',{errorClass:String(entry.error?.code||'unclassified')});
+  logOutcome(value,traces[index]);
+  results.push({index,...value});
+ }
+ return {results,stopped};
 }
 
 // The hold of a first-known identity. LID-first (only the lid is known) and TMDB-first (only the movie id is known) are symmetric: the attempt reserves the key of what it knows, runs the caller's BOUNDED `acquire` to learn the other
@@ -912,7 +975,14 @@ async function admitUnifiedRun(env,input,trace){
   const work=state.acquired?{...input,pair:state.acquired.pair,evidence:state.acquired.evidence}:input;
   try{
    const tmdbDirect=!work.pair&&work.proof&&work.acquire===undefined&&(work.lid===undefined||work.lid===null)&&(work.tmdb!==undefined&&work.tmdb!==null);
-   last=work.pair?await admitPair(env,work,state):tmdbDirect?await admitTmdbOnly(env,work,state):await admitHeldFirst(env,work,state);
+   if(tmdbDirect){
+    // the single admission is the bulk one over a list of one; it re-plans by itself
+    const entries=[];
+    await runTmdbOnly(env,[work],state.authority,entries,[trace]);
+    if(entries[0].error)throw entries[0].error;
+    return handoff(entries[0].value);
+   }
+   last=work.pair?await admitPair(env,work,state):await admitHeldFirst(env,work,state);
   }catch(error){
    if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){
     // a moved admission marker or generation is systemic: the attempt's pin is never refreshed under it
