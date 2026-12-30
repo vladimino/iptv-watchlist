@@ -24,7 +24,7 @@ const get=async env=>{puts=[];const response=await worker.fetch(new Request('htt
 
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222';
 const profile={version:1,profileHash:'p1'};
-const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1});
+const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:1});
 const show=start=>({channelId:'c1',channel:'One',start,end:start+2*hour});
 records.set('epg/published-generation.json',{phase:'published',programmeRunId:G1});
 for(const key of ['programme.json','epg/generations/'+G1+'/programme.json'])records.set(key,{runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}});
@@ -32,7 +32,7 @@ records.set('watchlist.json',{updatedAt:new Date(now).toISOString(),films:[]});
 records.set(constant('profileKey'),profile);
 const film={id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Document title',original:'Original Seven',year:2020,runtime:100,genres:['Драма'],poster:null,url:null,aliases:['ALIAS-7'],directors:[],actors:[],shows:[show(now-hour)],showsProgrammeRunId:G1,discoveredAt:new Date(now).toISOString()};
 for(const key of ['epg/discovered-films.json','epg/generations/'+G1+'/discovered-films.json'])records.set(key,{tmdb_7:film});
-records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:{prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}}}});
+records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:{prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}}}});
 
 const env={BUCKET:bucket};
 const bare=await get(env);

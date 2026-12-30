@@ -10,7 +10,11 @@ const spec=JSON.parse(fs.readFileSync('tests/fixtures/fingerprint-compatibility/
 const profileSpec=JSON.parse(fs.readFileSync('tests/fixtures/profile-compatibility/cases.json','utf8'));
 const enrichment=fs.readFileSync('src/enrichment.js','utf8');
 const literal=(text,name)=>{const match=text.match(new RegExp('(?:const |,)'+name+'=(\\[[^\\]]*\\]|\\{[^;]*?\\})(?=[;,])'));assert(match,name+' literal found');return Function('return '+match[1])();};
-const MECHANICS=literal(enrichment,'MECHANICS'),EXECUTION=literal(enrichment,'EXECUTION'),GENERAL=literal(enrichment,'GENERAL_EXECUTION');
+// Synthetic chains are rooted at the frozen schema 1 vocabulary (ADR 0035); the live schema is 2 and only adds mechanics (ADR 0324).
+const BASE=JSON.parse(enrichment.match(/const FINGERPRINT_SCHEMA_BASE=(\{.*\});/)[1]);
+const MECHANICS=BASE.mechanics,EXECUTION=BASE.execution,GENERAL=BASE.general;
+assert.deepEqual(literal(enrichment,'MECHANICS'),[...MECHANICS,'world_discovery','causal_mosaic','hidden_design']);
+assert.deepEqual([literal(enrichment,'EXECUTION'),literal(enrichment,'GENERAL_EXECUTION')],[EXECUTION,GENERAL]);
 const FINGERPRINT_FIELDS=Object.keys(Function('return '+enrichment.match(/const FINGERPRINT_RULES=(\{[\s\S]*?\n\});/)[1].replace(/\b[A-Z_]{3,}\b/g,'null'))());
 assert.match(enrichment,/execution:\{kind:'enum_object',fields:EXECUTION,required:GENERAL_EXECUTION,optional:GENRE_EXECUTION\}/,'genre-specific execution dimensions are optional in the live validator');
 const {vocabulary:v,registries,fingerprints,fingerprintCases,predictionCases,declarations}=spec;
@@ -19,7 +23,7 @@ const {genres:GENRES,genreAliases:ALIASES,genreDomains:DOMAINS}=profileSpec.voca
 assert.equal(spec.specVersion,1);
 assert(fs.existsSync(spec.decision),'the fixtures name an existing ADR');
 assert.equal(JSON.stringify(spec).match(/https?:\/\//),null,'no URL in the fixtures');
-assert.equal(enrichment.match(/const FINGERPRINT_SCHEMA_VERSION=(\d+);/)[1],'1','the live fingerprint schema is version 1, the root of every synthetic chain');
+assert.equal(enrichment.match(/const FINGERPRINT_SCHEMA_VERSION=(\d+);/)[1],'2','the live fingerprint schema');
 
 // Schema vocabularies: version 1 is the live contract; a later version is version 1 with the declared changes applied.
 const clone=value=>JSON.parse(JSON.stringify(value));

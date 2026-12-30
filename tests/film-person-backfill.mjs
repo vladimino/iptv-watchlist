@@ -31,8 +31,8 @@ const store={
  filmTitles:[zorro],
  discoveryResolution:{__canonicalizedAt:'2026-10-20T00:00:00.000Z'},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_50:{id:'tmdb_50',tmdbId:'50',title:'Catalog Only',original:'Catalog Only',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
- fingerprints:{'28nq':{fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq',plotMechanics:['heist']}},
- predictions:{'28nq':{current:{tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1,predictedRating:4},history}},
+ fingerprints:{'28nq':{fingerprintSchemaVersion:2,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq',plotMechanics:['heist']}},
+ predictions:{'28nq':{current:{tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:1,predictedRating:4},history}},
  profile:{version:3,profileHash:'profile-a'},
  sync:{failures:[]}
 };
@@ -148,11 +148,11 @@ assert.equal(afterLink.sidecars['enrichment/films/tmdb_1656/fingerprint.lifecycl
 assert.equal(afterLink.reconciliation.orphan.includes('enrichment/films/tmdb_1656/fingerprint.lifecycle.json'),false);
 assert.equal(afterLink.reconciliation.update.includes('epg/discovered-films.lifecycle.json'),true);
 assert.equal(afterLink.reconciliation.conflict.some(item=>item.key==='epg/discovered-films.lifecycle.json'),false);
-const currentFingerprint={fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq'};
-const schemaChanged=backfillLifecycle({...linked,fingerprints:{'28nq':{...currentFingerprint,fingerprintSchemaVersion:2}},persistedSidecars:persisted},NOW);
+const currentFingerprint={fingerprintSchemaVersion:2,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq'};
+const schemaChanged=backfillLifecycle({...linked,fingerprints:{'28nq':{...currentFingerprint,fingerprintSchemaVersion:1}},persistedSidecars:persisted},NOW);
 assert.equal(schemaChanged.sidecars['epg/discovered-films.lifecycle.json'].tmdb_1656.fingerprint.status,'stale');
 assert.equal(schemaChanged.sidecars['enrichment/films/tmdb_1656/fingerprint.lifecycle.json'].fingerprint.status,'stale');
-const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'profile-old',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1,predictedRating:4};
+const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'profile-old',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:1,predictedRating:4};
 const profileChanged=backfillLifecycle({...linked,fingerprints:{'28nq':currentFingerprint},predictions:{'28nq':{current:currentPrediction,history:callerHistory}},profile:{version:4,profileHash:'profile-new'},persistedSidecars:persisted},NOW);
 assert.equal(profileChanged.sidecars['epg/discovered-films.lifecycle.json'].tmdb_1656.fingerprint.status,'current');
 assert.equal(profileChanged.sidecars['epg/discovered-films.lifecycle.json'].tmdb_1656.fingerprint===fingerprintRef,false);
@@ -170,7 +170,7 @@ assert.equal(disagreed.reconciliation.conflict.some(item=>item.key==='epg/discov
 const repeated=backfillLifecycle({...linked,persistedSidecars:JSON.parse(JSON.stringify(disagreed.sidecars))},NOW);
 assert.equal(repeated.reconciliation.conflict.some(item=>item.key==='epg/discovered-films.lifecycle.json'&&item.reason==='reviewed_conflict'),true);
 assert.equal(repeated.reconciliation.unchanged.includes('epg/discovered-films.lifecycle.json'),false);
-const removed={...frozen,persistedSidecars:first.sidecars,watchlist:{films:frozen.watchlist.films.filter(film=>film.id!=='part')},programme:{...frozen.programme,films:frozen.programme.films.filter(film=>film.id!=='part')},fingerprints:{...frozen.fingerprints,part:{fingerprintSchemaVersion:1,fingerprintHash:'print-part',generatedAt:FRESH}}};
+const removed={...frozen,persistedSidecars:first.sidecars,watchlist:{films:frozen.watchlist.films.filter(film=>film.id!=='part')},programme:{...frozen.programme,films:frozen.programme.films.filter(film=>film.id!=='part')},fingerprints:{...frozen.fingerprints,part:{fingerprintSchemaVersion:2,fingerprintHash:'print-part',generatedAt:FRESH}}};
 const withoutPartial=backfillLifecycle({...removed,fingerprints:frozen.fingerprints},NOW);
 assert.equal(withoutPartial.reconciliation.update.includes('watchlist.lifecycle.json'),true);
 assert.equal(withoutPartial.reconciliation.conflict.some(item=>item.key==='watchlist.lifecycle.json'),false);

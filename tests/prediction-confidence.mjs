@@ -88,7 +88,14 @@ assert.deepEqual(same(A.assessPredictionConfidence(legacy).reasonCodes),['legacy
 assert.equal(A.assessPredictionConfidence({...legacy,evidence:null}).status,'insufficient');
 assert.equal(A.assessPredictionConfidence({...legacy,evidence:{}}).status,'insufficient');
 assert.equal(A.assessPredictionConfidence({...legacy,evidence:{plotMechanics:{},execution:{}},fingerprintSchemaVersion:2}).status,'insufficient');
-assert.deepEqual(same(A.assessPredictionConfidence({...legacy,fingerprintSchemaVersion:2}).reasonCodes),['unsupported_schema']);
+assert.deepEqual(same(A.assessPredictionConfidence({...legacy,fingerprintSchemaVersion:3}).reasonCodes),['unsupported_schema']);
+// ADR 0324: a schema 2 fingerprint with a new mechanic is assessed, not unsupported
+{
+ const fresh={fingerprintSchemaVersion:2,plotMechanics:['hidden_design'],execution:{},evidence:{plotMechanics:{hidden_design:[{basis:'model_knowledge',refs:['model_knowledge'],confidence:'low'}]},execution:{}}};
+ const {reasonCodes,coverage}=A.assessPredictionConfidence(fresh);
+ assert.ok(!reasonCodes.includes('unsupported_schema')&&!reasonCodes.includes('evidence_shape'),String(reasonCodes));
+ assert.deepEqual([coverage.mechanicsAsserted,coverage.mechanicsSupported],[1,1]);
+}
 for(const sample of [A.assessPredictionConfidence(legacy),A.assessPredictionConfidence({...legacy,evidence:null}),A.assessPredictionConfidence({evidence:'nope'})]){
  assert.equal(sample.level,'low');
  assert.notEqual(sample.status,'evidenced');

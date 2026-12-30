@@ -3,7 +3,7 @@
 // Fingerprint, profile, and current-prediction bodies stay in R2. This module stores their pointers.
 // It does not generate a fingerprint or a prediction, and it does not change Film identity.
 
-const FINGERPRINT_SCHEMA_VERSION=1;
+const FINGERPRINT_SCHEMA_VERSION=2;
 const PREDICTION_PROMPT_VERSION=1;
 
 export function createPredictionRepository(db){

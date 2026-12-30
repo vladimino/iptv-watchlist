@@ -1,7 +1,7 @@
 // ADR 0318: the two model calls of the Worker prediction executor: prompts, answer shapes, and the code-side shaping of an answer into the existing submit contract. Pure: no I/O.
 export const EXECUTOR_MODEL='@cf/google/gemma-4-26b-a4b-it';
-export const MECHANICS_VALUES=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict'];
-// The execution dimensions of fingerprint schema 1, each with the values the validator permits; `unknown` closes every list. The general ones are always
+export const MECHANICS_VALUES=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];
+// The execution dimensions of fingerprint schema 2, each with the values the validator permits; `unknown` closes every list. The general ones are always
 // answered; a genre one is optional in the contract, has no `not_applicable`, and is kept only when it has a concrete value.
 export const GENERAL_DIMENSIONS={plot_engine:['weak','medium','strong'],pace:['slow','medium','fast','variable'],stakes:['low','medium','high'],decision_logic:['weak','mixed','strong'],protagonist_competence:['low','mixed','high'],opposition_competence:['low','mixed','high','not_applicable'],problem_solving:['weak','medium','strong'],plan_counterplan_strength:['none','weak','medium','strong'],multi_party_goals:['none','weak','medium','strong'],chemistry:['weak','medium','strong'],payoff:['weak','mixed','strong'],ending_quality:['weak','mixed','strong'],technical_plausibility:['weak','mixed','strong','not_applicable']};
 const GRADE=['weak','mixed','strong'],LEVEL=['low','mixed','high'],STRENGTH=['weak','medium','strong'];
@@ -16,30 +16,13 @@ export const FACTS_SYSTEM=`Извлеки из metadata, статьи Викип
 "plotMechanics":[["0-4 из: ${MECHANICS_VALUES.join(',')}","источник"]],
 "execution":{${Object.entries(DIMENSIONS).map(([key,values])=>`"${key}":["${values.join('|')}|unknown","источник"]`).join(',')}},
 "moodLabels":["2-4 по-русски"],"strengths":["до 3"],"risks":["до 3"],"confidence":"low|medium|high"}
+Три механики plotMechanics ставь, только если на этом держится сюжет:
+world_discovery — открытие мира: герои постепенно узнают, как устроен незнакомый мир или закрытая система и по каким правилам он живёт, и это движет действие (просто путешествие или поиск — это expedition_discovery);
+causal_mosaic — причинная мозаика: отдельные линии, эпизоды или времена, причинная связь между которыми проясняется по ходу и складывается в целое;
+hidden_design — скрытый замысел: за событиями стоит чей-то неизвестный героям план или устройство, и его раскрытие меняет смысл уже увиденного.
 «источник» — откуда это видно, строго одно из: номер выдержки (1, 2, …), "wiki" (статья Википедии), "meta" (только metadata фильма), "own" (свои знания). Не приписывай статье или выдержке то, чего в ней нет.
 Ключи ${Object.keys(GENRE_DIMENSIONS).join(', ')} — жанровые (action — боевик, comedy — комедия, horror — ужасы, scifi — фантастика, adventure — приключения): пиши такой ключ, только если фильм этого жанра и есть факты; иначе пропусти ключ.
 Нет фактов — unknown.`;
-
-// AIR-1283 probe: candidate fields of the next fingerprint schema, asked only by a named shadow run and never stored.
-export const PROBE_DIMENSIONS=['world_discovery_strength','narrative_recontextualization','relationship_evolution','ensemble_character_depth','antagonist_motivation_consistency','action_set_piece_quality','emotional_payoff','horror_suspense'];
-export const PROBE_HUMOR=['situational','character_driven','witty_dialogue','one_liners','self_parody','black_humor','absurdist','satire','slapstick','gross_out','stupidity_driven'];
-export const PROBE_MECHANICS=['world_discovery','hidden_design','causal_mosaic'];
-const PROBE_VALUES=['weak','medium','strong','unknown','not_applicable'];
-export const PROBE_SYSTEM=`Опиши устройство фильма по metadata, статье Википедии, пронумерованным выдержкам и своим уверенным знаниям. Это свойства самого фильма, а не чей-то вкус; мнения критиков не пересказывай. Чего не знаешь — unknown, чего в фильме нет — not_applicable. Ответь ОДНИМ компактным JSON без markdown:
-{"dimensions":{${PROBE_DIMENSIONS.map(key=>`"${key}":["${PROBE_VALUES.join('|')}","источник"]`).join(',')}},
-"humorStyles":["0-4 из: ${PROBE_HUMOR.join(',')}"],"mechanics":[["0-3 из: ${PROBE_MECHANICS.join(',')}","источник"]]}
-«источник» — строго одно из: номер выдержки (1, 2, …), "wiki", "meta", "own".`;
-export function cleanProbe(answer){
- const dimensions={};
- for(const key of PROBE_DIMENSIONS){
-  const [value,source]=[answer.dimensions?.[key]].flat();
-  dimensions[key]=[PROBE_VALUES.includes(value)?value:'unknown',sourceOf(source)];
- }
- const named=(value,allowed)=>[...new Set((Array.isArray(value)?value:[]).map(item=>[item].flat()[0]).filter(item=>allowed.includes(item)))];
- const mechanics=new Map();
- for(const entry of Array.isArray(answer.mechanics)?answer.mechanics:[]){const [name,source]=[entry].flat();if(PROBE_MECHANICS.includes(name)&&!mechanics.has(name))mechanics.set(name,[name,sourceOf(source)]);}
- return {dimensions,humorStyles:named(answer.humorStyles,PROBE_HUMOR).slice(0,4),mechanics:[...mechanics.values()]};
-}
 
 export const PREDICT_SYSTEM=`Ты предсказываешь личную оценку фильма одним конкретным зрителем (шкала 0.5-5, шаг 0.5). Он этот фильм ещё не оценил.
 О вкусе: профиль, его инструкция (predictionInstruction), оценки других частей серии и, как слабый фон, оценки фильмов тех же жанров. О фильме: metadata и извлечённые факты. Не используй память о чьих-либо личных оценках этого фильма.
@@ -184,7 +167,7 @@ export function buildFingerprint(facts,sources,metadata){
  const claimed=general.filter(key=>evidence.execution[key]),own=claimed.filter(key=>evidence.execution[key][0].basis==='model_knowledge').length;
  // ADR 0318: the code, not the model, derives confidence. Claims that rest mostly on the model's own knowledge are low, as in the stored assessment.
  const chars=sources.wikiChars+sources.webChars,confidence=chars<2000||unknown>=8||own*2>claimed.length?'low':sources.wiki&&sources.wikiChars>=3000&&unknown<=4?'high':'medium';
- const out={fingerprintSchemaVersion:1,plotMechanics:[...mechanics.keys()],execution,moodLabels:moods(facts.moodLabels,[]),strengths:list(facts.strengths,8,500),risks:list(facts.risks,8,500),confidence,evidence};
+ const out={fingerprintSchemaVersion:2,plotMechanics:[...mechanics.keys()],execution,moodLabels:moods(facts.moodLabels,[]),strengths:list(facts.strengths,8,500),risks:list(facts.risks,8,500),confidence,evidence};
  // no claim at all: an empty evidence map is invalid, so the source fields are stated directly and the record counts as evidence-free
  if(!mechanics.size&&!Object.keys(evidence.execution).length){
   const refs=[sources.wiki,...sources.web].filter(Boolean).slice(0,8);

@@ -72,7 +72,7 @@ export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=
  await PredictionD1.saveMutable(env,'enrichment/profile/current.json',profile);
  const EXECUTION=JSON.parse(JSON.stringify(vm.runInContext('EXECUTION',ctx)));
  const execution=Object.fromEntries(Object.entries(EXECUTION).map(([k,v])=>[k,v.includes('unknown')?'unknown':v[0]]));
- const fingerprint={fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
+ const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
  const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
  const manifests=new Map();
  const clock={mark(){markAt=logical;markWaits=waits;},onWait(fn){waitHook.fn=fn;},get waits(){return waits-markWaits;},get advanced(){return logical-markAt;}};

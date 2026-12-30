@@ -13,9 +13,10 @@ vm.runInContext(impactSource+'\n'+source+'\nglobalThis.E={predictionCompatibilit
 const E=ctx.E,plain=value=>JSON.parse(JSON.stringify(value));
 const enrichment=fs.readFileSync('src/enrichment.js','utf8'),sources=fs.readFileSync('src/sources.js','utf8');
 const literal=(text,name)=>Function('return '+text.match(new RegExp('(?:const |,)'+name+'=(\\[[^\\]]*\\]|\\{[^;]*?\\})(?=[;,])'))[1])();
-const vocabulary={mechanics:literal(enrichment,'MECHANICS'),execution:literal(enrichment,'EXECUTION'),general:literal(enrichment,'GENERAL_EXECUTION')};
+// The specification's chains are rooted at schema 1: its frozen vocabulary (ADR 0035), not the live one (schema 2, ADR 0324).
+const vocabulary=JSON.parse(enrichment.match(/const FINGERPRINT_SCHEMA_BASE=(\{.*\});/)[1]);
 const sha256=text=>createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex');
-const options={vocabulary,digest:sha256,fingerprintSchemaVersion:Number(enrichment.match(/FINGERPRINT_SCHEMA_VERSION=(\d+)/)[1]),predictionPromptVersion:Number(enrichment.match(/PREDICTION_PROMPT_VERSION=(\d+)/)[1])};
+const options={vocabulary,digest:sha256,fingerprintSchemaVersion:1,predictionPromptVersion:Number(enrichment.match(/PREDICTION_PROMPT_VERSION=(\d+)/)[1])};
 const deepFreeze=value=>{if(value&&typeof value==='object'){Object.freeze(value);for(const item of Object.values(value))deepFreeze(item);}return value;};
 
 // Vocabulary: the evaluator's tables are the specification's, and every genre name the sources store maps.
