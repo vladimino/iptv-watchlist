@@ -38,7 +38,7 @@ assets['/collections']={body:fs.readFileSync('public/collections.html','utf8'),t
 assets['/collections.js']={body:fs.readFileSync('public/collections.js','utf8'),type:'text/javascript'};
 assets['/collections.css']={body:fs.readFileSync('public/collections.css','utf8'),type:'text/css'};
 // AIR-1251: the events feed beside the notifications. The event lines are public/app.js's own renderer, taken by name with what it uses, not a second copy.
-assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
+assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes','toastPlan','commitToasts','LIVE_REFRESH_MS','rememberActivityAnchor','restoreActivityAnchor'],['openFilm'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
 assets['/collection-page.js']={body:fs.readFileSync('public/collection-page.js','utf8'),type:'text/javascript'};
 assets['/collection-page.css']={body:fs.readFileSync('public/collection-page.css','utf8'),type:'text/css'};

@@ -2,7 +2,8 @@
 // event line from public/app.js this way, so «Панель управления» and «События» judge one event by one function. A declaration starts at column 0 and ends before the next
 // line that starts at column 0 with a new statement or comment.
 const DECLARATION=/^(?:async )?(?:function|const|let|var) ([A-Za-z_$][\w$]*)/;
-export function sharedDeclarations(source,names){
+// `external`: names the target script declares itself, so the source's declaration of them is not pulled in.
+export function sharedDeclarations(source,names,external=[]){
  const lines=String(source).split('\n'),blocks=new Map();
  for(let i=0;i<lines.length;i++){
   const found=DECLARATION.exec(lines[i]);
@@ -14,7 +15,7 @@ export function sharedDeclarations(source,names){
  const taken=new Set(),queue=[...names];
  while(queue.length){
   const name=queue.pop();
-  if(taken.has(name))continue;
+  if(taken.has(name)||external.includes(name))continue;
   const block=blocks.get(name);
   if(!block){if(names.includes(name))throw new Error('shared_declaration_missing: '+name);continue;}
   taken.add(name);

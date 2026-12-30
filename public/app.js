@@ -4851,6 +4851,8 @@ function noteEventsForToasts(events,archiveThrough=null){
  toastQueue.push(...fresh);
  if(fresh.length)pumpToasts();
 }
+// The one commit of a `toastPlan`: loadEvents here, and public/events-feed.js on the documents that do not load this file.
+function commitToasts(plan){if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;toastGapGen=plan.gens;toastHeadStart=plan.headStart;}
 let eventResetting=false;
 function snapshotEvents(){return {cursor:eventCursor,events:[...loadedEvents.values()],pending:[...toastPending],gens:new Map(toastGapGen),headStart:toastHeadStart,seen:new Set(eventPaging.seen),stuck:eventPaging.stuck,error:eventPaging.error};}
 function restoreEvents(saved){
@@ -4895,7 +4897,7 @@ async function loadEvents(more=false,options={}){
    for(const event of older)loadedEvents.set(event.id,event);
   }
   if(!keepCursor){eventCursor=data.cursor;if(!more)eventPaging.seen.clear();}
-  if(!more)try{if(plan.seqReady){toastSeqReady=true;toastSeq=plan.seq;}noteEventsForToasts(plan.events,plan.archiveThrough);toastPending=plan.pending;toastGapGen=plan.gens;toastHeadStart=plan.headStart;}catch{}
+  if(!more)try{commitToasts(plan);}catch{}
   if(more&&cursor){
    // A cursor that was already requested, or that comes back unchanged, is not progress: the scroll stops and offers the retry. The type search keeps its own check.
    eventPaging.seen.add(cursor);
