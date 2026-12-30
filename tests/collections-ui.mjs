@@ -131,6 +131,7 @@ assert.ok(changes>0);
   ['one write fails, the other saves',async w=>{w.api.save('collection:a',true);w.api.save('collection:b',true);await w.write(0,false);await w.write(0);await w.read(0);await w.read(0);},{a:false,b:true,failed:true}],
   ['write and read both fail, then a retry of the read',async w=>{w.api.save('collection:a',true);await w.write(0,false);await w.read(0,false);assert.ok(w.unread());w.api.open();await w.read(0);},{a:false,toast:false,failed:true}],
   ['the popup is closed before the failure arrives',async w=>{w.api.save('collection:a',true);w.api.close();await w.write(0,false);await w.read(0);w.api.open();await w.read(0);},{a:false,failed:true}],
+  ['another Film and back while the write is pending: the fresh read came before the write',async w=>{w.api.save('collection:a',true);w.api.ensure('film:y');await w.read(0);w.api.ensure('film:x');await w.read(0);w.api.open();await w.read(0);assert.equal(w.box('a'),false);await w.write();await w.read(0);},{a:true,toast:false}],
   ['global exclusion, read back fails',async w=>{w.api.save('global',true);await w.write();await w.read(0,false);},{a:'unknown',toast:false,unread:true}],
   ['global restore, read back fails',async w=>{w.api.save('global',true);await w.write();await w.read();w.api.save('global',false);await w.write();await w.read(0,false);},{a:'unknown',toast:false,unread:true}],
  ];

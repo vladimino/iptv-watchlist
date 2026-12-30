@@ -160,7 +160,8 @@ const FilmLists=(()=>{
     ok=answer.visibility==='active';
    }
   }catch{}
-  if(opened!==at)return;
+  // The Film was left meanwhile. If it is open again, its read may have been answered before this write landed.
+  if(opened!==at){if(film.id===filmId)readFilm();return;}
   // The stored state is read back before anything is shown as saved or restored.
   await readFilm();
   if(opened!==at)return;
