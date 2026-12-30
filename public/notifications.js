@@ -93,12 +93,13 @@ const Notifications=(()=>{
   const href=path&&typeof ReturnHome!=='undefined'?ReturnHome.withReturn(path,home):path;
   const name=escape(title.text)+(film.year?` <span class="notify-year">${escape(film.year)}</span>`:'');
   const countries=typeof Countries==='undefined'?'':Countries.short(film.countries);
+  const genres=Array.isArray(film.genres)?film.genres.join(', '):'';
   const poster=typeof film.poster==='string'&&/^https:\/\/[^\s"'<>]+$/.test(film.poster)?`<img src="${escape(film.poster)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'';
   const sub=subLine(item,group);
   return `<li class="notify-item${unread?' is-unread':''}">`
    +`<span class="notify-poster">${poster}</span>`
    +`<div class="notify-body">${dot?`<span class="notify-dot" role="img" aria-label="${unread?'Не прочитано':'Прочитано'}"></span>`:''}${href?`<a class="notify-title" href="${escape(href)}">${name}</a>`:`<span class="notify-title">${name}</span>`}`
-   +(countries?`<span class="notify-countries">${escape(countries)}</span>`:'')+(title.note?`<span class="notify-note">${escape(title.note)}</span>`:'')+(sub?`<span class="notify-sub">${sub}</span>`:'')+'</div>'
+   +(genres?`<span class="notify-genres">${escape(genres)}</span>`:'')+(countries?`<span class="notify-countries">${escape(countries)}</span>`:'')+(title.note?`<span class="notify-note">${escape(title.note)}</span>`:'')+(sub?`<span class="notify-sub">${sub}</span>`:'')+'</div>'
    +`<p class="notify-show">${escape(showText(item.showing,now))}</p>`
    +`<p class="notify-added"><span>добавлено</span> <span>${escape(addedText(item.createdAt,now))}</span></p>`
    +`<button type="button" class="notify-mark" data-notify-read="${Number(item.id)}" data-read="${unread}" aria-label="${escape((unread?'Отметить прочитанным: ':'Вернуть в непрочитанные: ')+title.text)}" title="${unread?'Отметить прочитанным':'Вернуть в непрочитанные'}" aria-busy="${busy}">${unread?'✓':'↺'}</button></li>`;

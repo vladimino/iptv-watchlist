@@ -116,7 +116,7 @@ const LATEST_SQL='SELECT MAX(id) AS id FROM notification';
 const REASONS_SQL='SELECT notification_id,kind,subject_id,added_at,details_json FROM notification_reason WHERE notification_id IN (SELECT value FROM json_each(?)) ORDER BY notification_id,added_at,subject_id,kind';
 const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
 const PERSON_SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_person_id,f.depth+1 FROM f CROSS JOIN person_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
-const FILM_SQL='SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id';
+const FILM_SQL='SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster,m.genres_json AS genres_json FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id';
 const ONE_SQL='SELECT n.id,n.read_at,'+shown('n')+' AS visible FROM notification n WHERE n.id=?';
 const READ_SQL='UPDATE notification SET read_at=? WHERE id=? AND read_at IS NULL';
 const UNSET_SQL='UPDATE notification SET read_at=NULL WHERE id=?';
@@ -204,6 +204,8 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
   brief?new Map():readCountriesByFilm(env,ids),
  ]);
  const filmOf=new Map(films.map(row=>[row.film_id,row]));
+ // Decorative, like the countries: an unreadable stored list leaves the line out. Not for the header list.
+ const genresOf=row=>{if(brief)return [];const value=detailsOf(row?.genres_json);return Array.isArray(value)?value.filter(name=>typeof name==='string'&&name):[];};
  const reasonsOf=new Map(rows.map(row=>[row.id,[]]));
  // The name of the moment is kept only for a Person whose current record has none.
  for(const row of reasons){
@@ -215,7 +217,7 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
  const item=(row,group)=>{
   const filmId=redirects.get(row.film_id)??row.film_id,film=filmOf.get(filmId);
   const out={id:row.id,filmId,createdAt:row.created_at,readAt:row.read_at??null,
-   film:{...(titles?titleOf(titles.get(filmId),film?.original_title):{title:null,titleState:'unavailable'}),originalTitle:film?.original_title??null,year:film?.year??null,poster:film?.poster??null,...(countries.has(filmId)?{countries:countries.get(filmId)}:{})}};
+   film:{...(titles?titleOf(titles.get(filmId),film?.original_title):{title:null,titleState:'unavailable'}),originalTitle:film?.original_title??null,year:film?.year??null,poster:film?.poster??null,...(countries.has(filmId)?{countries:countries.get(filmId)}:{}),...(genresOf(film).length?{genres:genresOf(film)}:{})}};
   if(brief)return out;
   const own=reasonsOf.get(row.id),find=own.find(reason=>reason.kind==='find'),also=[],seen=new Set([group]);
   for(const reason of own){

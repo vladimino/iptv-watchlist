@@ -78,6 +78,16 @@ for(const flag of [undefined,'off','ON','on']){
  exec('DELETE FROM film_production_country;');
 }
 
+// ---- genres travel with the page rows only; an unreadable stored list is left out (AIR-1251) ----
+{
+ exec("INSERT OR REPLACE INTO film_metadata (film_id,genres_json,payload_json,schema_version,updated_at) VALUES ('film:b','[\"Мелодрама\",\"Мюзикл\"]','{}',1,'2027-01-01T00:00:00.000Z'),('film:c','{broken','{}',1,'2027-01-01T00:00:00.000Z');");
+ const rows=(await call('/api/notifications?group=find')).body.items;
+ assert.deepEqual([rows.find(item=>item.filmId==='film:b').film.genres,rows.find(item=>item.filmId==='film:c').film.genres],[['Мелодрама','Мюзикл'],undefined]);
+ const menu=(await call('/api/notifications?brief=1')).body.groups.flatMap(group=>group.items);
+ assert.ok(menu.every(item=>item.film.genres===undefined),'the popup carries none');
+ exec('DELETE FROM film_metadata;');
+}
+
 // ---- the group list, and GET/HEAD writing nothing ----
 const rowIds=group=>group.items.map(item=>item.id);
 const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
