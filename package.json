@@ -19,6 +19,8 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "acorn": "8.19.2",
+    "eslint-scope": "8.4.0",
     "wrangler": "4.152.0"
   }
 }

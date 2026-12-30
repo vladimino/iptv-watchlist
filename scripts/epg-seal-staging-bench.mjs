@@ -242,7 +242,6 @@ async function child(dir,layout,step,counting){
  context.persistWatchlist=async(e,r,report)=>{held.push(report.films.length);};
  context.persistScan=async(e,r,report)=>{held.push(report.films.length);};
  context.persistEvents=async(e,r,report)=>{held.push(report.films.length);};
- context.refreshPredictionQueue=async(e,report)=>{held.push(report.films.length);};
  context.prepareEpgCompletion=async()=>{};context.flushEpgEvent=async()=>{};
  if(layout!=='A0'&&step!=='catalog')context.sealPayload=stagedPayload(layout==='C+'?'C':layout,step);
  if(layout==='C+'&&step==='publish')call('PublishedEpg').publishGeneration=async(e,input)=>{await commitStaged(call,e,{runId:input.programmeRunId},{expectedProgrammeRunId:input.expectedProgrammeRunId,publishedAt:input.publishedAt});return {replay:false};};

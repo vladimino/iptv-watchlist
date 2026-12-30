@@ -1582,6 +1582,9 @@ export const FILES={
  "catalog-enrichment-film-throw.mjs": {
   "suite": "core"
  },
+ "bundle-undefined-names.mjs": {
+  "suite": "core"
+ },
  "worker-bundle-scope-names.mjs": {
   "suite": "core"
  },
