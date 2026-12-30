@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** APPROVAL_LINK  
+**Approval source:** [PR 2596 comment](https://github.com/vladimino/iptv-watchlist/pull/2596#issuecomment-8228594737)  
 **Related work:** [AIR-1289](https://trello.com/c/I4h7XxOQ)  
 **Supersedes:** None (amends in part [ADR 0326](0326-one-confirmation-may-answer-a-packet-of-limb-records.md): decision 2 and the rejected set-based writers; and [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md): decision 5, the order at execute)  
 **Superseded by:** None
@@ -43,7 +43,7 @@ No migration. Reverting the code keeps stored answers, receipts and added films.
 
 ## Evidence
 
-- **Original decision:** APPROVAL_LINK
+- **Original decision:** [PR 2596 comment](https://github.com/vladimino/iptv-watchlist/pull/2596#issuecomment-8228594737)
 - **Implementation:** `src/discovery-authority.js`, `src/admin/discovery-recovery.js`, `src/admin/limb-add-film.js`, `src/mcp-tools/discovery-packet.js`, `tests/discovery-answer-packet.mjs`, `tests/discovery-answer-packet-bulk.mjs`
 - **Dated verification:** not recorded
 - **Uncertainty:** production run time of a packet; offline query counts only
