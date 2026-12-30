@@ -39,6 +39,7 @@ assert.equal(node('#rare-only').hidden,false);
 assert.equal(node('#result-count').textContent,'Фильтр «Редкие гости» недоступен');
 assert.equal(node('#count-all').textContent,'—');
 assert.equal(node('#empty h2').textContent,'Фильтр «Редкие гости» сейчас недоступен');
+assert.equal(node('#shortlist-empty').textContent,'Фильтр «Редкие гости» сейчас недоступен. Это не пустой список.');
 run("findsSource={films:[],ready:false,error:true};renderFinds()");
 assert.doesNotMatch(node('#finds-cards').innerHTML,/Каталог сейчас недоступен/);
 run('findsSource={films:[],ready:false,error:false};state.rareOnly=false');
