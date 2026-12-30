@@ -87,7 +87,7 @@ function adminMergeSide(side, survivor) {
   const films = side.films === null ? '<p class="pl-note">Фильмы не прочитаны</p>'
     : side.films.length ? `<ul>${side.films.map(film => `<li>${adminEscape(film.title)}${film.year ? ' <span>' + adminEscape(film.year) + '</span>' : ''}</li>`).join('')}</ul>` : '<p class="pl-note">Фильмов нет</p>';
   const photo = side.portrait ? `<img src="${adminEscape(side.portrait)}" alt="" referrerpolicy="no-referrer" width="84" height="126">` : '<span class="pc-nophoto">Нет фото</span>';
-  return `<div class="pc-side">${photo}<b>${adminEscape(side.name)}</b>${side.original && side.original !== side.name ? `<span>${adminEscape(side.original)}</span>` : ''}<span>${adminPersonRoles(side.roles)}</span>${films}${survivor ? '<span class="pc-keeps">эта карточка останется</span>' : ''}</div>`;
+  return `<div class="pc-side">${photo}<b>${adminEscape(side.name)}</b>${side.original && side.original !== side.name ? `<span>${adminEscape(side.original)}</span>` : ''}<span>${adminPersonRoles(side.roles, side.gender)}</span>${films}${survivor ? '<span class="pc-keeps">эта карточка останется</span>' : ''}</div>`;
 }
 // A spelling that can stand for a Person. A nickname (TMDB «also known as», a Wikidata alias) cannot: it would label Joe Russo's duplicate «Gozie Agbo».
 const ADMIN_MERGE_NICKNAME_TYPES = ['aka', 'tmdb_aka', 'alias', 'unverified'];
@@ -100,7 +100,7 @@ function adminMergeWho(person, groups) {
     const own = (person.aliases || []).filter(item => item && item.kind !== 'original_credit' && ids.has(item.recordId) && !ADMIN_MERGE_NICKNAME_TYPES.includes(item.type));
     const found = own.find(item => item.accepted) || own.find(item => !adminPersonCyrillic(item.value)) || own[0];
     const match = [...ids].map(id => /^person:(?:tmdb_)?(actor|director)\//.exec(String(id))).find(Boolean);
-    const role = match ? ' (' + ADMIN_PERSON_ROLE_TEXT[match[1]] + ')' : '';
+    const role = match ? ' (' + adminPersonRole(match[1], person.gender) + ')' : '';
     if (found) names.push('«' + found.value + '»' + role);
     else same += 1;
   }

@@ -33,7 +33,7 @@ import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSear
 import {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName} from './domain/person-search-names.js';
 import {database,many} from './film-person-authority.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
+import {readFemalePersons,readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
 import {resolvePersonId,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {nameFactOf,originalName,preferredName,ROLES} from './domain/canonical-person-read-model.js';
@@ -539,6 +539,9 @@ const LIVE_AND_ROLES="SELECT j.value AS person_id,EXISTS (SELECT 1 FROM person_r
 const group=(rows,key='person_id')=>{const out=new Map();for(const row of rows){if(!out.has(row[key]))out.set(row[key],[]);out.get(row[key]).push(row);}return out;};
 const adminPath=personId=>'/api/admin/person-id/'+encodeURIComponent(personId);
 
+// The source gender of a page of cards, for the catalog reader (AIR-1291).
+export const femalePersons=(db,ids)=>readFemalePersons(db,ids);
+
 // The cards of up to 50 Persons: the display name (S7 hierarchy), every current stored name, roles, liveness, the sort row's `partial` flag. A Person that holds no record or is a redirect source is NOT a result.
 export async function hydratePersonCards(ctx,personIds){
  const ids=[...new Set(personIds)];
@@ -578,7 +581,7 @@ function cardItem(ctx,card,found){
  const {name}=card;
  const item={kind:found?.kind||'person',personId:card.personId,
   name:name.value,nameState:name.status==='missing'?'name_missing':name.signal?name.signal==='owner_name_conflict'?'owner_name_conflict':'name_conflict':'resolved',
-  nameStatus:name.status,nameTier:name.tier,nameSource:name.source,originalName:card.original,roles:card.roles,indexed:card.indexed,adminPath:card.adminPath};
+  nameStatus:name.status,nameTier:name.tier,nameSource:name.source,originalName:card.original,roles:card.roles,...(card.female?{gender:'female'}:{}),indexed:card.indexed,adminPath:card.adminPath};
  if(name.status==='missing'&&card.original)item.nameFallback={value:card.original,label:'original_name'};
  if(name.signal)item.nameConflict={signal:name.signal,candidates:name.conflicts.map(entry=>({value:entry.value,source:entry.source}))};
  if(found?.name){
@@ -629,6 +632,7 @@ export async function searchPersons(env,input,deps={}){
  }
  const wanted=[...identity.filter(item=>item.personId).map(item=>item.personId),...traversal.emitted.map(item=>item.personId)];
  const cards=await hydratePersonCards(ctx,wanted);
+ for(const personId of await readFemalePersons(ctx.db,[...cards.keys()]))cards.get(personId).female=true;
  const items=[];
  for(const entry of identity){
   if(!entry.personId){items.push(entry);continue;}

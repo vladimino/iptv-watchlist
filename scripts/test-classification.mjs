@@ -77,6 +77,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1269 / ADR 0322. Numbered 0122 Airing Rarity tables: carrier bytes, refusals, rollback, existing objects unchanged, writer and reader on the applied schema, D1 engine."
  },
+ "person-gender.mjs": {
+  "suite": "core",
+  "note": "AIR-1291. Person source gender: parsing, TMDB over Wikidata, inert before 0123, stored by the existing lookups and rechecks, the «Актриса» labels."
+ },
+ "migration-0123-person-gender.mjs": {
+  "suite": "core",
+  "note": "AIR-1291. Numbered 0123 person_gender_source: refusals, existing objects unchanged, D1 engine."
+ },
  "migration-0119-collections.mjs": {
   "suite": "core",
   "note": "ADR 0321. Numbered 0119 Collections schema: refusals, keys, foreign keys, merge and delete paths, indexed reads."
