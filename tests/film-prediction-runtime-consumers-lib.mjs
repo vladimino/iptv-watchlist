@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import * as PredictionD1 from '../src/prediction-d1.js';
 import {sql} from './prediction-d1-flow-lib.mjs';
 
 // One top-level function of a source file, run alone over named stubs.
@@ -12,7 +11,7 @@ async function seedFrozenQueue({file,env}){
  const triggers=sql(file,"SELECT name,sql FROM sqlite_master WHERE name LIKE 'prediction_serving_closes_prediction_queue_%'");
  for(const trigger of triggers)sql(file,'DROP TRIGGER '+trigger.name);
  const queue={schemaVersion:8,pending:['frozen'],hotPending:['frozen'],coldPending:[],priority:{},work:{},retries:{},priorityCount:1,coldRemaining:0,hotCount:1,coldCount:0,programmeRunId:'p1',refreshedAt:'2026-12-15T10:00:00.000Z',profileVersion:3,lastBatch:null,lastCheckAt:null,metrics:{}};
- await PredictionD1.writeQueue(env,await PredictionD1.openQueue(env),queue);
+ sql(file,"INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (0,'"+JSON.stringify(queue).replaceAll("'","''")+"',1)");
  for(const trigger of triggers)sql(file,trigger.sql);
 }
 
@@ -36,7 +35,7 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
  sql(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('p1','published','${at}','x','${at}');INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('p1','programme',0,'{"runId":"p1","films":[],"updatedAt":"${at}"}'),('p1','watchlist',0,'{"films":[]}')`);
  await seedFrozenQueue({file,env});
  const stored=()=>JSON.stringify(sql(file,'SELECT seq,chunk_text,generation FROM prediction_queue ORDER BY seq')),frozen=stored();
- await assert.rejects(async()=>PredictionD1.writeQueue(env,await PredictionD1.openQueue(env),{pending:[]}),error=>/legacy_prediction_writes_closed/.test(String(error.cause?.message??error.message)));
+ assert.throws(()=>sql(file,"DELETE FROM prediction_queue"),/legacy_prediction_writes_closed/);
 
  let runTools;
  const lines=[],real={log:console.log,warn:console.warn,error:console.error};

@@ -3856,10 +3856,6 @@ export const FILES={
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
  },
- "prediction-queue-budget.mjs": {
-  "suite": "core",
-  "note": "The encoded queue must fit the character cap. Write time is only logged."
- },
  "prediction-queue-writers-retired.mjs": {
   "suite": "core"
  },
