@@ -1339,7 +1339,7 @@ The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series memb
 
 [`migrations/0118_person_alias_original_index.sql`](../../../migrations/0118_person_alias_original_index.sql) follows a complete version 117 (applied 28 December 2026, [evidence](../../evidence/d1-migration/0118-apply-2026-12-28.md)) and adds one index, `person_record_alias_original` on `person_record_alias (record_id, kind, <Cyrillic TMDB rank>, <type rank>, value)`. The two expressions are those of the `ORDER BY` of `PERSON_ORIGINAL_SQL` (and of `CANONICAL_CAST_FACTS_SQL`, which reads the first alias of each record for the programme cast), so the statement reads only the first aliases of each member record instead of all of them. No code depends on it: without it the same name is chosen with more rows read. Procedure and cost: [apply runbook](../../runbooks/person-alias-original-index-apply.md).
 
-## Collections (migration 0119, not applied)
+## Collections (migration 0119, applied 30 Dec 2026)
 
 [`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. No code reads or writes them yet. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
 
@@ -1368,6 +1368,25 @@ Rules the schema enforces:
 The schema does not forbid deleting a recommendation (a merge unites duplicates and a collection deletion removes its rows) or replacing a row with `INSERT OR REPLACE`. Append-only imports are the domain writer's contract.
 
 Indexed reads: members of a collection by the primary keys of the recommendation, addition and exclusion tables; collections of a Film by the `*_by_film` indexes; global exclusions by primary key; open imports by `collection_import_by_collection`; unprocessed and unresolved items by `collection_import_item_by_outcome`.
+
+## Release facts of a Film (migration 0120, not applied)
+
+[`migrations/0120_film_release.sql`](../../../migrations/0120_film_release.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5) follows a complete version 119. It is inert: it seeds and backfills nothing, and no code reads or writes the new objects yet. Procedure: [apply runbook](../../runbooks/film-release-apply.md).
+
+`film_release` (STRICT, `WITHOUT ROWID`) is owned by Film metadata, to be written only by Catalog Enrichment. One mutable row per observed Film:
+
+| Column | Rules |
+| --- | --- |
+| `film_id` | primary key; references `film(id)` with `ON DELETE CASCADE`, so the facts of a Film retired by a merge go with it and the survivor observes its own |
+| `source` | `tmdb_movie` (release date and status) or `tmdb_tv` (first air date and series status) |
+| `source_id` | the TMDB id that was observed, 1-12 characters; a reader can tell facts of a replaced id |
+| `release_date` | NULL, or a full valid `YYYY-MM-DD`; a year alone is refused |
+| `release_status` | NULL, or TMDB's status text (1-40 characters), not a closed list |
+| `observed_at` | the observation time, not NULL |
+
+No row means not observed; a NULL date or status means TMDB reported none. Released, unreleased or unknown is computed at read time (ADR 0321) and is not stored.
+
+The same file rebuilds `catalog_enrichment_state` with the same columns, rows, rowids, five indexes and checks, and two changes: `part` also accepts `release` (slot 0, a source other than `*`), and a nullable `recheck_at` is added with the partial index `catalog_enrichment_state_recheck (recheck_at, film_id, part, source, slot)` over unheld `complete` and `complete_with_gaps` rows that have it. `recheck_at` is the own due time of a settled part that must be asked again. It is separate from `retry_at`, which is the backoff of due work: a Film deferral rewrites `retry_at` of every due part, and the queue counts read every due row as backlog. The four scope and membership triggers that maintain `held` are unchanged and cover the new part.
 
 ## Airing Rarity projection (staged, not applied)
 
@@ -1410,22 +1429,3 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 | `needs_refill` | cleared only by a completed fill |
 | `repair_run`, `repair_epoch` | the history repair protocol of the ADR; every step or fill write requires `repair_run IS NULL` and the epoch read before computing |
 | `strict_from_day`, `early_covered_days` | the coverage boundary and the JSON array of covered days before it; set together |
-
-## Release facts of a Film (migration 0120, not applied)
-
-[`migrations/0120_film_release.sql`](../../../migrations/0120_film_release.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5) follows a complete version 119. It is inert: it seeds and backfills nothing, and no code reads or writes the new objects yet. Procedure: [apply runbook](../../runbooks/film-release-apply.md).
-
-`film_release` (STRICT, `WITHOUT ROWID`) is owned by Film metadata, to be written only by Catalog Enrichment. One mutable row per observed Film:
-
-| Column | Rules |
-| --- | --- |
-| `film_id` | primary key; references `film(id)` with `ON DELETE CASCADE`, so the facts of a Film retired by a merge go with it and the survivor observes its own |
-| `source` | `tmdb_movie` (release date and status) or `tmdb_tv` (first air date and series status) |
-| `source_id` | the TMDB id that was observed, 1-12 characters; a reader can tell facts of a replaced id |
-| `release_date` | NULL, or a full valid `YYYY-MM-DD`; a year alone is refused |
-| `release_status` | NULL, or TMDB's status text (1-40 characters), not a closed list |
-| `observed_at` | the observation time, not NULL |
-
-No row means not observed; a NULL date or status means TMDB reported none. Released, unreleased or unknown is computed at read time (ADR 0321) and is not stored.
-
-The same file rebuilds `catalog_enrichment_state` with the same columns, rows, rowids, five indexes and checks, and two changes: `part` also accepts `release` (slot 0, a source other than `*`), and a nullable `recheck_at` is added with the partial index `catalog_enrichment_state_recheck (recheck_at, film_id, part, source, slot)` over unheld `complete` and `complete_with_gaps` rows that have it. `recheck_at` is the own due time of a settled part that must be asked again. It is separate from `retry_at`, which is the backoff of due work: a Film deferral rewrites `retry_at` of every due part, and the queue counts read every due row as backlog. The four scope and membership triggers that maintain `held` are unchanged and cover the new part.
