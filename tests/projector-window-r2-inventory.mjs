@@ -111,7 +111,7 @@ const FILE_SITES={
  'src/letterboxd-ratings.js':{r2:1,wrapper:6,dynamic:6}, // AIR-604: +2 wrappers and +2 dynamic, both on REMOVAL_LOOKUP_KEY (an existing queue key, not a projector input): the pause extension (pausedUntil = max) and the release of a claim after a mid-flight cooldown skip. AIR-79 D-3: -1 wrapper and -1 dynamic, the migration witness write of the removed migrate(); the ratings queue and cursor writers are not projector inputs
  'src/metadata-cache.js':{r2:1,wrapper:0,dynamic:0},
  'src/owner-review-d1.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0162: -1 r2, the env.BUCKET.put of the retired mode-r2 commit; only the mirror put after a d1 commit remains
- 'src/prediction-d1.js':{r2:2,wrapper:0,dynamic:0}, // AIR-892: -1 r2, the stand-in queue put went with the queue store. ADR 0162: -2 r2, the mirror put of the retired revert toolchain (putSent) and its repair write; the D1 mirror put and the stand-in lease put remain
+ 'src/prediction-d1.js':{r2:1,wrapper:0,dynamic:0}, // AIR-893: -1 r2, the mutable prediction mirror put is retired; only the stand-in lease put remains. AIR-892: -1 r2, the stand-in queue put went with the queue store. ADR 0162: -2 r2, the mirror put of the retired revert toolchain (putSent) and its repair write; the D1 mirror put and the stand-in lease put remain
  // AIR-571 (C3, M1 adds putStandaloneWatchlistRoot with one more direct conditional put: r2 5): the root `watchlist.json` mirror has one guarded writer, putWatchlistRoot (two direct conditional puts of the root key: the first write of an absent object and the compare-and-swap of an existing one);
  // the two former putStable calls of that key (replacePart, writeMirrors) go through it, so wrapper and dynamic sites each lose one and the direct puts gain two.
  // AIR-982: +1 r2 put and +1 dynamic, the parity pass checkpoint `person-search-backfill/air-982/<passId>.json` of the owner-only Person search index operator. Not a projector input, not on a Discovery,
@@ -172,8 +172,7 @@ const classes={
  // The generic writers: the key comes from the caller, which is classified above; an owned key is D1-routed.
  'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'putStoredJson@src/worker.js':'generic writer: titles.json/people.json freeze at BUCKET.put, else R2',
- // State that is not a projector input at all: the prediction D1 mirror and the removal queue.
- 'mirror@src/prediction-d1.js':'prediction R2 mirror (not a projector input)',
+ // State that is not a projector input at all: the removal queue.
  'enqueueRemovalRefs@src/enrichment.js':'ratings removal queue (not a projector input)',
  'mergeStoredJSON@src/enrichment.js':'compare-and-swap writer of the removal queue and view-index maintenance (callers classified)',
  // Compatibility mirrors of D1-owned published documents: written by read-repair without the lease, never read by the projector under a

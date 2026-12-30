@@ -17,12 +17,10 @@ import {readStoreProfile} from './prediction-profile-store.js';
 
 export const HISTORY_SOURCE_KEYS={
  legacyLog:'enrichment/diagnostics/rating-observations.json',
- profile:'enrichment/profile/current.json',
  diaryHistory:'letterboxd/diary/history.json',
  diaryState:'letterboxd/diary/state.json',
 };
 export const historyRequestByteCeiling=()=>Object.values(HISTORY_SOURCE_LIMITS).reduce((sum,limit)=>sum+limit.maxBytes,0);
-const predictionsKey=id=>'enrichment/films/'+encodeURIComponent(String(id))+'/predictions.json';
 const absence=(kind,authority,generation)=>'absent:'+kind+':'+authority+'-g'+String(generation);
 const budgetError=()=>{const error=new Error('budget_exceeded');error.code='budget_exceeded';return error;};
 const isBudget=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
@@ -65,14 +63,6 @@ function projectLegacy(text,storageIds,maxScanned){
  if(value.length>maxScanned)return {over:true,scanned:value.length};
  if(value.some(entry=>!objectValue(entry)))return {invalid:true};
  return {scanned:value.length,value:value.map((entry,ordinal)=>({...entry,ordinal})).filter(entry=>storageIds.includes(String(entry.filmId??'')))};
-}
-function countBundle(text,maxScanned){
- const value=parsedJson(text);
- if(!objectValue(value)||(!Object.hasOwn(value,'history')&&!Object.hasOwn(value,'current')))return {invalid:true};
- if(value.history!==undefined&&!Array.isArray(value.history))return {invalid:true};
- const scanned=(Array.isArray(value.history)?value.history.length:0)+(value.current!=null?1:0);
- if(scanned>maxScanned)return {over:true,scanned};
- return {scanned,value};
 }
 
 function binding(bucket){return bucket&&typeof bucket.head==='function'&&typeof bucket.get==='function';}
@@ -335,13 +325,13 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   });},
   async predictionBundle({storageId},{budget,limits}){return paid(async()=>{
    const {db,authority}=await predictionAuthority(budget,true);
-   if(authority.mode!=='d1')return readText('predictions',predictionsKey(storageId),limits,(text,max)=>countBundle(text,max));
+   if(authority.mode!=='d1')return unreadable('unreadable:prediction:domain');
    return predictionToken(db,authority,storageId,limits,true);
   });},
   async legacyLog({storageIds},{limits}){return readText('legacyLog',HISTORY_SOURCE_KEYS.legacyLog,limits,(text,max)=>projectLegacy(text,storageIds,max));},
   async profile(_args,{budget,limits}){return paid(async()=>{
    const {db,authority}=await predictionAuthority(budget,true);
-   if(authority.mode!=='d1')return readText('profile',HISTORY_SOURCE_KEYS.profile,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}});
+   if(authority.mode!=='d1')return unreadable('unreadable:profile:domain');
    const row=await one(db,ACTIVE_HEAD_SQL);
    if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0,value:null};
    // AIR-1192: the switched store answers from D1 alone.
@@ -405,13 +395,13 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
      }
      if(item.source==='predictions'){
       const {db,authority}=await predictionAuthority(budget,true);
-      if(authority.mode!=='d1')return sameObject('predictions',predictionsKey(item.key),item);
+      if(authority.mode!=='d1')return unreadable('unreadable:prediction:domain');
       const live=await predictionToken(db,authority,item.key,{maxBytes:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxBytes,remain.maxBytes),maxScanned:Math.min(HISTORY_SOURCE_LIMITS.predictions.maxScanned,remain.maxScanned)},false);
       return {status:live.status,token:live.token,bytes:live.bytes,scanned:live.scanned};
      }
      if(item.source==='profile'){
       const {db,authority}=await predictionAuthority(budget,true);
-      if(authority.mode!=='d1')return sameObject('profile',HISTORY_SOURCE_KEYS.profile,item);
+      if(authority.mode!=='d1')return unreadable('unreadable:profile:domain');
       const row=await one(db,ACTIVE_HEAD_SQL);
       if(!row)return {status:'missing',token:absence('profile','prediction',authority.profileGeneration),bytes:0,scanned:0};
       if(row.store===1)return {status:'recorded',token:storeToken(authority,row),bytes:0,scanned:1};

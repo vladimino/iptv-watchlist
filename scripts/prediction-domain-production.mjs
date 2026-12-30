@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// HISTORICAL (AIR-893): the R2 to D1 import of this domain is complete and the mutable R2 copies it read are no longer written. Kept as a record; do not use it as an importer.
 // Production entry for the prediction domain (ADR 0078, ADR 0162). Default is read-only status.
 // --apply sends only migrations/0007_prediction_authority.sql, and only after --producers-drained and an idle runner and writer lease.
 // A deploy is not that drain. A fresh apply leaves the marker in mode r2, which the Worker refuses: the load, activate, release, reconcile and

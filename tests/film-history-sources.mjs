@@ -123,13 +123,14 @@ const deleted=await smallSources.recheck([{source:'legacyLog',key:'rating-observ
 assert.equal(deleted.tokens[0].status,'missing');
 assert.notEqual(deleted.tokens[0].token,'log-etag');
 
-const bundleText=JSON.stringify({current:{predictedRating:4},history:[{predictedRating:3},{predictedRating:2}]});
-const bundleBytes=new TextEncoder().encode(bundleText).length;
-const bundleBucket={head(){return {size:bundleBytes,etag:'bundle'};},async get(){return {size:bundleBytes,etag:'bundle',async text(){return bundleText;}};}};
-const bundleOver=await createFilmHistorySources({DB:null,BUCKET:bundleBucket}).predictionBundle({storageId:'tmdb_5'},{budget:budget(),limits:{maxBytes:bundleBytes,maxScanned:2}});
-assert.equal(bundleOver.status,'over_cap');
-assert.equal(bundleOver.scanned,3);
-assert.equal(bundleOver.value,undefined);
+// AIR-893 (ADR 0245 section 12): a domain that is not d1 is refused; the mutable R2 bundle and current profile are never read in its place.
+const standin=createFilmHistorySources({DB:null,BUCKET:noR2});
+for(const [out,token] of [
+ [await standin.predictionBundle({storageId:'tmdb_5'},{budget:budget(),limits:HISTORY_SOURCE_LIMITS.predictions}),'unreadable:prediction:domain'],
+ [await standin.profile({},{budget:budget(),limits:HISTORY_SOURCE_LIMITS.profile}),'unreadable:profile:domain'],
+]){assert.equal(out.status,'unreadable');assert.equal(out.token,token);assert.equal(out.value,null);}
+const standinBack=await standin.recheck([{source:'predictions',key:'tmdb_5',status:'recorded',token:'x'},{source:'profile',status:'recorded',token:'y'}],{budget:budget(),limits:HISTORY_SOURCE_LIMITS.recheck});
+assert.deepEqual(standinBack.tokens.map(item=>item.token),['unreadable:prediction:domain','unreadable:profile:domain']);
 
 // D1 prediction: a metadata-only display change moves the token, and a missing bundle is queried rather than replayed.
 const predFile=path.join(root,'pred.sqlite');
