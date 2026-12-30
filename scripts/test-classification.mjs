@@ -109,6 +109,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1292. Recheck of a missing Russian title or synopsis: schedule on settle and on the catch-up page, lowest lane, owner lock, Russian values kept, data that appears later arrives."
  },
+ "catalog-enrichment-tv.mjs": {
+  "suite": "core",
+  "note": "AIR-1299, ADR 0328. A TMDB TV Film in enrichment: typed tv:<id> anchor, movie/TV number safety, TV payload and localization, agreement, credits from Letterboxd, failure states, idempotency, the settled backlog."
+  },
  "film-release.mjs": {
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."

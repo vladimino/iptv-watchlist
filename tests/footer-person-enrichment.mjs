@@ -47,7 +47,7 @@ function setup(file,{onQuery=null}={}){
  const ctx=loadContext({net,clock,FakeDate,crypto});
  const statements=[];
  vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority')+'\n'+scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),ctx);
- vm.runInContext(scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),ctx);
+ vm.runInContext(scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard,tvAnchorSql}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),ctx);
  vm.runInContext(scoped('src/domain/monitor-policy.js','MonitorPolicy'),ctx);
  ctx.fetch=async()=>new Response('',{status:200});
  const env=baseEnv(bucket,{DB:file?d1Standin(file,{onQuery:async text=>{statements.push(text);if(onQuery)await onQuery(text);},onBatch:async()=>{throw new Error('the footer GET must not batch-write');}}):undefined});

@@ -170,7 +170,7 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
   {film_id:'film:lb:tv',source:'tmdb_tv',source_id:'12',release_date:'2015-04-01',release_status:'Ended'},
   {film_id:'film:tmdb:11',source:'tmdb_movie',source_id:'11',release_date:'2001-01-01',release_status:'Released'},
  ]);
- assert.ok(up.tmdb().some(url=>url.endsWith('/3/tv/12')));
+ assert.ok(up.tmdb().some(url=>url.includes('/3/tv/12?')));
  assert.equal((await R.readFilmReleaseStates(w.env,['film:lb:tv'],{now:T})).get('film:lb:tv').state,'released');
  // a TV-backed Film that loses its id and gets it back
  const dueNow="UPDATE catalog_enrichment_state SET recheck_at='2026-01-01T00:00:00.000Z' WHERE part='release' AND film_id='film:lb:tv'";
@@ -183,7 +183,7 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  await run(w,upstream(),()=>new Date(Date.parse(clock())+8*86400000).toISOString());
  assert.equal((await R.readFilmReleaseStates(w.env,['film:lb:tv'],{now:T})).get('film:lb:tv').date,'2015-04-01','a returning TV id is observed again');
  // a merge deletes the retired Film row and its facts
- exec(w.file,"DELETE FROM catalog_enrichment_state WHERE film_id='film:lb:tv';DELETE FROM film_external_id WHERE film_id='film:lb:tv';DELETE FROM film WHERE id='film:lb:tv'");
+ exec(w.file,"DELETE FROM catalog_enrichment_state WHERE film_id='film:lb:tv';DELETE FROM film_external_id WHERE film_id='film:lb:tv';DELETE FROM film_metadata WHERE film_id='film:lb:tv';DELETE FROM film_search_term WHERE film_id='film:lb:tv';DELETE FROM film_search_sort WHERE film_id='film:lb:tv';DELETE FROM film WHERE id='film:lb:tv'");
  assert.equal(releases(w.file).length,1);
 }
 

@@ -62,7 +62,7 @@ const fence=({leaseId,generation,now})=>{const lease=Plan.leaseGuard(leaseId,now
 const TV_ANCHOR="SELECT t.value FROM film_external_id t WHERE t.film_id=? AND t.scheme='tmdb_tv' AND t.trusted=1 AND t.conflicting=0 AND (SELECT COUNT(*) FROM film_external_id c WHERE c.film_id=? AND c.scheme IN ('tmdb','tmdb_tv') AND c.trusted=1)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme='tmdb_tv' AND o.value=t.value AND o.trusted=1 AND o.film_id<>t.film_id)";
 // The Film's release anchor: its trusted TMDB movie, else its TMDB TV id (ADR 0262). -> {scheme,value}|null
 export async function releaseAnchor(env,filmId,anchors){
- if(anchors.tmdb)return {scheme:'tmdb',value:String(anchors.tmdb.value)};
+ if(anchors.tmdb&&!anchors.tv)return {scheme:'tmdb',value:String(anchors.tmdb.value)};
  const tv=await one(database(env),TV_ANCHOR,[filmId,filmId]);
  return tv?{scheme:'tmdb_tv',value:String(tv.value)}:null;
 }
