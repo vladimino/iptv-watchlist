@@ -65,6 +65,8 @@ function template(kind,owner){
  if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
  // 0095 (ADR 0285) adds merge statements unrelated to the search index; tests/film-anticipation.mjs covers them.
  if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation;DROP INDEX film_personal_updated;ALTER TABLE film DROP COLUMN personal_updated_at');
+ // 0119 (ADR 0321) adds merge statements unrelated to the search index; tests/collections.mjs covers them. Children first.
+ if(kind!=='v59')sqlite(file,['baseline_member','baseline','import_item','import','recommendation','manual_addition','exclusion','global_exclusion','source','evaluation_cursor'].map(name=>'DROP TABLE collection_'+name+';').join('')+'DROP TABLE collection');
  if(kind==='v59')assert.equal(rows(file,"SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('film_search_term','film_search_sort')")[0].c,0,'v59 has no index tables');
  return templates[key]=file;
 }

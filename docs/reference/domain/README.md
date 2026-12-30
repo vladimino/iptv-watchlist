@@ -30,3 +30,4 @@ Maintained source-verified domain contracts, distinct from dated rollout evidenc
 - [View index read model](view-index-read-model.md) — the D1-derived view index: field-by-field authority, the key set from D1 rows, the compiled seed layer, the readers, and the retired raw object `enrichment/view-index.json`
 
 Current rollout status belongs in Trello and production observations. See [the main documentation map](../../README.md) and [historical evidence](../../evidence/README.md).
+- [Collections](collections.md) — composition, exclusions, imports, merge handling, progress and filters.

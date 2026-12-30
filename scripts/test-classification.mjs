@@ -85,6 +85,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
  },
+ "collections.mjs": {
+  "suite": "core",
+  "note": "AIR-1259, ADR 0321. Collections writer and read model: idempotency, exclusions and restore, imports, merge, progress and filters, query plans, no write on read."
+ },
  "migration-0120-film-release.mjs": {
   "suite": "core",
   "note": "AIR-1266. Numbered 0120 release facts: refusals, state rebuild keeps rows and objects, same work and plans on 119 and 120, D1 engine."

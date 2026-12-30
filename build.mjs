@@ -145,6 +145,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
  scopedImports('src/channel-favourites.js','ChannelFavourites','const {database}=FilmPersonAuthority;'),
+ scoped('src/collection-merge.js','CollectionMerge'),
  scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
@@ -201,7 +202,7 @@ writeAtomic('dist/server/index.js',[
   'const {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\n'+
-  'const {anticipationMergeStatements}=FilmAnticipation;const {personalMergeStatements}=PersonalUpdated;'),
+  'const {anticipationMergeStatements}=FilmAnticipation;const {collectionMergeStatements}=CollectionMerge;const {personalMergeStatements}=PersonalUpdated;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
  scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),

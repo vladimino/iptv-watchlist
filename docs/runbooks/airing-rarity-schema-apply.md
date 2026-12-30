@@ -1,6 +1,6 @@
 # Apply migration 0122 (Airing Rarity schema)
 
-**Status: not applied.** The Product Owner assigned number 0122 on 30 December 2026 and approved applying it to production after the merge and the deploy. A merge and a deploy are not an apply. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 30 December 2026** ([evidence](../evidence/d1-migration/air-1269-0122-apply-2026-12-30.md)); do not run again. The Product Owner assigned number 0122 on 30 December 2026 and approved applying it to production after the merge and the deploy. A merge and a deploy are not an apply. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 

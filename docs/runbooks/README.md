@@ -172,7 +172,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Collections schema: apply migration 0119 (applied 30 Dec 2026)](collections-schema-apply.md)
 - [Release facts schema: apply migration 0120 (applied 30 Dec 2026)](film-release-apply.md)
 - [Release facts: writer, backfill, rollback](film-release-facts.md)
-- [Airing Rarity schema: apply migration 0122 (not applied)](airing-rarity-schema-apply.md)
+- [Airing Rarity schema: apply migration 0122 (applied)](airing-rarity-schema-apply.md)
 - [Airing Rarity fill and calibration (not run)](airing-rarity-backfill.md)
 - [Airing Rarity activation of the rare notifications (not run)](airing-rarity-activation.md)
 - [Unused v1 show tables: apply migration 0121 (applied)](v1-show-tables-retirement-0121-apply.md)
