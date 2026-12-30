@@ -81,6 +81,14 @@ const films=id=>count(`SELECT COUNT(*) AS n FROM discovery_admission WHERE film_
 const hashed=(items,seen)=>items.map((item,i)=>({...item,expectedDecisionHash:seen.body.items[i].expectedDecisionHash,...(item.effect==='not_film'?{}:{basis:'owner approved'})}));
 const [a,b,c,d,e,f]=items.map(row=>row.key);
 
+// Bulk reads: a full packet costs a constant number of queries, and each row is what a preview of that item alone says.
+const bulk=[...items.slice(0,10).map((row,i)=>i%3===2?{key:row.key,effect:'not_film'}:{key:row.key,effect:['assign','reject'][i%3],tmdbId:['1','700'][i%3]}),{key:extraKeys[0],effect:'assign',tmdbId:'111',addFilm:true},{key:extraKeys[1],effect:'assign',tmdbId:'111'},...Array.from({length:38},(_,i)=>({key:'нет '+i+'|2001',effect:'assign',tmdbId:'1'}))];
+const bulkFrom=env.DB.calls.queries,bulkSeen=await preview(bulk);
+assert.equal(bulkSeen.error,false,bulkSeen.text);
+const bulkRows=bulkSeen.body.items;
+assert.ok(env.DB.calls.queries-bulkFrom<=60,'queries '+(env.DB.calls.queries-bulkFrom));
+assert.equal(bulkRows.length,50);
+for(const [index,item] of bulk.slice(0,13).entries())assert.deepEqual(bulkRows[index],(await preview([item])).body.items[0],item.key);
 // The preview writes nothing and names what would not run.
 assert.deepEqual((await preview([{key:items[9].key,effect:'reject',tmdbId:'700'},{key:'лента 2|2001',effect:'assign',tmdbId:'111',addFilm:true},{key:'лента 1|2001',effect:'assign',tmdbId:'111',addFilm:true,manualChoice:true}])).body.items.map(row=>row.reason??'ok'),['not_on_decision','year_conflict','ok']);
 const wanted=[
