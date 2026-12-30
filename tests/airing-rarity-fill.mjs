@@ -8,7 +8,7 @@ import path from 'node:path';
 import {migratedCopy} from './schema-template.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {createD1Adapter} from '../scripts/d1-adapter.mjs';
-import {CLOSE_CONFIRMATION,CONFIRMATION,boundary,close,dryRun,fill,fillBinding,independentDays,parseArgs} from '../scripts/airing-rarity-fill.mjs';
+import {CLOSE_CONFIRMATION,CONFIRMATION,boundary,close,dryRun,fill,fillBinding,independentDays,parseArgs,verify} from '../scripts/airing-rarity-fill.mjs';
 import {backfill} from '../scripts/airing-history-backfill.mjs';
 import {addDays,readFilmRarity} from '../src/airing-rarity.js';
 import {maintainAiringRarity} from '../src/airing-rarity-maintenance.js';
@@ -64,6 +64,7 @@ function world({carrier=true,headers=60,films=['a','b','c','d','e','f']}={}){
   const isRead=text=>/^\s*(select|with)\b/i.test(text)&&!/\b(UPDATE \w+ SET|INSERT INTO|DELETE FROM)\b/i.test(text);
   const reads=statements.every(isRead);
   if(!reads){writes.push(...statements);await hooks.write?.(statements);}
+  else await hooks.read?.(statements);
   let result;
   if(reads)result=statements.map(text=>({success:true,results:select(text.replace(/;\s*$/,'')),meta:{rows_written:0}}));
   else{
@@ -110,6 +111,8 @@ for(const carrier of [false,true]){
 // ---- apply: interrupted, resumed, concurrent changes, completion only after verification ----
 {
  const w=world();catalogue(w);
+ // d has two days older than the window: the writer keeps only the latest of them.
+ w.history([['film:d',day(80),'o2']]);
  const first=await run(w,{maxPages:1});
  assert.deepEqual([first.outcome,first.started,first.pages],['partial',true,1]);
  const started=w.state();
@@ -150,6 +153,17 @@ for(const carrier of [false,true]){
  const merged=await run(w,{restart:true});
  assert.deepEqual([merged.outcome,merged.verification.retired,merged.verification.sampleMerged],['complete',0,1]);
  assert.equal(w.row('film:d'),undefined);
+}
+
+// ---- a publication that arrives during the verification is not overwritten with the facts of the older run ----
+{
+ const w=world();catalogue(w);
+ assert.equal((await run(w)).outcome,'complete');
+ w.run("UPDATE film_airing_rarity SET recent_days='[]',latest_day=NULL,rare_from=NULL WHERE film_id='film:a'");
+ w.hooks.read=async statements=>{if(statements[0].startsWith('SELECT x.film_id,x.recent_days')){w.hooks.read=null;w.publish(NOW-H/2,[['film:a',day(0,7),'p']]);}};
+ const out=await verify(w.adapter,{state:w.state(),page:10,now:NOW});
+ assert.deepEqual([out.ok,out.stillDifferent,out.sampleMismatched],[true,0,0]);
+ assert.equal(JSON.parse(w.row('film:a').recent_days)[0],dayKey(0));
 }
 
 // ---- a late correction by an out-of-band writer in the middle of a fill ----
@@ -195,7 +209,10 @@ for(const carrier of [false,true]){
  w.merge('film:b','film:a');
  const redirects=w.sql('SELECT from_id,to_film_id FROM film_redirect');
  w.run(insert('film_external_id',{film_id:'film:a',scheme:'letterboxd',value:'x',trusted:1,conflicting:0}));
- assert.deepEqual(await independentDays(w.adapter,'film:a',{redirects,pinned:[{c:'b',s:day(2),f:'film:c',lid:null,tmdb:'30'}]}),[dayKey(3)]);
+ assert.deepEqual(await independentDays(w.adapter,'film:a',{redirects,pinned:[{c:'b',s:day(2),f:'film:c',lid:null,tmdb:'30'}],today:dayKey(0)}),[dayKey(3)]);
+ // Older than the window: only the latest one, as the writer stores.
+ w.history([['film:c',day(1),'w1'],['film:c',day(70),'w2'],['film:c',day(80),'w3']]);
+ assert.deepEqual(await independentDays(w.adapter,'film:c',{redirects,pinned:[],today:dayKey(0)}),[dayKey(1),dayKey(70)]);
 }
 
 // ---- the hourly pass: a soft statement cap, finished by later passes ----

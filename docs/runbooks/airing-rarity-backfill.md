@@ -1,6 +1,6 @@
 # Airing Rarity fill and calibration (AIR-1271)
 
-**Not run.** [`scripts/airing-rarity-fill.mjs`](../../scripts/airing-rarity-fill.mjs) is the one-off fill of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md) section 6, its verification and its calibration. A deploy or a schedule never runs it. Each production write needs the owner's operation-specific approval (ADR 0322 phase 4).
+**Not run.** [`scripts/airing-rarity-fill.mjs`](../../scripts/airing-rarity-fill.mjs) is the one-off fill of [ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md) section 6, its verification and its calibration. A deploy or a schedule never runs it. ADR 0322 section 6 words the fill as run by the maintenance step once approved; it is an operator script that reuses that step's writer, so that the start is an explicit owner-approved act with a dry run, the fill does not spend the hourly invocation's query budget, and completion waits for verification. Each production write needs the owner's operation-specific approval (ADR 0322 phase 4).
 
 ## Preconditions
 
@@ -29,7 +29,7 @@ Progress lines go to stderr, the report to stdout. Both carry `cost.rowsRead` an
 1. Stores `fill_started_at`, `strict_from_day` (the Madrid day of the first replay-marked publication minus 72 h), `early_covered_days` and `history_since`. It stops with `no_marked_generation` or `history_empty`.
 2. Walks the catalogue by film id and computes each page with the maintenance writer's `recomputeRarity()`: compare-and-set rows and a stored cursor, both refused under a history repair or after one (`repair_epoch`). A page whose row another writer moved is computed again.
 3. Runs maintenance passes until one covers the pinned publication. They fold merges and take the owed episode snapshots.
-4. Verifies: every Film's stored days against the facts (a difference is recomputed once), an independent recomputation of a sample (5 and 6 days, merged, Watchlist and a spread), no `stale` row and no row of a retired id.
+4. Verifies: every Film's stored days against the facts (a difference is recomputed once, against the run pinned at that moment), where stored days are the days of the 60-day window and only the latest day before it, at most 6; an independent recomputation of a sample (5 and 6 days, merged, Watchlist and a spread), no `stale` row and no row of a retired id.
 5. Only then sets `fill_completed_at` and clears `needs_refill`, and reports `readiness` and the calibration.
 
 It never sets `activated_at` and writes no notification: the snapshots of current episodes are a silent baseline.
@@ -58,6 +58,8 @@ The numbers are an estimate from airing days: they apply no episode hold and no 
 Reads are keyset pages and reads by film id, plus a few whole reads of small sets (redirects, Watchlist, the pinned run). The apply reads the history of the catalogue three times (fill, verification, calibration). Its cost in production is not measured; the report states it.
 
 ## Stop and recovery
+
+**Stop a running `--apply` before `--close`** and check that its process has ended: an apply still running can set `fill_completed_at` after the close and reopen readiness.
 
 Stop by interrupting the process: the cursor and compare-and-set rows make a repeat safe. `--close` makes every answer `unknown` at once; the maintenance step keeps the rows current, and a later `--apply` verifies and reopens. The rows are derived: they can be filled again from the authorities.
 

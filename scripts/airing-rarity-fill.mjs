@@ -165,7 +165,7 @@ export async function calibrate(adapter,{page=DEFAULT_PAGE,now=Date.now(),state=
 }
 
 // Recomputed from the raw rows of one Film: the pinned started row wins its slot, a slot counts when its references are trusted claims of the survivor.
-export async function independentDays(adapter,filmId,{redirects,pinned}){
+export async function independentDays(adapter,filmId,{redirects,pinned,today}){
  const next=new Map(redirects.map(row=>[row.from_id,row.to_film_id]));
  const survivor=id=>{for(let hop=0;hop<RARITY_REDIRECT_HOPS&&next.has(id);hop++)id=next.get(id);return id;};
  const family=new Set([filmId,...[...next.keys()].filter(id=>survivor(id)===filmId)]);
@@ -175,7 +175,9 @@ export async function independentDays(adapter,filmId,{redirects,pinned}){
  for(const row of pinned)if(family.has(row.f)&&accepted(row))starts.push(Number(row.s));
  for(const id of family)for(const row of await adapter.all(CHECK_HISTORY_SQL,[id]))if(!slots.has(row.c+'|'+row.s)&&accepted(row))starts.push(Number(row.s));
  const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'});
- return [...new Set(starts.map(start=>format.format(start)))].sort().reverse().slice(0,RARITY_KEPT_DAYS);
+ const days=[...new Set(starts.map(start=>format.format(start)))].sort().reverse(),from=windowFirstDay(today);
+ // What the writer stores: the days of the window and only the latest one before it, newest first, at most 6.
+ return [...days.filter(day=>day>=from),...days.filter(day=>day<from).slice(0,1)].slice(0,RARITY_KEPT_DAYS);
 }
 
 const sameDays=(a,b)=>a.length===b.length&&a.every((day,at)=>day===b[at]);
@@ -196,7 +198,8 @@ function sampleOf(stored,{merged,watchlist,size}){
 
 // Every catalogue Film's stored days against the facts, plus the independent sample. A difference is recomputed once (it can be a publication that arrived during the check) and checked again.
 export async function verify(adapter,{state,page=DEFAULT_PAGE,now=Date.now(),sample=DEFAULT_SAMPLE}){
- const db=fillBinding(adapter),today=madridDayKey(now),pin=await pinOf(adapter),redirects=await adapter.all(CHECK_REDIRECTS_SQL,[]);
+ const db=fillBinding(adapter),today=madridDayKey(now),redirects=await adapter.all(CHECK_REDIRECTS_SQL,[]);
+ let pin=await pinOf(adapter);
  const stored=new Map(),wrong=[];
  let films=0;
  for await(const part of filmPages(db,adapter,{page})){
@@ -211,6 +214,8 @@ export async function verify(adapter,{state,page=DEFAULT_PAGE,now=Date.now(),sam
  }
  let recomputed=0;
  if(wrong.length){
+  // A publication may have arrived during the walk: recompute and check again against the run pinned now, never with the older one.
+  pin=await pinOf(adapter);
   const coverage=await coverageOf(adapter,state);
   recomputed=(await recomputeRarity(db,wrong,{state,pin,nowMs:now,coverage})).written;
  }
@@ -220,11 +225,14 @@ export async function verify(adapter,{state,page=DEFAULT_PAGE,now=Date.now(),sam
   const rows=new Map((await adapter.all(ROWS_SQL,[list(part)])).map(row=>[row.film_id,parseDays(row.recent_days)]));
   for(const id of part){stored.set(id,rows.get(id)??[]);if(!sameDays(rows.get(id)??[],days.get(id)))differences++;}
  }
+ pin=await pinOf(adapter);
  const pinned=await adapter.all(CHECK_PINNED_SQL,[pin.run,pin.publishedMs]);
  const merged=new Set(redirects.map(row=>row.to_film_id));
  const watchlist=new Set((await adapter.all(WATCHLIST_SQL,[])).map(row=>row.film));
  const chosen=sampleOf(stored,{merged,watchlist,size:sample}),mismatched=[];
- for(const id of chosen)if(!sameDays(stored.get(id),await independentDays(adapter,id,{redirects,pinned})))mismatched.push(id);
+ // The rows as stored now: the hourly pass may have written since the walk.
+ for(const part of chunks(chosen,page))for(const row of await adapter.all(ROWS_SQL,[list(part)]))stored.set(row.film_id,parseDays(row.recent_days));
+ for(const id of chosen)if(!sameDays(stored.get(id),await independentDays(adapter,id,{redirects,pinned,today})))mismatched.push(id);
  if(mismatched.length)await run(db,STALE_SQL,[list(mismatched)]);
  const leftover=(await adapter.all(LEFTOVER_SQL,[]))[0];
  const report={films,rows:stored.size,different:wrong.length,recomputed,stillDifferent:differences,sampled:chosen.length,sampleAt5:chosen.filter(id=>stored.get(id).length===RARITY_MAX_DAYS).length,

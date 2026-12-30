@@ -1403,7 +1403,7 @@ Readers and the notification pass write neither table. Index `film_airing_rarity
 
 | Column | Meaning |
 | --- | --- |
-| `recent_days` | JSON array of the latest distinct airing days, newest first, at most 6; `[]` for a row created only for a snapshot or as `stale` |
+| `recent_days` | JSON array of distinct airing days, newest first, at most 6: the days of the 60-day window and only the latest day before it, as computed at the last write; `[]` for a row created only for a snapshot or as `stale` |
 | `latest_day` | `recent_days[0]`, NULL when empty (checked) |
 | `rare_from` | NULL with fewer than 6 stored days, else the 6th day plus 60 days. Rare by days when NULL or `<= today` |
 | `stale` | 1: the answer is `unknown` whatever the other columns say |
