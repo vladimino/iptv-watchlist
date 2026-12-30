@@ -23,17 +23,6 @@ async function pricBody(request){
  if(text.length>PRIC_BODY_LIMIT)return {error:'body_too_large'};
  try{const value=JSON.parse(text);return value&&typeof value==='object'&&!Array.isArray(value)?{value}:{error:'invalid_json'};}catch{return {error:'invalid_json'};}
 }
-async function pricIdentity(env,filmId){
- if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogFilmIdentityBridge!=='function')return {error:'identity_unavailable'};
- try{return await CanonicalCatalogReader.catalogFilmIdentityBridge(env,filmId,{presentation:true});}
- catch(error){return {error:typeof error?.code==='string'?error.code:'identity_unavailable'};}
-}
-function pricLane(queue,id){
- if(!queue)return 'unknown';
- if(Array.isArray(queue.hotPending)&&queue.hotPending.includes(id))return 'hot';
- if(Array.isArray(queue.coldPending)&&queue.coldPending.includes(id))return 'cold';
- return 'none';
-}
 
 // The preview of one request. Every read; no write. `request` = parsed {films, mode, ttlHours}.
 // ADR 0245 decision 10. The whole preview is ONE operation under ONE route pin (`PredictionFilmState`; undefined = the old composition only).
@@ -42,13 +31,13 @@ function pricLane(queue,id){
 //             itself uses (`PredictionRecoveryFacts`), the denied tokens are the relational version and generation. No legacy pointer, token, queue or snapshot is read.
 //   a moved or unreadable route, or a missing reader, refuses with a typed code and no claim from either authority.
 async function predictionRecoveryIntentPreview(env,request){
- if(typeof PredictionFilmState==='undefined')return predictionRecoveryIntentPreviewLegacy(env,request,false);
- const {env:readEnv}=recoveryReadOnlyEnv(env);
- const reader=PredictionFilmState.readerFor(readEnv);
+ const reader=typeof PredictionFilmState==='undefined'?null:PredictionFilmState.readerFor(recoveryReadOnlyEnv(env).env);
  if(!reader)return predictionRecoveryIntentPreviewRefused(request,'reader_unavailable');
+ const {env:readEnv}=recoveryReadOnlyEnv(env);
  try{
   return await reader.operation({
-   legacy:()=>predictionRecoveryIntentPreviewLegacy(env,request,true),
+   // recovery is served at `film_id` only: the legacy preview rested on the removed queue rebuild (AIR-892)
+   legacy:()=>predictionRecoveryIntentPreviewRefused(request,'recovery_film_id_route_required'),
    filmId:async(pin,addressed,addressedAll)=>predictionRecoveryIntentPreviewFilmId(readEnv,request,await addressedAll(request.films.map(id=>id.startsWith('film--')?id.replaceAll('--',':'):id))),
   });
  }catch(error){
@@ -129,34 +118,6 @@ async function predictionRecoveryIntentPreviewEnvelope({request,nowMs,rows,autho
   scopeHash,confirmable:refusal===null,refusal,
  };
 }
-async function predictionRecoveryIntentPreviewLegacy(env,request,direct){
- const nowMs=Date.now();
- const {env:readEnv}=recoveryReadOnlyEnv(env);
- const snapshot=await loadPredictionDiagnosticSnapshot(readEnv,null,{queueMembership:true});
- const admitted=snapshot.admissionFilmsById||snapshot.filmsById;
- const [authority,rows,lease,states,identities]=await Promise.all([
-  typeof PredictionD1==='undefined'?Promise.resolve({mode:'r2',writes:null,generation:null,queueGeneration:null}):PredictionD1.readPredictionAuthority(env.DB,env),
-  PredictionRecoveryIntent.readFilmRows(env,request.films),
-  recoveryRead(readEnv,RUNNER_LEASE_KEY),
-  Promise.all(request.films.map(id=>(direct?readFilmStateLegacy(readEnv,id,{currentOnly:true}):readFilmStateCurrent(readEnv,id)).then(state=>({status:'recorded',prediction:state?.predictions?.current??null,fingerprint:state?.fingerprint??null}),()=>({status:'unavailable'})))),
-  Promise.all(request.films.map(id=>pricIdentity(env,id))),
- ]);
- let filmPerson;try{const gate=await FilmPersonAuthority.readAuthority(env);filmPerson={state:gate.state,generation:gate.generation};}catch(error){filmPerson={state:'unavailable',code:error?.code??null};}
- const queue=snapshot.queueStatus==='recorded'?snapshot.queue:null;
- const films=request.films.map((filmId,i)=>{
-  // ADR 0201: a stored Letterboxd id is admitted through the catalog film of the same trusted canonical Film (the bridge result already read), never by title or year.
-  const identity=identities[i],film=admitted.get(filmId)||(identity?.state==='ok'&&identity.lid===filmId&&identity.tmdb?admitted.get('tmdb_'+identity.tmdb):null)||null,state=states[i],row=rows.films.get(filmId);
-  // The ordinary rule (no film id: an intent never colours its own preview).
-  const current=state.status==='recorded'&&!!snapshot.profile&&!!state.prediction&&!!snapshot.freshness.state(state.prediction,state.fingerprint,film?.genres);
-  const outcome=PredictionRecoveryIntent.classifyRecoveryFilm({filmId,profile:!!snapshot.profile,admitted:!!film,identity:identities[i],state,current,d1:row,retryExhausted:retryBudgetExhausted(queue?.retries?.[filmId]),activeIntent:row?.activeIntent??null},request.mode,nowMs);
-  const retry=queue?.retries?.[filmId];
-  return {...outcome,lane:pricLane(queue,filmId),retry:retry?{attempts:retry.attempts??null,retryAt:Number.isFinite(retry.retryAt)?new Date(retry.retryAt).toISOString():null,exhausted:retryBudgetExhausted(retry)}:null,activeIntent:row?.activeIntent?{cohortId:row.activeIntent.cohortId,expiresAt:row.activeIntent.expiresAt}:null};
- });
- return predictionRecoveryIntentPreviewEnvelope({request,nowMs,rows,authority,filmPerson,lease,films,
-  queue:{status:snapshot.queueStatus,refreshedAt:queue?.refreshedAt??null,recoveryRevision:queue?.recoveryRevision??null,hotRemaining:queue?.priorityCount??null,coldRemaining:queue?.coldRemaining??null},
-  effect:'eligible films enter the queue at its next ordinary rebuild and are scored by the ordinary batch v2 runner'});
-}
-
 async function predictionRecoveryIntentConfirm(env,body){
  const request=PredictionRecoveryIntent.parseRecoveryRequest(body);
  if(request.error)return pricRefuse(request.error,400,request.limit?{limit:request.limit}:{});

@@ -1882,9 +1882,6 @@ export const FILES={
  "lid-only-consumers.mjs": {
   "suite": "core"
  },
- "prediction-lid-only-real-path.mjs": {
-  "suite": "core"
- },
  "prediction-lid-only-merge.mjs": {
   "suite": "core"
  },
@@ -2065,9 +2062,6 @@ export const FILES={
   "suite": "core"
  },
  "data-health.mjs": {
-  "suite": "core"
- },
- "deferred-completion-status.mjs": {
   "suite": "core"
  },
  "diary-first-ratings.mjs": {
@@ -2638,9 +2632,6 @@ export const FILES={
  "execution-filters.mjs": {
   "suite": "core"
  },
- "expired-diagnostics-settle.mjs": {
-  "suite": "core"
- },
  "facet-picker-focus.mjs": {
   "suite": "core"
  },
@@ -3096,6 +3087,13 @@ export const FILES={
  "film-prediction-held-recovery-lib.mjs": {
   "suite": "core"
  },
+ "legacy-record-writers-fixture.mjs": {
+  "suite": "support",
+  "note": "AIR-892 library: the retired per-film record writers, kept for seeding reader tests. Not a test."
+ },
+ "legacy-prediction-runner-retired.mjs": {
+  "suite": "core"
+ },
  "film-prediction-submit-contract-lib.mjs": {
   "suite": "core"
  },
@@ -3256,9 +3254,6 @@ export const FILES={
  "fingerprint-evidence.mjs": {
   "suite": "core"
  },
- "fingerprint-migration-queue.mjs": {
-  "suite": "core"
- },
  "fingerprint-readers.mjs": {
   "suite": "core"
  },
@@ -3398,9 +3393,6 @@ export const FILES={
  "interrupted-recovery.mjs": {
   "suite": "core"
  },
- "item-failures.mjs": {
-  "suite": "core"
- },
  "json-array-stream-parity.mjs": {
   "suite": "core"
  },
@@ -3408,9 +3400,6 @@ export const FILES={
   "suite": "core"
  },
  "last-chance.mjs": {
-  "suite": "core"
- },
- "lease-recovery.mjs": {
   "suite": "core"
  },
  "letterboxd-archive-zip.mjs": {
@@ -3463,16 +3452,10 @@ export const FILES={
  "letterboxd-diary-unified-wiring.mjs": {
   "suite": "core"
  },
- "prediction-skipped-event.mjs": {
-  "suite": "core"
- },
  "prediction-aux-export-convert.mjs": {
   "suite": "core"
  },
  "prediction-aux-d1.mjs": {
-  "suite": "core"
- },
- "prediction-aux-worker.mjs": {
   "suite": "core"
  },
  "prediction-aux-import.mjs": {
@@ -3481,19 +3464,12 @@ export const FILES={
  "prediction-aux-retirement.mjs": {
   "suite": "core"
  },
- "prediction-aux-budget.mjs": {
-  "suite": "core",
-  "note": "AIR-948 audit: retain. Exact statement and R2 counts on manifests of 5, 7 and 10. Latency is the separate nightly benchmark, not this file."
- },
  "prediction-aux-bench-lib.mjs": {
   "suite": "core"
  },
  "r2-fake-bucket-lib.mjs": {
   "suite": "support",
   "note": "Fake S3-compatible R2 bucket over loopback HTTP (paged listing, conditional HEAD and GET, signature check, write refusal) shared by tests/r2-snapshot-export.mjs, tests/r2-snapshot-export-scoped.mjs and tests/prediction-aux-export-convert.mjs. Executing this file runs no check."
- },
- "prediction-catalog-held-event.mjs": {
-  "suite": "core"
  },
  "ratings-diary-admission-d1.mjs": {
   "suite": "core"
@@ -3530,9 +3506,6 @@ export const FILES={
   "suite": "core"
  },
  "live-refresh.mjs": {
-  "suite": "core"
- },
- "live-telemetry.mjs": {
   "suite": "core"
  },
  "local-api.mjs": {
@@ -3746,76 +3719,19 @@ export const FILES={
  "prediction-assessment.mjs": {
   "suite": "core"
  },
- "prediction-authority-scope.mjs": {
-  "suite": "core"
- },
- "prediction-batch-start-budget.mjs": {
-  "suite": "core"
- },
- "prediction-queue-catalog-projection.mjs": {
-  "suite": "core"
- },
- "prediction-batch-start-parity-lib.mjs": {
-  "suite": "core"
- },
- "prediction-batch-start-parity.mjs": {
-  "suite": "core"
- },
  "prediction-orphan-start-signal.mjs": {
   "suite": "core"
  },
  "monitor-predictions-footer-verdict.mjs": {
   "suite": "core"
  },
- "prediction-batch-start-deferred-retired.mjs": {
-  "suite": "core"
- },
  "prediction-task-id-lib.mjs": {
   "suite": "core"
- },
- "prediction-air-588-abandoned-start.mjs": {
-  "suite": "core"
- },
- "prediction-air-588-request-reuse.mjs": {
-  "suite": "core"
- },
- "prediction-air-588-ordering.mjs": {
-  "suite": "core"
- },
- "prediction-air-588-envelope.mjs": {
-  "suite": "core"
- },
- "prediction-air-588-lease-ttl.mjs": {
-  "suite": "core"
- },
- "prediction-task-id.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Owner-label, join, fencing and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-task-id-join-bound."
- },
- "prediction-batch-start-keyed.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Join, claim fencing, pending and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-batch-start-keyed-join-bound."
- },
- "prediction-batch-start.mjs": {
-  "suite": "core"
- },
- "prediction-batch-submit.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Settlement, byte cap and the round-trip cap stay in core. Offline wall time is scenario prediction-batch-submit-wall."
  },
  "prediction-batch-validate.mjs": {
   "suite": "split",
   "kind": "performance",
   "note": "Verdicts and the request-size cap stay in core. The p95 of 200 calls is scenario prediction-batch-validate-p95."
- },
- "prediction-caller-failure-claim.mjs": {
-  "suite": "core"
- },
- "prediction-closed-contract.mjs": {
-  "suite": "core"
  },
  "prediction-compatibility.mjs": {
   "suite": "core"
@@ -3841,25 +3757,8 @@ export const FILES={
  "prediction-domain.mjs": {
   "suite": "core"
  },
- "prediction-dry-run-isolation.mjs": {
-  "suite": "core"
- },
- "prediction-epg-independence.mjs": {
-  "suite": "core",
-  "note": "EPG seal does not block batch selection, submit or manifest_spent. Airtime does not change fingerprint freshness."
- },
- "prediction-event-details.mjs": {
-  "suite": "core"
- },
- "prediction-manifest-size.mjs": {
-  "suite": "core"
- },
  "prediction-materialization.mjs": {
   "suite": "core"
- },
- "prediction-held-drain-reads.mjs": {
-  "suite": "core",
-  "note": "Read counts inside the stage_drain window (stored queue, programme). No heap or wall-clock bound."
  },
  "prediction-p0-harness.mjs": {
   "suite": "core",
@@ -3923,33 +3822,11 @@ export const FILES={
   "suite": "core",
   "note": "The production-shaped overlay asserts query counts and field parity. Wall time is only logged."
  },
- "prediction-published-interruption.mjs": {
-  "suite": "core",
-  "note": "Published-generation start boundaries. No wall-clock bound."
- },
  "prediction-queue-budget.mjs": {
   "suite": "core",
   "note": "The encoded queue must fit the character cap. Write time is only logged."
  },
- "prediction-queue-cas.mjs": {
-  "suite": "core"
- },
- "prediction-hot-reconcile-same-generation.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Same-generation rebuild, the empty-queue admission, the clock edge and the lease races stay in core on 40 films. The 3,200-film catalog and the 3,600-show signature are nightly."
- },
- "prediction-queue-discovery-independence.mjs": {
-  "suite": "core",
-  "note": "A run under a Discovery storm must settle each film once and bound whole-catalog reads. Milliseconds are only logged."
- },
- "prediction-queue-head-seed-d1.mjs": {
-  "suite": "core"
- },
  "prediction-queue-writers-retired.mjs": {
-  "suite": "core"
- },
- "prediction-queue-hotenteredat.mjs": {
   "suite": "core"
  },
  "prediction-scoring-ab-harness.mjs": {
@@ -3967,22 +3844,10 @@ export const FILES={
  "prediction-recovery-intent.mjs": {
   "suite": "core"
  },
- "prediction-recovery-slots.mjs": {
-  "suite": "core"
- },
  "prediction-footer-health.mjs": {
   "suite": "core"
  },
- "prediction-retry-exhausted.mjs": {
-  "suite": "core"
- },
  "prediction-repository.mjs": {
-  "suite": "core"
- },
- "prediction-start-diagnostics.mjs": {
-  "suite": "core"
- },
- "prediction-start-ledger-seal.mjs": {
   "suite": "core"
  },
  "prediction-step-timing.mjs": {
@@ -4062,9 +3927,6 @@ export const FILES={
   "note": "AIR-946 O4c. The unnumbered partial index preserves stage rows and the schema version, refuses a second apply and a missing table, and the 0080-shaped envelope on a throwaway copy refuses a wrong predecessor and a duplicate. The publication window is unchanged. No VM-step gate."
  },
  "published-epg.mjs": {
-  "suite": "core"
- },
- "queue-compatibility.mjs": {
   "suite": "core"
  },
  "r2-snapshot-export.mjs": {
@@ -4176,12 +4038,6 @@ export const FILES={
  "return-home.mjs": {
   "suite": "core"
  },
- "run-diagnostics.mjs": {
-  "suite": "core"
- },
- "run-history.mjs": {
-  "suite": "core"
- },
  "run-tests-runner.mjs": {
   "suite": "split",
   "kind": "performance",
@@ -4282,9 +4138,6 @@ export const FILES={
  "status-footer.mjs": {
   "suite": "core"
  },
- "stop-observability.mjs": {
-  "suite": "core"
- },
  "story-filters.mjs": {
   "suite": "core"
  },
@@ -4304,10 +4157,6 @@ export const FILES={
  },
  "test-classification.mjs": {
   "suite": "core"
- },
- "throughput.mjs": {
-  "suite": "core",
-  "note": "Despite the name, the file checks queue admission, idempotency and failure boundaries. It does not assert a rate."
  },
  "timeless-documentation.mjs": {
   "suite": "core"

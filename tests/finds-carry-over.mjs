@@ -202,37 +202,6 @@ for (const [name, result, expected] of [
  ['a refused pass', {complete: false, refused: true}, false],
  ['no result', null, false]]) assert.equal(Authority.replayLapEnded(result), expected, name);
 
-// 11. The Prediction queue pairs its report and its signature (review of AIR-976, finding 3). A same-run report that lost the attached signature (a copy) is never ranked on a signature read from
-// another snapshot: the report is reloaded and the pair taken together; when the reload cannot give a pair the basis is stored unverifiable (null), never a foreign hash.
-{
- const w = await flowWorld({films: 5, extra: () => ({shows: [{start: now - 10 * 86400000}]})});
- const {records, ctx} = w;
- const programmeOf = attached => { const doc = {runId: 'p1', films: [], catalogFilms: Array.from({length: 5}, (_, i) => ({tmdbId: String(i + 1), shows: [{channelId: 'c', channel: 'C', start: now - 600000, end: now + 7200000, basis: 'discovery'}]}))}; if (attached) Object.defineProperty(doc, 'assignedShowsSignature', {value: attached, enumerable: false}); return doc; };
- let reload = 'paired';
- ctx.PublishedEpg = {
-  currentGeneration: async () => ({authority: 'd1', programmeRunId: 'p1', phase: 'published', fence: 'd1:1:p1', generation: 1}),
-  // The first read hands out a COPY without the attached signature; a reload hands out the completed read with it (or, in the second case, another copy).
-  readDocumentAt: async () => { order.push('report'); readCount++; return readCount === 1 ? programmeOf(null) : programmeOf(reload === 'paired' ? 'paired-sig' : null); },
-  assignedShowsSignature: async () => { order.push('signature'); return 'other-snapshot-sig'; }
- };
- let readCount = 0;
- const order = [];
- records.set('sync.json', {runId: 'p1', stage: 'complete'});
- const queueNow = async () => (await PredictionD1.openQueue(w.env)).queue;
- const built = await w.api('queue/reconcile', {});
- assert.equal(built.status, 200, JSON.stringify(built.data).slice(0, 300));
- assert.equal((await queueNow()).showsSignature, 'paired-sig', 'report and signature come from one reload, not from a fresh read of another snapshot');
- assert.notEqual((await queueNow()).showsSignature, 'other-snapshot-sig');
- // A reload that cannot give a pair (another copy): the signature is read BEFORE the reloaded programme, so it is the older of the two, never a hash of a snapshot newer than the report.
- reload = 'copy'; readCount = 0; order.length = 0;
- const unpaired = await w.api('queue/reconcile', {});
- assert.equal(unpaired.status, 200, JSON.stringify(unpaired.data).slice(0, 300));
- const lastSignature = order.lastIndexOf('signature'), lastReport = order.lastIndexOf('report');
- assert.ok(lastSignature >= 0 && lastReport > lastSignature, 'the programme is read after the signature: ' + order.join(','));
- assert.equal((await queueNow()).showsSignature, null, 'an unsigned reload leaves the basis unverifiable (null), never the foreign signature');
- assert.notEqual((await queueNow()).showsSignature, 'other-snapshot-sig');
-}
-
 // 12. Acceptance matrix on a real C pin. A and B are marked, C is pinned and unmarked: C carries B (never A); consumed Films are excluded; a mark between resolution and read cannot split the read;
 // a generation change between the reads is a fence; the selector adds exactly one probe and one pick statement when the column is present.
 {

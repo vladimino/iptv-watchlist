@@ -31,19 +31,20 @@ function world({telegram=false}={}){
  const store=attachMonitor({ctx,env,bucket});
  const M=g(ctx,'Monitor');
  const at=ms=>{clock.now=ms;};
- // A run as the Worker starts it: the lease first (the real acquire), then the run record, latest-run.json and its diagnostic checkpoint (the real savePredictionRun).
+ // A run as the Worker starts it: the lease first (the real acquire), then the run record, latest-run.json and its diagnostic checkpoint (the run objects and the real diagnostic checkpoint).
+ const save=async(target,run)=>{const body=JSON.stringify(run);await target.BUCKET.put('enrichment/runs/'+run.runId+'.json',body);await target.BUCKET.put('enrichment/latest-run.json',body);await ctx.diagnosticCheckpoint(target,run);};
  const start=async(runId,ms)=>{at(ms);const lease=await ctx.runnerLease(env,runId,'acquire');assert.equal(lease.status,'owned',runId+' takes the free lease');
   const run={runId,status:'running',trigger:'scheduled',mode:'queued',protocol:'batch_v2',createdAt:iso(ms),leaseAcquiredAt:iso(ms),selectedIds:['h1','h2','h3','h4','h5','h6','h7'],batchSize:7,results:{},failures:{},baseline:{},selectionKind:{}};
-  await ctx.savePredictionRun(env,run);return run;};
+  await save(env,run);return run;};
  const commit=async(run,ms,{created=0,recalculated=0,failed=0}={})=>{at(ms);const ids=run.selectedIds;let i=0;
   for(let k=0;k<created;k++)run.results[ids[i++]]='created';for(let k=0;k<recalculated;k++)run.results[ids[i++]]='recalculated';for(let k=0;k<failed;k++)run.failures[ids[i++]]={kind:'parse_error'};
-  run.firstSubmitAt||=iso(ms);await ctx.savePredictionRun(env,run);return run;};
+  run.firstSubmitAt||=iso(ms);await save(env,run);return run;};
  const footer=async ms=>{at(ms);const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);
   const body=await response.json();return {source:body.integrations.sources.find(item=>item.id==='predictions'),run:body.lastRun};};
  const tick=async ms=>{at(ms);const result=await M.run(env,{now:ms});assert.equal(result.saved,true);const doc=bucket.value(STATE);return {doc,stream:doc.streams.find(item=>item.stream==='predictions')};};
  // The production route (serving `film_id`): the queue counts are never computed for the footer, so the verdict comes from the run history alone (AIR-892).
  ctx.PredictionComputedDiagnostics={readerFor:()=>({operation:async paths=>paths.filmId(),footerSlices:async()=>null})};ctx.footerQueueLoad=async()=>({computed:true,slices:null,refused:'queue_census_not_computed'});
- return {store,clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
+ return {save,store,clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
 }
 
 const mine=w=>w.posts.filter(item=>String(item.key).startsWith('predictions_')).map(item=>[item.kind,item.key]);
@@ -51,13 +52,13 @@ const mine=w=>w.posts.filter(item=>String(item.key).startsWith('predictions_')).
 async function productive(options){
  const w=world(options);
  const run=await w.start('good',P-9*MIN);await w.commit(run,P-6*MIN,{created:5,recalculated:2});
- Object.assign(run,{status:'complete',completedAt:iso(P),stopReason:'manifest_spent',counts:{created:5,recalculated:2,failed:0,pending:0}});w.at(P);await w.ctx.savePredictionRun(w.env,run);
+ Object.assign(run,{status:'complete',completedAt:iso(P),stopReason:'manifest_spent',counts:{created:5,recalculated:2,failed:0,pending:0}});w.at(P);await w.save(w.env,run);
  assert.equal((await w.ctx.runnerLease(w.env,'good','release')).status,'owned');
  w.bucket.set(QUEUE,queueDoc({lastBatch:null}));
  return w;
 }
 async function stopped(w,runId,ms,reason){
- const run=await w.start(runId,ms);Object.assign(run,{status:'partial',completedAt:iso(ms+MIN),stopReason:reason});w.at(ms+MIN);await w.ctx.savePredictionRun(w.env,run);
+ const run=await w.start(runId,ms);Object.assign(run,{status:'partial',completedAt:iso(ms+MIN),stopReason:reason});w.at(ms+MIN);await w.save(w.env,run);
  await w.ctx.runnerLease(w.env,runId,'release');
 }
 // The footer's row, the stored stream and the panel's source at one moment.
@@ -120,7 +121,6 @@ for(const reason of ['api_error','storage_error','model_unavailable','format_err
 {
  const w=await flowWorld({films:12,aux:'d1'}),net=makeNetwork();
  const now=Date.now(),{clock,FakeDate}=makeClock(now);w.ctx.Date=FakeDate;
- assert.equal((await w.api('queue/reconcile',{})).status,200);
  vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+fs.readFileSync('src/monitor.js','utf8'),w.ctx);
  const posts=[];w.ctx.fetch=async(url,options={})=>{if(String(url).startsWith('https://hooks.example/')){posts.push(JSON.parse(options.body));return new Response('',{status:200});}return net.fetch?.(url,options)??new Response('',{status:404});};
  Object.assign(w.env,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert'});
