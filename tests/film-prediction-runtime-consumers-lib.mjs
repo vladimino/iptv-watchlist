@@ -75,7 +75,7 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
    assert.equal((await tool('prediction_complete',{...own,reason:'api_error'})).isError,false);
   }
   runTools=started.data.status;
-  for(const path of ['/api/enrichment/view','/api/enrichment/runner','/api/admin/prediction-recovery?film=film--1'])await call('GET',path);
+  for(const path of ['/api/enrichment/view','/api/enrichment/runner','/api/admin/films/film:1/prediction','/api/admin/films/prediction-stuck'])await call('GET',path);
   // the detailed diagnostics of the ops publication
   const ops={...env,MCP_OPS_ACCESS_AUD:env.MCP_ACCESS_AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
   for(const [name,args] of [['prediction_queue_overview',{}],['prediction_pending',{limit:5}],['prediction_film_diagnostics',{filmId:'film--1',queueMembership:true}]]){

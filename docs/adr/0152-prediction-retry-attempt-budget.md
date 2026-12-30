@@ -43,3 +43,16 @@ This ADR authorizes no production write, retry reset, flag change or Scheduled T
 - **Implementation:** this delivery
 - **Dated verification:** offline tests in `tests/prediction-retry-exhausted.mjs`; production selection after deploy is a later natural-run observation
 - **Uncertainty:** live exhausted counts after deploy are not recorded here
+
+## Amendment 1 (2026-12-30): the owner returns one exhausted Film to the queue
+
+**Status:** Proposed. **Approval source:** _pending: the owner decision link recorded by the coordinator_. **Related work:** [AIR-1298](https://trello.com/c/qMdnVG5M).
+
+This is the retry reset that the decision above left to a later card. It qualifies decision 3 (no retry-reset writer) and decision 6, and replaces [ADR 0165](0165-scoped-prediction-recovery-intent.md) decision 8.
+
+- **Action.** The configured owner may remove the retry record of one Film whose budget is exhausted. The Film then has no retry record and takes part in ordinary selection again with a fresh budget of ten.
+- **Guard.** One Film per request, compare-and-set on the record the owner saw, idempotent, with readback. No batch, background job, MCP action or migration. It starts no run and calls no model.
+- **Unchanged.** Nothing resets a budget automatically. The [ADR 0165](0165-scoped-prediction-recovery-intent.md) recovery intent still refuses an exhausted Film.
+- **Read.** The owner's per-Film assessment `GET /api/admin/prediction-recovery`, which loaded the programme document, is retired. A D1-only read of the pointer, the retry record and the planner's answer replaces it ([contract](../reference/api/admin.md#film-prediction-apiadminfilmsidprediction)).
+- **Trade-off.** A Film returned without fixing its cause can spend ten more attempts.
+

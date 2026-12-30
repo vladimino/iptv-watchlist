@@ -4127,11 +4127,11 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only
   if(url.pathname==='/api/admin/settings/values')return await adminSettingsRoute(request,env,url); // AIR-1188: the owner-only values of /admin/settings
-  if(url.pathname==='/api/admin/prediction-recovery')return await adminPredictionRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/prediction-recovery-intent/'))return await adminPredictionRecoveryIntentRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/letterboxd-archive/'))return await adminLetterboxdArchiveRoute(request,env,url);
   if(url.pathname==='/api/admin/discovery-recovery')return await adminDiscoveryRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/discovery-recovery/'))return await adminDiscoveryReconsiderRoute(request,env,url);
+  if(url.pathname==='/api/admin/films/prediction-stuck'||(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/prediction')))return await adminFilmPredictionRoute(request,env,url); // AIR-1298: GETs are pure D1 reads, POST («Вернуть в очередь») is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/letterboxd-check'))return await adminFilmLetterboxdCheckRoute(request,env,url); // AIR-1121 (ADR 0300): «Это не тот фильм», GET is a pure read, POST is owner-only
   if(url.pathname==='/api/admin/films/removed'||url.pathname==='/api/admin/films/policy-removal'||(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/removal')))return await adminFilmRemovalRoute(request,env,url); // AIR-1195 (ADR 0311): remove, restore and «Убранные»; GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/tmdb-replace'))return await adminFilmTmdbReplaceRoute(request,env,url); // AIR-1190 (ADR 0305): another TMDB id for a stopped Film, GET is a pure read, POST is owner-only

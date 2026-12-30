@@ -115,7 +115,7 @@ Each Film carries `availability`, `coverage` and its own `reasons`; these follow
 | --- | --- | --- |
 | Shows on the Admin Film card | none | The Admin Film card shows no showings and makes no typed Film read ([admin page](../api/admin.md#the-page)) |
 | Show count per channel (`GET /api/admin/channels`) | A count and the latest start per channel of the pinned run | Already a relational read of the rows, by channel. The by-film reader does not answer it. Unchanged |
-| Queue refresh of the policy-exclude command, `GET /api/admin/prediction-recovery` | The completed programme for the Predictions queue; the recovery answer carries no show field | The Predictions bridge (E5b); ends with the queue document |
+| Queue refresh of the policy-exclude command | The completed programme for the Predictions queue | The Predictions bridge (E5b); ends with the queue document |
 | Shows of an observation (Discovery recovery, identity groups) | Discovery slots of the observation | Evidence of a decision, not Film availability. Unchanged |
 | `GET /api/programme` and `GET /api/watchlist`, the publisher's own reads, `repairMirrors` | All | **Permanent** (decision 14) |
 

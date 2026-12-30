@@ -24,6 +24,24 @@ async function pricBody(request){
  try{const value=JSON.parse(text);return value&&typeof value==='object'&&!Array.isArray(value)?{value}:{error:'invalid_json'};}catch{return {error:'invalid_json'};}
 }
 
+// Reads of the preview go through a bucket that has nothing but `get`, so a preview can write, list or delete no object.
+function recoveryReadOnlyEnv(env){
+ const versions=new Map();
+ // A key read twice (the generation pointer is read once per staged object) keeps every version it showed, so a change
+ // between those reads yields a pin no later read can match.
+ const record=(key,version)=>{const prior=versions.get(key);versions.set(key,prior==null||prior.split('|').includes(version)?(prior??version):prior+'|'+version);};
+ const bucket={async get(key){
+  let object;
+  try{object=await env.BUCKET.get(key);}catch(error){record(key,'unavailable');throw error;}
+  record(key,object?String(object.etag??'present'):'absent');
+  return object;
+ }};
+ return {env:{...env,BUCKET:bucket},versions};
+}
+async function recoveryRead(env,key){
+ try{const value=await loadJSON(env,key);return {status:value==null?'not_recorded':'recorded',value};}
+ catch{return {status:'unavailable',value:null};}
+}
 // The preview of one request. Every read; no write. `request` = parsed {films, mode, ttlHours}.
 // ADR 0245 decision 10. The whole preview is ONE operation under ONE route pin (`PredictionFilmState`; undefined = the old composition only).
 //   `legacy`  the old composition below, whose Film state reads are the pin's own UNROUTED legacy reads;

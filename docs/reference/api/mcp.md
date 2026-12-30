@@ -81,7 +81,7 @@ Failure scenario: call `system_status`, then `automation_status` with the failed
 | `discovery_recovery` | **`key`**, `pin` |
 | `discovery_receipt`, `identity_receipt` | **`idempotencyKey`** |
 | `group_receipt` | **`groupKey`** |
-| `prediction_recovery` | **`id`** (Film), `pin` |
+| `prediction_recovery` | **`id`** (Film); the [film prediction read](admin.md#film-prediction-apiadminfilmsidprediction) |
 | `prediction_recovery_cohort` | **`id`** (cohort) |
 | `channels` | `q`, `category`, `policy`, `source`, `queue`, `offset`, `limit` |
 

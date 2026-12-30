@@ -400,7 +400,7 @@ Stable ids, record versions, the pin, the scope key and fingerprint, the idempot
 
 ## Prediction recovery
 
-There is **no per-film queue write for a prediction**, and none is to be declared on top of the current queue. The one targeted capability is the [scoped prediction recovery intent](#scoped-prediction-recovery-intent) below, which never writes the queue. The data health model can mark a film `prediction_retry` eligible (a due or overdue retry, or a stalled film the queue does not list); that statement is not executable, and the [prediction recovery read](admin.md#prediction-recovery-get-apiadminprediction-recovery) explains the film instead, with `targetedAction.available: false` and `writer: {exists: false, decision: "no_go"}`. Every case it can report is handled by an existing mechanism or belongs to another subsystem:
+There is **no per-film queue write for a prediction**, and none is to be declared on top of the current queue. The one targeted capability is the [scoped prediction recovery intent](#scoped-prediction-recovery-intent) below, which never writes the queue. The data health model can mark a film `prediction_retry` eligible (a due or overdue retry, or a stalled film the queue does not list); that statement is not executable. The one per-film action on the retry record is the owner's «Вернуть в очередь» on an exhausted Film ([film prediction](admin.md#film-prediction-apiadminfilmsidprediction), [ADR 0152 amendment 1](../../adr/0152-prediction-retry-attempt-budget.md#amendment-1-2026-12-30-the-owner-returns-one-exhausted-film-to-the-queue), Proposed). Every other case is handled by an existing mechanism or belongs to another subsystem:
 
 | Film state | Effect a per-film queue write would have |
 | --- | --- |
@@ -426,7 +426,7 @@ Historical (AIR-892 removed the legacy runner, `queue/reconcile` and every queue
 - The 50-Film preview and confirm stay inside D1's 1,000 queries per invocation (identity and state are read set-wise).
 - There is no queue: `queue.status` is `computed`, the next batch start takes the Film into its recovery slots, and confirm answers `effect: "selected_by_batch_start"`.
 - `retry_exhausted` is still refused: the intent never resets the budget, and no other writer does.
-- The [prediction recovery read](admin.md#prediction-recovery-get-apiadminprediction-recovery) takes its queue facts from the computed diagnostics (`snapshot.queue.status: "computed"`) and reports an exhausted budget as cause `retry_exhausted`.
+- An exhausted budget is reported by the [film prediction read](admin.md#film-prediction-apiadminfilmsidprediction), and only its own «Вернуть в очередь» clears it.
 
 
 Owner-only, behind the existing Cloudflare Access application ([ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md), Accepted; [AIR-477](https://trello.com/c/WhwaXRRl)). Code: [`src/prediction-recovery-intent.js`](../../../src/prediction-recovery-intent.js) (store and pure rules), [`src/admin/prediction-recovery-intent.js`](../../../src/admin/prediction-recovery-intent.js) (routes). Migration [`0024`](../../../migrations/0024_prediction_recovery_intent.sql) was applied to production on 18 Nov 2026 ([evidence](../../evidence/d1-migration/air-478-0024-apply-2026-11-18.md)). The store is installed but contains no confirmed recovery intents; owner confirmation, canary and bulk recovery require separate GOs under [AIR-478](https://trello.com/c/IbsSCRce).
