@@ -1369,9 +1369,9 @@ The schema does not forbid deleting a recommendation (a merge unites duplicates 
 
 Indexed reads: members of a collection by the primary keys of the recommendation, addition and exclusion tables; collections of a Film by the `*_by_film` indexes; global exclusions by primary key; open imports by `collection_import_by_collection`; unprocessed and unresolved items by `collection_import_item_by_outcome`.
 
-## Release facts of a Film (migration 0120, not applied)
+## Release facts of a Film (migration 0120, applied 30 Dec 2026)
 
-[`migrations/0120_film_release.sql`](../../../migrations/0120_film_release.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5) follows a complete version 119. It is inert: it seeds and backfills nothing, and no code reads or writes the new objects yet. Procedure: [apply runbook](../../runbooks/film-release-apply.md).
+[`migrations/0120_film_release.sql`](../../../migrations/0120_film_release.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5) follows a complete version 119. The migration itself seeds and backfills nothing. Catalog Enrichment writes both objects ([release facts](../../runbooks/film-release-facts.md)); a release row is always `complete` and is never `due`. Procedure: [apply runbook](../../runbooks/film-release-apply.md).
 
 `film_release` (STRICT, `WITHOUT ROWID`) is owned by Film metadata, to be written only by Catalog Enrichment. One mutable row per observed Film:
 

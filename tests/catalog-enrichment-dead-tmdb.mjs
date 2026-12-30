@@ -83,7 +83,7 @@ for(const failures of [19,155]){
  sqlite(w.file,"UPDATE catalog_enrichment_state SET failures="+failures+",failure_signature='not_found' WHERE part<>'film' AND source='tmdb'");
  assert.deepEqual((await attempt(w,up)).reason,'tmdb_successor');
  assert.equal((await attempt(w,up,21)).state,'replan');
- assert.deepEqual(rows(w.file,"SELECT DISTINCT status,failures FROM catalog_enrichment_state WHERE part<>'film' AND source='tmdb'").map(r=>[r.status,r.failures]),[['due',0]]);
+ assert.deepEqual(rows(w.file,"SELECT DISTINCT status,failures FROM catalog_enrichment_state WHERE part NOT IN ('film','release') AND source='tmdb'").map(r=>[r.status,r.failures]),[['due',0]]);
 }
 // Wikidata proof: the same film.id takes the successor, the dead id is kept untrusted and still opens the Film.
 {

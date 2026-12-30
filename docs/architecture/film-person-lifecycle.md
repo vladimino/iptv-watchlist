@@ -457,6 +457,21 @@ flowchart TD
 
 > **AIR-727 update (D3, inert).** The measured-provenance half of the diagram is now code: `writeFilmFacts` writes the final plan's counts, the witness and the attribution into the receipt's applied UPDATE for the scoped operations, the exact settle is enabled (capability-gated, unreachable from today's digest-only readbacks), and the lifetime reports are receipt-derived reads while each EPG freeze is a payload stored by SQL in the terminal outcome's own batch on the existing immutable outcome row (staged additive schema, not applied; payload-less outcomes stay unknown) with late commits visible only as live residual ([schema contract](../reference/data/d1-schema.md#receipt-effect-measurement-schema-v63-adr-0244-part-t-accepted-not-applied)). The gate stays `off` until D4, so enforcement (`require`) is still the target, and the universal lifecycle above remains the accepted target, not current behaviour. The diagram is unchanged.
 
+## Release facts (current runtime, [ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5)
+
+```mermaid
+flowchart LR
+  plan["Producer step plans a Film with a TMDB movie or TV id"] --> row["release row: complete, recheck_at"]
+  detail["TMDB detail the step already fetched"] --> fact["film_release"]
+  catchup["Catch-up page (owner opens it)"] -->|"existing Films, spread over 168 h"| row
+  row -->|"recheck_at due, no other work runnable"| lane["recheck lane: movie or tv record"]
+  lane --> fact
+  lane --> row
+  fact --> read["readFilmReleaseStates: state computed at read"]
+```
+
+Catalog Enrichment is the only writer. The part is never `due`, so it takes no place in the work queue; the lane runs inside the existing drain, under its lease, control, pause and publication hold.
+
 ## One Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
 
 This section describes **current runtime** for the delivered LID-first, TMDB-first and Producer `requireExisting` paths. `writeFilmFacts` and default `applyEpgUnits` refuse a missing Film; an owed unit is recorded instead of minting on the live Producer path. Unified admission and `mutateFilm` remain the minting owners. Discovery admits a Film from a verified TMDB movie without a Letterboxd id; a verified lid is added only by a Letterboxd-first proof. Historical inferred import was repair, not a live mint, and its tooling is removed. Every other producer requires an existing Film. Natural acceptance of this runtime is recorded in evidence; an owed Producer sample of an unknown Film is not claimed here.

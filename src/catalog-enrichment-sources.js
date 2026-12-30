@@ -56,6 +56,12 @@ const tmdbAlternatives=list=>alternativesOf((Array.isArray(list?.titles)?list.ti
 export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,translations,images,alternative_titles&include_image_language=ru,en,null';
 const isoYear=value=>{const match=/^(\d{4})/.exec(String(value||''));return match?Number(match[1]):null;};
 const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+// ADR 0321 decision 5: the full TMDB date and status, each nullable. A date is never built from a year or completed from a part of one.
+export function releaseOf(json,dateField){
+ const date=json?.[dateField],status=typeof json?.status==='string'?json.status.trim():'';
+ const full=typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
+ return {date:full?date:null,status:status&&status.length<=40?status:null};
+}
 const hasId=item=>plainObject(item)&&(typeof item.id==='number'||(typeof item.id==='string'&&item.id!==''));
 // The director job as TMDB names it. A localized request (`ru-RU`) may return the role in Russian; the recognized strings are an explicit, tested set. A response that lists crew but names no recognized director is a readable
 // list without a director (ADR 0219, amendment of 2026-12-26): its cast is written, `directorsRecognized` is false and the producer records the gap `directors_not_recognized`. (Recorded `ru-RU` responses and an `en-US`
@@ -93,6 +99,7 @@ export function parseTmdb(json,id){
   title:selectRussianTitle(json.translations),
   alternatives:tmdbAlternatives(json.alternative_titles),
   detail:tmdbDetailOf(json),
+  release:releaseOf(json,'release_date'),
  };
 }
 export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
@@ -233,7 +240,22 @@ export async function fetchTmdbTv(env,{id,coordinator=null,fetchImpl=fetch,timeo
  let json;
  try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
  if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
- return {status:'ok',httpStatus:response.status,credits:readTvCredits(json.aggregate_credits)};
+ return {status:'ok',httpStatus:response.status,credits:readTvCredits(json.aggregate_credits),release:releaseOf(json,'first_air_date')};
+}
+
+// The release facts alone (ADR 0321 decision 5), for the recheck of a Film no other work asks TMDB about.
+export async function fetchTmdbRelease(env,{id,tv=false,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/'+(tv?'tv/':'movie/')+id;
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',release:releaseOf(json,tv?'first_air_date':'release_date')};
 }
 
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
