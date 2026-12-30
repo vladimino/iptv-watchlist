@@ -20,7 +20,7 @@ const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&sub
 // The health read adds the view index, the profile, the prediction queue, the continuation record: single objects (the posters are D1, AIR-816), no lease, no ledger.
 // The prediction recovery assessment of one film reads what prediction_film_diagnostics reads plus the runner lease and the latest run: single objects, no list.
 // The seed has no generation catalog copy, so the shared loader falls back to the root one.
-const ADMIN_RECOVERY_ROUTE='/api/admin/prediction-recovery?film=w1',ADMIN_RECOVERY_KEYS=['enrichment/films/w1/fingerprint.json','enrichment/films/w1/predictions.json','enrichment/latest-run.json','enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/runner-lease.json','enrichment/view-index.json','epg/discovered-films.json','epg/generations/run-1/discovered-films.json','epg/generations/run-1/programme.json','epg/published-generation.json'];
+const ADMIN_RECOVERY_ROUTE='/api/admin/prediction-recovery?film=w1',ADMIN_RECOVERY_KEYS=['enrichment/films/w1/fingerprint.json','enrichment/films/w1/predictions.json','enrichment/latest-run.json','enrichment/profile/current.json','enrichment/runner-lease.json','enrichment/view-index.json','epg/discovered-films.json','epg/generations/run-1/discovered-films.json','epg/generations/run-1/programme.json','epg/published-generation.json'];
 // The discovery recovery assessment of one observation reads the pointer, the unresolved index manifest (and, when it
 // names records, one shard) and, only when that key is not in it, the verified-observation manifest. Then the
 // continuation, the status and the lease. Its receipt route reads one action record. No ledger, no map body.

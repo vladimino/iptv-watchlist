@@ -23,7 +23,7 @@ const NOW=Date.now();
 await world.env.BUCKET.put('enrichment/prediction-queue.json',JSON.stringify({hotPending:['tmdb_1'],coldPending:[],pending:['tmdb_1']}));
 const after=await measure(queueOnly);
 assert.equal(after.statements,0);assert.equal(after.catalogReads,0);
-assert.equal(after.snapshot.queueStatus,'not_recorded');assert.equal(after.snapshot.queue,null);
+assert.equal(after.snapshot.queueStatus,'not_recorded');assert.equal('queue' in after.snapshot,false);
 const answered=page(after.snapshot,{limit:20},NOW);
 assert.equal(answered.status,'unavailable');assert.equal(answered.cause,'queue_not_recorded');
 assert.equal(answered.items.length,0,'no row comes from the stored queue');
@@ -32,7 +32,7 @@ assert.doesNotMatch(JSON.stringify(answered),/tmdb_\d/);
 // The overview on the `legacy` route of a wired reader: the stored queue exists and is not read.
 world.ctx.PredictionComputedDiagnostics={readerFor:()=>({operation:({legacy})=>legacy({route:'legacy'})})};
 const legacyOverview=await vm.runInContext('loadPredictionDiagnosticSnapshot',world.ctx)(world.env);
-assert.equal(legacyOverview.queueStatus,'not_recorded');assert.equal(legacyOverview.queue,null);
+assert.equal(legacyOverview.queueStatus,'not_recorded');assert.equal('queue' in legacyOverview,false);
 const overview=vm.runInContext('predictionQueueOverview',world.ctx)(legacyOverview,NOW);
 assert.equal(overview.state,'unavailable');assert.equal(overview.cause,'queue_not_recorded');assert.equal(overview.pending.total,null);
 delete world.ctx.PredictionComputedDiagnostics;

@@ -199,66 +199,7 @@ flowchart LR
 
 ## Queue writes
 
-On the legacy route (not while `film_id` serves) the prediction runner and the owner reconcile are the writers of the queue object `enrichment/prediction-queue.json`. Every writer, with or without a lease, goes through the same conditional write ([ADR 0064](../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31).
-
-```mermaid
-flowchart TD
-    runner["Prediction runner:<br/>batch start rebuilds;<br/>batch submit, complete<br/>advance the stored queue"]
-    reconcile["Owner queue<br/>reconcile"]
-    read["Read the queue<br/>and its etag"]
-    kind{"Rebuild, or<br/>record one change?"}
-    inputs["Read profile, derived view index,<br/>catalogue; published programme<br/>if the queue's generation differs"]
-    build["Rebuild membership;<br/>carry retries including exhausted holds,<br/>last batch and counters from the queue read"]
-    amend["Apply the run's<br/>bookkeeping, if any"]
-    change["Apply the change to<br/>the queue read; retry records<br/>only grow; written films<br/>leave the queue"]
-    fence["Renew the caller's lease,<br/>if it holds one"]
-    put{"Commit the queue:<br/>D1 generation when the schema v7 marker is d1,<br/>otherwise the object etag"}
-    done["Queue written"]
-    again["Short pause,<br/>start again"]
-    conflict["prediction_queue_conflict:<br/>this caller writes nothing"]
-    marked["Runner retry: the run record<br/>keeps it marked; the stop, else<br/>the next start, writes it first;<br/>until then no run starts"]
-    intents[("D1 recovery intents<br/>and revision (ADR 0165);<br/>no tables until 0024")]
-    closed["Installed store unreadable<br/>or partial: fail closed,<br/>this caller writes nothing"]
-    bridge["Canonical Film bridge (D1):<br/>stored id of every owner-cohort film<br/>to its catalogue key (ADR 0201)"]
-    runner --> read
-    reconcile --> read
-    read --> kind
-    kind -->|rebuild| inputs
-    inputs --> build
-    build --> amend
-    amend --> fence
-    fence --> put
-    kind -->|retry record<br/>or idle check| change
-    change --> put
-    put -->|yes| done
-    put -->|no, attempts left| again
-    again -.->|re-read| read
-    put -->|no, after 5 attempts| conflict
-    conflict -.->|runner failure| marked
-    intents -.->|revision moved:<br/>recovery_changed| kind
-    intents -.->|a denied version<br/>is not current| build
-    intents -.->|read fails| closed
-    intents -.->|stored ids| bridge
-    bridge -.->|film keeps its<br/>stored id| build
-    bridge -.->|read fails| closed
-```
-
-The runner's batch submit and `complete` take the left branch only when the stored queue fails the advance gate (another programme, profile, contract or registry); otherwise they read the stored queue and record one change, so a Discovery chunk that moves the Discovery generation cannot fail them ([ADR 0113](../adr/0113-prediction-runner-advances-persisted-queue.md)). A conflict means another writer committed after this one read the queue. While the marker is not `d1`, that commit is the object etag. On schema version 7 or newer while this domain is installed and the marker is still `r2`, the writer records an intent with the generation claim and deletes it only after the put returns. A put that throws keeps the intent. A queue or lease head captured before these tables existed does not put after the marker is `d1`; the caller opens the head again. A load or activation that still sees the intent does not copy the snapshot. When the schema v7 marker is `d1`, the condition is the D1 generation, and the object is the mirror. The writer starts again from the stored queue, so no retry record, batch summary or counter is lost. A writer holding an older programme or profile cannot overwrite a newer queue. A put that throws has an unknown outcome and is not repeated. A runner failure is saved on the run record before the queue write, so a write that fails every attempt leaves it marked, not lost. The run's stop writes it again. If that fails too, the next start writes it before acquiring the runner lease, or starts nothing. Each caller's handling of `prediction_queue_conflict` is in the [runner reference](../reference/api/prediction-runner.md#queue-writes). Leases still serialize runs; they are not what keeps the queue consistent.
-
-A submit writes no view-index entry: the view index is always derived from the D1 prediction rows ([view index contract](../reference/domain/view-index-read-model.md), [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)), and the queue rebuild reads that derived index. `updateViewIndex` is removed. The [queue ADR](../adr/0015-queued-prediction-recovery.md) specifies hot priority, lease and retry limits. [Actual ratings](../reference/api/enrichment.md) remain independent evidence, not an answer passed into model prompts. The confirmed `watched` and `actualRating` values the catalogue exclusion reads follow the ratings marker ([ADR 0084](../adr/0084-d1-authoritative-ratings.md), Proposed). They come from the relational Personal facts; where that marker is not `d1` with cutover `open` the read refuses (503) instead of serving a raw object. These diagrams do not change. No prediction run was started to draw this diagram.
-
-### Scoped recovery intent is a rebuild input, not a queue writer (ADR 0165, Accepted)
-
-An owner-confirmed recovery intent ([ADR 0165](../adr/0165-scoped-prediction-recovery-intent.md); [contract](../reference/api/admin-actions.md#scoped-prediction-recovery-intent)) is stored in D1 (`prediction_recovery_*`, migration `0024`, applied to production on 18 Nov 2026; [evidence](../evidence/d1-migration/air-478-0024-apply-2026-11-18.md)). It does not appear among the queue writers above because it never writes the queue: the owner-only confirm writes intent rows only, and the freshness rule reads them as one more input of every rebuild and of the runner's per-film checks. A denied version makes the film outstanding at the next ordinary rebuild (the advance gate answers `recovery_changed` when the intent revision moved), so the ordinary lane, priority, retry budget, lease and batch v2 validation apply. The first new version the runner commits satisfies the intent. In the diagram the intent store is a read-only input (dotted): its revision feeds the rebuild decision and its denied versions feed the rebuild; it has no edge into the commit. An installed store that cannot be read, or a partial table set, ends the caller's attempt before any queue write, so a recovery film's retry record is never dropped on an unreadable answer; only the absent migration reads as no intents.
-
-
-### A recovered film keeps its stored id as the queue key ([ADR 0201](../adr/0201-recovery-admits-stored-letterboxd-id-via-catalog-film.md), Accepted)
-
-A film the owner watched leaves the watchlist, so the admitted catalogue holds it as `tmdb_<n>` while its prediction pointer, fingerprint and lineage stay under the stored Letterboxd id. During a rebuild the queue reads the stored ids of every film an owner cohort ever named (active, settled or cancelled; at most 1000, over that the rebuild fails closed) and resolves each through the canonical Film bridge (trusted claims only, no title or year matching, eight reads at a time). A verified negative (absent, retired or conflicting identity) leaves the film unaliased; any other read failure is thrown and nothing is saved. The catalogue film is then presented under its stored id, so the derived index, the intent overlay and the manifest agree on one key, and the film is never turned back into a second `tmdb_<n>` film when its intent expires. The owner-only preview admits a film against the same membership the rebuild uses (the live D1 watchlist snapshot over the completed programme, [ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md)), not against the published programme, so a film that left the watchlist and is still in the published programme under its Letterboxd id is admitted by its current catalogue key; an unreadable membership fails the preview closed. The same alias rule admits a stored id in the owner-only preview and resolves its metadata in the batch read (`readFilmsById`). Films with no current catalogue entry are not admitted by it.
-
-### Recovery slots in the batch manifest (ADR 0197, Accepted)
-
-The selection step of the batch start ([ADR 0197](../adr/0197-recovery-slots-in-the-ordinary-batch-manifest.md)) reads the same intent overlay as the freshness rule. Before the ordinary hot-first order it fills at most `max(1, floor(N * 0.4))` of the `N` manifest slots (none for `N = 1`) with films that have an active, owner-confirmed intent and are queued in either lane, oldest confirmed cohort first, each only while its stored version is still the one the intent denies. The ordinary order then fills the remaining slots, with the fingerprint migration share applied to those; the quota is a hard cap, so films with an active intent that did not take a recovery slot stay out of the ordinary fill, and recovery probing has its own read bound. The selection reads the queue and writes nothing: lane, priority, retry records and queue membership are the rebuild's own, and the lease, validation, durable hold, idempotent submit and immutable lineage that follow the manifest are unchanged. Retry backoff and an exhausted budget are never bypassed, a pinned call is not reordered, and an unreadable recovery store ends the start before any manifest. The sequence above shows the preflight; the share is a rule inside its selection step, so no other diagram changes.
+Retired with AIR-892: the Worker has no writer and no reader of the stored prediction queue (`enrichment/prediction-queue.json` or the `prediction_queue` table). Selection is computed from D1 at the `film_id` route. How the queue was written is recorded in [ADR 0064](../adr/0064-prediction-queue-conditional-writes.md).
 
 ## Target prediction ownership (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
 
@@ -293,7 +234,7 @@ flowchart TD
         w1["Runner settle and retry"]
         w4["queue/reconcile"]
     end
-    doc[("prediction_queue: one JSON document, chunks rewritten whole")]
+    doc[("prediction_queue: retired document, frozen")]
     r2m[("R2 mirrors: queue, predictions.json, fingerprint.json")]
     sel["Batch start: decode whole document, take hot lane else cold lane"]
     prog["programme.json or admission payload or watchlist.json: model metadata"]

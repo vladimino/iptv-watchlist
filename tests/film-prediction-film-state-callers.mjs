@@ -140,19 +140,13 @@ async function observe(fn){
  assert.equal(relational(),before,'no relational read under the legacy route');
 }
 
-// A2. the OLD queue and index hold work for tmdb_1: pending in the hot lane with a retry record. The legacy branch reports it; the addressed branch must neither read nor reinterpret it
-const pendingLegacy=await (async()=>{
- const key=vm.runInContext('predictionQueueKey',w.ctx),q=structuredClone(await vm.runInContext('loadJSON',w.ctx)(w.env,key));
- q.hotPending=[...(q.hotPending||[]),'tmdb_1'];
- q.retries={...(q.retries||{}),tmdb_1:{attempts:2,kind:'validation_error',scope:'item',failedAt:'2026-12-10T09:00:00.000Z',retryAt:'2099-01-01T00:00:00.000Z',lastRunId:'r0'}};
- await PredictionD1.saveMutable(w.env,key,q);
+// A2. the OLD queue document of the retired runner holds work for tmdb_1: pending in the hot lane with a retry record. Neither branch reads it (AIR-892).
+{
+ w.records.set('enrichment/prediction-queue.json',{schemaVersion:3,pending:['tmdb_1'],hotPending:['tmdb_1'],coldPending:[],retries:{tmdb_1:{attempts:2,kind:'validation_error',scope:'item',failedAt:'2026-12-10T09:00:00.000Z',retryAt:'2099-01-01T00:00:00.000Z',lastRunId:'r0'}}});
  route={route:'legacy',token:'m1'};
  const out=plain(await diag('tmdb_1'));
- assert.equal(out.lane,'hot','the old queue holds tmdb_1');assert.equal(out.retry.classification,'validation_error');assert.equal(out.index,'agreed');
- assert.equal(out.identity.pointer.queue,'tmdb_1');
- return out;
-})();
-void pendingLegacy;
+ assert.equal(out.lane,'unknown');assert.equal(out.cause,'no_queue_document');assert.equal(out.retry.classification,'unknown');assert.equal(out.identity.pointer.queue,'unknown');
+}
 
 // H. AIR-918 third review: the legacy RECOVERY overlay is a second authority of currency; under film_id the diagnostic never consults it. A NON-EMPTY active old intent denies the old prediction version under the legacy
 // tokens; the relational diagnostic neither reads that intent nor asserts currency it could not prove (compatibility only, current/stale unknown), and a pure "not current" would stay final.
@@ -263,7 +257,7 @@ void pendingLegacy;
  // an unchanged pin answers from the old authority (the route is read twice, nothing relational)
  reads=0;routeScript=()=>{reads++;return {route:'legacy',token:'m1'};};
  const steady=await observe(()=>diag('tmdb_1'));routeScript=null;
- assert.equal(reads,2);assert.equal(steady.relational,0);assert.equal(steady.out.lane,'hot','the old queue answers under a steady legacy pin');
+ assert.equal(reads,2);assert.equal(steady.relational,0);assert.deepEqual([steady.out.cause,steady.out.fingerprint.presence],['no_queue_document','recorded'],'the old records answer under a steady legacy pin; the old queue never does');
  // an unreadable route
  const broken=S.createFilmStateReader({facade:F.createPredictionReadFacade({repository:R.createFilmPredictionRepository(readDb),legacy:S.legacySentinel,readRoute:async()=>{throw new Error('down');}})});
  w.ctx.PredictionFilmState={readerFor:()=>broken};
