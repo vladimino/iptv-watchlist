@@ -44,7 +44,7 @@ Quality is not a stored queue. These classes are filters over the projection the
 
 | Queue code | Rule on the supplied projection |
 | --- | --- |
-| `localization-missing` | `localization.status === 'missing'` (a Russian original of a Russian or Soviet Film is `original`, not `missing`: [rule](../api/admin.md#all-catalogue-queues)) |
+| `localization-missing` | `localization.status === 'missing'` (a Russian original of a Russian or Soviet Film, or of one with no recorded country, is `original`, not `missing`: [rule](../api/admin.md#all-catalogue-queues)) |
 | `localization-provisional` | `localization.status === 'provisional'` |
 | `localization-conflict` | `localizationConflicts.length > 0` |
 | `identity-unresolved` | `identity.status === 'unresolved'` |

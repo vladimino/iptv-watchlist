@@ -106,13 +106,13 @@ exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identit
 const titled = await walk('films', 'localization-missing', '&limit=2');
 assert.deepEqual([titled.found, titled.pages.reduce((sum, page) => sum + page.examined, 0)], [['film:j-prog', 'film:g-new', 'film:h-old', 'film:d-bare'], 4]);
 
-// Owner rule (30 Dec 2026): a Russian or Soviet Film with a Russian original title is not missing one; a Latin or Ukrainian original, or another country, still is.
+// Owner rule (30 Dec 2026): a Russian or Soviet Film, or one with no country, with a Russian original title is not missing one; a Latin or Ukrainian original, or another country, still is.
 const origin = (id, title, country) => [film(id, null), `UPDATE film SET original_title=${q(title)} WHERE id=${q('film:' + id)};`,
   `INSERT INTO film_production_country (film_id,country_code,position) VALUES (${q('film:' + id)},${q(country)},0);`];
 exec(file, /CREATE TABLE (IF NOT EXISTS )?film_production_country[\s\S]*?;\n/.exec(fs.readFileSync(new URL('../migrations/0116_film_tmdb_detail.sql', import.meta.url), 'utf8'))[0]);
-exec(file, [...origin('k-ru', 'Чужой звонок', 'RU'), ...origin('l-su', 'Ёлки', 'SU'), ...origin('m-latin', 'F20', 'RU'), ...origin('n-ukr', 'Тіні', 'SU'), ...origin('o-kz', 'Дала', 'KZ')].join('\n'));
+exec(file, [...origin('k-ru', 'Чужой звонок', 'RU'), ...origin('l-su', 'Ёлки', 'SU'), ...origin('m-latin', 'F20', 'RU'), ...origin('n-ukr', 'Тіні', 'SU'), ...origin('o-kz', 'Дала', 'KZ'), film('p-none', null), `UPDATE film SET original_title='Ищите маму' WHERE id='film:p-none';`].join('\n'));
 const originals = (await walk('films', 'localization-missing', '&limit=2')).found;
-assert.deepEqual(['k-ru', 'l-su', 'm-latin', 'n-ukr', 'o-kz'].filter(id => originals.includes('film:' + id)), ['m-latin', 'n-ukr', 'o-kz']);
+assert.deepEqual(['k-ru', 'l-su', 'm-latin', 'n-ukr', 'o-kz', 'p-none'].filter(id => originals.includes('film:' + id)), ['m-latin', 'n-ukr', 'o-kz']);
 const missing = await walk('people', 'localization-missing');
 assert.deepEqual(missing.found, [PROG, HOLDER, CLAIMER, OUTSIDE].sort());
 const sparse = await walk('people', 'external-id-conflict');
