@@ -102,19 +102,21 @@ for(const source of ['watchlist','catalog']){
  assert.doesNotMatch(similar(source,'rare',null),/rare-badge/,source);
 }
 
-// The film page explains from stored facts only; a cut count is «не меньше».
+// The film page: figures from stored facts only, the tag beside the «Показы» heading; a cut count is «не меньше».
 const note=rarity=>{ctx.page={rarity};return run('filmRarityNote(page)');};
 assert.equal(note({status:'unknown'}),'');
 assert.equal(note({status:'not_rare'}),'');
 assert.equal(note(undefined),'');
-const span={days:60,airingDays:2,airingDaysExact:true,firstAiringDay:'2026-09-01'};
+const span={days:60,airingDays:3,airingDaysExact:true,firstAiringDay:'2026-09-01'};
 const text=note({status:'rare',window:span,lastAiringDay:'2026-10-02',episode:{startDay:'2026-10-14',previousAiringDay:'2026-09-01',firstKnown:false}});
-assert.match(text,/Известных дней показа за последние 60 дней: 2\./);
-assert.match(text,/Первый из них: 1 сентября 2026\./);
-assert.match(text,/Последний известный день показа: 2 октября 2026\./);
-assert.match(text,/До нынешнего появления фильм показывали 1 сентября 2026\./);
-assert.match(note({status:'rare',window:{...span,airingDays:6,airingDaysExact:false,firstAiringDay:null},lastAiringDay:null}),/не меньше 6\./);
-assert.match(note({status:'rare',window:{...span,airingDays:0,firstAiringDay:null},lastAiringDay:null,episode:{firstKnown:true}}),/известных дней показа нет\. Нынешнее появление в программе: первое известное\./);
+assert.match(text,/<dt>За 60 дней<\/dt><dd>3 <small>дня показа<\/small>/);
+assert.match(text,/<dt>Прошлый раз<\/dt><dd>1 сентября<\/dd>/);
+assert.doesNotMatch(text,/2 октября|Редкий гость/);
+assert.match(note({status:'rare',window:span,lastAiringDay:'2027-01-02',episode:{previousAiringDay:'2026-12-01'}}),/<dd>1 декабря 2026<\/dd>/);
+assert.match(note({status:'rare',window:{...span,airingDays:6,airingDaysExact:false},lastAiringDay:null}),/<dd>не меньше 6 <small>дней показа/);
+assert.match(note({status:'rare',window:{...span,airingDays:0},lastAiringDay:null,episode:{firstKnown:true}}),/<dd>0 <small>дней показа.*первое известное появление/);
+ctx.page={filmId:'tmdb_1',rarity:{status:'rare',window:span},read:{availability:{state:'ok'}},shows:[]};
+assert.match(run('filmAvailability(page)'),/<h2>Показы<\/h2><span class="rare-badge"/);
 assert.match(source,/sections=watchlist,availability,personal,predictions,rarity'/);
 
 // One comet definition: the notification script draws no icon of its own, and both served scripts carry the shared one.
