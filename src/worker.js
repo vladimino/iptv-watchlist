@@ -4034,11 +4034,11 @@ async function handOffHourlyTick(controller,env){
  console.log(JSON.stringify({event:'hourly_tick_handoff',outcome:status===204?'done':'failed',status,ms:Date.now()-startedAt}));
 }
 // The placed side. A `fetch` handler may run only 30 seconds past its answer, so the answer waits for everything the tick left in `waitUntil`, also what is added meanwhile.
-async function runHandedOffTick(request,env,scheduled){
+async function runHandedOffTick(request,env,execution,scheduled){
  const firing=request.method==='POST'?await request.json().catch(()=>null):null;
  if(firing?.cron!==HOURLY_CRON||!Number.isFinite(firing.scheduledTime))return new Response(null,{status:404});
  const pending=[];
- await scheduled({cron:firing.cron,scheduledTime:firing.scheduledTime},env,{placed:true,waitUntil:promise=>pending.push(promise)});
+ await scheduled({cron:firing.cron,scheduledTime:firing.scheduledTime},env,{placed:true,waitUntil:promise=>{pending.push(promise);execution?.waitUntil(promise);}});
  for(let done=0;done<pending.length;){const batch=pending.slice(done);done=pending.length;await Promise.allSettled(batch);}
  return new Response(null,{status:204});
 }
@@ -4104,7 +4104,7 @@ const userReadLabel=pathname=>USER_READ_PATHS.has(pathname)?pathname:USER_READ_F
 const D1_COST_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
 async function observeUserReadCost(request,env,execution,scheduled){
  // ADR 0331: the handed-over hourly tick, not a user request.
- if(request.url===HOURLY_TICK_URL)return runHandedOffTick(request,env,scheduled);
+ if(request.url===HOURLY_TICK_URL)return runHandedOffTick(request,env,execution,scheduled);
  const path=request.method==='GET'?userReadLabel(new URL(request.url).pathname):null;
  const metered=path&&typeof CatalogEnrichmentDrain!=='undefined'?CatalogEnrichmentDrain.countingRequestEnv(env):null;
  if(!metered)return observeUserRead(request,await routeRequest(request,env,execution));

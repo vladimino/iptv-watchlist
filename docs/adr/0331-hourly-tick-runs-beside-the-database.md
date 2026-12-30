@@ -43,6 +43,7 @@ Not decided: placement of the other crons; any change to what the tick reads.
 - The hourly tick has the same duration wherever Cloudflare starts the cron.
 - Placement applies to every `fetch` request of the Worker, so page and MCP requests also run next to the database. A request from far away gains one long round trip between the visitor and the Worker and saves it on every D1 call.
 - One more request of the Worker per hour. The CPU limit of the Worker applies to the placed request as it did to the cron.
+- Page requests, MCP requests and the tick now run in one location and may share an isolate and its 128 MB of memory. No memory failure of a request is expected from this; it is watched after the deploy.
 - The region follows the D1 primary: if the database moves, the setting must move with it.
 - A broken handoff stops the whole hourly tick. It shows as `hourly_tick_handoff` with outcome `failed` and as the Monitor's dead-man ping missing.
 
