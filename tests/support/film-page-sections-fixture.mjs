@@ -1,5 +1,5 @@
-// What the typed Film read with `?sections=watchlist,availability,personal,predictions` answers (docs/reference/api/catalog.md "Film page sections"), for page tests.
-export const FILM_SECTIONS_QUERY='?sections=watchlist,availability,personal,predictions';
+// What the typed Film read with `?sections=watchlist,availability,personal,predictions,rarity` answers (docs/reference/api/catalog.md "Film page sections"), for page tests.
+export const FILM_SECTIONS_QUERY='?sections=watchlist,availability,personal,predictions,rarity';
 // Sections of a Film about which D1 holds exactly what a loaded programme row and its view-index item hold.
 export function sectionsOf(row,item={}){
  const fact=value=>value===undefined||value===null?{state:'unknown'}:{state:'present',value};

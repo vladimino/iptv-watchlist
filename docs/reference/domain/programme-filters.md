@@ -50,7 +50,7 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 ## Shared sidebar behaviour (AIR-1106)
 
 - **«Просмотрено?»** reads «Все / Да / Нет» (AIR-1203) on the main page, `/films`, a Person page and `/guide`; each page keeps its logic and address values (`viewing=rewatch|new`, `cseen=yes|no`, `status=watched|unmarked`, the guide's `watched` filter).
-- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
+- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду», «Редкие гости» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
 - **«Сбросить»** is on all three sidebars and carries the number of selected filters, «Сбросить (N)». The search text, period and order are not counted; the two ends of a year range are one filter. On `/films` and `/guide` it is disabled with nothing selected; on the main page it stays enabled while the address still carries any filter, search, period or order. On `/guide` it clears the three filters and keeps the channel. The collapsed sidebar on a phone says «выбрано: N».
 
 ## «Моя оценка» (own rating range)
@@ -74,9 +74,11 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 - «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
 
-## «Редкие гости» (server filter)
+## «Редкие гости»
 
-`rare=1` of `GET /api/catalog/available` and `GET /api/catalog/search` keeps Films whose [airing rarity](../api/catalog.md#airing-rarity-air-1272) is `rare`, in the statement that selects the page, before its limit, and combines with every other filter by AND. It changes no availability, prediction floor, Watchlist membership or watched exclusion. It is refused, never empty, while the projection is not reliable. The pages have no control for it yet, and saved presets do not store it.
+`rare=1` of `GET /api/catalog/available` and `GET /api/catalog/search` keeps Films whose [airing rarity](../api/catalog.md#airing-rarity-air-1272) is `rare`, in the statement that selects the page, before its limit, and combines with every other filter by AND. It changes no availability, prediction floor, Watchlist membership or watched exclusion. It is refused, never empty, while the projection is not reliable.
+
+On the main page it is the switch «Редкие гости» after «Особо жду» (AIR-1273), URL `rare=1`, kept by «Сценарии», cleared by «Сбросить», combined with every other filter by AND. The browser narrows programme cards, the shortlist and the counters by `rarity.status`; the Finds are also cut on the server. The switch is hidden while no answer carries `rarity`, unless it is already on; then the page says the filter is unavailable, with no counters, and does not read it as an empty result. «Программа» and «Фильмы» have no rarity filter.
 
 ## «Сценарии» on the pages (AIR-1106)
 
