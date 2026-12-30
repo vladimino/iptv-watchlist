@@ -237,6 +237,7 @@ function applyCollectionScreen(id,navigation){
  document.documentElement?.classList?.toggle('collection-screen',!!collectionScreen);
  const root=$('#collection-screen');if(root)root.hidden=!collectionScreen;
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
+ if(typeof markNav==='function')markNav();
  if(!collectionScreen)return;
  if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
   replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
@@ -371,8 +372,8 @@ function applyPersonScreen(route,navigation){
 // The main navigation: «page» on the section's own address, «true» on a Person page inside «Люди», nothing on a Film page.
 function markNav(){
  const path=new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';
- const current=personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
- for(const name of ['home','films','people','events','guide']){
+ const current=typeof collectionScreen!=='undefined'&&collectionScreen?['lists','true']:personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
+ for(const name of ['home','films','people','lists','events','guide']){
   const link=$('#nav-'+name);if(!link)continue;
   if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
  }
