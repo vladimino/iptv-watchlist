@@ -273,21 +273,26 @@ async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subsc
 
 // ---- writes ----
 // Every notification statement is conditioned on the episode still being the one the pass decided on (compare-and-set) and on the reason not existing anywhere in the Film family,
-// so a repeat or an overlapping pass adds nothing. `find` is once per Film ever; `anticipated` once per episode (with the values a merge kept); `person` once per episode and Person (any of its merged ids).
+// so a repeat or an overlapping pass adds nothing. `find` is once per Film ever; `anticipated` once per episode (with the values a merge kept); `person` once per Film ever (the Persons of that one episode are all listed).
 // `person` applies to a silent episode too, so its compare-and-set does not require a non-silent one.
 const casOf=(filmId,film,kind)=>({sql:'EXISTS (SELECT 1 FROM film_show_episode WHERE film_id=? AND episode_at=?'+(kind==='person'?'':' AND silent=0')+')',params:[filmId,film.episodeAt]});
 // The kinds that exclude a reason: `rare` and `rare_find` are one class.
 const classOf=kind=>RARE_KINDS.includes(kind)?RARE_KINDS:[kind];
-const absent=(film,reason)=>({
- sql:'NOT EXISTS (SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind IN (SELECT value FROM json_each(?)) AND r.subject_id IN (SELECT value FROM json_each(?))'
-  +(reason.kind==='find'?'':' AND x.episode_at IN (SELECT value FROM json_each(?))')+')',
- params:[list(film.family),list(classOf(reason.kind)),list(reason.subjects),...(reason.kind==='find'?[]:[list([film.episodeAt,...film.merged])])],
-});
+const HELD_SQL='SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind IN (SELECT value FROM json_each(?))';
+const SUBJECT_SQL='r.subject_id IN (SELECT value FROM json_each(?))',EPISODE_IN_SQL='x.episode_at IN (SELECT value FROM json_each(?))';
+// `person` is once per Film (ADR 0291 amendment 9): a notification of an earlier episode with any Person stops it; inside the current episode each Person is added once.
+const absent=(film,reason)=>{
+ const family=[list(film.family),list(classOf(reason.kind))],subjects=list(reason.subjects),ats=list([film.episodeAt,...film.merged]);
+ if(reason.kind==='find')return {sql:'NOT EXISTS ('+HELD_SQL+' AND '+SUBJECT_SQL+')',params:[...family,subjects]};
+ if(reason.kind==='person')return {sql:'NOT EXISTS ('+HELD_SQL+' AND (NOT '+EPISODE_IN_SQL+' OR '+SUBJECT_SQL+'))',params:[...family,ats,subjects]};
+ return {sql:'NOT EXISTS ('+HELD_SQL+' AND '+SUBJECT_SQL+' AND '+EPISODE_IN_SQL+')',params:[...family,subjects,ats]};
+};
 function reasonStatements(filmId,film,reasons,notes,now){
  const ats=[film.episodeAt,...film.merged];
  const family=notes.filter(note=>film.family.includes(note.film_id));
  const own=family.filter(note=>ats.includes(note.episode_at));
- const fresh=reasons.filter(reason=>!(reason.kind==='find'?family:own).some(note=>note.reasons.some(([kind,subject])=>classOf(reason.kind).includes(kind)&&reason.subjects.includes(subject))));
+ const earlier=family.some(note=>!ats.includes(note.episode_at)&&note.reasons.some(([kind])=>kind==='person'));
+ const fresh=reasons.filter(reason=>!(reason.kind==='person'&&earlier)&&!(reason.kind==='find'?family:own).some(note=>note.reasons.some(([kind,subject])=>classOf(reason.kind).includes(kind)&&reason.subjects.includes(subject))));
  if(!fresh.length)return [];
  const target=own.sort((a,b)=>(b.film_id===filmId&&b.episode_at===film.episodeAt)-(a.film_id===filmId&&a.episode_at===film.episodeAt)||a.id-b.id)[0];
  const statements=[];

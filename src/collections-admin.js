@@ -3,7 +3,7 @@
 import {database,many,one} from './film-person-authority.js';
 import {titlesOf} from './collections-read.js';
 import {notRemoved} from './film-removal-sql.js';
-import {resolveItem} from './collections-import.js';
+import {resolveItems} from './collections-import.js';
 import {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection} from './collections-store.js';
 
 export const UNSETTLED_PAGE=50;
@@ -55,8 +55,7 @@ export async function readHistory(env,{collectionId}={}){
 }
 
 // What the catalogue says about an unsettled item NOW, by the import's own identity rule; the stored outcome is not changed by it.
-async function currentOf(db,item,collectionId){
- const answer=await resolveItem(db,item);
+async function currentOf(db,item,answer,collectionId){
  // Only an item that was never processed may still be admitted: a stored refusal or mismatch is an answer, not an invitation.
  if(answer.admit)return {state:item.outcome==='pending'?'admissible':'absent'};
  if(!answer.filmId)return {state:'unidentified',reason:answer.reason};
@@ -75,8 +74,8 @@ export async function readUnsettled(env,{collectionId,afterImport='',afterItem='
  const rows=await many(db,'SELECT i.*,p.collection_id,p.source_key,p.state,p.started_at,s.name AS source_name,s.url AS source_url,c.name AS collection_name FROM collection_import_item i JOIN collection_import p ON p.import_key=i.import_key'
   +" JOIN collection_source s ON s.source_key=p.source_key JOIN collection c ON c.id=p.collection_id WHERE i.outcome IN ('pending','unresolved','refused') AND (?='' OR p.collection_id=?) AND (i.import_key>? OR (i.import_key=? AND i.item_key>?)) ORDER BY i.import_key,i.item_key LIMIT ?",
   [only,only,afterImport,afterImport,afterItem,UNSETTLED_PAGE+1]);
- const page=rows.slice(0,UNSETTLED_PAGE),current=[];
- for(const row of page)current.push(await currentOf(db,row,row.collection_id));
+ const page=rows.slice(0,UNSETTLED_PAGE),current=[],answers=await resolveItems(db,page);
+ for(const [index,row] of page.entries())current.push(await currentOf(db,row,answers[index],row.collection_id));
  const films=await filmsOf(env,db,[...new Set(current.map(entry=>entry.filmId).filter(Boolean))],deps.readTitles);
  const last=page.at(-1);
  return {
