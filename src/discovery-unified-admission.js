@@ -3,7 +3,7 @@
 // document: the proof is recomputed from the committed `discovery_admission` row the caller already stored. `applyDiscoveryAdmission` remains the historical
 // `mutateFilm` unit and is not called from here.
 import {database,failed,many,one} from './film-person-authority.js';
-import {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest} from './film-admission-unified.js';
+import {TMDB_MOVIE_PROOF_KIND,admitTmdbMany,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 const CURRENT_SQL="SELECT film_id,tmdb_id,media_kind,canonical_identity,observation_key,generation,state,payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'";
@@ -41,6 +41,25 @@ export async function reconcileDiscoveryMovie(env,tmdbId,{now}={}){
  const row=await one(database(env),CURRENT_SQL,[String(tmdbId)]);
  if(!row)return {outcome:'source_unavailable',terminal:false,reason:'source_unavailable'};
  return admitDiscoveryMovie(env,row,{now});
+}
+
+// The same for many movies: the current rows in one read, one bulk admission. -> Map tmdbId -> outcome. A movie without a result was not reached (the deadline) or the pass stopped (`failed`).
+const CURRENT_MANY_SQL="SELECT film_id,tmdb_id,media_kind,canonical_identity,observation_key,generation,state,payload_json FROM discovery_admission WHERE media_kind='movie' AND state='current' AND tmdb_id IN (SELECT value FROM json_each(?))";
+export async function reconcileDiscoveryMovies(env,tmdbIds,{now,deadline=null}={}){
+ const ids=tmdbIds.map(String);
+ const rows=new Map((await many(database(env),CURRENT_MANY_SQL,[JSON.stringify(ids)])).map(row=>[String(row.tmdb_id),row]));
+ const out=new Map(),inputs=[];
+ for(const id of ids){
+  const row=rows.get(id);
+  if(!row){out.set(id,{outcome:'source_unavailable',terminal:false,reason:'source_unavailable'});continue;}
+  const built=await discoveryMovieProof(row);
+  if(!built.ok)out.set(id,{outcome:'refused',terminal:true,reason:built.reason});
+  else inputs.push({tmdb:built.proof.tmdb,proof:built.proof,...(now!==undefined?{now}:{})});
+ }
+ const done=await admitTmdbMany(env,inputs,{deadline});
+ for(const {index,...value} of done.results)out.set(inputs[index].tmdb,value);
+ if(done.stopped)for(const {tmdb} of inputs)if(!out.has(tmdb))out.set(tmdb,{outcome:'failed',terminal:false,errorClass:done.stopped.code});
+ return out;
 }
 
 // Sweep helper for a direct caller. The live producer keeps its own sample and calls `reconcileDiscoveryMovie`, so this function is not that loop.

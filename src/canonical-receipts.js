@@ -344,6 +344,29 @@ function keyedOf(input){
  if(input?.operationKey===undefined&&input?.history===undefined)return null;
  return {operationKey:normalizeOperationKey(input.operationKey),history:normalizeFingerprint(input.history)};
 }
+// The two statements of ONE keyed reservation: the key's observed history, then the `pending` row (attempt 1).
+function keyedReservationStatements({values,operationKey,history}){
+ const guard=operationHistoryCondition({origin:values[2],operationKey,fingerprint:history});
+ return [[fenced.assertSql(guard.sql),guard.params],[INSERT_KEYED,[...values,operationKey]]];
+}
+const reservationValues=(request,generation,now,policy)=>[request.requestId,request.operation,request.origin,request.target.kind,request.target.id,request.digest,request.expectedRevision,generation,'pending',plus(now,policy.attemptWindowMs),now,now];
+// MANY keyed reservations in ONE batch (the bulk admission): every row or none. items: [{request, operationKey, history, now}]. A refused batch with the marker unchanged means a history moved: `operation_key_moved`.
+export async function reserveKeyedReceipts(env,{gate,items,policy=RETRY_POLICY}){
+ const statements=items.flatMap(({request,operationKey,history,now})=>keyedReservationStatements({values:reservationValues(normalizeRequest(request),gate.generation,now,policy),operationKey:normalizeOperationKey(operationKey),history:normalizeFingerprint(history)}));
+ try{await writeBatch(env,gate,statements);}
+ catch(error){if(error.code==='receipt_state_conflict')throw failed('operation_key_moved',error);throw error;}
+}
+// How a failed attempt's `pending` receipt is settled. A failed mark (the marker moved, the database refused, the batch had committed) leaves the receipt as it is, for the readback.
+export async function markFailedAttempt(env,{gate,requestId,attempt,error,clock,policy=RETRY_POLICY}){
+ const {errorClass,outcome}=classify(error);
+ const now=clock();
+ const current={requestId,state:'pending',attempts:attempt};
+ try{
+  if(outcome==='abandoned')await transition(env,gate,current,{kind:'abandoned',errorClass},now);
+  else await transition(env,gate,current,{kind:'failed',state:outcome,errorClass,nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);
+ }catch{/* the receipt stays pending and is settled by readback */}
+ return {errorClass,outcome};
+}
 // A producer must refuse to write canonical while this throws: without a receipt table the absence of a record proves nothing.
 export async function assertReceiptsAvailable(env){if((await receiptsStatus(env))==='no_schema')throw failed('receipt_schema_missing');}
 // ... and while the activation baseline is not recorded: no receipt may exist before it, and no change could be told from a pre-receipt one.
@@ -522,13 +545,7 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
  try{
   result=await run({gate,requestId:row.requestId,attempt,target:row.target,currentRevision,appliedStatements:()=>appliedStatements({requestId:row.requestId,attempt,target:row.target,now:clock()})});
  }catch(error){
-  const {errorClass,outcome}=classify(error);
-  const now=clock();
-  const current={...row,state:'pending',attempts:attempt};
-  try{
-   if(outcome==='abandoned')await transition(env,gate,current,{kind:'abandoned',errorClass},now);
-   else await transition(env,gate,current,{kind:'failed',state:outcome,errorClass,nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);
-  }catch{/* the marker moved or the database refused: the receipt stays pending and is settled by readback */}
+  const {errorClass,outcome}=await markFailedAttempt(env,{gate,requestId:row.requestId,attempt,error,clock,policy});
   return {ran:true,state:'pending',error,errorClass,outcome};
  }
  let after=null;
@@ -643,12 +660,10 @@ export async function receiptedWrite(env,input,hooks){
  let row=await readReceipt(env,request.requestId),created=false;
  if(!row){
   const now=clock();
-  const values=[request.requestId,request.operation,request.origin,request.target.kind,request.target.id,request.digest,request.expectedRevision,gate.generation,'pending',plus(now,policy.attemptWindowMs),now,now];
+  const values=reservationValues(request,gate.generation,now,policy);
   try{
-   if(keyed){
-    const guard=operationHistoryCondition({origin:request.origin,operationKey:keyed.operationKey,fingerprint:keyed.history});
-    await writeBatch(env,guarded,[[fenced.assertSql(guard.sql),guard.params],[INSERT_KEYED,[...values,keyed.operationKey]],...reserveExtra]);
-   }else await writeBatch(env,guarded,[[INSERT,values]]);
+   if(keyed)await writeBatch(env,guarded,[...keyedReservationStatements({values,operationKey:keyed.operationKey,history:keyed.history}),...reserveExtra]);
+   else await writeBatch(env,guarded,[[INSERT,values]]);
    created=true;
    row={requestId:request.requestId,operation:request.operation,origin:request.origin,target:request.target,contentDigest:request.digest,plannedRevision:request.expectedRevision,appliedRevision:null,markerGeneration:gate.generation,state:'pending',attempts:1,nextAttemptAt:plus(now,policy.attemptWindowMs),errorClass:null,createdAt:now,updatedAt:now,settledAt:null,...(keyed?{operationKey:keyed.operationKey}:{})};
   }catch(error){
