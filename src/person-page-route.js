@@ -208,6 +208,8 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
  return {programme:marks,of,linksRead:!!links};
 }
 const filmRowsOf=(env,ids)=>removalAware(sql=>many(database(env),sql(FILM_ROWS_SQL),[JSON.stringify(ids)])).then(list=>new Map(list.map(row=>[row.film_id,row])));
+// ADR 0322: `films[].rarity`, one keyed read for the page; no key while the projection gives no answer.
+const withRarity=(films,rarity)=>rarity?films.map(film=>({...film,rarity:rarity.get(film.filmId)})):films;
 async function filmsOf(env,page,options){
  const ids=page.map(film=>film.filmId);
  if(!ids.length)return {films:[],programme:options.programme||{state:'complete'}};
@@ -233,13 +235,14 @@ export async function filmCardFacts(rawEnv,params,{predictions=null,nowMs=Date.n
   if(!ids.length||ids.length>FILM_CARDS_MAX||!ids.every(id=>FILM_CARD_ID.test(id)))throw refuse('invalid','invalid_id');
   const gate=await orNull(opening(rawEnv)),env=gate?.env??rawEnv,authorities=await readFactAuthorities(env);
   const filmRows=filmRowsOf(env,ids);
-  const facts=await factsOf(env,ids,filmRows,{authorities,nowMs,predictions,directors:!!gate});
+  const [facts,rarity]=await Promise.all([factsOf(env,ids,filmRows,{authorities,nowMs,predictions,directors:!!gate}),rarityByFilm(env,ids)]);
   // ADR 0311: a removed Film gets no card facts.
   const gone=new Set([...(await filmRows).values()].filter(row=>row.live!==undefined&&Number(row.live)===0).map(row=>row.film_id));
   const [factsNow,moved]=await Promise.all([readFactAuthorities(env),gate?gate.unmoved().then(same=>!same):false]);
   if(!sameFactAuthorities(authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(moved)throw refuse('unavailable','person_authority_moved');
-  return reply(contract,'found',{films:ids.filter(filmId=>!gone.has(filmId)).map(filmId=>({filmId,...facts.of(filmId)})),programme:programmeState(facts.programme)});
+  const films=ids.filter(filmId=>!gone.has(filmId)).map(filmId=>({filmId,...facts.of(filmId)}));
+  return reply(contract,'found',{films:withRarity(films,rarity),programme:programmeState(facts.programme)});
  }catch(error){return refusalOf(contract,error);}
 }
 
@@ -326,13 +329,14 @@ export async function personPageFilmography(rawEnv,segment,params,{predictions=n
   const page=await readPersonFilmsByYear(env,{personId:who.personId,role:query.role,order:query.order,limit:query.limit,cursor:query.cursor,scope:query.scope,filters:facts.filters,arrange});
   if(!page.found||page.moved||page.id!==who.personId)throw refuse('unavailable','person_moved');
   if(page.tooLarge)throw refuse('unavailable','person_filmography_too_large');
-  const [{films,programme},characters]=await Promise.all([filmsOf(env,page.films,{...facts,nowMs,predictions}),
-   readPersonCharacters(env,who.personId,page.films.filter(film=>film.roles.includes('actor')).map(film=>film.filmId))]);
+  const [{films,programme},characters,rarity]=await Promise.all([filmsOf(env,page.films,{...facts,nowMs,predictions}),
+   readPersonCharacters(env,who.personId,page.films.filter(film=>film.roles.includes('actor')).map(film=>film.filmId)),
+   rarityByFilm(env,page.films.map(film=>film.filmId))]);
   // Both closing fences run after the last content read; they do not depend on each other.
   const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(gate).then(()=>null,error=>error)]);
   if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(person)throw person;
-  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films:films.map(film=>characters.has(film.filmId)?{...film,characters:characters.get(film.filmId)}:film),...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme),...outcome}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films:withRarity(films,rarity).map(film=>characters.has(film.filmId)?{...film,characters:characters.get(film.filmId)}:film),...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme),...outcome}));
  }catch(error){return refusalOf(contract,error);}
 }
 
