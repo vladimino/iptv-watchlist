@@ -40,8 +40,36 @@ console.log('prediction mirrors and dormant modules retired: ok');
  ]){
   assert.equal((await PredictionD1.saveMutable(w.env,key,value)).handled,true,key);
  }
+ // A profile publication as well: a second version becomes the live record without a `current.json` write.
+ w.records.set('enrichment/profile/versions/2.json',{version:2,profileHash:'p2',profile:{ratingScale:'Half stars'}});
+ assert.equal((await PredictionD1.saveMutable(w.env,'enrichment/profile/current.json',{version:2,profileHash:'p2',profile:{ratingScale:'Half stars'}})).handled,true);
  const mutable=/^enrichment\/(profile\/current|latest-run|runner-lease|writer-lease)\.json$|^enrichment\/runs\/|^enrichment\/films\/[^/]+\/(fingerprint|predictions)\.json$/;
  assert.deepEqual([...w.records.keys()].filter(key=>mutable.test(key)),[],'a D1 write left a mutable R2 object');
  assert.equal((await PredictionD1.routeRead(w.env,'enrichment/latest-run.json')).value.runId,'run-proof','D1 answers');
 }
 console.log('prediction mirrors: no mutable R2 object after D1 writes: ok');
+
+// The diagnostics export serves no retired copy: stale mutable objects left in R2 are neither listed nor read, and runs answer from D1.
+{
+ const {flowWorld}=await import('./prediction-d1-flow-lib.mjs');
+ const PredictionD1=await import('../src/prediction-d1.js');
+ const w=await flowWorld({films:1});
+ for(let n=1;n<=26;n++)await PredictionD1.saveMutable(w.env,'enrichment/runs/run-'+n+'.json',{runId:'run-'+n,status:'completed'});
+ const immutable=['enrichment/films/tmdb_1/fingerprints/h.json','enrichment/films/tmdb_1/predictions/v1.json'];
+ const stale=['enrichment/films/tmdb_1/fingerprint.json','enrichment/films/tmdb_1/predictions.json','enrichment/runs/stale.json'];
+ for(const key of [...immutable,...stale])w.records.set(key,{key});
+ const read=[],get=w.env.BUCKET.get;
+ w.env.BUCKET.get=async key=>{read.push(key);return get(key);};
+ w.env.BUCKET.list=async({prefix})=>({objects:[...w.records.keys()].filter(key=>key.startsWith(prefix)).sort().map(key=>({key})),truncated:false});
+ const ask=async query=>{const response=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/diagnostics/export?'+query),w.env);return {status:response.status,body:await response.json()};};
+ const films=await ask('group=films');
+ assert.equal(films.status,200);
+ assert.deepEqual(films.body.records.map(record=>record.key),immutable);
+ const first=await ask('group=runs'),second=await ask('group=runs&cursor='+first.body.nextCursor);
+ assert.equal(first.body.records.length,24);
+ assert.equal(second.body.nextCursor,null);
+ assert.deepEqual([...first.body.records,...second.body.records].map(record=>record.value.runId),Array.from({length:26},(_,i)=>'run-'+(26-i)));
+ assert.equal((await ask('group=runs&cursor=abc')).status,400);
+ assert.deepEqual(read.filter(key=>stale.includes(key)||key.startsWith('enrichment/runs/')),[],'the export read a retired copy');
+}
+console.log('prediction mirrors: the diagnostics export serves no retired copy: ok');

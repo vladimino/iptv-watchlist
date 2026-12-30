@@ -446,6 +446,18 @@ export async function recentRuns(env,limit){
  return {handled:true,value:rows.map(row=>{try{return JSON.parse(row.document);}catch{throw failed('prediction_domain_unavailable');}})};
 }
 
+export async function servesD1(env){return (await readPredictionAuthority(env?.DB,env)).mode==='d1';}
+
+// AIR-893: the diagnostics export pages every run record from D1, newest first, with the rowid as its cursor. The R2 run copies are no longer written, so they are not served.
+export async function exportRuns(env,{cursor=null,limit}){
+ const authority=await readPredictionAuthority(env?.DB,env);
+ if(authority.mode!=='d1')return {handled:false};
+ if(cursor!==null&&!/^\d{1,15}$/.test(cursor))return {handled:true,invalidCursor:true};
+ const rows=await many(env.DB,'SELECT rowid AS position, run_id AS runId, updated_at AS updatedAt, document_json AS document FROM prediction_run'+(cursor===null?'':' WHERE rowid<?')+' ORDER BY rowid DESC LIMIT ?',[...(cursor===null?[]:[Number(cursor)]),limit+1]);
+ const page=rows.slice(0,limit);
+ return {handled:true,nextCursor:rows.length>limit?String(page[page.length-1].position):null,runs:page.map(row=>{try{return {runId:row.runId,updatedAt:row.updatedAt,value:JSON.parse(row.document)};}catch{throw failed('prediction_domain_unavailable');}})};
+}
+
 export async function routeRead(env,key,options=null){
  const kind=predictionMutableKey(key);
  if(!kind)return {handled:false};

@@ -3704,7 +3704,14 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  }
   const prefixes={films:'enrichment/films/',sources:'enrichment/sources/',profiles:'enrichment/profile/versions/',runs:'enrichment/runs/'},prefix=prefixes[group],cursor=url.searchParams.get('cursor')||undefined;
   if(!prefix||cursor&&cursor.length>4000)return json({error:'Invalid export group or cursor'},400);
-  const page=await env.BUCKET.list({prefix,limit:24,...(cursor?{cursor}:{})}),records=await Promise.all(page.objects.map(async item=>{const object=await env.BUCKET.get(item.key);return {key:item.key,uploadedAt:object?.uploaded?.toISOString?.()||item.uploaded?.toISOString?.()||null,etag:object?.etag||item.etag||null,value:object?await object.json():null};}));return json({exportedAt:new Date().toISOString(),group,records,nextCursor:page.truncated?page.cursor:null});
+  // AIR-893 (ADR 0245 section 11): the mutable R2 copies of Predictions are retired and may be stale. While D1 serves the domain, runs come from D1 and films list only the immutable objects.
+  if(group==='runs'&&typeof PredictionD1!=='undefined'){
+   const page=await PredictionD1.exportRuns(env,{cursor:cursor??null,limit:24});
+   if(page.invalidCursor)return json({error:'Invalid export group or cursor'},400);
+   if(page.handled)return json({exportedAt:new Date().toISOString(),group,records:page.runs.map(run=>({key:'enrichment/runs/'+run.runId+'.json',uploadedAt:run.updatedAt,etag:null,value:run.value})),nextCursor:page.nextCursor});
+  }
+  const retired=group==='films'&&typeof PredictionD1!=='undefined'&&await PredictionD1.servesD1(env);
+  const page=await env.BUCKET.list({prefix,limit:24,...(cursor?{cursor}:{})}),records=await Promise.all(page.objects.filter(item=>!(retired&&PredictionD1.predictionMutableKey(item.key))).map(async item=>{const object=await env.BUCKET.get(item.key);return {key:item.key,uploadedAt:object?.uploaded?.toISOString?.()||item.uploaded?.toISOString?.()||null,etag:object?.etag||item.etag||null,value:object?await object.json():null};}));return json({exportedAt:new Date().toISOString(),group,records,nextCursor:page.truncated?page.cursor:null});
  }
  if(path==='/api/enrichment/diagnostics/freeze'&&request.method==='POST'){const result=await freezeDiagnosticSnapshot(env);return result.error?json({error:result.error},409):json({created:result.created,frozenAt:result.snapshot.frozenAt,programmeRunId:result.snapshot.programmeRunId,filmCount:result.snapshot.films.length,predictionCount:result.snapshot.films.filter(f=>!!f.prediction).length});}
  if(path==='/api/enrichment/history'&&request.method==='GET')return filmHistoryRoute(env,url);
