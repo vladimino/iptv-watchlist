@@ -1,7 +1,7 @@
 // AIR-984: offline, deterministic check of scripts/ci-telemetry.mjs on a fixture bundle (no network, no gh).
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {analyze,coreRun,latestJobs,parseJobLog,render,family,THRESHOLDS,collect} from '../scripts/ci-telemetry.mjs';
+import {analyze,coreRun,latestJobs,parseJobLog,render,family,THRESHOLDS,collect,CORE_JOBS,LEGACY_CORE_JOBS,fourShardsSince} from '../scripts/ci-telemetry.mjs';
 
 const bundle=JSON.parse(readFileSync(new URL('./fixtures/ci-telemetry/bundle.json',import.meta.url),'utf8'));
 const a=analyze(bundle,{window:3});
@@ -25,7 +25,7 @@ assert.equal(a.counts.cancelledSuperseded,1,'run 103 was superseded by the newer
 assert.equal(a.counts.rerunRuns,1);
 assert.deepEqual(a.flakes.map(f=>[f.run,f.job,f.attempt,f.failedStep]),[[104,'Test shard 2 of 3',1,'Run tests']]);
 
-// Logs: per-file times and families only for runs whose three jobs have a parsed log (run 105).
+// Logs: per-file times and families only for runs whose core jobs have a parsed log (run 105).
 assert.equal(a.logs.runs,1);
 assert.equal(a.logs.topFiles[0].name,'canonical-person-v1-a.mjs');
 assert.equal(a.logs.topFamilies[0].name,'canonical-person');
@@ -61,4 +61,31 @@ const api=p=>{paths.push(p);if(p.includes('/jobs'))return {jobs:bundle.runs.find
 const got=collect({repo:'example/repo',window:3,maxRuns:10,logsFor:0,api,apiText:()=>{throw new Error('no logs');}});
 assert.equal(analyze(got,{window:3}).triggers.r1ShardMean.value,a.triggers.r1ShardMean.value);
 assert.ok(paths.every(p=>p.startsWith('repos/example/repo/actions/')&&!/graphql/i.test(p)));
+
+// Four shards: the bundle above holds old three-shard runs, which stay readable. Runs 105 and 104 get a fourth job here.
+const four=JSON.parse(JSON.stringify(bundle));
+for(const id of [105,104]){
+ const entry=four.runs.find(e=>e.run.id===id),extra=JSON.parse(JSON.stringify(entry.jobs.find(j=>j.name==='Test shard 3 of 3')));
+ Object.assign(extra,{id:extra.id+500,name:'Test shard 4 of 4'});
+ const step=extra.steps.find(s=>s.name==='Run tests');step.completed_at=new Date(Date.parse(step.started_at)+500000).toISOString();
+ entry.jobs.push(extra);
+}
+assert.deepEqual(LEGACY_CORE_JOBS,CORE_JOBS.slice(0,3));
+const mixed=analyze(four,{window:3});
+assert.deepEqual(mixed.window.map(r=>[r.id,r.shards.length]),[[105,4],[104,4],[102,3]],'new and old runs share one window');
+assert.deepEqual(mixed.window.map(r=>r.max),[500,500,400],'the fourth shard counts for the maximum');
+assert.deepEqual(mixed.window.map(r=>r.sum),[1250,1290,1130],'and for the sum');
+assert.match(render(mixed),/\| 400 \| 1130 \|/);
+assert.match(render(mixed),/\| n\/a \| 400 \| 1130 \|/,'an old run has no fourth shard, not a zero');
+assert.equal(mixed.logs,null,'run 105 has no log of its fourth shard, so its file times are incomplete');
+const drop=(source,id,name)=>{const copy=JSON.parse(JSON.stringify(source)),entry=copy.runs.find(e=>e.run.id===id);entry.jobs=entry.jobs.filter(j=>j.name!==name);return copy;};
+for(const name of CORE_JOBS.slice(0,3))assert.ok(!analyze(drop(four,105,name),{window:3}).window.some(r=>r.id===105),'a run without '+name+' is not complete');
+const lost=drop(four,105,'Test shard 4 of 4');
+assert.ok(!analyze(lost,{window:3}).window.some(r=>r.id===105),'a run newer than the first four-shard run is not an old three-shard run');
+assert.equal(fourShardsSince(bundle.runs),null);
+const collectFrom=source=>collect({repo:'example/repo',window:3,maxRuns:10,logsFor:0,apiText:()=>{throw new Error('no logs');},api:p=>p.includes('/jobs')?{jobs:source.runs.find(e=>p.includes('/runs/'+e.run.id+'/')).jobs||[]}:{workflow_runs:source.runs.map(e=>e.run).filter(r=>p.includes(r.event==='push'?'event=push':'event=pull_request'))}});
+assert.equal(analyze(collectFrom(lost),{window:3}).window.length,3,'collection goes on until the window is full of complete runs');
+const unfinished=JSON.parse(JSON.stringify(four.runs.find(e=>e.run.id===105)));
+unfinished.jobs.at(-1).steps.find(s=>s.name==='Run tests').conclusion='failure';
+assert.equal(coreRun(unfinished),null,'a failed fourth shard is never timed');
 console.log('ci-telemetry: ok');

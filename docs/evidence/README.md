@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-1308: four core shards and refitted weights](ci/air-1308-four-core-shards-2026-12-30.md) | 30 Dec 2026, offline: weights refitted from 40 core runs (602 to 699 entries), plan of 1200 core files over four shards, modelled mean max shard 388 s against 563 s for the previous plan. No four-shard run measured yet. |
 | [AIR-985: shard, runner and capacity options for the core CI](ci/air-985-shard-runner-capacity-2026-12-30.md) | 30 Dec 2026, read-only: 130 pull request runs (mean max shard 548 s, sum 1403 s), growth since 21 Dec explained by added tests and stale weights, options modelled with the real shard plan. Recommends four shards with refitted weights (model 390 to 405 s); owner decision needed, nothing changed. |
 | [AIR-730: final audit of autonomous recovery](orchestration/air-730-autonomous-recovery-final-audit-2026-12-30.md) | 30 Dec 2026, read-only: two gaps (one failed pause read holds a step until its next trigger; EPG recovery of a dead instance waits for hourly ticks and stops at Madrid midnight); production behaviour of several recovery paths unknown. |
 | [AIR-620: movie-typed Films that are TV works](film-person/air-620-movie-tv-type-cohort-2026-12-30.md) | 30 Dec 2026, read-only: no uncorrected same-work case by stored signals (a lower bound); one Film undetermined. |
