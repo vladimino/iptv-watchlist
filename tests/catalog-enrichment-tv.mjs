@@ -147,6 +147,15 @@ for(const lb of [pageOf('movie','603'),pageOf('tv','604')]){
  assert.equal(meta(w),undefined);
 }
 
+// ---- a Film corrected from movie to TV (ADR 0057): its page still names the retired movie id, which is history and not another work ----
+for(const [label,retired,expected] of [['retired',true,'active'],['not retired',false,'identity_disagreement']]){
+ const w=await world();
+ sqlite(w.file,`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','101',0,0,NULL)`+(retired?`;INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('tv-test-retire','${FILM}','retire','abc','101','603','{}','{"by":"owner","at":"${T}","source":"test"}','owner_request','{}','${T}')`:''));
+ await run(w,net({lb:pageOf('movie','101')}));
+ assert.equal(state(w).find(row=>row.part==='film').status,expected,label+' '+JSON.stringify(state(w)));
+ if(retired)assert.equal(meta(w).synopsis,'описание',label);
+}
+
 // ---- the settled backlog: a TV Film planned before TV ids were anchors enters the ordinary cycle by itself ----
 {
  const w=await world({trusted:0});

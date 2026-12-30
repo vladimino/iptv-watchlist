@@ -318,7 +318,8 @@ export function agreement({lid,evidence,tmdbAnchor,replaced=[],tvPage=null}){
  if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)reasons.push('canonical_mismatch');
  if(isTvAnchor(tmdbAnchor)){
   // ADR 0327: the page proves the same TV id by the page rule of the TV admission (ADR 0262); a movie or another TV id is a disagreement
-  if(tvPage?.state!=='page_tv')reasons.push(tvPage?.state==='page_movie'?'tmdb_not_tv':'tmdb_missing');
+  // a page still naming a movie id the owner retired from this Film (ADR 0057, `replaced`) shows history, not another work
+  if(tvPage?.state!=='page_tv'){if(!(tvPage?.state==='page_movie'&&replaced.includes(tvPage.tmdbId)))reasons.push(tvPage?.state==='page_movie'?'tmdb_not_tv':'tmdb_missing');}
   else if(tvPage.tmdbId!==tvIdOf(tmdbAnchor))reasons.push('tmdb_differs');
  }else if(tmdbAnchor){
   if(evidence.tmdbIds.length!==1)reasons.push(evidence.tmdbIds.length?'tmdb_multiple':'tmdb_missing');

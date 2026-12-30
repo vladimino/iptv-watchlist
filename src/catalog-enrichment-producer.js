@@ -401,13 +401,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  // the movie-only paths (the dead-id successor, the replaced ids, the movie detail queue) never see a TV token
  const movieAnchor=context.anchors.tv?null:tmdbAnchor;
+ // ADR 0057: the movie ids the owner retired from a Film corrected to TV stay as untrusted rows, and its Letterboxd page may keep showing one
+ const retiredMovieIds=async()=>(await many(db(env),"SELECT e.value FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))",[filmId])).map(item=>String(item.value));
  const answers={};
  // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
  const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
    if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,
-    replaced:movieAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
+    replaced:context.anchors.tv?await retiredMovieIds():movieAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
    else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
    else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
   }catch(error){
