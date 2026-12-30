@@ -229,4 +229,69 @@ const addedReceipt=key=>count(`SELECT COUNT(*) AS n FROM discovery_intent WHERE 
  const again=await run(confirmation);
  assert.deepEqual([outcomes(again),again.body.totals.filmsAdded,list.map(row=>addedReceipt(row.key))],[all(2),2,[1,1]],again.text);
 }
+// A failed read before any write leaves every item unexecuted, never «unknown».
+const marksOf=list=>count(`SELECT COUNT(*) AS n FROM discovery_decision WHERE payload_json LIKE '%ownerNotFilm%' AND observation_key IN (${list.map(row=>"'"+row.key+"'").join(',')})`);
+const prepare=env.DB.prepare;
+const failOneRead=pattern=>{let done=false;env.DB.prepare=sql=>{if(!done&&pattern.test(sql)){done=true;env.DB.prepare=prepare;throw new Error('network connection lost');}return prepare.call(env.DB,sql);};return ()=>assert.ok(done,'the read failed');};
+const notFilms=n=>Array.from({length:n},()=>({key:items[next++].key,effect:'not_film'}));
+{
+ const list=notFilms(4),confirmation=await issue(list);
+ const ran=failOneRead(/SELECT o\.observation_key, o\.payload_json, d\.payload_json AS decision_json/);
+ const first=await run(confirmation);ran();
+ assert.deepEqual([outcomes(first),first.body.stopped,first.body.totals.unknown,marksOf(list)],[all(4,'not_executed'),'unknown_outcome',0,0],first.text);
+ assert.deepEqual([outcomes(await run(confirmation)),marksOf(list)],[all(4),4]);
+}
+
+// A storage error on one mark keeps the report of the written ones; the history proves the failed one was never written, so the repeat writes it, or
+// reports it «not executed» once the confirmation expired.
+for(const expire of [false,true]){
+ const list=notFilms(3),confirmation=await issue(list);
+ env.DB.batch=async statements=>{if(isDecisionWrite(statements)&&statements.some(st=>st.params.includes(list[1].key)))throw new Error('D1 broke');return hook.call(env.DB,statements);};
+ const first=await run(confirmation);env.DB.batch=hook;
+ assert.deepEqual([outcomes(first),first.body.stopped,marksOf(list)],[['applied','unknown','applied'],'unknown_outcome',2],first.text);
+ const realNow=Date.now;
+ if(expire)Date.now=()=>realNow()+2*3600000;
+ const again=await run(confirmation);Date.now=realNow;
+ assert.deepEqual([outcomes(again),marksOf(list)],expire?[['applied','not_executed','applied'],2]:[all(3),3],again.text);
+ if(expire)assert.equal(again.body.stopped,'confirmation_expired');
+}
+
+// A run that dies after `running` and before the decision batch: its intents wait while its lease lives, then are released and executed. Its late batch is
+// refused by the lease fence.
+{
+ env.DISCOVERY_OWNER_WAIT_MS=5;env.DISCOVERY_OWNER_POLL_MS=1;
+ const list=take(3),confirmation=await issue(list);
+ const running=()=>count(`SELECT COUNT(*) AS n FROM discovery_intent WHERE state='running' AND observation_key IN (${list.map(row=>"'"+row.key+"'").join(',')})`);
+ let late=null,dead=false;
+ env.DB.batch=async statements=>{
+  if(dead)throw new Error('dead');
+  if(isDecisionWrite(statements)){late=statements;dead=true;env.DB.prepare=()=>{throw new Error('dead');};throw new Error('dead');}
+  return hook.call(env.DB,statements);
+ };
+ await run(confirmation);env.DB.batch=hook;env.DB.prepare=prepare;
+ const left=running();
+ assert.ok(left>1,'a shared batch was left running: '+left);
+ assert.equal(verified(list),0);
+ const held=await run(confirmation);
+ assert.deepEqual([outcomes(held).includes('applied'),held.body.stopped,running()],[false,'lease_held',left],held.text);
+ sqlite(file,'UPDATE discovery_lease SET expires_at=0 WHERE id=1');
+ const other=await Authority.acquireLease({...env,discoveryLease:null},{programmeRunId:RUN});
+ await assert.rejects(()=>hook.call(env.DB,late));
+ assert.equal(verified(list),0);
+ await Authority.releaseLease({...env,discoveryLease:null},other.lease);
+ const again=await run(confirmation);
+ assert.deepEqual([outcomes(again),again.body.state,verified(list),receipts(list),running()],[all(3),'finished',3,3,0],again.text);
+}
+
+// The next programme run published between two write batches stops the packet before the next one (ADR 0326).
+{
+ const list=[...notFilms(1),{key:items[next++].key,effect:'assign',tmdbId:'860',addFilm:true}],confirmation=await issue(list);
+ const other='44444444-4444-4444-8444-444444444444';
+ const publish=run=>sqlite(file,`UPDATE discovery_authority SET programme_run_id='${run}', published_programme_run_id='${run}' WHERE id=1; UPDATE published_epg_authority SET programme_run_id='${run}', finalized_run_id='${run}' WHERE id=1;`);
+ sqlite(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('${other}','published','${T}','x','${T}')`);
+ const restore=onDecisionWrite(async (statements,send)=>{const sent=await send();publish(other);return sent;});
+ const answer=await run(confirmation);restore();
+ publish(RUN);
+ assert.deepEqual([outcomes(answer),answer.body.stopped,verified(list),films('860')],[['applied','not_executed'],'generation_changed',0,0],answer.text);
+}
 console.log('discovery answer packet bulk ok');

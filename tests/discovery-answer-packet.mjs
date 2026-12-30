@@ -174,7 +174,7 @@ assert.deepEqual((await preview([{key:extraKeys[1],effect:'assign',tmdbId:'99',a
 // A «Не фильм» whose result was lost, then undone, is not written again.
 const lost=await one(extraKeys[1]);
 const put=bucket.put.bind(bucket);let saves=0;
-bucket.put=async(name,...rest)=>{if(name.endsWith('.progress.json')&&++saves===2)throw new Error('lost');return put(name,...rest);};
+bucket.put=async(name,...rest)=>{if(name.endsWith('.progress.json')&&++saves===3)throw new Error('lost');return put(name,...rest);};
 await run(lost);
 bucket.put=put;
 const state=(await tool('admin_preview',{action:'discovery_not_film',key:extraKeys[1]})).body;

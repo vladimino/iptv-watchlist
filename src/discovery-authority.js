@@ -1812,7 +1812,9 @@ export async function readOwnerAnswers(env,{limit}){
  if(ids.length)for(const film of await many(db,OWNER_ANSWER_FILMS_SQL,[JSON.stringify(ids)]))films.set(String(film.tmdb_id),{title:film.title||film.original_title||null,year:film.year??null});
  return {handled:true,gate,films,rows:rows.slice(0,limit),truncated:rows.length>limit};
 }
-// `context.together` packs the changes into shared batches (ADR 0330); the resolver leaves it unset and every change is its own batch.
+// `context.together` packs the changes into shared batches (ADR 0330); the resolver leaves it unset and every change is its own batch. Such a list never
+// throws after its first batch: a change it could not settle is in `unknown`, so the written ones are still reported. `context.beforeWrite(keys)` is asked
+// before every batch; a reason it returns (also in `halted`) ends the list with the remaining changes untouched.
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
@@ -1874,16 +1876,32 @@ export async function writeDecisionDelta(env,changes,context={}){
  }
  const units=[];
  for(const entry of entries){const unit=await unitOf(entry);if(unit)units.push(unit);}
+ const unknown=[];let halted=null;
  for(const chunk of packUnits(units)){
-  // Planned again for the generation the earlier batches left.
-  const current=[];for(const unit of chunk)current.push(await unitOf(unit.entry));
-  if(current.length>1){
-   try{await commitUnits(db,gate,lease,current);gate={...gate,generation:gate.generation+1};written.push(...current.map(unit=>unit.key));continue;}
-   catch{gate=await readAuthority(env);assertOpen(gate);}
+  try{
+   // Planned again for the generation the earlier batches left.
+   const current=[];for(const unit of chunk){const planned=await unitOf(unit.entry);if(planned)current.push(planned);}
+   if(halted=await askBeforeWrite(context.beforeWrite,current.map(unit=>unit.key)))break;
+   if(current.length>1){
+    try{await commitUnits(db,gate,lease,current);gate={...gate,generation:gate.generation+1};written.push(...current.map(unit=>unit.key));continue;}
+    catch{gate=await readAuthority(env);assertOpen(gate);}
+   }
+   for(const unit of current){
+    if(current.length>1&&(halted=await askBeforeWrite(context.beforeWrite,[unit.key])))break;
+    try{const planned=current.length>1?await unitOf(unit.entry):unit;if(planned)await writeOne(planned);}
+    catch{unknown.push(unit.key);try{gate=await readAuthority(env);assertOpen(gate);}catch{/* the next batch is refused by its own fence */}}
+   }
+   if(halted)break;
+  }catch{
+   for(const {key} of chunk)if(!written.includes(key)&&!unknown.includes(key)&&!skipped.some(item=>item.key===key))unknown.push(key);
   }
-  for(const unit of current)await writeOne(current.length>1?await unitOf(unit.entry):unit);
  }
- return {written,skipped};
+ return {written,skipped,unknown,halted};
+}
+// The caller's condition before one write batch: null to write, else the reason not to. A failed check writes nothing.
+async function askBeforeWrite(beforeWrite,keys){
+ if(!beforeWrite)return null;
+ try{return await beforeWrite(keys);}catch{return 'storage_unavailable';}
 }
 // ADR 0142 decisions 4 and 5. One assigned row per eligible slot of a verified observation, inserted into the existing `published_epg_show` by a statement that writes only if
 // every guard still holds inside that statement: the published authority is `d1` / `open` and points at `P`; the stored decision of the observation is `verified`, a movie,
@@ -3129,6 +3147,19 @@ export async function readOwnerAssignKeys(env,tmdbId){
  const rows=await many(database(env),'SELECT observation_key, payload_json FROM discovery_decision WHERE tmdb_id=?',[String(tmdbId)]);
  return rows.filter(row=>{const owner=JSON.parse(row.payload_json)?.ownerIdentity;return owner?.effect==='assign'&&String(owner.tmdbId)===String(tmdbId);}).map(row=>row.observation_key);
 }
+// The marks «Не фильм» that the history proves were written over the named decision version, also when they were taken back since. A mark and its history
+// row are one batch, so a key that is not returned was never marked from that version. -> Set of keys.
+export async function readOwnerMarkProofs(env,list){
+ const proven=new Set();
+ if(!list.length)return proven;
+ const rows=await many(database(env),"SELECT observation_key, payload_json FROM discovery_decision_history WHERE observation_key IN (SELECT value FROM json_each(?)) AND writer='discovery_reconsider'",[JSON.stringify(list.map(item=>item.key))]);
+ const expected=new Map(list.map(item=>[item.key,item.expectedDecisionHash]));
+ for(const row of rows){
+  const previous=JSON.parse(row.payload_json)?.ownerNotFilm?.previous;
+  if(previous&&await decisionHash(previous)===expected.get(row.observation_key))proven.add(row.observation_key);
+ }
+ return proven;
+}
 const IDENTITY_HISTORY_CAP=200;
 // ADR 0178: the stored rows a revoke is proven from. Read only: one intent by primary key, the history of ONE observation
 // (bounded) and its current decision. No scan, no TMDB, no write.
@@ -3275,6 +3306,13 @@ async function markIntentsRunning(env,items,lease){
   [FENCE_SQL,[]],
  ]:[fence(gate,lease),[FENCE_SQL,[]],...items.flatMap(item=>[update(item),[FENCE_SQL,[]]])]);
 }
+// An intent `running` without a receipt wrote nothing: its decision and its receipt are one batch. Its holder may still be about to send that batch, so the
+// caller holds the Discovery lease: the batch of any earlier holder is then refused by its own lease fence. Back to `approved`, it can be executed again.
+export async function releaseRunningIntents(env,ids,lease){
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ await commit(database(env),[fence(gate,lease),[FENCE_SQL,[]],['UPDATE discovery_intent SET state=\'approved\', before_json=NULL WHERE state=\'running\' AND receipt_json IS NULL AND idempotency_key IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)]]]);
+}
 export async function markIntentRunning(env,spec){
  assertOpen(await readAuthority(env));
  const lease=spec.lease||leaseOf(env);
@@ -3323,7 +3361,7 @@ export async function ownerDecision(env,spec){
 }
 // The one owner decision writer (ADR 0330), for a list of independent intents. Each item is atomic and judged alone; the reads are set reads and the writes are
 // packed into fenced batches. -> one {outcome, receipt?} per spec, or {error} for one whose evidence could not be prepared.
-export async function ownerDecisionMany(env,specs){
+export async function ownerDecisionMany(env,specs,{beforeWrite}={}){
  const gate=await readAuthority(env);
  assertOpen(gate);
  const results=specs.map(()=>null);
@@ -3414,6 +3452,9 @@ export async function ownerDecisionMany(env,specs){
   };
   const commitChunk=async(chunk,running=false)=>{
    const lease=chunk[0].lease,failedChunk=()=>chunk.length===1?unknown(chunk[0]):alone(chunk);
+   const halted=await askBeforeWrite(beforeWrite,chunk.map(unit=>unit.key));
+   // Nothing of this batch is sent. An intent an earlier attempt left `running` stays so until it is released.
+   if(halted){for(const unit of chunk)results[unit.index]={outcome:'halted',reason:halted};return;}
    try{if(!running)await markIntentsRunning(env,chunk.map(unit=>({idempotencyKey:unit.spec.idempotencyKey,before:unit.previous})),lease);}
    catch{return failedChunk();}
    try{

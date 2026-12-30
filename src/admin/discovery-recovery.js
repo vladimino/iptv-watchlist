@@ -838,7 +838,7 @@ async function diExecuteD1(env,body){
 }
 // Execute for a list (ADR 0330): set reads, every check of every item, then ONE lease held from the film admissions through the owner decisions (ADR 0313
 // decision 5), so no chunk writes between them. Each item is judged and written alone inside the shared batches. -> one Response or Error per confirmation.
-async function diExecuteMany(env,confirmations){
+async function diExecuteMany(env,confirmations,{beforeWrite}={}){
  const out=confirmations.map(()=>null);
  let items=[];
  for(const [index,confirmation] of confirmations.entries()){
@@ -925,6 +925,9 @@ async function diExecuteMany(env,confirmations){
     if(!again.ok)refuse(item,drRefused('not_eligible',409,{reason:again.reason}));
    }
    const admit=adding.filter(item=>out[item.index]===null);
+   // An admission is a write too: the caller's condition is asked before it (an empty list begins no decision).
+   const halted=admit.length&&beforeWrite?await beforeWrite([]):null;
+   if(halted)for(const item of admit.splice(0))refuse(item,drRefused(halted,409));
    const done=await addFilmApplyMany(env,admit.map(item=>({intent:item.intent,tmdbId:item.parsed.tmdbId,key:item.intent.observationKey,built:item.entry??null})),lease);
    for(const [index,item] of admit.entries()){
     const result=done[index];
@@ -956,11 +959,12 @@ async function diExecuteMany(env,confirmations){
    writes.push({item,spec:{idempotencyKey:submitted.idempotencyKey,key:intent.observationKey,expectedHash:intent.expectedHash,next,lease,writer:'discovery_identity_correct',receipt:{state:'applied',capability:'discovery_identity_correct',effect:intent.command.effect,tmdbId:intent.command.tmdbId,decisionHash:await DiscoveryAuthority.decisionHash(next),...item.added}}});
   }catch(error){out[item.index]=error;}
   let results=[];
-  try{results=await DiscoveryAuthority.ownerDecisionMany(env,writes.map(write=>write.spec));}
+  try{results=await DiscoveryAuthority.ownerDecisionMany(env,writes.map(write=>write.spec),{beforeWrite});}
   catch(error){for(const {item} of writes)out[item.index]=error;return out;}
   for(const [index,{item}] of writes.entries()){
    const result=results[index],{parsed,observed,command,availability}=item;
    if(result.error){out[item.index]=result.error;continue;}
+   if(result.outcome==='halted'){refuse(item,drRefused(result.reason,409));continue;}
    if(result.outcome==='written'||result.outcome==='replay'){
     // AIR-849 / ADR 0248 decision 6 (E1c): after the fenced batch, the named availability correction moves the pinned run's rows attached to the previously resolved
     // Film onto the corrected survivor, only while the pinned run/generation still holds, every typed reference of a row is an authorized claim of the corrected
@@ -977,7 +981,7 @@ async function diExecuteMany(env,confirmations){
    refuse(item,result.outcome==='unknown'?drRefused('in_progress',409,{state:'unknown'}):result.outcome==='expired'?drRefused('confirmation_expired',409):drRefused('record_changed',409));
   }
   return out;
- }finally{await releaseDiscoveryLease(env,lease);}
+ }finally{try{await releaseDiscoveryLease(env,lease);}catch{/* the lease lapses by itself; the answers stand */}}
 }
 async function diExecute(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
@@ -1312,10 +1316,10 @@ async function adminNotFilmRoute(request,env,url){
 }
 // The write behind the route above and behind the MCP action `discovery_not_film`; a single mark is a list of one (ADR 0330).
 async function notFilmApply(env,body){
- try{return (await notFilmMany(env,[body]))[0];}catch(error){return drFailed('not-film',error);}
+ try{return diOne(await notFilmMany(env,[body]));}catch(error){return drFailed('not-film',error);}
 }
-// Marks of distinct observations under one lease: one set read, each mark judged and written alone inside shared batches. -> one Response per body.
-async function notFilmMany(env,bodies){
+// Marks of distinct observations under one lease: one set read, each mark judged and written alone inside shared batches. -> one Response or Error per body.
+async function notFilmMany(env,bodies,{beforeWrite}={}){
  const out=bodies.map(()=>null);
  let items=[];
  for(const [index,body] of bodies.entries()){
@@ -1351,18 +1355,25 @@ async function notFilmMany(env,bodies){
    }
    marks.push({...item,previous,next});
   }
-  const write=async list=>new Set((await DiscoveryAuthority.writeDecisionDelta(env,Object.fromEntries(list.map(mark=>[mark.key,{previous:mark.previous,next:mark.next}])),{lease,writer:'discovery_reconsider',together:true})).written);
+  const unknown=new Set();let halted=null;
+  const write=async list=>{
+   const done=await DiscoveryAuthority.writeDecisionDelta(env,Object.fromEntries(list.map(mark=>[mark.key,{previous:mark.previous,next:mark.next}])),{lease,writer:'discovery_reconsider',together:true,beforeWrite});
+   for(const key of done.unknown)unknown.add(key);
+   halted??=done.halted;
+   return new Set(done.written);
+  };
   const written=marks.length?await write(marks):new Set();
   // The programme moved on since the mark: the old evidence key no longer fits, so the decision returns without it and without its holds.
-  const again=marks.filter(mark=>!written.has(mark.key)&&!mark.body.notFilm);
+  const again=marks.filter(mark=>!halted&&!written.has(mark.key)&&!unknown.has(mark.key)&&!mark.body.notFilm);
   for(const mark of again){const {evidenceKey,terminalReason,retryAt,...rest}=mark.next;mark.next=rest;}
   if(again.length)for(const key of await write(again))written.add(key);
   for(const mark of marks){
    if(written.has(mark.key))answer(mark,await DiscoveryAuthority.decisionHash(mark.next),true);
-   else out[mark.index]=drRefused('record_changed',409);
+   else if(unknown.has(mark.key))out[mark.index]=Object.assign(new Error('the decision write could not be settled'),{code:'discovery_unavailable'});
+   else out[mark.index]=drRefused(halted||'record_changed',409);
   }
   return out;
- }finally{await releaseDiscoveryLease(env,lease);}
+ }finally{try{await releaseDiscoveryLease(env,lease);}catch{/* the lease lapses by itself; the answers stand */}}
 }
 async function adminDiscoveryReconsiderRoute(request,env,url){
  const action=url.pathname.slice('/api/admin/discovery-recovery/'.length);
