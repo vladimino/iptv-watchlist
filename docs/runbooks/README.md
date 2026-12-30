@@ -172,5 +172,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Collections schema: apply migration 0119 (not applied)](collections-schema-apply.md)
 - [Airing Rarity schema: draft apply plan, no migration number (not applied)](airing-rarity-schema-apply.md)
 - [Release facts schema: apply migration 0120 (not applied)](film-release-apply.md)
+- [Unused v1 show tables: apply migration 0121 (not applied)](v1-show-tables-retirement-0121-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

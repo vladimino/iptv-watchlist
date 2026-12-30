@@ -146,6 +146,10 @@ Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived
 
 The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-not-applied)). The schema (0120) is prepared and not applied; no writer or reader exists yet.
 
+## Retired v1 show tables (schema 0121, not applied)
+
+The `0001` tables `film_show`, `film_generation`, `film_epg_last_airing` and the view `published_film_show` own nothing: availability is the published generation read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)). No runtime statement names them (AIR-860). Migration 0121 drops them with their rows; it is prepared and not applied ([schema](../reference/data/d1-schema.md#retired-v1-show-tables-migration-0121-not-applied)).
+
 ## Display count summary
 
 Display counts have one stored summary, `display_count_summary` ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md), [schema](../reference/data/d1-schema.md#display-count-summary-migration-0115-applied-26-dec-2026)). It is derived display state, not a domain authority: nothing chooses, orders, admits or writes work from it. The hourly scheduled step is its only writer ([scheduling](scheduling-and-orchestration.md#display-count-summary-step)); reads are pure `SELECT`s. The stored groups are `catalogue` (read by the footer's `part=index`) and `queue` (read by the footer's queue counts and the queue status reads); run Events still compute on read. While the table or a group's row is absent, its readers compute on read too.

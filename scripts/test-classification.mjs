@@ -57,6 +57,10 @@ export const FILES={
   "suite": "core",
   "note": "ADR 0321. Numbered 0119 Collections schema: refusals, keys, foreign keys, merge and delete paths, indexed reads."
  },
+ "migration-0121-retire-v1-show-tables.mjs": {
+  "suite": "core",
+  "note": "AIR-860 / ADR 0248 decision 14. Numbered 0121: refusals, populated predecessor over the real chain, only the five objects dropped, D1 engine."
+ },
  "migration-0120-film-release.mjs": {
   "suite": "core",
   "note": "AIR-1266. Numbered 0120 release facts: refusals, state rebuild keeps rows and objects, same work and plans on 119 and 120, D1 engine."
@@ -311,9 +315,6 @@ export const FILES={
   "suite": "core"
  },
  "candidate-discovery.mjs": {
-  "suite": "core"
- },
- "candidate-show-identity.mjs": {
   "suite": "core"
  },
  "canonical-catalog-reader-mutation.mjs": {
@@ -2506,9 +2507,6 @@ export const FILES={
  "epg-ratings-attempt.mjs": {
   "suite": "core"
  },
- "epg-repository.mjs": {
-  "suite": "core"
- },
  "epg-run-certificate.mjs": {
   "suite": "core"
  },
@@ -3251,22 +3249,6 @@ export const FILES={
  },
  "footer-status-overlay.mjs": {
   "suite": "core"
- },
- "generation-stage-faults.mjs": {
-  "suite": "core"
- },
- "generation-stage-lib.mjs": {
-  "suite": "core"
- },
- "generation-stage-withheld.mjs": {
-  "suite": "non-functional",
-  "kind": "performance",
-  "note": "The withheld generation at 1.25x. The same equality and unmoved pointer on 12 films stay in generation-stage.mjs."
- },
- "generation-stage.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "A 12-film multi-chunk publish, withheld pointer and the interrupt/resume/replay contract stay in core. The 1.25x cardinality is generation-stage-scaled."
  },
  "get-side-effects.mjs": {
   "suite": "core"
