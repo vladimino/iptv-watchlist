@@ -9,7 +9,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,ARM_REVIEW_FACTS_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -208,7 +208,7 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
    ...pages.map((one,index)=>{const excerpt=rows.findIndex(row=>row.url===one.candidate);
     return '['+(rows.length+index+1)+'] '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?unstored(one.text):one.text);}),
    ...reviews.map((one,index)=>'['+(rows.length+index+1)+'] (отзыв зрителя'+(one.access==='full'?'':', прочитан частично')+'): '+(record?unstored(one.text):one.text))].join('\n');
-  const answer=await ask(env,now,alive,[{role:'system',content:ARM_FACTS_SYSTEM},{role:'user',content:inputPrefix.extraction+(materialOf(false)||'(нет)')}],usableFacts,ARM_FACTS_TOKENS,patient,serial);
+  const answer=await ask(env,now,alive,[{role:'system',content:reviews.length?ARM_REVIEW_FACTS_SYSTEM:ARM_FACTS_SYSTEM},{role:'user',content:inputPrefix.extraction+(materialOf(false)||'(нет)')}],usableFacts,ARM_FACTS_TOKENS,patient,serial);
   const count=rows.length+pages.length+reviews.length;
   const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:[...rows.map(row=>row.url),...pages.map(one=>one.candidate),...reviews.map(one=>one.url)],webChars:[...rows,...pages,...reviews].reduce((total,one)=>total+one.text.length,0)};
   const listed=[...(sources.wiki?[{n:'wiki',url:sources.wiki,kind:'wikipedia',access:wiki.partial?'partial':'full',chars:wiki.text.length}]:[]),
@@ -281,7 +281,7 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
   }
   out.E={...(found===b&&out.B?same('B'):await predict(found)),kinopoisk};
  }
- return {filmId:film.filmId,title:raw.title??null,color:tmdb.blackAndWhite?'чёрно-белый':null,queries:[...searched.keys()],systems:{extraction:ARM_FACTS_SYSTEM,prediction:ARM_PREDICT_SYSTEM},inputPrefix,arms:out};
+ return {filmId:film.filmId,title:raw.title??null,color:tmdb.blackAndWhite?'чёрно-белый':null,queries:[...searched.keys()],systems:{extraction:ARM_FACTS_SYSTEM,prediction:ARM_PREDICT_SYSTEM,...(wanted.includes('E')?{reviewExtraction:ARM_REVIEW_FACTS_SYSTEM}:{})},inputPrefix,arms:out};
 }
 
 const STEP={retries:{limit:1,delay:'30 seconds'},timeout:'10 minutes'};
