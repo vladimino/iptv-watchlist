@@ -1,0 +1,199 @@
+{
+ "about": "AIR-1282: public-opinion filter of the research arms. `paragraphs`: article-like text; the patterns were then adjusted until it passed, so it guards regressions and measures nothing. `unseen`: written after the patterns and never used to widen them; it shows how far a pattern list generalises.",
+ "paragraphs": [
+  [
+   [
+    "keep",
+    "A retired locksmith agrees to open one last vault for his estranged daughter."
+   ],
+   [
+    "drop",
+    "Upon release, the picture divided reviewers, though most admired the lead performance."
+   ],
+   [
+    "keep",
+    "The crew rehearses the job in an abandoned cinema."
+   ]
+  ],
+  [
+   [
+    "drop",
+    "The thriller took in $84 million against a budget of $30 million."
+   ],
+   [
+    "keep",
+    "Its second act follows the detective through three rented rooms."
+   ],
+   [
+    "drop",
+    "It went on to become a sleeper hit on home video."
+   ]
+  ],
+  [
+   [
+    "keep",
+    "Marta shot the guard's radio before he could raise the alarm."
+   ],
+   [
+    "drop",
+    "Writing in The Guardian, Peter Bradshaw called it \"a gripping, grown-up entertainment.\""
+   ],
+   [
+    "keep",
+    "She then trades her share for her brother's freedom."
+   ]
+  ],
+  [
+   [
+    "drop",
+    "The series of set pieces has since been voted among the finest in British cinema."
+   ],
+   [
+    "keep",
+    "The climax takes place on a frozen reservoir."
+   ],
+   [
+    "drop",
+    "Viewers gave it a CinemaScore of B-minus."
+   ]
+  ],
+  [
+   [
+    "keep",
+    "Two thieves disagree about whether to abandon the wounded driver."
+   ],
+   [
+    "drop",
+    "The film holds an approval score of 61% based on 140 reviews."
+   ],
+   [
+    "drop",
+    "Its consensus reads: \"Stylish but thin.\""
+   ]
+  ],
+  [
+   [
+    "keep",
+    "The colonel rates the risk as acceptable and orders the crossing."
+   ],
+   [
+    "keep",
+    "Four out of the six climbers reach the second camp."
+   ],
+   [
+    "keep",
+    "A million dollars in bearer bonds lies under the floorboards."
+   ],
+   [
+    "keep",
+    "The award for the capture is posted on every door."
+   ]
+  ],
+  [
+   [
+    "keep",
+    "Старый часовщик соглашается вскрыть сейф ради дочери."
+   ],
+   [
+    "drop",
+    "Зрители и пресса приняли ленту прохладно."
+   ],
+   [
+    "keep",
+    "Команда репетирует ограбление в заброшенном кинотеатре."
+   ]
+  ],
+  [
+   [
+    "drop",
+    "При бюджете в 20 миллионов картина заработала вчетверо больше."
+   ],
+   [
+    "keep",
+    "Следователь трижды меняет квартиру."
+   ],
+   [
+    "drop",
+    "Многие рецензенты назвали финал лучшим в карьере режиссёра."
+   ]
+  ],
+  [
+   [
+    "keep",
+    "Критики режима исчезают один за другим."
+   ],
+   [
+    "keep",
+    "План увенчался успехом лишь наполовину."
+   ],
+   [
+    "drop",
+    "Лента была номинирована на семь премий Американской киноакадемии."
+   ],
+   [
+    "keep",
+    "Герой получает оценку угрозы от разведки."
+   ]
+  ],
+  [
+   [
+    "keep",
+    "The stars over the desert are the only map the pilot has."
+   ],
+   [
+    "drop",
+    "Audiences made it one of the most streamed films of the year."
+   ],
+   [
+    "keep",
+    "He forges the ledger to expose the banker."
+   ]
+  ]
+ ],
+ "unseen": {
+  "drop": [
+   "Reaction at the festival premiere was muted.",
+   "The movie recouped its costs within a week.",
+   "It remains one of director Lee's most admired works.",
+   "Time Out's reviewer thought the finale overlong.",
+   "The Los Angeles Times found it \"tense and humane\".",
+   "It topped the charts for three consecutive weekends.",
+   "The show drew a record audience on its television debut.",
+   "Its reputation has only grown in the years since.",
+   "The sequel failed to recover its budget.",
+   "Scholars now rank it alongside the great noirs.",
+   "People have called it the director's best work.",
+   "The film was a sensation in South Korea.",
+   "It swept the César ceremony.",
+   "Kermode described the pacing as glacial.",
+   "Word of mouth turned it into a phenomenon.",
+   "Картина провалилась в прокате.",
+   "Пресса была к ленте благосклонна.",
+   "Фильм окупился за первую неделю.",
+   "Со временем репутация картины только выросла.",
+   "Публика встретила премьеру овацией.",
+   "Обозреватель «Коммерсанта» счёл финал затянутым.",
+   "Лента возглавила чарты проката.",
+   "Многие считают эту работу лучшей у режиссёра.",
+   "Фильм взял три «Ники».",
+   "Картину разгромили в прессе."
+  ],
+  "keep": [
+   "The reviewer of the company accounts finds a missing page.",
+   "She wins the prize money and hides it in the well.",
+   "The empire collapses after the general is shot.",
+   "A variety of weapons hang in the cellar.",
+   "He earned the trust of the crew.",
+   "The bomb is rated for two hundred metres.",
+   "Only one of the five hostages speaks French.",
+   "The guardian of the orphan sells the house.",
+   "Their success depends on the night watchman.",
+   "The audience of the magic show includes a killer.",
+   "Оценщик называет картину подделкой.",
+   "Успех операции зависит от водителя.",
+   "Критическая ошибка выдаёт его полиции.",
+   "Он собрал команду из бывших сослуживцев.",
+   "Зрители в цирке не замечают подмены."
+  ]
+ }
+}

@@ -49,7 +49,7 @@
 /* Compact status summary and structured diagnostics */
 .status-footer{display:block;min-width:0}
 html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28px}
-.admin-shell>.status-footer{margin-top:36px}
+main[data-status-footer]>.status-footer,.admin-shell>.status-footer{margin-top:36px}
 .status-footer .footer-status{width:min(100%,720px);margin-inline:auto;min-width:0}
 .status-stale-note{width:min(100%,680px);margin:8px auto 0;color:#f3dd9a;font-size:12px;line-height:1.4;text-align:center;overflow-wrap:anywhere}
 .footer-asof{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.4;text-align:center;overflow-wrap:anywhere}.footer-asof.is-stale{color:#f3dd9a}
