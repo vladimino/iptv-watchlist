@@ -2303,7 +2303,7 @@ function guideCard(data,show,now,options=null){
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,cardCountries(film),film.genres.join(', ')].filter(Boolean).join(' · ');
- const view=filmTitleView(film),href=options?filmHref(film.id):ReturnHome.withReturn(filmHref(film.id),guideTarget());
+ const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
