@@ -335,7 +335,7 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 
 ## Amendment 8 (2026-12-30, AIR-1153): the short gap is an absence from the programme
 
-**Status:** Accepted, 2026-12-30. **Approval source:** APPROVAL
+**Status:** Accepted, 2026-12-30. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2601#issuecomment-8229229807)
 
 Amendment 4 measured the short gap between two consecutive show dates. A daily publication that added a show far ahead of the last known one then opened a new episode although the Film had never left the programme, and the owner was notified again on consecutive days.
 
