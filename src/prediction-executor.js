@@ -9,7 +9,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -237,12 +237,13 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  if(wanted.some(arm=>arm!=='A')){
   let first=addRelevant([],await search(targetedQuery(raw),{limit:TARGETED_LIMIT,maxChars:TARGETED_LIMIT*2000}));
   // the general query is arm A's: one call serves both
-  if(first.length<MIN_RELEVANT)first=addRelevant(first,await search(generalQuery(raw)));
+  const fallback=first.filter(row=>reviewPage(row,raw,tmdb.titles)).length<MIN_RELEVANT;
+  if(fallback)first=addRelevant(first,await search(generalQuery(raw)));
   const b=await extract(first);
   if(wanted.includes('B'))out.B=await predict(b);
   if(wanted.includes('C')||wanted.includes('D')){
    // the general query is added only when an applicable aspect has no confirmed observation and it was not asked for B already
-   const rows=!b.failed&&b.missing.length&&first.length>=MIN_RELEVANT?addRelevant(first,await search(generalQuery(raw))):first;
+   const rows=!b.failed&&b.missing.length&&!fallback?addRelevant(first,await search(generalQuery(raw))):first;
    const gap=rows.length>first.length,c=gap?await extract(rows):b;
    if(wanted.includes('C'))out.C=!gap&&out.B?same('B'):await predict(c);
    if(wanted.includes('D')){

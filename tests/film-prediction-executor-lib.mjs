@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -57,7 +57,6 @@ async function armCases({env,run,prompts,predicted,count}){
   assert.deepEqual(queries,asked4,'each query once, shared by the arms');
   assert.deepEqual([queries.length,limits],[2,[5,10]],'two paid calls: arm A\'s serves as the addition of arm C');
   assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/ \d{4} фильм рецензия$/);
-  assert.ok([arms.B,arms.C,arms.D].every(arm=>!arm.sources.some(source=>source.url.includes('imdb.com'))),'a database page is no review');
   assert.ok(arms.C.sources.some(source=>source.query===queries[0])&&!arms.B.sources.some(source=>source.query===queries[0]),'a missing aspect adds the general query to arm C only');
   assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
   assert.deepEqual(cleanAspects({competence:['seen',3]},true,3,2).competence.basis,'publication');
@@ -102,8 +101,8 @@ async function armCases({env,run,prompts,predicted,count}){
    facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
    return {...out,response:JSON.stringify(facts)};
   };
-  // source 2 of arm A is the database page: its retelling is no review
-  for(const [name,source,low] of [['B',1,false],['B','wiki',true],['A',1,false],['A',2,true]]){
+  // source 2 is the database title card: it is input, and its retelling is no review
+  for(const [name,source,low] of [['B',1,false],['B','wiki',true],['B',2,true],['A',1,false],['A',2,true]]){
    env.AI.run=observedFrom(source);inputs.length=0;
    const arm=(await run({filmIds:[predicted],arms:[name]})).results[0].arms[name];
    assert.deepEqual([arm.prediction.confidence==='low',arm.fingerprint.confidence==='low',JSON.parse(arm.input.prediction).reviewObservations],[low,low,low?'нет':undefined],String(source));
@@ -157,7 +156,15 @@ function relevanceCases(){
  for(const one of [row('https://a.org/x','Noahs Ark (2014)'),row('https://a.org/x','A review','Noah 2014'),row('https://a.org/noah','Noah review','no year, no director'),
   row('https://a.org/x','Noah (1998) review','2014'),row('https://en.wikipedia.org/wiki/Noah','Noah 2014'),row('https://www.ozon.ru/noah','Noah 2014'),row('https://a.org/shop/noah','Noah 2014'),
   row('https://a.org/x','Noah interview, 2014'),row('https://a.org/x','Интервью: «Ной» 2014')])assert.ok(!relevantPage(one,film),one.url+' '+one.name);
- for(const host of ['www.imdb.com','www.kinopoisk.ru','www.rottentomatoes.com','www.themoviedb.org','letterboxd.com','www.reddit.com'])assert.ok(!relevantPage(row('https://'+host+'/noah','Noah (2014)'),film),host);
+ assert.ok(!relevantPage(row('https://www.reddit.com/noah','Noah (2014)'),film),'a social network is no page about the Film');
+ // a database: a review page or visible review text counts, a title card or cast list is input only
+ for(const url of ['https://www.kinopoisk.ru/film/1/reviews/','https://www.kinopoisk.ru/review/2/','https://www.imdb.com/title/tt1/reviews','https://www.imdb.com/review/rw1/','https://www.rottentomatoes.com/m/noah/reviews','https://www.metacritic.com/movie/noah/critic-reviews/'])
+  assert.ok(reviewPage(row(url,'Noah (2014)','The ark.'),film),url);
+ for(const [url,text] of [['https://www.kinopoisk.ru/film/1/','Ной строит ковчег. Рецензии: 12.'],['https://www.imdb.com/title/tt1/fullcredits','Cast list.'],['https://www.themoviedb.org/movie/1','A man builds an ark.']]){
+  assert.ok(relevantPage(row(url,'Noah (2014)',text),film),url);assert.ok(!reviewPage(row(url,'Noah (2014)',text),film),url);
+ }
+ assert.ok(reviewPage(row('https://www.kinopoisk.ru/film/1/','Noah (2014)','Мне показалось, что финал сыгран тихо.'),film));
+ assert.ok(reviewPage(row('https://a.org/x','Noah (2014)','The ark.'),film),'a plot-only excerpt of a review site counts');
  assert.ok(relevantPage(row('https://a.org/x','The Interview (2014) review'),{original:'The Interview',year:2014}));
  assert.ok(relevantPage(row('https://a.org/x','Blade Runner 2049 review','Released in 2017'),{original:'Blade Runner 2049',year:2017}));
 }

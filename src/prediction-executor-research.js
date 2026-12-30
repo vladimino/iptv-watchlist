@@ -29,7 +29,7 @@ export const generalQuery=metadata=>[...titleOf(metadata),'film plot ending revi
 // Arms B-D look for critics' reviews with a short query: in a long one the title and year drown in common words. At most 50 words.
 export const targetedQuery=metadata=>[...titleOf(metadata).join(' ').split(/\s+/).slice(0,48),'фильм рецензия'].join(' ');
 export const TARGETED_LIMIT=10;
-// Fewer relevant pages than this from the targeted query adds the general one.
+// Fewer review pages than this from the targeted query adds the general one.
 export const MIN_RELEVANT=2;
 
 const phrase=value=>' '+(String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]).join(' ')+' ';
@@ -37,7 +37,7 @@ const decoded=url=>{try{return decodeURIComponent(url);}catch{return url;}};
 const NOT_A_REVIEW_HOST=/(^|\.)(wikipedia|wikiwand|wikimedia|amazon|ebay|ozon|wildberries|aliexpress|walmart|bestbuy)\.[a-z.]+$|^(market\.yandex|play\.google|itunes\.apple)\./;
 const NOT_A_REVIEW_PAGE=/ (interviews?|интервью|shop|store|product|купить) /;
 // A page about this Film: its title (any stored one) as a phrase in the result title or URL, its year or a director's surname somewhere in the
-// result, no other year in the result title, and not an encyclopedia, a database, a social network, a shop or an interview. `row` carries the unfiltered result title as `name`.
+// result, no other year in the result title, and not an encyclopedia, a social network, a shop or an interview. `row` carries the unfiltered result title as `name`.
 export function relevantPage(row,metadata,titles=[]){
  let url;
  try{url=new URL(row.url);}catch{return false;}
@@ -46,8 +46,8 @@ export function relevantPage(row,metadata,titles=[]){
  if(!names.some(name=>head.includes(name)||path.includes(name)))return false;
  // the Film's own title may hold a year or a word such as "interview"
  const [restHead,restPath]=[head,path].map(value=>names.reduce((rest,name)=>rest.replaceAll(name,' '),value));
- // a database or aggregator entry retells the plot: it is no review
- if(NOT_A_PUBLICATION.test(url.hostname.toLowerCase())||NOT_A_REVIEW_HOST.test(url.hostname.toLowerCase())||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
+ const host=url.hostname.toLowerCase();
+ if(NOT_A_PUBLICATION.test(host)&&!DATABASE.test(host)||NOT_A_REVIEW_HOST.test(host)||NOT_A_REVIEW_PAGE.test(restHead)||NOT_A_REVIEW_PAGE.test(restPath))return false;
  const year=String(metadata.year??''),years=restHead.match(/(?<= )(?:19|20)\d\d(?= )/g)??[];
  if(year&&years.length&&!years.includes(year))return false;
  const surnames=[metadata.directors??[]].flat().flatMap(one=>String(one?.name??one).split(',')).map(one=>phrase(one).trim().split(' ').at(-1)).filter(Boolean);
@@ -139,9 +139,19 @@ export function cleanAspects(answer,wiki,count,excerpts=count){
   return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?'publication':'snippet'}];
  }));
 }
-// Whether anything about execution came from a read page or from the excerpt of a relevant page; the encyclopedia and databases tell the plot.
+// Databases and aggregators hold both reviews and bare title cards (their pages are never fetched). A page there is a review by its address
+// (`/reviews`, `/review/`), or when its excerpt visibly speaks as a reviewer; a title card or cast list is input but no review.
+const DATABASE=/(^|\.)(imdb|rottentomatoes|metacritic|letterboxd|themoviedb|trakt|justwatch|filmaffinity|kinopoisk|allocine)\.[a-z.]+$/;
+const REVIEW_PATH=/\/(?:(?:user|critic)-)?reviews?(?:\/|$)/i;
+const REVIEW_VOICE=/(?<![\p{L}])(?:мне|на мой взгляд|по-моему|понравил[а-яё]*|впечатлил[а-яё]*|in my opinion|I (?:think|thought|found|loved|liked|enjoyed))(?![\p{L}])/iu;
+export function reviewPage(row,metadata,titles){
+ if(!relevantPage(row,metadata,titles))return false;
+ const url=new URL(row.url);
+ return !DATABASE.test(url.hostname.toLowerCase())||REVIEW_PATH.test(url.pathname)||REVIEW_VOICE.test(row.text);
+}
+// Whether anything about execution came from a read page or from the excerpt of a review page; the encyclopedia and title cards tell the plot.
 // A plot-only excerpt of a real review site still counts: nothing here reads what the excerpt says.
-export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='snippet'&&relevantPage(rows[one.source-1],metadata,titles));
+export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='snippet'&&reviewPage(rows[one.source-1],metadata,titles));
 // A search excerpt is not a read review: the three bases are counted apart.
 export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));
