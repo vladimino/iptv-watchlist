@@ -48,29 +48,20 @@ async function world(films=6,options={}){
  };
  return w;
 }
-const start=async w=>{const r=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled'});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));return r.data;};
-const submitAll=async(w,m,prediction=w.prediction)=>{const r=await w.api('batch/submit',{runId:m.runId,epoch:m.lease.epoch,items:m.films.map(f=>({filmId:f.filmId,...(f.plan==='prediction_only'?{}:{fingerprint:w.fingerprint}),prediction}))});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));return r.data;};
-const complete=async(w,m,reason)=>{const r=await w.api('complete',{runId:m.runId,...(reason?{reason}:{})});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));};
-const queueDoc=w=>JSON.parse(sql(w.file,'SELECT chunk_text FROM prediction_queue ORDER BY seq').map(r=>r.chunk_text).join(''));
-const outstanding=w=>{const q=queueDoc(w);return [...q.hotPending,...q.coldPending].sort();};
 const pointers=w=>sql(w.file,'SELECT film_id,display_json FROM prediction_pointer ORDER BY film_id');
 const history=w=>sql(w.file,'SELECT film_id,replaced_at,r2_key FROM prediction_lineage ORDER BY film_id,replaced_at');
 const intents=w=>sql(w.file,'SELECT cohort_id,film_id,state,mode,fingerprint_token FROM prediction_recovery_intent ORDER BY film_id,created_at');
 const revision=w=>sql(w.file,'SELECT revision FROM prediction_recovery_revision')[0].revision;
 const domainImage=w=>JSON.stringify(['prediction_pointer','prediction_fingerprint','prediction_lineage','prediction_queue','prediction_lease','prediction_run','prediction_domain_authority'].map(t=>sql(w.file,'SELECT * FROM '+t)));
 const r2Image=w=>JSON.stringify([...w.records.entries()].sort(([a],[b])=>a.localeCompare(b)));
-// Every film scored once by the ordinary runner.
+// Every film scored once by the retired legacy runner: the rows and R2 documents it left, recorded before AIR-892 removed it.
+const q=v=>v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replaceAll("'","''")+"'";
 async function scoredWorld(films=6,options={}){
  const w=await world(films,options);
- // The relational tables hold a profile hash as a 64-hex digest (the P2 contract); the flow world's placeholder `p` is replaced before anything is scored.
- const profile={version:1,profileHash:'ab'.repeat(32),profile:{ratingScale:'Half stars'}};
- w.records.set('enrichment/profile/versions/1.json',profile);
- await PredictionD1.saveMutable(w.env,'enrichment/profile/current.json',profile);
- assert.equal((await w.api('queue/reconcile',{})).status,200);
- const m=await start(w);assert.equal(m.films.length,films);
- const s=await submitAll(w,m);assert.ok(s.results.every(x=>x.status==='created'));
- await complete(w,m);
- assert.deepEqual(outstanding(w),[],'every film is current');
+ const recorded=JSON.parse(fs.readFileSync(new URL('./fixtures/film-prediction-film-state-legacy.json',import.meta.url),'utf8'));
+ for(const [table,rows] of Object.entries(recorded.rows))if(table!=='prediction_serving')for(const row of rows)
+  sql(w.file,`INSERT OR REPLACE INTO ${table} (${Object.keys(row).join(',')}) VALUES (${Object.values(row).map(q).join(',')})`);
+ for(const [key,value] of recorded.records)w.records.set(key,value);
  return w;
 }
 
@@ -87,7 +78,7 @@ const diag=async(filmId,{membership=false}={})=>{
 };
 const preview=async films=>{const r=await w.admin('preview?films='+films+'&mode=prediction_only');assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));return r.data;};
 const plain=value=>JSON.parse(JSON.stringify(value,(key,item)=>key==='evaluatedAt'?undefined:item));
-const unwiredDiag=plain(await diag('tmdb_1')),unwiredPreview=plain(await preview('tmdb_1,tmdb_2'));
+const unwiredDiag=plain(await diag('tmdb_1'));
 assert.equal(unwiredDiag.fingerprint.presence,'recorded');
 const legacyStates={};
 for(const n of [1,2,3])legacyStates[n]=await w.ctx.readFilmState(w.env,'tmdb_'+n);
@@ -145,7 +136,7 @@ async function observe(fn){
  route={route:'legacy',token:'m1'};
  const before=relational();
  assert.deepEqual(plain(await diag('tmdb_1')),unwiredDiag,'diagnostics: the legacy branch is unchanged');
- assert.deepEqual(plain(await preview('tmdb_1,tmdb_2')),unwiredPreview,'recovery preview: the legacy branch is unchanged');
+ assert.equal((await preview('tmdb_1,tmdb_2')).refusal,'recovery_film_id_route_required','recovery preview: refused under the legacy route (AIR-892)');
  assert.equal(relational(),before,'no relational read under the legacy route');
 }
 
@@ -323,7 +314,7 @@ void pendingLegacy;
  // the legacy route keeps the old classification of the same Film, and a request that spans a legacy pin is not mixed: the old preview is unchanged
  route={route:'legacy',token:'m1'};
  const legacyAgain=plain(await preview('tmdb_2'));
- assert.equal(legacyAgain.films[0].outcome,'eligible','the old route classifies from the old tokens');
+ assert.equal(legacyAgain.refusal,'recovery_film_id_route_required');
  route={route:'film_id',token:'m1'};
 }
 

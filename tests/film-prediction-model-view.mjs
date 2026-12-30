@@ -1,4 +1,4 @@
-// AIR-891: offline proof and size measurement of the DORMANT model view of a film.id run manifest (src/film-prediction-model-view.js). The legacy side is the REAL `buildBatchManifest` of src/enrichment.js loaded in a
+// AIR-891: offline proof and size measurement of the DORMANT model view of a film.id run manifest (src/film-prediction-model-view.js). The legacy side is the recorded answer of the retired `buildBatchManifest`; src/enrichment.js is loaded in a
 // vm, the contract block is the one it emits. Synthetic fixtures (synopsis of 900 Cyrillic characters, six actors, a fingerprint with evidence, a 12 KB profile); no D1, R2, network or model.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,7 +24,8 @@ const reused=i=>i%2===0;
 const lane='cold';
 const legacyItems=Array.from({length:FILMS},(_,at)=>{const i=at+1,m=metadataOf(i);return {filmId:m.id,lane,plan:reused(i)?'prediction_only':'fingerprint_and_prediction',film:{...m,url:m.letterboxdUri,tmdbId:1000+i},state:reused(i)?{fingerprint:{...features,evidence,fingerprintHash:PRINT,fingerprintSchemaVersion:1}}:{}};});
 vmContext.input={profile:{version:3,profileHash:HASH,profile,lineage:[]},items:legacyItems,runId:'run1',lease:{expiresAt:'2026-12-25T12:00:00.000Z',epoch:1}};
-const old=plain(await vm.runInContext('buildBatchManifest({},input)',vmContext)).body;
+// The legacy manifest of the retired `buildBatchManifest` (removed by AIR-892) for exactly these inputs, recorded before the removal.
+const old=JSON.parse(fs.readFileSync(new URL('./fixtures/film-prediction-model-view-legacy.json',import.meta.url),'utf8'));
 
 const manifest={runId:'run1',manifestHash:'c'.repeat(64),lease:{epoch:1},size:FILMS,transferable:[],profile:{hash:HASH,version:3},contract:{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1},
  films:Array.from({length:FILMS},(_,at)=>{const i=at+1;return {filmId:'film:'+i,inputDigest:'d'.repeat(64),basis:{secret:'pin'},expected:{state:'absent'},fingerprintMode:reused(i)?'reuse':'generate',reuse:reused(i)?{eventId:'e'+i,hash:PRINT,schema:1,promptVersion:1}:null,modelMetadata:metadataOf(i)};})};

@@ -3444,9 +3444,6 @@ export const FILES={
  "prediction-aux-d1.mjs": {
   "suite": "core"
  },
- "prediction-aux-worker.mjs": {
-  "suite": "core"
- },
  "prediction-aux-import.mjs": {
   "suite": "core"
  },
