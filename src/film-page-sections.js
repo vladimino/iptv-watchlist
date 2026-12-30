@@ -22,7 +22,10 @@ import {filmOverlayStatement,filmOverlayOf} from './prediction-recovery-intent.j
 import {filmViewStatements,viewFactsOfRows} from './film-prediction-repository.js';
 import {viewEntryOf} from './prediction-view-reader.js';
 
-export const FILM_PAGE_SECTIONS=Object.freeze(['watchlist','availability','personal','predictions','rarity']);
+export const FILM_PAGE_SECTIONS=Object.freeze(['watchlist','availability','personal','predictions']);
+// AIR-1272: opt-in beside the four of the page; not part of "all sections", so the page's own read is unchanged.
+export const FILM_PAGE_EXTRA_SECTIONS=Object.freeze(['rarity']);
+const ACCEPTED=[...FILM_PAGE_SECTIONS,...FILM_PAGE_EXTRA_SECTIONS];
 // The measured maximum: identity, watchlist, availability, personal and three prediction statements on either route. It counts statements of the one batch, whatever the redirect chain cost the resolver before.
 export const FILM_PAGE_STATEMENTS=7;
 // The most showings the availability section serves.
@@ -34,8 +37,8 @@ const codeOf=(error,fallback)=>CODE.test(String(error?.code??''))?error.code:fal
 export function parseFilmPageSections(searchParams){
  if(!searchParams.has('sections'))return null;
  const names=searchParams.getAll('sections').join(',').split(',');
- if(names.some(name=>!FILM_PAGE_SECTIONS.includes(name)))return {invalid:true};
- return {names:FILM_PAGE_SECTIONS.filter(name=>names.includes(name))};
+ if(names.some(name=>!ACCEPTED.includes(name)))return {invalid:true};
+ return {names:ACCEPTED.filter(name=>names.includes(name))};
 }
 
 // The stored keys in the precedence of the permanent page: the `tmdb_<n>` keys first (ascending), then the Letterboxd ids. The first key that holds a prediction supplies it with its own fingerprint.
