@@ -266,6 +266,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  // The batch submit commits Film by Film; a replay of the same items answers `already_current`, so the step may repeat.
  const submit=(name,rows)=>step.do(name,STEP,async()=>{
   const answer=await patient(()=>ports.post('/api/enrichment/batch/submit',{...run,items:rows.map(row=>row.item)}));
+  // ADR 0325: the Taste Profile moved under the run; the next portion is computed under the new one
+  if(answer.code==='profile_changed')return {stop:'profile_changed'};
   // a refused submit (no results) means the run is no longer ours to write
   if(!answer.results)return {stop:answer.code==='lease_lost'||answer.status==='lease_lost'?'lease_lost':answer.code==='contract_changed'?'runner_aborted':'storage_error'};
   const statusOf=new Map(answer.results.map(result=>[plain(result.filmId),result.status]));
