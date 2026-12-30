@@ -10,7 +10,8 @@ for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','st
 // AIR-1106: the shared filter sidebar styles and behaviour of the main page, «Фильмы», «Программа» and «Люди».
 // The one comet icon of «Редкий гость», for the scripts that draw it.
 const rareComet=fs.readFileSync('public/rare-comet.js','utf8');
-assets['/app.js'].body=rareComet+assets['/app.js'].body;
+// Appended, never prepended: 'use strict' of app.js must stay the first statement.
+assets['/app.js'].body+='\n'+rareComet;
 assets['/filters.css']={body:fs.readFileSync('public/filters.css','utf8'),type:'text/css'};
 assets['/filters.js']={body:fs.readFileSync('public/filters.js','utf8'),type:'text/javascript'};
 assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type:'text/javascript'};
@@ -30,7 +31,7 @@ assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','u
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
 // AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
-assets['/notifications.js']={body:rareComet+fs.readFileSync('public/notifications.js','utf8'),type:'text/javascript'};
+assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8')+'\n'+rareComet,type:'text/javascript'};
 // AIR-1251: the events feed beside the notifications. The event lines are public/app.js's own renderer, taken by name with what it uses, not a second copy.
 assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};

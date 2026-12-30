@@ -393,4 +393,4 @@ One reader, `src/airing-rarity-read.js`, over the shared predicate of `src/airin
 
 The [rare notification types](../reference/api/notifications.md#rare-reasons-adr-0322) (AIR-1275) appear after their activation: the groups «Редкий гость» and «Редкие находки» with the same comet mark, their type filters (hidden until the feed counts them) and two switches on `/admin/settings`.
 
-The comet has one definition, `rareCometSVG` of `public/rare-comet.js`; the build puts it at the head of the served `app.js` and `notifications.js`.
+The comet has one definition, `rareCometSVG` of `public/rare-comet.js`; the build appends it to the served `app.js` and `notifications.js`.

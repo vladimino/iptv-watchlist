@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {workerBundle} from './worker-bundle.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 // AIR-1273 / AIR-1274 (ADR 0322): «Редкий гость» on the main page. The server decides rarity; the page marks `rare` only, filters by it, keeps one Finds slot for the best rare,
@@ -70,6 +72,17 @@ assert.deepEqual(picked([...seven,{...find(8,4.1,true),rarity:{status:'unknown'}
 assert.equal(run(`findsMatchesContext(finds[0],{...findsContext(),rareOnly:true},${t0},null)`),false);
 ctx.one=find(8,4.1,true);assert.match(run(`findsCard(one,${t0},null)`),/rare-badge/);
 
+// A failed rare=1 read over an earlier page: the client-narrowed rest is never shown as empty or complete.
+run(`report.runId='G1';state.rareOnly=true`);
+for(const held of [[seven[0]],[seven[0],find(8,4.1,true)]]){
+ ctx.held=held;run("findsSource={films:held,programmeRunId:'G1',ready:true,error:true};renderFinds()");
+ assert.equal(node('#finds').hidden,false);
+ assert.match(node('#finds-cards').innerHTML,/role="alert">Не удалось обновить «Находки» по фильтру «Редкие гости»\. Список может быть неполным\./);
+}
+run('findsSource.error=false;renderFinds()');
+assert.doesNotMatch(node('#finds-cards').innerHTML,/Не удалось обновить/);
+run("findsSource={films:[],ready:false,error:false};state.rareOnly=false;delete report.runId");
+
 // The guide card reads `card.rarity`.
 ctx.card={state:'present',filmId:'film:x',title:'X',rarity:{status:'rare'}};ctx.showing=show(t0);
 assert.match(run(`guideCard(card,showing,${t0}).toString()`),/rare-badge/);
@@ -88,9 +101,13 @@ assert.match(text,/До нынешнего появления фильм пок�
 assert.match(note({status:'rare',window:{...span,airingDays:6,airingDaysExact:false,firstAiringDay:null},lastAiringDay:null}),/не меньше 6\./);
 assert.match(note({status:'rare',window:{...span,airingDays:0,firstAiringDay:null},lastAiringDay:null,episode:{firstKnown:true}}),/известных дней показа нет\. Нынешнее появление в программе: первое известное\./);
 assert.match(source,/sections=watchlist,availability,personal,predictions,rarity'/);
-console.log('airing-rarity-ui: ok');
 
 // One comet definition: the notification script draws no icon of its own, and both served scripts carry the shared one.
 for(const file of ['public/app.js','public/notifications.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/function rareCometSVG|ICONS\.rare/,file);
-const build=fs.readFileSync('build.mjs','utf8');
-assert.match(build,/assets\['\/app\.js'\]\.body=rareComet\+/);assert.match(build,/assets\['\/notifications\.js'\]=\{body:rareComet\+/);
+// The served assets: app.js stays a strict script ('use strict' first) and both carry the comet once.
+const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
+const served=async path=>(await worker.fetch(new Request('https://iptv.test'+path),{},{waitUntil(){}})).text();
+for(const path of ['/app.js','/notifications.js'])assert.equal((await served(path)).match(/function rareCometSVG\(/g).length,1,path);
+assert.ok((await served('/app.js')).startsWith("'use strict';"),'/app.js');
+assert.ok((await served('/notifications.js')).startsWith('// AIR-1073'),'/notifications.js keeps its own head');
+console.log('airing-rarity-ui: ok');
