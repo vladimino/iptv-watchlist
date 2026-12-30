@@ -1382,3 +1382,45 @@ The schema does not forbid deleting a recommendation (a merge unites duplicates 
 
 Indexed reads: members of a collection by the primary keys of the recommendation, addition and exclusion tables; collections of a Film by the `*_by_film` indexes; global exclusions by primary key; open imports by `collection_import_by_collection`; unprocessed and unresolved items by `collection_import_item_by_outcome`.
 
+## Airing Rarity projection (staged, not applied)
+
+[`migrations/staged/film-airing-rarity.sql`](../../../migrations/staged/film-airing-rarity.sql) (AIR-1269; [ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted) is an unnumbered carrier: two STRICT tables, one index, no row. No code reads or writes them yet. The ADR is the contract for the rules; this section says what each column holds. The projection is not an authority and can be rebuilt. Days are Europe/Madrid `YYYY-MM-DD`; instants are 24-character UTC ISO strings. [Draft apply runbook](../../runbooks/airing-rarity-schema-apply.md).
+
+| Table | Key | Writers |
+| --- | --- | --- |
+| `film_airing_rarity` | `film_id` (canonical Film, no foreign key); `WITHOUT ROWID` | maintenance step and fill (compare-and-set); history repair (`stale`, `revision`) |
+| `film_airing_rarity_state` | `id = 1`; no row until a writer creates it | maintenance step and fill; history repair (`repair_run`, `repair_epoch`, `early_covered_days`); the phase 6 activation (`activated_at`) |
+
+Readers and the notification pass write neither table. Index `film_airing_rarity_by_latest_day` `(latest_day)` serves candidate detection; the key follows it, so `(latest_day, film_id)` pages in index order. `stale` rows have no index (the ADR names one secondary index): paging them scans the table by key.
+
+`film_airing_rarity` columns:
+
+| Column | Meaning |
+| --- | --- |
+| `recent_days` | JSON array of the latest distinct airing days, newest first, at most 6; `[]` for a row created only for a snapshot or as `stale` |
+| `latest_day` | `recent_days[0]`, NULL when empty (checked) |
+| `rare_from` | NULL with fewer than 6 stored days, else the 6th day plus 60 days. Rare by days when NULL or `<= today` |
+| `stale` | 1: the answer is `unknown` whatever the other columns say |
+| `held_episode_at`, `held_state` | both NULL (no snapshot) or both set; `rare`, `not_rare` or `unknown` |
+| `held_from_day` | set for `rare` and `not_rare`; for `unknown`, NULL for a silent episode |
+| `held_until` | set exactly when `held_state` is `rare` |
+| `held_previous_day` | latest airing day before `held_from_day`, or NULL |
+| `revision` | starts at 1; every write of an existing row raises it and compares the value read |
+
+The schema does not check the order or number of `recent_days`, the 60-day arithmetic of `rare_from`, or `revision` growth: the writer owns them.
+
+**What means `unknown`.** No state row; `fill_completed_at` NULL; `needs_refill`; `repair_run` set; `maintained_published_at` older than 60 days; `last_success_at` of this step or of the notification pass older than 48 hours; fewer than 45 covered days; a `stale` row; a survivor whose retired id still has a row; a show key that resolves to no Film; a Film with no known airing day and no current or future show (a row with `[]` alone does not make it rare); `rare_from` not allowing it while the current episode's snapshot is `unknown`.
+
+`film_airing_rarity_state` columns:
+
+| Column | Meaning |
+| --- | --- |
+| `fill_started_at`, `fill_cursor`, `fill_paged_at`, `fill_completed_at` | a fill started, its page cursor (opaque to the schema), its last page done, and completion after a maintenance pass covered every publication since the start. Completion requires the earlier-day result, `history_since` and `maintained_published_at` (checked). A refill clears all four first |
+| `activated_at` | rare notifications activated |
+| `history_since` | first Madrid day of the stored history |
+| `last_success_at`, `maintained_published_at` | last completed maintenance pass and the publication it covered; advanced only when the whole range and its candidates are done |
+| `target_published_at`, `detect_phase`, `detect_cursor` | the pass in progress: target publication, candidate source (`history`, `pinned`, `latest_day`, `stale`) and JSON cursor inside it |
+| `needs_refill` | cleared only by a completed fill |
+| `repair_run`, `repair_epoch` | the history repair protocol of the ADR; every step or fill write requires `repair_run IS NULL` and the epoch read before computing |
+| `strict_from_day`, `early_covered_days` | the coverage boundary and the JSON array of covered days before it; set together |
+
