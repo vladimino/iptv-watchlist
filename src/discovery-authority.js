@@ -10,7 +10,7 @@ import {readSchemaFact} from './schema-fact.js';
 import {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS} from './domain/epg-priority-pause.js';
 import {revokeWriteMatches,originalStillEffective} from './domain/discovery-identity-review.js';
 import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL} from './identity-evidence-writer.js';
-import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
+import {HISTORY_WRITER_CONTROL,historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
 import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
 import {createGateReuse,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
@@ -134,7 +134,17 @@ async function decisionEvidenceRows(env,key,decision,hash,at,previous,{check,unk
 // fence schema (migration 0056) `before` is exactly the evidence statements of ADR 0215 and `after` is empty. With the fence, a single-use witness joins `before` while the writer is `pending` or `on`:
 // `evidence` naming the row's key for an eligible check, `exempt/ineligible` for every other decision (it states no checked identity), none for the guard-only unknown-predecessor case (the writer is
 // `off` and the commit-time assertion fails the batch if it started recording). `payload` is the exact `payload_json` the history insert binds; `fenceState` an optional memo of readFenceStatus.
-async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fenceState=null,...options}={}){
+async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fenceState=null,historyWriter='resolver_chunk',...options}={}){
+ // The witness follows the history writer the batch records: the fence trigger consumes only the witness of that writer's control. Any other writer than the resolver is an owner step that
+ // checks no identity (ADR 0227: `exempt/ineligible`). A writer the closed map does not gate, or a checked identity under an owner writer, is a programming error and fails closed, fence or not.
+ const control=HISTORY_WRITER_CONTROL[historyWriter];
+ const historyWhen={sql:'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,hash]};
+ if(historyWriter!=='resolver_chunk'){
+  if(control!=='discovery_owner'||decisionEvidenceInput(key,decision))throw failed('discovery_conflict');
+  const status=fenceState??await readFenceStatus(env);
+  if(!status.fence||status.control!=='ready')return {before:[],after:[]};
+  return historyFence({controlWriter:control,historyWriter,key,payload,exempt:true,historyWhen,assertSql:EVIDENCE_ASSERT});
+ }
  const rows=await decisionEvidenceRows(env,key,decision,hash,at,previous,options);
  // ADR 0227: an eligible check whose evidence the ledger model cannot plan is NOT an exemption. While the writer records, the batch fails closed (the history trigger finds no witness and this assertion
  // fails first); while it is off, nothing changes.
@@ -142,9 +152,9 @@ async function decisionEvidence(env,key,decision,hash,at,previous,{payload,fence
  if(rows.unplannable)return {before:status.control==='ready'?[[EVIDENCE_ASSERT('NOT '+WRITER_ACTIVE_SQL),['discovery_decision']]]:[],after:[],unplannable:status.control==='ready'};
  if(!status.fence||status.control!=='ready')return {before:rows.statements,after:[]};
  if(rows.statements.length===1)return {before:rows.statements,after:[]};
- const witness=historyFence({controlWriter:'discovery_decision',historyWriter:'resolver_chunk',key,payload,
+ const witness=historyFence({controlWriter:'discovery_decision',historyWriter,key,payload,
   ...(rows.statements.length>=2?{evidenceKeys:[rows.evidenceKey]}:{exempt:true}),
-  historyWhen:{sql:'NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',params:[key,hash]},assertSql:EVIDENCE_ASSERT});
+  historyWhen,assertSql:EVIDENCE_ASSERT});
  return {before:[...rows.statements,...witness.before],after:witness.after};
 }
 export const LEASE_TTL_MS=90000;
@@ -1794,13 +1804,14 @@ export async function writeDecisionDelta(env,changes,context={}){
   const live=' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND EXISTS (SELECT 1 FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=? AND (? IS NULL OR evidence_key IS NULL OR evidence_key=?)) AND '+cas;
   const generation=gate.generation+1,at=new Date().toISOString();
   const payload=JSON.stringify(next);
-  const evidenceRows=await decisionEvidence(env,key,next,hash,at,previous,{check:typeof change.check==='boolean'?change.check:undefined,payload,fenceState});
+  const historyWriter=context.writer||'resolver_chunk';
+  const evidenceRows=await decisionEvidence(env,key,next,hash,at,previous,{check:typeof change.check==='boolean'?change.check:undefined,payload,fenceState,historyWriter});
   try{
    await commit(db,[
     fence(gate,lease,live,[key,evidence,evidence,key,...(expected==null?[]:[expected])]),
     [FENCE_SQL,[]],
     ...evidenceRows.before,
-    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,context.writer||'resolver_chunk',payload,key,hash]],
+    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,historyWriter,payload,key,hash]],
     ...evidenceRows.after,
     ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[key,gate.programmeRunId,generation,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,evidence,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,hash,JSON.stringify(next)]],
     [FENCE_SQL,[]],

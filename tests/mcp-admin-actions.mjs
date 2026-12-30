@@ -18,6 +18,7 @@ import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import * as Intent from '../src/prediction-recovery-intent.js';
 import * as FilmPersonAuthority from '../src/film-person-authority.js';
 import * as CanonicalCatalogReader from '../src/canonical-catalog-reader.js';
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 
 const bundle=await loadBundle(),probe=Probe(bundle),jwt=await probe.jwt();
 const access={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_SITE_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER};
@@ -56,6 +57,8 @@ await Authority.routeWrite(seedEnv,'epg/discovery-resolution.json',{[recon.key]:
 const film=(id,title,extra={})=>({id:'tmdb_'+id,tmdbId:id,canonicalIdentity:'tmdb:'+id,title,year:1999,...extra});
 await Authority.replaceCatalog(seedEnv,{tmdb_41:film('41','Яркий берег'),tmdb_55:film('55','Дальний берег',{year:1998}),tmdb_70:film('70','A Life',{year:2020,genres:['документальный']}),tmdb_82:film('82','Another Life',{year:2019,genres:['документальный']})},{lease:seedEnv.discoveryLease});
 await Authority.releaseLease(seedEnv,seedEnv.discoveryLease);seedEnv.discoveryLease=null;
+// Production state: both Discovery evidence writers are on, so every owner write below passes the ADR 0227 commit-time fence.
+await identityFenceOn(env);
 
 const count=table=>Number(Object.values(db.sql('SELECT COUNT(*) AS n FROM '+table)[0])[0]);
 const image=()=>JSON.stringify([['discovery_decision_history','discovery_intent','discovery_admission'].map(table=>db.sql('SELECT * FROM '+table)),[...bucket.objects].map(([key,value])=>[key,value.text])]);

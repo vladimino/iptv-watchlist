@@ -8,6 +8,7 @@ import {file,sqlite,T} from './support/admin-canonical-fixture.mjs';
 import {rows} from './support/person-owner-fixture.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 
 const RUN='33333333-3333-4333-8333-333333333333';
 sqlite(file,`UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', published_programme_run_id='${RUN}' WHERE id=1;
@@ -42,6 +43,8 @@ await Authority.replaceCatalog(authorityEnv,{tmdb_1:{id:'tmdb_1',tmdbId:'1',cano
 await Authority.writeContinuation(authorityEnv,{stage:'paused',reason:null,remainingChunks:6,programmeRunId:RUN,at:new Date().toISOString()},null);
 await Authority.routeWrite(authorityEnv,'epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:RUN,retryAt:null,at:new Date().toISOString()});
 await Authority.releaseLease(authorityEnv,lease.lease);
+// Production state: both Discovery evidence writers are on, so every owner write below passes the ADR 0227 commit-time fence.
+await identityFenceOn(env);
 
 // TMDB: one movie per id; 99 is a documentary, 404 does not exist.
 const tmdb=[];
@@ -138,5 +141,17 @@ assert.deepEqual([(await shows('901')).shows,(await shows('902')).shows],[[],[]]
 const decision=JSON.parse(rows(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${fog}'`)[0].payload_json);
 assert.ok(decision.rejectedTmdbIds.includes('901'),JSON.stringify(decision));
 assert.equal(decision.revokedOwnerAssign.tmdbId,'902');
+// A write the database refuses still answers the closed 503, and the Worker log names the real cause; the refused batch leaves no witness.
+sqlite(file,`CREATE TRIGGER test_refuse_history BEFORE INSERT ON discovery_decision_history BEGIN SELECT RAISE(ABORT,'test_history_refused'); END;`);
+const logged=[],realLog=console.log;
+console.log=line=>logged.push(String(line));
+const lost=await post('not-film',{key:beacon,expectedDecisionHash:(await card(beacon)).decisionHash,notFilm:true},'discovery_not_film');
+console.log=realLog;
+sqlite(file,'DROP TRIGGER test_refuse_history;');
+assert.deepEqual([lost.status,lost.body],[503,{error:'storage_unavailable',refusal:'storage_unavailable'}]);
+const failure=logged.map(line=>{try{return JSON.parse(line);}catch{return {};}}).find(line=>line.event==='discovery_recovery_failed');
+assert.equal(failure?.action,'not-film');
+assert.match(JSON.stringify(failure.chain),/test_history_refused/);
+assert.equal(rows(file,'SELECT COUNT(*) AS n FROM identity_evidence_commit_witness')[0].n,0);
 globalThis.fetch=realFetch;
 console.log('limb wrong match ok');

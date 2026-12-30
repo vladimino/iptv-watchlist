@@ -1,5 +1,6 @@
 // ADR 0301: series and show titles are excluded at the film-search stage with a stored reason, stuck entries included, and the
 // owner's «Это фильм» beats the rule; the owner's «Не фильм» (ADR 0312) screens any unresolved row. Titles are real EPG titles (read 2026-12-25). Local sqlite stand-ins only.
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,13 +45,15 @@ assert.equal(context.nonFilmEPGReason('Мажор. 1-я серия'),null);
 // the restore write is a compare-and-swap with its own history writer, and a restored row is selectable again.
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-series-nonfilm-'));
 const file=path.join(root,'a.sqlite');
-const chain=fs.readdirSync('migrations').filter(name=>/^00(0\d|1[01])_.*\.sql$/.test(name)).sort().map(name=>name.slice(0,-4));
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.slice(0,-4));
 migratedCopyOf(file,chain);
 const sql=text=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(result.status!==0)throw new Error(result.stderr);return result.stdout.trim()?JSON.parse(result.stdout):[];};
 sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 const env={DB:d1Standin(file),BUCKET:new MemoryBucket()};
-const {lease}=await Authority.acquireLease(env,{programmeRunId:null});
+const {lease}=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
 env.discoveryLease=lease;
+// Production state: both Discovery evidence writers are on (ADR 0227), so every write below passes the commit-time fence.
+await identityFenceOn(env);
 const old=Date.now()-200*3600000,soon=Date.now()+3600000;
 const obs=(key,title,start)=>({key,title,normalizedTitle:key,year:null,durations:[100],shows:[{channelId:'c',channel:'C',start,end:start+100000}],seenInLatestSnapshot:true,lastAiring:start});
 await Authority.ingestLedger(env,{programmeRunId:'run',handoff:true,lease,items:(async function*(){yield obs('мажор 1 я серия','Мажор. 1-я серия',soon);yield obs('формула любви','Формула любви',old);})()});
@@ -67,11 +70,11 @@ assert.deepEqual((await select()).screens,[]);
 const read=await Authority.readActiveDecision(env,'мажор 1 я серия');
 assert.equal(read.decision.reason,'series_part');
 const restored={status:'needs_verification',attempts:0,checkedAt:new Date().toISOString(),ownerIsFilm:{at:new Date().toISOString()}};
-await Authority.writeDecisionDelta(env,{'мажор 1 я серия':{previous:read.decision,next:restored}},{lease,writer:'owner_is_film'});
+await Authority.writeDecisionDelta(env,{'мажор 1 я серия':{previous:read.decision,next:restored}},{lease,writer:'discovery_reconsider'});
 page=await select();
 assert.deepEqual(page.items.map(row=>row.candidate.key),['мажор 1 я серия']);
 assert.equal(context.screenedNonfilmReason(page.items[0].candidate,page.items[0].decision),null);
-assert.equal(sql("SELECT writer FROM discovery_decision_history ORDER BY revision DESC LIMIT 1")[0].writer,'owner_is_film');
+assert.equal(sql("SELECT writer FROM discovery_decision_history ORDER BY revision DESC LIMIT 1")[0].writer,'discovery_reconsider');
 // The route marks only a row the rules screen.
 const admin=fs.readFileSync('src/admin/discovery-recovery.js','utf8');
 vm.runInContext(fs.readFileSync('src/discovery.js','utf8'),context);
@@ -109,7 +112,7 @@ for(const [name,first] of [['with its evidence key',{...stuck,evidenceKey:null}]
  if(before.evidenceKey==='older'){
   // A mark made on an earlier programme: the decision it replaced carries an evidence key that no longer matches.
   const held=(await Authority.readActiveDecision(env,key)).decision;
-  await Authority.writeDecisionDelta(env,{[key]:{previous:held,next:{status:'excluded_nonfilm',reason:'owner_not_film',ownerNotFilm:{at:'x',previous:before}}}},{lease,writer:'owner_not_film'});
+  await Authority.writeDecisionDelta(env,{[key]:{previous:held,next:{status:'excluded_nonfilm',reason:'owner_not_film',ownerNotFilm:{at:'x',previous:before}}}},{lease,writer:'discovery_reconsider'});
  }
  const read=await Authority.readActiveDecision(env,key);
  if(before.evidenceKey!=='older'){
@@ -130,13 +133,13 @@ for(const [name,first] of [['with its evidence key',{...stuck,evidenceKey:null}]
  assert.equal(after.status,stuck.status,name);
  assert.equal(after.terminalReason,before.evidenceKey==='older'?undefined:stuck.terminalReason,name);
 }
-assert.equal(sql("SELECT COUNT(*) AS n FROM discovery_decision_history WHERE writer='owner_not_film'")[0].n,4);
+assert.equal(sql("SELECT COUNT(*) AS n FROM discovery_decision_history WHERE writer='discovery_reconsider'")[0].n,5);
 // Undo keeps what the owner said after the mark; «Это фильм» and «Это он» lift it.
 {
  const key='формула любви';
  let read=await Authority.readActiveDecision(env,key);
  const later={status:'excluded_nonfilm',reason:'owner_not_film',rejectedTmdbIds:['7'],ownerNotFilm:{at:'x',previous:{status:'no_confident_match',attempts:1,rejectedTmdbIds:['6']}}};
- await Authority.writeDecisionDelta(env,{[key]:{previous:read.decision,next:later}},{lease,writer:'owner_not_film'});
+ await Authority.writeDecisionDelta(env,{[key]:{previous:read.decision,next:later}},{lease,writer:'discovery_reconsider'});
  read=await Authority.readActiveDecision(env,key);
  await notFilm({key,expectedDecisionHash:read.decisionHash,notFilm:false});
  assert.deepEqual((await Authority.readActiveDecision(env,key)).decision.rejectedTmdbIds,['7']);

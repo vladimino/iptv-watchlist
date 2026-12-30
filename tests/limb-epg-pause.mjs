@@ -8,6 +8,7 @@ import {file,sqlite,T} from './support/admin-canonical-fixture.mjs';
 import {rows} from './support/person-owner-fixture.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
+import {identityFenceOn} from './support/identity-fence-on.mjs';
 
 const RUN='33333333-3333-4333-8333-333333333333';
 sqlite(file,`UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', published_programme_run_id='${RUN}' WHERE id=1;
@@ -38,6 +39,8 @@ await Authority.replaceCatalog(authorityEnv,{tmdb_1:{id:'tmdb_1',tmdbId:'1',cano
 await Authority.writeContinuation(authorityEnv,{stage:'paused',reason:null,remainingChunks:6,programmeRunId:RUN,at:new Date().toISOString()},null);
 await Authority.routeWrite(authorityEnv,'epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:RUN,retryAt:null,at:new Date().toISOString()});
 await Authority.releaseLease(authorityEnv,lease.lease);
+// Production state: both Discovery evidence writers are on, so every owner write below passes the ADR 0227 commit-time fence.
+await identityFenceOn(env);
 
 // TMDB: one movie per id; 99 is a documentary, 404 does not exist.
 const tmdb=[];
