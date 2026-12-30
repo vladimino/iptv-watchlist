@@ -641,13 +641,14 @@ async function diConfirm(request,env,url){
 }
 // `manual` honours the manual choice of ADR 0306 and `add` the film adding of ADR 0313. The browser route above sets both; MCP sets each one only when the
 // call asks for it (ADR 0320); every other caller gets neither.
-async function diConfirmApply(env,body,{manual=false,add=manual}={}){
+// `observation` is a caller's own read of this key, made just before: it is used instead of a second one (the packet).
+async function diConfirmApply(env,body,{manual=false,add=manual,observation=null}={}){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
  if(body.accepted!==true)return drRefused('confirmation_missing',400);
  const {bucket,versions}=drReadOnly(env.BUCKET);
- let observed=await drObserve(bucket,versions,key,Date.now(),null,env);
+ let observed=observation??await drObserve(bucket,versions,key,Date.now(),null,env);
  if(observed.pin!==body.pin)return drRefused('stale_pin',409,{pin:observed.pin,reason:'stale_pin'});
  const manualChoice=manual&&body.manualChoice===true;
  let offer=diOfferFor(observed.identity,{manualChoice});

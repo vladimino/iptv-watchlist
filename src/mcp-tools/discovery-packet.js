@@ -115,16 +115,44 @@ const PACKET_COMMON=['writer_active','writer_closed','lease_held','lease_unknown
 
 async function packetReadback(env,key){const stored=await DiscoveryAuthority.readActiveDecision(env,key);return {status:stored?.decision?.status??null,decisionHash:stored?.decisionHash??null};}
 
+const packetResponse=async response=>({status:response.status,body:await response.json()});
+function packetRefused({body,status}){
+ const reason=body.reason||body.refusal||body.error||'refused';
+ if(body.state==='unknown'||status>=500)return {stop:'unknown_outcome',reason,unknown:true};
+ if(PACKET_COMMON.includes(reason)||PACKET_COMMON.includes(body.refusal??body.error))return {stop:reason,reason};
+ return PACKET_FINAL.includes(reason)?{outcome:'refused',reason}:{later:reason};
+}
+
+// The approved answer of an assign or reject item: the stored one of this item, or a new confirm. -> {requestId, confirmation} | {done}
+async function packetIntent(env,item,base,current,expired,read,refused){
+ // One id per attempt: an approved confirmation that expired unused is left alone and the next id is taken.
+ let requestId,earlier=null;
+ for(let attempt=0;attempt<10;attempt++){
+  requestId=base+'-'+attempt;
+  earlier=(await DiscoveryAuthority.readIntent(env,requestId)).intent??null;
+  if(!earlier||earlier.receipt||earlier.state==='running'||Date.parse(earlier.issued.expiresAt)>Date.now())break;
+ }
+ // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
+ if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))return {done:{outcome:'refused',reason:'request_id_conflict'}};
+ if(earlier&&!earlier.receipt&&earlier.state==='running')return {done:{stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId}};
+ // After the packet expired a begun item is only settled: its receipt is replayed, nothing is confirmed or executed.
+ if(expired&&!earlier?.receipt)return {done:{outcome:'unknown',reason:'confirmation_expired'}};
+ if(earlier)return {requestId,confirmation:earlier.issued??null};
+ if(current?.decisionHash!==item.expectedDecisionHash)return {done:{outcome:'refused',reason:'record_changed'}};
+ const {bucket,versions}=drReadOnly(env.BUCKET);
+ const observation=await drObserve(bucket,versions,item.key,Date.now(),null,env);
+ const issued=await read(await diConfirmApply(env,{key:item.key,pin:observation.pin,effect:item.effect,tmdbId:item.tmdbId,basis:item.basis,manualChoice:item.manualChoice===true,idempotencyKey:requestId,accepted:true},{manual:item.manualChoice===true,add:item.addFilm===true,observation}));
+ if(!issued.body.confirmation)return {done:refused(issued)};
+ return {requestId,confirmation:issued.body.confirmation};
+}
+
+// How many new films are confirmed and admitted together before their answers are written: a cut call leaves at most these added and unanswered.
+const PACKET_ADD_GROUP=5;
+
 // -> {outcome, ...} for a finished item, or {stop, reason, unknown?} when the packet must not go on. `started` says an earlier call began this item and
 // recorded no result: it is then settled from stored proof, never retried blindly.
 async function packetItem(env,item,base,started,expired){
- const read=async response=>({status:response.status,body:await response.json()});
- const refused=({body,status})=>{
-  const reason=body.reason||body.refusal||body.error||'refused';
-  if(body.state==='unknown'||status>=500)return {stop:'unknown_outcome',reason,unknown:true};
-  if(PACKET_COMMON.includes(reason)||PACKET_COMMON.includes(body.refusal??body.error))return {stop:reason,reason};
-  return PACKET_FINAL.includes(reason)?{outcome:'refused',reason}:{later:reason};
- };
+ const read=packetResponse,refused=packetRefused;
  const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
  if(item.effect==='not_film'){
   if(current?.decision?.ownerNotFilm&&current.decision.status!=='verified')return {outcome:'already_applied',readback:await packetReadback(env,item.key)};
@@ -134,30 +162,34 @@ async function packetItem(env,item,base,started,expired){
   const answer=await read(await notFilmApply(env,{key:item.key,notFilm:true,expectedDecisionHash:item.expectedDecisionHash}));
   return answer.status===200?{outcome:'applied',readback:await packetReadback(env,item.key)}:refused(answer);
  }
- // One id per attempt: an approved confirmation that expired unused is left alone and the next id is taken.
- let requestId,earlier=null;
- for(let attempt=0;attempt<10;attempt++){
-  requestId=base+'-'+attempt;
-  earlier=(await DiscoveryAuthority.readIntent(env,requestId)).intent??null;
-  if(!earlier||earlier.receipt||earlier.state==='running'||Date.parse(earlier.issued.expiresAt)>Date.now())break;
- }
- // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
- if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))return {outcome:'refused',reason:'request_id_conflict'};
- if(earlier&&!earlier.receipt&&earlier.state==='running')return {stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId};
- // After the packet expired a begun item is only settled: its receipt is replayed, nothing is confirmed or executed.
- if(expired&&!earlier?.receipt)return {outcome:'unknown',reason:'confirmation_expired'};
- let confirmation=earlier?.issued??null;
- if(!earlier){
-  if(current?.decisionHash!==item.expectedDecisionHash)return {outcome:'refused',reason:'record_changed'};
-  const {bucket,versions}=drReadOnly(env.BUCKET);
-  const {pin}=await drObserve(bucket,versions,item.key,Date.now(),null,env);
-  const issued=await read(await diConfirmApply(env,{key:item.key,pin,effect:item.effect,tmdbId:item.tmdbId,basis:item.basis,manualChoice:item.manualChoice===true,idempotencyKey:requestId,accepted:true},{manual:item.manualChoice===true,add:item.addFilm===true}));
-  if(!issued.body.confirmation)return refused(issued);
-  confirmation=issued.body.confirmation;
- }
+ const intent=await packetIntent(env,item,base,current,expired,read,refused);
+ if(intent.done)return intent.done;
+ const {requestId,confirmation}=intent;
  const answer=await read(await diExecuteApply(env,{confirmation}));
  if(answer.body.state!=='applied')return refused(answer);
  return {outcome:'applied',requestId,...(answer.body.receipt?.filmAdded?{filmAdded:true}:{}),readback:await packetReadback(env,item.key)};
+}
+
+// Confirms the next new films of this call and admits them together. Whatever fails here is met again by the item itself, which reports it.
+async function packetAdmit(env,items,from,results,idOf,queries){
+ const list=[],movies=new Set();
+ for(let index=from,left=queries;index<items.length&&list.length<PACKET_ADD_GROUP;index++){
+  const item=items[index];
+  if(results[index])continue;
+  left-=packetCost(item);
+  if(left<0)break;
+  // One item per movie: a second key of the same film must not take it for added by itself.
+  if(item.addFilm!==true||movies.has(item.tmdbId))continue;
+  movies.add(item.tmdbId);
+  try{
+   const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
+   const intent=await packetIntent(env,item,idOf(index),current,false,packetResponse,packetRefused);
+   if(intent.requestId&&!intent.done)list.push({requestId:intent.requestId,tmdbId:item.tmdbId,key:item.key,index});
+  }catch{/* the item reports it */}
+ }
+ // One film alone is admitted by its own execute.
+ if(list.length>1)try{await addFilmAdmitMany(env,list);}catch{/* each execute admits its own */}
+ return new Set(list.map(row=>row.index));
 }
 
 const packetProgressKey=key=>MCP_ADMIN_PREFIX+key+'.progress.json';
@@ -204,21 +236,27 @@ async function packetWrite(confirmation,env,stored){
  };
  const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(key+JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
  const budget=CallBudget.callBudget({queries:queryBudget,ms:timeBudget,started});
- let stopped=null;
- const later={};
+ let stopped=null,spent=0,admitted=new Set();
+ const later={},idOf=index=>base+'-'+String(index).padStart(2,'0');
  for(const [index,item] of items.entries()){
   // A finished item is never run again. An unsettled one (begun, or unknown) is looked at again, from stored proof only.
   const before=results[index];
   if(before&&!before.started)continue;
   if(expired&&!before){stopped='confirmation_expired';break;}
   if(!budget.take(packetCost(item))){stopped='call_budget';break;}
+  if(!before&&!expired&&item.addFilm===true&&!admitted.has(index)&&typeof addFilmAdmitMany==='function'){
+   // The hold is taken before anything is written.
+   if(!await save(results)){stopped='concurrent_run';break;}
+   const run=await DiscoveryAuthority.readGateSnapshot(env);
+   if(run.programmeRunId===stored.state?.programmeRunId)admitted=new Set([...admitted,...await packetAdmit(env,items,index,results,idOf,queryBudget-spent)]);
+  }
+  spent+=packetCost(item);
   // The item is marked before its writer is reached; a lost reply or a dead run is then never taken for «not started».
   if(!await save({...results,[index]:{outcome:'unknown',started:true}})){stopped='concurrent_run';break;}
   let done;
   try{
-   const {bucket,versions}=drReadOnly(env.BUCKET);
-   const run=(await drObserve(bucket,versions,item.key,Date.now(),null,env)).index.programmeRunId;
-   done=run===stored.state?.programmeRunId?await packetItem(env,item,base+'-'+String(index).padStart(2,'0'),!!before,expired):{stop:'generation_changed',reason:'generation_changed'};
+   const run=(await DiscoveryAuthority.readGateSnapshot(env)).programmeRunId;
+   done=run===stored.state?.programmeRunId?await packetItem(env,item,idOf(index),!!before,expired):{stop:'generation_changed',reason:'generation_changed'};
   }catch{done={stop:'unknown_outcome',reason:'storage_unavailable',unknown:true};}
   let next;
   if(done.outcome)next={...results,[index]:done};

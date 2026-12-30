@@ -32,7 +32,7 @@ const names=['Туман','Берег','Остров','Маяк','Лес','Ре�
 const items=names.map(name=>item(name.toLowerCase()+'|2001',name,['Поле','Фильм 900'].includes(name)?name:'c1'));
 // A second record of the same title, for a group of two.
 items.push({...item('фильм 900|2002','Фильм 900','second'),year:2002});
-const extraKeys=['лента 0|2001','лента 1|2001','лента 2|2001'];
+const extraKeys=Array.from({length:8},(_,i)=>'лента '+i+'|2001');
 items.push(...extraKeys.map((key,i)=>item(key,'Лента '+i,'extra'+i)));
 const namesake='фильм 900|2002';
 const [fog,shore,island,beacon,wood,river,field,hill]=items.map(row=>row.key);
@@ -199,4 +199,31 @@ Date.now=()=>realNow()+2*3600000;
 const tooLate=await run(late.body.confirmation);
 Date.now=realNow;
 assert.match(tooLate.text,/confirmation_expired/);
+// New films of one call are confirmed and admitted together; each answer still passes its own execute.
+const grouped=(from,ids)=>ids.map((id,i)=>({key:extraKeys[from+i],effect:'assign',tmdbId:id,addFilm:true}));
+const issue=async list=>confirm(hashed(list,await preview(list)));
+const together=await issue(grouped(3,['801','802','803']));
+sqlite(file,`UPDATE discovery_decision SET decision_hash='${'f'.repeat(64)}' WHERE observation_key='${extraKeys[4]}'`);
+const groupFrom=env.DB.calls.queries;
+const added=await run(together.body.confirmation);
+assert.deepEqual(added.body.items.map(row=>[row.outcome,row.filmAdded??false]),[['applied',true],['refused',false],['applied',true]],added.text);
+assert.deepEqual([films('801'),films('802'),films('803')],[1,0,1],'a record that changed adds no film');
+// Query ceiling of a group of two new films and one refused item: 436 with a second observation per item, 362 without.
+assert.ok(env.DB.calls.queries-groupFrom<=400,'queries '+(env.DB.calls.queries-groupFrom));
+// A refused group admission leaves every answer to its own execute.
+const fallback=await issue(grouped(6,['804','805']));
+const batch=env.DB.batch;let broke=0;
+env.DB.batch=async list=>{if(!broke&&list.filter(st=>/INSERT INTO discovery_admission/.test(st.statement)).length&&list.some(st=>st.params.includes('tmdb_804')&&st.params.includes('tmdb_805'))){broke++;throw new Error('D1 broke');}return batch.call(env.DB,list);};
+const alone=await run(fallback.body.confirmation);
+env.DB.batch=batch;
+assert.equal(broke,1);
+assert.deepEqual(alone.body.items.map(row=>[row.outcome,row.filmAdded??false]),[['applied',true],['applied',true]],alone.text);
+// A film added with its group is removed like one added alone, after the answer is undone.
+{
+ const key=extraKeys[3],requestId=added.body.items[0].requestId;
+ const step=async(name,args)=>{const issued=await tool('admin_execute',{action:name,step:'confirm',idempotencyKey:idem(),...args});assert.equal(issued.error,false,issued.text);return tool('admin_execute',{action:name,step:'run',confirmation:issued.body.confirmation});};
+ const seen=await tool('admin_preview',{action:'discovery_identity_revoke',key,requestId});
+ await step('discovery_identity_revoke',{key,pin:seen.body.pin,requestId,basis:'undo'});
+ assert.equal((await step('discovery_added_film_remove',{key,requestId})).body.result,'removed');
+}
 console.log('discovery answer packet ok');

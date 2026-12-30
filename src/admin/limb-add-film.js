@@ -66,9 +66,9 @@ async function addFilmEarlier(env,key,tmdbId){
  const rows=await addFilmRows(env,"SELECT command_json FROM discovery_intent WHERE observation_key=? AND kind='identity_assign' AND receipt_json IS NULL",[key]);
  return rows.some(row=>{try{const command=JSON.parse(row.command_json);return command.filmAdded===true&&String(command.tmdbId)===tmdbId;}catch{return false;}});
 }
-// The write half of execute, under the caller's lease (ADR 0313 decision 5). `filmAdded` is stored in the approved intent before anything else is written.
-// -> {filmAdded} | {refused}
-async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
+// What precedes the admission write, under the caller's lease (ADR 0313 decision 5): the refusals again, and `filmAdded` stored in the approved intent before
+// anything else is written. `entry` is the row to write, null when the catalogue already has the movie. -> {entry, filmAdded} | {refused}
+async function addFilmPrepare(env,{intent,tmdbId,key,built}){
  if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
  const catalog=await diCatalogFilm(env,tmdbId);
  if(catalog.status==='unavailable')return {refused:'catalogue_unread'};
@@ -84,17 +84,44 @@ async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
   filmAdded=!(await addFilmHolders(env,tmdbId)).length||admission?.observationKey===key&&await addFilmEarlier(env,key,tmdbId);
   if(!await DiscoveryAuthority.amendIntentCommand(env,intent.idempotencyKey,intent.command,{...intent.command,filmAdded}))return {refused:'add_unstored'};
  }
- if(entry){
+ return {entry,filmAdded};
+}
+// The write half of execute, under the caller's lease. -> {filmAdded} | {refused}
+async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
+ const ready=await addFilmPrepare(env,{intent,tmdbId,key,built});
+ if(ready.refused)return ready;
+ if(ready.entry){
   if(!await renewDiscoveryLease(env,lease))return {refused:'lease_held'};
   let wrote;
-  try{wrote=await DiscoveryAuthority.upsertAdmissions(env,{['tmdb_'+tmdbId]:entry},{lease,ownFilmsOnly:true});}catch{return {refused:'admission_refused'};}
+  try{wrote=await DiscoveryAuthority.upsertAdmissions(env,{['tmdb_'+tmdbId]:ready.entry},{lease,ownFilmsOnly:true});}catch{return {refused:'admission_refused'};}
   if(!wrote.written.includes('tmdb_'+tmdbId))return {refused:'admission_refused'};
  }
  try{
   await DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(env,tmdbId);
   if(!(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved)return {refused:'film_unresolved'};
  }catch{return {refused:'film_unresolved'};}
- return {filmAdded};
+ return {filmAdded:ready.filmAdded};
+}
+// The films of several approved intents admitted by one call (bulk mint). Only an early admission: it records no outcome, and each answer's own execute
+// repeats every check, finds the film in the catalogue and keeps the stored `filmAdded`. A movie that is refused or not written here is left to that execute.
+async function addFilmAdmitMany(env,list){
+ const lease=await acquireOwnerDiscoveryLease(env);
+ if(!lease)return;
+ try{
+  const entries={};
+  for(const {requestId,tmdbId,key} of list){
+   const {intent}=await DiscoveryAuthority.readIntent(env,requestId);
+   if(!intent||intent.state!=='approved'||intent.command?.addFilm!==true||intent.observationKey!==key||String(intent.command.tmdbId)!==tmdbId)continue;
+   // Nothing is added for an answer that could no longer be written.
+   const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+   if(!stored?.observation||stored.decisionHash!==intent.expectedHash)continue;
+   const built=await addFilmEntry(env,{tmdbId,key,observation:stored.observation});
+   if(built.refused)continue;
+   const ready=await addFilmPrepare(env,{intent,tmdbId,key,built:built.entry});
+   if(ready.entry)entries['tmdb_'+tmdbId]=ready.entry;
+  }
+  if(Object.keys(entries).length&&await renewDiscoveryLease(env,lease))await DiscoveryAuthority.upsertAdmissions(env,entries,{lease,ownFilmsOnly:true});
+ }finally{await releaseDiscoveryLease(env,lease);}
 }
 // The second half of undo (ADR 0313 decision 8): the Film this answer added is removed (ADR 0311) unless another observation's current owner answer holds the movie.
 async function addFilmRemoveRoute(request,env,url){
