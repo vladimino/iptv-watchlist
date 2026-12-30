@@ -16,7 +16,7 @@
 //    rebuild it at once. Requests that need the same version share one computation. Nothing is written to any store.
 import {notRemoved} from './film-removal-sql.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
-import {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
+import {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
 import {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 import {UNREAD_PORTRAIT,personPortraits} from './film-credits-reader.js';
 import {database} from './film-person-authority.js';
@@ -229,8 +229,9 @@ async function cards(ctx,people,authorities){
  const [rows]=await personSearchReads(ctx,[catalogCountersStatement(ids,authorities.personal.ok)],'hydrationStatements');
  const counts=new Map(rows.map(row=>[row.person_id,row]));
  const portraits=await personPortraits(ctx.db,ids);
+ const female=await femalePersons(ctx.db,ids);
  const count=value=>value==null?null:Number(value);
- return named.map(item=>({personId:item.personId,name:text(item.name),originalName:text(item.originalName),roles:[...item.roles],
+ return named.map(item=>({personId:item.personId,name:text(item.name),originalName:text(item.originalName),roles:[...item.roles],...(female.has(item.personId)?{gender:'female'}:{}),
   counters:{films:count(counts.get(item.personId)?.films),watched:count(counts.get(item.personId)?.watched)},portrait:portraits?.get(item.personId)??{...UNREAD_PORTRAIT}}));
 }
 

@@ -29,6 +29,7 @@ import {RETRY_POLICY, defineOperation, digestOf, receiptedWrite} from './canonic
 import {producerRequestId} from './canonical-producer-adapters.js';
 import {runStatement} from './person-enrichment-store.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
+import {readSchemaFact} from './schema-fact.js';
 
 export const PERSON_NAME_OPERATION = 'person_enrichment_name';
 export const PERSON_PORTRAIT_OPERATION = 'person_enrichment_portrait';
@@ -71,6 +72,17 @@ async function carrierRecord(db, personId, source, key) {
 const SOURCE_UPSERT = 'INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(person_id,source) DO UPDATE SET value=excluded.value,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>person_localization_source.observed_at';
 const ALIAS_UPSERT = "INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT ?,?,'name',json_extract(j.value,'$.value'),json_extract(j.value,'$.source'),json_extract(j.value,'$.language'),json_extract(j.value,'$.type'),?,json_extract(j.value,'$.provenance') FROM json_each(?) j WHERE 1 ON CONFLICT(record_id,kind,value,source) DO UPDATE SET language=excluded.language,type=excluded.type,observed_at=excluded.observed_at,provenance_json=excluded.provenance_json WHERE excluded.observed_at>person_record_alias.observed_at";
 const PORTRAIT_UPSERT = 'INSERT INTO person_portrait_source (record_id,person_id,source,status,reference,source_file,license,license_url,attribution,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,source) DO UPDATE SET status=excluded.status,reference=excluded.reference,source_file=excluded.source_file,license=excluded.license,license_url=excluded.license_url,attribution=excluded.attribution,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>person_portrait_source.observed_at';
+
+// AIR-1291. The gender the looked-up source states, one row per (record, source), in the same fenced batch as the effect of the lookup that read it. The table is
+// migration 0123: before its apply the effect is written without it. A later recheck of the Person writes it, so there is no separate backfill.
+const GENDER_UPSERT = 'INSERT INTO person_gender_source (record_id,source,gender,observed_at) VALUES (?,?,?,?) ON CONFLICT(record_id,source) DO UPDATE SET gender=excluded.gender,observed_at=excluded.observed_at WHERE excluded.observed_at>person_gender_source.observed_at';
+const GENDERS = new Set(['female', 'male', 'other', 'unknown']);
+const hasGenderTable = (env, db) => readSchemaFact(env.DB, 'person_gender_source', async () => !!(await one(db, "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='person_gender_source'", [])));
+async function genderStatements(env, db, {recordId, source, effect, at}) {
+  if (effect.gender === undefined) return [];
+  if (!GENDERS.has(effect.gender)) throw failed('film_person_invalid');
+  return (await hasGenderTable(env, db)) ? [[GENDER_UPSERT, [recordId, source, effect.gender, at]]] : [];
+}
 
 // The portrait row of the effect, checked here so a malformed value is a refusal (`film_person_invalid`) and never a database CHECK, which the
 // batch would report as a guard. The shape mirrors the staged table's CHECKs exactly: present carries a reference and no other status does;
@@ -136,6 +148,7 @@ async function writeEffect(env, input, ctx, at) {
   statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'), [recordId, personId]]);
   const effects = input.part === 'portrait' ? portraitStatements({personId, recordId, source: input.source, effect, at, request: ctx.requestId}) : effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope});
   for (const statement of effects) statements.push(statement);
+  for (const statement of await genderStatements(env, db, {recordId, source: input.source, effect, at})) statements.push(statement);
   statements.push(outcomeStatement, outcomeApplied, [fenced.BUMP, ['person', personId, at]]);
   const tail = fenced.receiptTail({requestId: ctx.requestId, attempt: ctx.attempt, now: at, target: ctx.target}, {kind: 'person', id: personId});
   // AIR-982 S2 (ADR 0270 decision 3): a NAME effect rewrites the Person's search unit in this same fenced batch (the portrait effect changes no name input and touches nothing).

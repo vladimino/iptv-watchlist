@@ -47,7 +47,7 @@ function adminPersonMergeMount(host, person, deps) {
     const films = await loadAdminPersonFilmography(of.personId, {fetch: deps.fetch, limit: 5});
     const original = adminPersonLatinName(of.originalName, of.aliases) || of.originalName || null;
     return {
-      id: of.personId, name: (of.name && of.name.value) || original || 'без имени', original, roles: of.roles || [],
+      id: of.personId, name: (of.name && of.name.value) || original || 'без имени', original, roles: of.roles || [], gender: of.gender,
       portrait: portrait && portrait.status === 'present' ? adminPersonPortraitUrl(portrait.reference) : null,
       films: films.state === 'ready' ? films.films.filter(film => film.readable).slice(0, 5).map(film => ({title: film.title || film.titleFallback || film.originalTitle || 'без названия', year: film.year})) : null,
     };

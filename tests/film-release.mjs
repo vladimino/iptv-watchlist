@@ -115,7 +115,8 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  const again=upstream();
  const out=await run(w,again,later);
  assert.equal(out.counts.releaseChecks,2);
- assert.deepEqual(again.tmdb().map(url=>new URL(url).pathname+new URL(url).search).sort(),['/3/movie/2','/3/movie/3'],'the recheck asks for the movie alone; a confirmed Film is not asked');
+ // (these Films have no Russian data, so the AIR-1292 recheck may ask for their full detail after the release lane: `tests/film-russian-recheck.mjs`)
+ assert.deepEqual(again.tmdb().filter(url=>!url.includes('append_to_response')).map(url=>new URL(url).pathname+new URL(url).search).sort(),['/3/movie/2','/3/movie/3'],'the recheck asks for the movie alone; a confirmed Film is not asked');
  assert.deepEqual(releases(w.file).map(row=>row.release_date),['1999-03-30','2026-12-01','2027-09-01']);
  assert.equal(parts(w.file)[1].recheck_at,null);
  assert.ok(parts(w.file)[2].recheck_at);

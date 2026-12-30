@@ -11,6 +11,9 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections` | every collection with progress; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
 | `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
+| `GET /api/collections/exclusions?detail=1` | one entry per excluded Film: title, year, `removed`, `global`, `local[]` and `memberOf[]` (every collection with a recommendation or manual addition, so what a restore brings back) |
+| `GET /api/collections/history?collectionId=` | `sources[]` (per collection, with the number of Films) and the newest 200 `imports[]` with source name, URL and counts by outcome; `more` |
+| `GET /api/collections/unsettled?collectionId=&afterImport=&afterItem=` | 50 import items that are `unresolved`, `refused` or `pending`, with `current`: what the catalogue says now by the import's identity rule (`admissible` only for a `pending` item, `absent` for a settled one whose Film the catalogue does not hold, `unidentified`, `member`, `not_member`, `excluded_local`, `excluded_global`, `hidden_removed`). The stored outcome does not change |
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
 | `GET /api/collections/selection?collection=<id>&collection=<id>` | `collections` (`id`, `name` of every collection, by name) and `ids`: the active members of the chosen ones (OR) as `film.id`, Letterboxd id, `tmdb_<n>` and `tmdb_tv:<n>`; an unknown id adds none |
 | `GET /api/collections/film?filmId=<film.id>` | `filmId`, `globallyExcluded`, `removed` and every collection with `state` `active`, `excluded_local` or `not_member` (under a global exclusion the state is the one that returns when it is lifted) |
@@ -31,6 +34,10 @@ A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `C
 | `import_close` | `importKey` |
 
 Every command is a set-state or keyed by an id, so a repeated call repeats nothing. Errors are `{error, message?}`: `collection_invalid` 400; `collection_unknown`, `collection_film_unknown`, `collection_source_unknown`, `collection_import_unknown` 404; `collection_conflict`, `collection_import_conflict`, `collection_import_closed`, `collection_write_conflict`, `collections_filter_unavailable` 409; `collections_too_large` 413; `collections_unavailable` 503.
+
+## Admin section «Списки»
+
+`/admin/collections` reads the three routes above and the import report, and writes only the commands of this page: `restore`, `restore_global`, `add` (manual, from the catalogue search), `import` (one more step of an open import, sent with its stored items) and `import_close`, each after a confirmation in place. It has no identity resolution of its own: a manual addition leaves the import item as it was and records no source. Exclusions are created elsewhere. Sources and recommendations cannot be removed.
 
 ## Film page and main page
 

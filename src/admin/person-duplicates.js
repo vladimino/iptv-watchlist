@@ -14,18 +14,18 @@ async function adminDuplicatesPerson(id) {
   const person = adminPersonDetailView(await adminCall(adminPersonPath(id), {}, adminListOptions(adminDuplicates.deps.fetch))).person;
   if (!person) return null;
   const name = (person.name && person.name.value) || adminPersonLatinName(person.originalName, person.aliases) || person.originalName || 'без имени';
-  return {name, roles: person.roles || []};
+  return {name, roles: person.roles || [], gender: person.gender};
 }
 // The two names (one when they are the same) and the roles of both; null while a Person is not read.
 function adminDuplicatesLabel(pair) {
   const sides = pair.map(id => adminDuplicates.people.get(id));
   if (sides.some(side => !side)) return null;
-  return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))]};
+  return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))], gender: sides.every(side => side.gender === 'female') ? 'female' : undefined};
 }
 function adminDuplicatesRow(pair) {
   const label = adminDuplicatesLabel(pair);
   if (!label) return '';
-  return `<li><button type="button" class="pl-row" data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(label.name)}</span><span class="pl-role">${adminPersonRoles(label.roles)}</span></button></li>`;
+  return `<li><button type="button" class="pl-row" data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(label.name)}</span><span class="pl-role">${adminPersonRoles(label.roles, label.gender)}</span></button></li>`;
 }
 // «Вернуть»: for the pair just removed and in the list of all removed pairs.
 function adminDuplicatesBack(pair, text) {
