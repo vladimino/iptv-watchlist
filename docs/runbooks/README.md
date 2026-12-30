@@ -170,6 +170,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 - [Original-name index of the Person aliases: apply migration 0118 (applied)](person-alias-original-index-apply.md)
 - [Collections schema: apply migration 0119 (applied 30 Dec 2026)](collections-schema-apply.md)
+- [Collections import: preview, steps, resumption and closing (no production import without the owner's approval)](collections-import.md)
 - [Release facts schema: apply migration 0120 (applied 30 Dec 2026)](film-release-apply.md)
 - [Release facts: writer, backfill, rollback](film-release-facts.md)
 - [Airing Rarity schema: apply migration 0122 (applied)](airing-rarity-schema-apply.md)

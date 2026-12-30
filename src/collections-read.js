@@ -17,11 +17,12 @@ async function titlesOf(env,ids,read){
  return out;
 }
 // The owners' facts of the given Films. `deps` replaces an owner's reader (tests); `readRelease(env,ids) -> Map(filmId -> state)` is the release facts reader, absent until one exists.
-async function factsOf(env,ids,deps){
+// The overview shows no Film, so it loads no title or year.
+async function factsOf(env,ids,deps,{overview=false}={}){
  const db=database(env),json=JSON.stringify(ids);
  const [rows,titles,personal,authorities,programme,release]=await Promise.all([
-  ids.length?many(db,'SELECT f.id,f.original_title,m.year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[json]):[],
-  titlesOf(env,ids,deps.readTitles??displayTitles),
+  overview?ids.map(id=>({id,original_title:null,year:null})):ids.length?many(db,'SELECT f.id,f.original_title,m.year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[json]):[],
+  overview?new Map():titlesOf(env,ids,deps.readTitles??displayTitles),
   readPersonalMarks(env,ids),
   readFactAuthorities(env),
   ids.length?(deps.readProgramme??readProgrammeSet)(env,{nowMs:deps.nowMs??Date.now()}):{state:'complete',marks:new Map()},
@@ -56,7 +57,7 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  request(filters,[...Object.keys(PROGRESS_FILTERS),...SAME_FILM],sort,COLLECTION_SORTS,direction);
  const rows=await listCollectionRows(env);
  const members=await readActiveMembers(env,rows.map(row=>row.id));
- const facts=await factsOf(env,[...new Set([...members.values()].flat().map(member=>member.filmId))],deps);
+ const facts=await factsOf(env,[...new Set([...members.values()].flat().map(member=>member.filmId))],deps,{overview:true});
  const all=rows.map(row=>{
   const list=membersOf(members.get(row.id),facts.films);
   return {...row,progress:progressOf(list),segments:segmentsOf(list),members:list};

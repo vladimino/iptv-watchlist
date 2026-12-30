@@ -1341,7 +1341,7 @@ The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series memb
 
 ## Collections (migration 0119, applied 30 Dec 2026)
 
-[`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. Their writer and reads are the [Collections domain](../domain/collections.md); no route calls them yet, and nothing writes the baseline or the evaluation cursor. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
+[`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. Their writer and reads are the [Collections domain](../domain/collections.md), called by [`/api/collections` and `/mcp/site`](../api/collections.md); nothing writes the baseline or the evaluation cursor. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
 
 | Table | Key | Holds |
 | --- | --- | --- |
