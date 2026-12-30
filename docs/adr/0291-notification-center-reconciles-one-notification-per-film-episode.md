@@ -347,7 +347,7 @@ Amendment 4 measured the short gap between two consecutive show dates. A daily p
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
-- **Approval source:** APPROVAL
+- **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2605#issuecomment-8230206696)
 
 1. A Film gets a `person` reason only in one episode of its life. A notification of an earlier episode with any Person, under the Film or a merged id, stops `person` for later episodes, also after a subscription to another Person of the Film.
 2. Inside that one episode each matching Person is still listed once.
