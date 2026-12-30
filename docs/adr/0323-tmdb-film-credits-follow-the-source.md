@@ -17,11 +17,11 @@ Catalog Enrichment, the only automatic writer of `film_person_credit` (ADR 0269)
 On a fresh, complete and readable TMDB credits answer of the current step, Catalog Enrichment removes from the Film's credits the TMDB people (`person:tmdb_actor/*`, `person:tmdb_director/*`) that the answer no longer lists.
 
 - **Whole set.** A stored pair is stale only against the whole expected set, never against one chunk. Removal runs after every expected pair is stored.
-- **Fresh only.** A step that completes a published plan from D1 removes nothing. A plan that may remove something is marked, so a step cut short asks TMDB again instead of resuming.
+- **Fresh only.** A step that completes a published plan from D1 removes nothing. An interrupted removal is not lost: while it is owed, the plan is completed only from a new TMDB answer.
 - **Silence removes nothing.** A failed or unreadable answer removes nothing. An empty answer removes nothing. A role the answer names nobody of (no cast, no recognised director) keeps its stored credits of that role.
 - **Same human stays.** A stored pair is kept when its Person holder (membership, then redirect) is the holder of a listed record in the same role, or claims a listed TMDB key.
 - **Letterboxd credits are never removed**, and a Film whose chosen credit source is Letterboxd loses nothing.
-- **Writer.** The removal is one fenced `mutateFilm` batch under the Film revision, anchor set, plan and row epoch, lease and control guards. It deletes the legacy credit rows and their legacy-origin mirrored record credits. Person rows, their names and evidence stay. No table, queue, flag or migration.
+- **Writer.** The removal is atomic and fenced like every other canonical write of this producer. It covers the credit rows and their mirrored record credits of the same origin. Person rows, their names and evidence stay. No table, queue, flag or migration.
 
 The answer of the Film's current trusted TMDB movie id is the source, so credits written under a replaced id or adopted by a Film merge are removed when that id does not list them. TMDB credits still need no Letterboxd agreement (ADR 0269 amendment); a detected disagreement stops the step before any write.
 
@@ -30,7 +30,7 @@ Not decided: a cleanup of rows already accumulated in production. No bulk run, r
 ## Alternatives considered
 
 - Keep add-only (the status quo): stale people stay in the cast. Not chosen by the owner.
-- Other picker options are not documented here.
+-
 
 ## Consequences
 
@@ -48,7 +48,7 @@ Reverting the code stops further removals; removed rows return only when a later
 ## Evidence
 
 - **Original decision:** [AIR-1287](https://trello.com/c/1o9XbMFN)
-- **Implementation:** `src/catalog-enrichment-credit-removal.js`, `tests/catalog-enrichment-credits-follow-source.mjs`
+- **Implementation:** [PR #2536](https://github.com/vladimino/iptv-watchlist/pull/2536)
 - **Dated verification:** not recorded
 - **Uncertainty:** how many stored rows are stale in production was not measured
 

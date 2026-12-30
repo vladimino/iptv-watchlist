@@ -190,4 +190,28 @@ async function start(cast,directors=[900]){
  await step(w,up);
  assert.deepEqual(names(w),sorted([...actors([500,501]),'tmdb_director/900']));
 }
+// ---- 7. a cut multi-chunk removal survives a failed next read: no chunk of the plan is completed from D1 alone ----
+for(const [kind,failure] of [['outage',{status:503}],['not found',{status:404}],['unreadable',{cast:[{name:'no id'}]}]]){
+ const {w,up}=await start(range(1000,120));
+ const listed=[3000,...range(1000,105)];
+ people(listed);
+ reread(w);
+ let cut=true;
+ const real=w.env.DB;
+ w.env.DB=new Proxy(real,{get(target,prop){
+  if(prop==='prepare')return text=>{if(cut&&/^INSERT INTO film_person_credit \(/.test(text)){cut=false;throw new Error('injected cut');}return target.prepare(text);};
+  const value=target[prop];return typeof value==='function'?value.bind(target):value;
+ }});
+ await drain(w,up);
+ assert.equal(cut,false,kind+': the credit write was reached');
+ w.env.DB=real;
+ const again=()=>assert.equal(sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL").status,0);
+ people(listed,[900],failure);again();
+ await settle(w,up);
+ assert.equal(names(w).filter(name=>name.startsWith('tmdb_actor/')).length>=120,true,kind+': nothing is removed by a failed read');
+ people(listed);again();
+ await settle(w,up);
+ assert.deepEqual(names(w),sorted([...actors(listed),'tmdb_director/900']),kind+': the removal is not lost');
+ assert.ok(credit(w.file,F,'tmdb').filter(row=>row.status!=='not_applicable').every(row=>row.status==='complete'),kind+': '+JSON.stringify(credit(w.file,F,'tmdb')));
+}
 console.log('catalog-enrichment-credits-follow-source: ok');

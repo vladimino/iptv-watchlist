@@ -741,12 +741,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
     const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
-    // AIR-1287 (ADR 0323): TMDB credits follow a fresh, complete TMDB list. A plan that may have something to remove marks its last chunk, so that a step cut short fetches the list again instead of resuming from D1.
+    // AIR-1287 (ADR 0323): TMDB credits follow a fresh, complete TMDB list. A plan that may have something to remove marks every chunk until that chunk is settled, so that a step cut short fetches the list again instead of resuming from D1.
     const following=!!fresh&&choice.source==='tmdb';
     const persons=following&&(await readPersonSchema(env)).verdict!=='absent';
     const unlisted=()=>staleTmdbCredits(env,{filmId,expected:expected.items,persons});
     const owed=following&&(await unlisted()).length>0;
-    const planOfChunk=chunk=>({digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted),...(owed&&chunk===chunks[chunks.length-1]?{prune:true}:{})});
+    const planOfChunk=chunk=>({digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted),...(owed?{prune:true}:{})});
+    const unmarked=row=>{const {prune:_done,...plan}=row.expected;return {...row,expected:plan};};
     // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass. The link's state and counters live in the Film row (`nameLink`), not in this row.
     const heldOpen=chunk=>(linking||owed)&&chunk===chunks[chunks.length-1];
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
@@ -764,7 +765,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
      const slotRow={...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:planOfChunk(chunk),gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
      const missing=Plan.missingForChunk(chunk,{have,people});
      const unnamed=[...new Set(chunk.items.filter(item=>stored.has(item.personId)&&!written.has(item.personId)&&namesOwed(item.personId,sourceNameAliases(item)).length).map(item=>item.personId))];
-     const settledRow=wrote=>{const row={...slotRow,status:'complete',reason:null,failures:0,transportStreak:0,failureClass:null,failureSignature:null,responseDigest:null,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!heldOpen(chunk))return row;lastRow=row;return {...row,status:'due',reason:allDone?(linking?'name_link_pending':'credits_removal_pending'):null};};
+     const settledRow=wrote=>{const row={...slotRow,status:'complete',reason:null,failures:0,transportStreak:0,failureClass:null,failureSignature:null,responseDigest:null,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!heldOpen(chunk))return unmarked(row);lastRow=row;return {...row,status:'due',reason:allDone?(linking?'name_link_pending':'credits_removal_pending'):null};};
      if(!missing.credits.length&&!unnamed.length){await putRow(env,ctx,settledRow(false));continue;}
      // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
      await putRow(env,ctx,slotRow);
@@ -817,8 +818,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       report.creditsRemoved=remove.length;
       console.log(JSON.stringify({event:'c1_credits_removed',filmId,removed:remove.length}));
      }
-     const {prune:_done,...plan}=lastRow.expected;
-     lastRow={...lastRow,expected:plan};
+     lastRow=unmarked(lastRow);
      if(!linking)await putRow(env,ctx,lastRow);
     }
     const linkRow=linking?lastRow:null;
