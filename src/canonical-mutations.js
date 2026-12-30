@@ -87,6 +87,7 @@ async function wakeEnrichment(env,statements){
  if(typeof CatalogEnrichmentRunner==='undefined')return;
  // AIR-1013: an assertion only NAMES tables (it writes the CAS row alone), so it never wakes: otherwise every guarded drain write paid a whole runnable check and kick.
  if(!statements.some(([sql])=>!sql.startsWith(ASSERT_HEAD)&&ENRICHMENT_CAUSAL.test(sql)))return;
+ if(env.deferredWake){env.deferredWake.wanted=true;return;}
  try{
   const now=new Date().toISOString();
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
