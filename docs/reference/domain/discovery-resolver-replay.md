@@ -28,10 +28,10 @@ One JSON file, kept outside the repository because it holds production facts. On
 | `schemaVersion`, `id`, `now`, `programmeRunId` | `1`, a manifest id, the pinned clock, the pinned EPG run |
 | `catalogue[]` | current `discovery_admission` films: `id`, `tmdbId`, `canonicalIdentity`, `title`, `original`, `aliases`, `movieTitles`, `year`, `runtime`, `externalIds`, `conflictingTmdbIds` |
 | `watchlist[]` | the Films of the pinned programme report with the same fields |
-| `observations[]` | `key`, `title`, `normalizedTitle`, `year`, `duration`, `durations`, `description`, `categories`, `confirmedTmdbId`, `confirmedSlots`, `seenInLatestSnapshot`, `lastSeenAt`, `lastAiring`, `shows[] {channelId,start,end}`, `storedDecision`, `tags[]` |
+| `observations[]` | the stored observation record whole, with `key`, `title`, `rawTitles`, `normalizedTitle`, `year`, `duration`, `durations`, `description`, `categories`, `confirmedTmdbId`, `confirmedSlots`, `seenInLatestSnapshot`, `lastSeenAt`, `lastAiring`, `shows[] {channelId,channel,start,end}`, `storedDecision`, `tags[]` |
 | `tmdb` | recorded answers keyed by the exact request path |
 
-`null` means the programme has no value. The dataset is refused when an observation lacks any field of the table except `tags` and `confirmedSlots`, when a broadcast lacks `channelId`, `start` or `end`, or when a catalogue or watchlist film lacks `id`, `tmdbId`, `title`, `original`, `aliases`, `year` or `runtime`.
+`null` means the programme has no value. The dataset is refused when an observation lacks any field the table names except `tags` and `confirmedSlots`, when a broadcast lacks `channelId`, `start` or `end`, or when a catalogue or watchlist film lacks `id`, `tmdbId`, `title`, `original`, `aliases`, `year` or `runtime`.
 
 The manifest of a set records: dataset id, capture time, programme run, discovery generation, schema version, code commit of the capture, the queries run with their row counts, catalogue coverage (complete, or the subset rule), the TMDB capture time, the number of observations per stratum and both SHA-256 values.
 
@@ -61,7 +61,7 @@ FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key
 WHERE o.source_key='active' AND o.observation_key IN (SELECT value FROM json_each(?1));
 
 -- Q3: slots of the same keys; rows read about the number of slots returned.
-SELECT observation_key, channel_id, start_ms, end_ms FROM discovery_observation_show
+SELECT observation_key, channel_id, channel, start_ms, end_ms FROM discovery_observation_show
 WHERE source_key='active' AND observation_key IN (SELECT value FROM json_each(?1))
 ORDER BY observation_key, ordinal;
 
@@ -84,9 +84,9 @@ SELECT ordinal, payload_json FROM published_epg_document WHERE programme_run_id=
 | --- | --- |
 | `programmeRunId`; an observation's own `programmeRunId` when it differs | Q0 `programme_run_id`; Q2 `programme_run_id` |
 | observation `key`, `seenInLatestSnapshot`, `storedDecision` | Q2 `observation_key`, `seen_in_latest` (1, 0, null), `decision_json` (null when no decision) |
-| `title`, `normalizedTitle`, `year`, `durations` | the same names in Q2 `payload_json`; required there |
-| `duration`, `description`, `categories`, `confirmedTmdbId`, `confirmedSlots`, `lastSeenAt`, `lastAiring` | the same names in Q2 `payload_json`, which is the whole scan record: an omitted one is `null` or `[]` |
-| `shows[] {channelId, start, end}` | Q3 `channel_id`, `start_ms`, `end_ms` |
+| every other field of the stored record | Q2 `payload_json` carried whole, as the resolver reads it; `title`, `normalizedTitle`, `year` and `durations` are required there |
+| `duration`, `description`, `rawTitles`, `categories`, `confirmedTmdbId`, `lastSeenAt`, `lastAiring` | the same names in Q2 `payload_json`: an omitted one is `null` or `[]` |
+| `shows[] {channelId, channel, start, end}` | Q3 `channel_id`, `channel`, `start_ms`, `end_ms` |
 | film `id`, `tmdbId`, `canonicalIdentity`, `movieTitles`, `externalIds`, `conflictingTmdbIds` | Q4 `film_id`, `tmdb_id`, `canonical_identity`, `movie_titles`, `external_ids`, `conflicting_tmdb_ids` |
 | film `title`, `original`, `aliases`, `year`, `runtime` | Q4 columns of the same names; JSON columns are parsed |
 | `watchlist[]` | `films` of the Q5 text joined in `ordinal` order |

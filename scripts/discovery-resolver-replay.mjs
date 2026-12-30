@@ -38,14 +38,16 @@ export function buildDataset(rows,{id,now}){
  const shows=new Map();
  for(const row of rows.shows){
   const key=column(row,'observation_key'),list=shows.get(key)||[];
-  list.push({channelId:column(row,'channel_id'),start:column(row,'start_ms'),end:column(row,'end_ms')});shows.set(key,list);
+  list.push({channelId:column(row,'channel_id'),channel:column(row,'channel'),start:column(row,'start_ms'),end:column(row,'end_ms')});shows.set(key,list);
  }
  const observations=rows.observations.map(row=>{
   const key=column(row,'observation_key'),payload=json(column(row,'payload_json')),seen=column(row,'seen_in_latest'),run=column(row,'programme_run_id');
   for(const field of ['title','normalizedTitle','year','durations'])if(payload?.[field]===undefined)throw new Error(key+': payload_json has no '+field);
-  // The stored payload is the whole record of the scan, so a field it omits is one the programme did not have.
-  return {key,title:payload.title,normalizedTitle:payload.normalizedTitle,year:payload.year,duration:payload.duration??null,durations:payload.durations,description:payload.description??null,
-   categories:payload.categories??[],confirmedTmdbId:payload.confirmedTmdbId==null?null:String(payload.confirmedTmdbId),...(payload.confirmedSlots?{confirmedSlots:payload.confirmedSlots}:{}),
+  // Production reads the stored payload whole (`observationFromRow`), so every field of it is carried: a list of picked names drops what a later rule reads.
+  // The payload is the whole record of the scan, so a field it omits is one the programme did not have. The dataset's own fields never come from it.
+  const {tags,programmeRunId:_run,storedDecision:_stored,...record}=payload;
+  return {...record,key,duration:payload.duration??null,description:payload.description??null,
+   rawTitles:payload.rawTitles??[],categories:payload.categories??[],confirmedTmdbId:payload.confirmedTmdbId==null?null:String(payload.confirmedTmdbId),
    seenInLatestSnapshot:seen==null?null:!!seen,lastSeenAt:payload.lastSeenAt??null,lastAiring:payload.lastAiring??null,shows:shows.get(key)||[],
    storedDecision:json(column(row,'decision_json'),null),...(run===programmeRunId?{}:{programmeRunId:run})};
  });
@@ -93,7 +95,7 @@ export function mirroredSha256(discoverySource){
 const isText=value=>typeof value==='string'&&value!=='';
 const isNullable=(value,test)=>value===null||test(value);
 const OBSERVATION_FIELDS={
- title:isText,normalizedTitle:isText,year:v=>isNullable(v,Number.isInteger),duration:v=>isNullable(v,Number.isFinite),
+ title:isText,rawTitles:v=>Array.isArray(v)&&v.every(isText),normalizedTitle:isText,year:v=>isNullable(v,Number.isInteger),duration:v=>isNullable(v,Number.isFinite),
  durations:v=>Array.isArray(v)&&v.every(Number.isFinite),description:v=>isNullable(v,x=>typeof x==='string'),categories:Array.isArray,
  confirmedTmdbId:v=>isNullable(v,isText),seenInLatestSnapshot:v=>isNullable(v,x=>typeof x==='boolean'),lastSeenAt:v=>isNullable(v,x=>Number.isFinite(Number(x))),
  lastAiring:v=>isNullable(v,x=>Number.isFinite(Number(x))),storedDecision:v=>isNullable(v,x=>typeof x==='object'&&!Array.isArray(x)),
