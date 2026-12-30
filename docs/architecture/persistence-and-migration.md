@@ -138,9 +138,13 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 
 Production countries and played or voiced characters of a Film are relations of their own (`film_production_country`, `film_character`, queue `film_tmdb_detail`; [ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), [schema](../reference/data/d1-schema.md#production-countries-and-characters-migration-0116-not-applied)), owned by Catalog Enrichment.
 
-## Collections (schema 0119, not applied)
+## Collections (schema 0119, applied 30 Dec 2026)
 
-Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)): it owns collections, sources, provenance of additions, exclusions, import results and a milestone baseline. Membership, progress and filters are computed at read time from these rows and the owning domains; no membership or progress copy is stored. It has no authority marker and no R2 form. The schema is delivered and inert: no writer or reader exists yet ([schema](../reference/data/d1-schema.md#collections-migration-0119-not-applied)).
+Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)): it owns collections, sources, provenance of additions, exclusions, import results and a milestone baseline. Membership, progress and filters are computed at read time from these rows and the owning domains; no membership or progress copy is stored. It has no authority marker and no R2 form. The schema is delivered and inert: no writer or reader exists yet ([schema](../reference/data/d1-schema.md#collections-migration-0119-applied-30-dec-2026)).
+
+## Film release facts
+
+The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-not-applied)). The schema (0120) is prepared and not applied; no writer or reader exists yet.
 
 ## Display count summary
 

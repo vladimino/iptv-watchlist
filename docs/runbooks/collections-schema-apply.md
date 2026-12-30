@@ -1,6 +1,6 @@
 # Apply migration 0119 (Collections schema)
 
-**Status: not applied.** The Product Owner assigned number 0119 on 30 December 2026 (Madrid). The assignment, a merge and a deploy are not an apply: the apply needs its own owner approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 30 December 2026 01:21 UTC ([evidence](../evidence/d1-migration/0119-apply-2026-12-30.md)); do not re-apply.** The Product Owner assigned number 0119 on 30 December 2026 (Madrid). The assignment, a merge and a deploy are not an apply: the apply needs its own owner approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
@@ -36,7 +36,7 @@ SELECT (SELECT COUNT(*) FROM collection)+(SELECT COUNT(*) FROM collection_source
 PRAGMA foreign_key_check('collection_recommendation');
 ```
 
-Expected: `version` 119; 11 tables, 7 indexes and 4 triggers (`sqlite_autoindex_*` entries do not start with `collection`), each SQL equal to the file; `rows_present` 0; no foreign key violation. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#collections-migration-0119-not-applied) and add dated evidence.
+Expected: `version` 119; 11 tables, 7 indexes and 4 triggers (`sqlite_autoindex_*` entries do not start with `collection`), each SQL equal to the file; `rows_present` 0; no foreign key violation. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#collections-migration-0119-applied-30-dec-2026) and add dated evidence.
 
 ## Recovery
 
