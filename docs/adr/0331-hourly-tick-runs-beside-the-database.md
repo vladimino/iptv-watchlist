@@ -1,9 +1,9 @@
 # ADR 0331: The hourly tick runs beside the database
 
-**Status:** Proposed  
-**Original decision date:** unknown (retrospective)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** not documented  
+**Approval source:** [PR 2606 comment](https://github.com/vladimino/iptv-watchlist/pull/2606#issuecomment-8230572537)  
 **Related work:** [AIR-1305](https://trello.com/c/XniAXpTF)  
 **Supersedes:** None  
 **Superseded by:** None
