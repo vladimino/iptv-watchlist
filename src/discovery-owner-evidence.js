@@ -2,7 +2,7 @@
 // `discovery_owner` (absent, `off`) the owner write below appends statements that insert nothing, so the Discovery batch commits exactly the domain effect it commits today.
 // Only the owner-approved activation operation (a separate gate, never reachable from the Worker) makes it write rows. Nothing here READS the ledger to decide anything (ADR 0213 decision 8).
 //
-// What it provides, for `commitOwnerWrite` in src/discovery-authority.js (the only path that commits an owner intent):
+// What it provides, for `ownerDecisionMany` in src/discovery-authority.js (the only path that commits an owner intent):
 // - `planOwnerEvidence`: pure planning of the rows of one owner intent, from the stored intent alone:
 //     `identity_assign`  -> `candidate_for(observation, tmdb_movie)` `asserts`, root = the intent key, time = `ownerIdentity.at` (confirm, correct and each child of a group
 //                           assign are the same intent kind, each child its own intent, so its own batch and row);
@@ -12,10 +12,10 @@
 //                           reconstruction will write (a forward reference);
 //     a replacement (`command.supersedes`) of an assign or reject also writes ONE scoped withdrawal of the superseded intent's row, in the same batch, with the same root,
 //     time and source order. Same candidate or another candidate, the shape is the same. A reinstatement is a new intent and therefore a new `asserts` row;
-//     `reconsider` and every other writer of `commitOwnerWrite` -> no row (it states no identity).
+//     `reconsider` and every other writer of `ownerDecisionMany` -> no row (it states no identity).
 //   Every row carries `source_order` = the observation's `discovery_decision_history.revision` of the very batch that writes the action (MAX+1 inside the batch). Precedence
 //   is decided by readers from it within one observation; `seq` never decides anything (decision 6).
-// - `ownerEvidenceStatements`: the statements `commitOwnerWrite` splices into its batch after the decision CAS and before the intent receipt:
+// - `ownerEvidenceStatements`: the statements `ownerDecisionMany` splices into its batch after the decision CAS and before the intent receipt:
 //     per row the conditional insert and its assertion of `domainEvidenceStatements` (written only while `discovery_owner` is `pending` or `on`, atomic when active, silent when
 //     not), then ONE assertion that the history revision this batch just wrote is the planned `source_order` (a stale plan rolls the batch back while active).
 //   The Discovery assertion is `UPDATE discovery_cas SET ok=CASE ...` (the table's CHECK is the rollback). A schema without the control tables gets ONE commit-time guard.
@@ -100,7 +100,7 @@ export async function ownerEvidenceStatements(env,{plan,key,requestId,at,revisio
 // (migration 0056): `before` is empty and `after` is exactly `ownerEvidenceStatements`. With it, while `discovery_owner` is `pending` or `on` the witness is inserted in-statement:
 // - an eligible identity step names its ONE key (assign, reject, revoke) or TWO keys (a replacement: the new row and the withdrawal of the superseded one) and carries the revision binding through
 //   the history effect tuple (the trigger compares the witness's revision with the row's), with the unconditional per-row `SAME` assertions and the revision assertion kept;
-// - a step that states no identity (`reconsider`, any other writer of `commitOwnerWrite`) is `exempt/ineligible`;
+// - a step that states no identity (`reconsider`, any other writer of `ownerDecisionMany`) is `exempt/ineligible`;
 // - an eligible step that cannot yield a valid row gets no witness and a commit-time guard that fails the batch while the writer is active (it is also refused before the batch, as before).
 // `historyWriter` is the `discovery_decision_history.writer` value the batch writes, `payload` its exact payload_json, `historyWhen` the condition the history insert is written under.
 export async function ownerFenceStatements(env,{plan,key,requestId,at,revision,historyWriter,payload,historyWhen}){

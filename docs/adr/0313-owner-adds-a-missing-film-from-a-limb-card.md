@@ -8,6 +8,8 @@
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md): the `film_absent` refusal, for one owner action)  
 **Superseded by:** None
 
+**Amended by ADR 0330:** [ADR 0330](0330-one-bulk-core-writes-owner-decisions.md): execute may take a list; all checks of all items come first under one lease, which is held until the decisions are written.
+
 **Amended by ADR 0320:** [ADR 0320](0320-owner-assistant-may-choose-manually-and-add-a-film.md) lets `/mcp/site` make this choice and add a film when the call asks for it; the statements below that the MCP action keeps its rules or adds nothing are historical.
 
 ## Context

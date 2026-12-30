@@ -284,7 +284,7 @@ export async function reconstructFamilyB({cohortAt,sources={},acceptR2Residual=f
   const effect=KIND_EFFECT[row.kind];
   c.b4.actions++;
   // A receipt that is absent or has no hash cannot be linked or pinned: reported, never read as a history-less action.
-  // The only successful receipt the live owner writer stores is {state:'applied', decisionHash} (commitOwnerWrite): anything else is unreadable or not an applied action, never staged.
+  // The only successful receipt the live owner writer stores is {state:'applied', decisionHash} (the owner writer (ownerDecisionMany)): anything else is unreadable or not an applied action, never staged.
   if(!plain(intent.receipt)||typeof intent.receipt.decisionHash!=='string'||!intent.receipt.decisionHash){bump(disp.intents,'unrecordable');bump(unrecordable,'receipt_unreadable');continue;}
   if(intent.receipt.state!=='applied'){bump(disp.intents,'unrecordable');bump(unrecordable,'receipt_not_applied');continue;}
   const link=await linkOf(intent,owner.get(row.observation_key)||[]);
