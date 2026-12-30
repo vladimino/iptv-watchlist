@@ -144,7 +144,7 @@ Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived
 
 ## Film release facts
 
-The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-not-applied)). The schema (0120) is prepared and not applied; no writer or reader exists yet.
+The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-applied-30-dec-2026)). The schema (0120) is applied; no writer or reader exists yet.
 
 ## Retired v1 show tables (schema 0121, not applied)
 
