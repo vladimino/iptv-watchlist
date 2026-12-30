@@ -256,6 +256,64 @@ function filterCases(){
  assert.equal(withoutPublicSections('== Production ==\nShot.\n=== Box office ===\nA.\n=== Critical response ===\nB.'),'== Production ==\nShot.\n=== Critical response ===\nB.');
 }
 
+// AIR-1282 (E3b): a replay calls the model and nothing else, writes only the spend, and stops at the pause and the limit.
+async function replayCases({env,run,sql,copy,count}){
+ const saved={ai:env.AI,fetch:globalThis.fetch,db:env.DB},calls=[],writes=[];
+ const items=n=>Array.from({length:n},(_,i)=>({key:'film:'+i+'#B',system:'system-'+i,user:'user-'+i}));
+ const answer={predictedRating:3.8,probability4Plus:1.4};
+ let reply=()=>JSON.stringify(answer);
+ env.AI={websearch:async()=>{throw new Error('a replay never searches');},run:async(model,input)=>{calls.push({model,input});return {response:reply(input,model),usage:{prompt_tokens:1000,completion_tokens:500}};}};
+ globalThis.fetch=async()=>{throw new Error('a replay never fetches');};
+ env.DB={...saved.db,prepare:text=>{if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(text))writes.push(text);return saved.db.prepare(text);},batch:list=>saved.db.batch(list)};
+ const tables=['film_prediction_version','prediction_run_manifest','film_prediction_research','film_tmdb_collection'],before=tables.map(count);
+ const modelCalls=()=>Number(sql(copy,"SELECT COALESCE(SUM(calls),0) n FROM prediction_spend WHERE service='model'")[0].n);
+ try{
+  const spentBefore=modelCalls(),flash='@cf/deepseek-ai/deepseek-v4.1-flash-1214';
+  const gemma=await run({replay:items(2),model:'gemma'});
+  assert.deepEqual(gemma,{status:'done',mode:'shadow',model:'@cf/google/gemma-4-26b-a4b-it',results:[0,1].map(i=>({key:'film:'+i+'#B',predictedRating:4,probability4Plus:1,confidence:null}))});
+  assert.deepEqual(calls[0].input.messages,[{role:'system',content:'system-0'},{role:'user',content:'user-0'}],'the saved prompt is sent as it is');
+  assert.deepEqual([calls[0].input.temperature,calls[0].input.chat_template_kwargs,calls[0].input.max_completion_tokens],[0,{enable_thinking:false},1800]);
+  assert.equal(modelCalls(),spentBefore+2);
+  assert.ok(writes.length&&writes.every(text=>/prediction_spend/.test(text)),'only the spend is written: '+writes.join(';'));
+  assert.deepEqual(tables.map(count),before);
+  assert.ok(!JSON.stringify(gemma).includes('user-0'),'no prompt in the result');
+
+  calls.length=0;reply=()=>JSON.stringify({...answer,confidence:'medium'});
+  const other=await run({replay:items(1),model:'deepseek-v4.1-flash-1214'});
+  assert.deepEqual([other.model,other.results[0].confidence],[flash,'medium']);
+  assert.deepEqual([calls[0].model,calls[0].input.reasoning_effort,calls[0].input.temperature,calls[0].input.max_completion_tokens],[flash,'none',0,1800]);
+
+  // the retry and parse handling of the prediction call: Gemma is asked once more, and an item without a rating or a p4 fails alone
+  calls.length=0;reply=input=>input.messages[1].content==='user-0'?'no json':input.messages[1].content==='user-1'?JSON.stringify({predictedRating:3}):JSON.stringify(answer);
+  const mixed=await run({replay:items(3),model:'gemma'});
+  assert.deepEqual([mixed.status,mixed.results.map(row=>row.failed??row.predictedRating),calls.length],['done',['prediction_unreadable','prediction_unreadable',4],4]);
+  env.AI.run=async()=>{throw new Error('down');};
+  assert.deepEqual((await run({replay:items(4),model:'gemma'})).results.map(row=>row.failed),Array(4).fill('model_unavailable'));
+  // a quota stops the instance; every item still has an answer
+  env.AI.run=async()=>{throw new Error('429');};
+  const quota=await run({replay:items(5),model:'gemma'});
+  assert.deepEqual([quota.status,quota.reason,quota.results.map(row=>row.failed)],['stopped','quota',Array(5).fill('quota')]);
+
+  env.AI.run=async()=>{calls.push(1);return {response:JSON.stringify(answer)};};calls.length=0;
+  for(const payload of [{replay:items(21),model:'gemma'},{replay:[],model:'gemma'},{replay:items(1),model:'@cf/zai-org/glm-5.3'},{replay:items(1),model:'toString'},{replay:[{key:'a',system:'s'}],model:'gemma'},{replay:[...items(1),...items(1)],model:'gemma'},{replay:items(1),model:'gemma',filmIds:['film:1']},{replay:items(1),model:'gemma',task:'collections'}])
+   assert.equal((await run(payload)).reason,'invalid_replay_run',JSON.stringify(Object.keys(payload)));
+  env.PREDICTION_EXECUTOR='on';
+  assert.equal((await run({replay:items(1),model:'gemma'})).reason,'replay_is_shadow_only');
+  delete env.PREDICTION_EXECUTOR;
+  assert.deepEqual(await run({replay:items(1),model:'gemma'}),{status:'off'});
+  env.PREDICTION_EXECUTOR='shadow';
+  const paused=value=>sql(copy,"INSERT INTO background_pause (process,paused,revision,changed_at,changed_by) VALUES ('predictions',"+value+",1,'2026-12-28T00:00:00.000Z','owner') ON CONFLICT (process) DO UPDATE SET paused="+value+",revision=revision+1");
+  paused(1);
+  assert.deepEqual(await run({replay:items(1),model:'gemma'}),{status:'paused',reason:'background_paused'});
+  paused(0);
+  const month=new Date().toISOString().slice(0,7),row="month='"+month+"' AND service='model'",micro=sql(copy,'SELECT micro_usd FROM prediction_spend WHERE '+row)[0].micro_usd;
+  sql(copy,'UPDATE prediction_spend SET micro_usd=100000000 WHERE '+row);
+  assert.deepEqual(await run({replay:items(1),model:'gemma'}),{status:'paused',reason:'spend_limit'});
+  sql(copy,'UPDATE prediction_spend SET micro_usd='+micro+' WHERE '+row);
+  assert.equal(calls.length,0,'nothing refused, paused or over the limit is paid');
+ }finally{env.AI=saved.ai;env.DB=saved.db;globalThis.fetch=saved.fetch;env.PREDICTION_EXECUTOR='shadow';}
+}
+
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
 async function searchCases(){
  const answer=body=>({websearch:async()=>Response.json(body)}),film={title:'A',year:2000};
@@ -373,6 +431,8 @@ export async function executorCase({file,profileHash}){
    for(const result of named.results.slice(1)){assert.deepEqual(Object.keys(result),['filmId','title','failed','rating','p4','basis','webChars','color']);assert.deepEqual([result.failed,result.rating,result.p4,result.color],[null,4,1,'чёрно-белый'],JSON.stringify(result));assert.ok(result.webChars>0&&result.title);}
    assert.deepEqual(['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count),before);
    assert.equal((await run({filmIds:Array(21).fill('film:1')})).reason,'invalid_film_ids');
+   // AIR-1282 (E3b): replay of saved prompts in shadow
+   await replayCases({env,run,sql,copy,count});
    // AIR-1282: the research arms of a named shadow run. Public scores are planted in every external text and in the model's own facts.
    await armCases({env,run,prompts,predicted,count});
    // compared models: listed ones only, each on the same prompt as the executor model
