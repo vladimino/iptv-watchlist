@@ -29,7 +29,10 @@ try{
  await new Promise(resolve=>setTimeout(resolve,50));
  assert.ok(reads>0,'the tick started');assert.equal(answered,false,'the answer waits for the tick');
  release();
- assert.equal((await inner).status,204);assert.equal(pending.length,0,'nothing is left to the 30-second tail of a fetch handler');
+ assert.equal((await inner).status,204);
+ // The work is also registered with the runtime, and none of it is still running at the answer.
+ const open={};assert.ok(pending.length>0);
+ assert.deepEqual(await Promise.all(pending.map(p=>Promise.race([p.then(()=>'done',()=>'done'),new Promise(resolve=>setImmediate(()=>resolve(open)))]))),pending.map(()=>'done'),'nothing is left to the 30-second tail of a fetch handler');
  // A body that is not the hourly firing starts nothing.
  const idle=watched({});
  for(const init of [{method:'GET'},{method:'POST',body:'{}'},{method:'POST',body:'no'},{method:'POST',body:JSON.stringify({cron:'30 * * * *',scheduledTime:1})}])assert.equal((await worker.fetch(new Request(calls[0].url,init),idle.env,{waitUntil(){}})).status,404);
