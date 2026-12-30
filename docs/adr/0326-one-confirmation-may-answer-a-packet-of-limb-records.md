@@ -1,9 +1,9 @@
 # ADR 0326: One confirmation may answer a packet of independent «Лимб» records
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** none yet  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2559#issuecomment-8215815221  
 **Related work:** [AIR-1289](https://trello.com/c/I4h7XxOQ)  
 **Supersedes:** None (amends in part [ADR 0320](0320-owner-assistant-may-choose-manually-and-add-a-film.md): decision 2, "one confirmation is still one record and one movie")  
 **Superseded by:** None
@@ -35,7 +35,7 @@ No migration. Reverting the code keeps stored answers and added films; they are 
 
 ## Evidence
 
-- **Original decision:** not yet recorded
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2559#issuecomment-8215815221
 - **Implementation:** `src/mcp-tools/discovery-packet.js`, `tests/discovery-answer-packet.mjs`
 - **Dated verification:** not recorded
 - **Uncertainty:** production run time and the client's permission prompts
