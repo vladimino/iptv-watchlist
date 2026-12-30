@@ -1,0 +1,256 @@
+// ADR 0321 (AIR-1259): the ONE writer of the Collections domain and its composition reads. The later API and MCP call these; nothing here calls TMDB, admits a Film or publishes an Event.
+// Composition is derived: active members = recommendations and manual additions, minus local exclusions, global exclusions and removed Films. No membership row and no counter is stored.
+// Rules: never INSERT OR REPLACE (it bypasses the guard triggers and cascades); import item changes are conditioned on the import being `open`; a read function writes nothing.
+import {database,many,one} from './film-person-authority.js';
+import {notRemoved} from './film-removal-sql.js';
+import {sha256Hex} from './sha256-sync.js';
+
+// Engineering bounds: a request past one is refused, never truncated.
+export const MEMBERSHIP_ROW_MAX=20000;
+export const IMPORT_ITEM_MAX=2000;
+export const COLLECTION_MAX=500;
+export const IMPORT_PAGE_MAX=200;
+const ORIGINS=['site','mcp'];
+
+export class CollectionsError extends Error{
+ constructor(code,detail){super(code+(detail?': '+detail:''));this.name='CollectionsError';this.code=code;}
+}
+const fail=(code,detail)=>new CollectionsError(code,detail);
+const handle=env=>{const db=database(env);if(!db)throw fail('collections_unavailable');return db;};
+const stamp=at=>{const value=at??new Date().toISOString();if(typeof value!=='string'||value.length!==24||new Date(Date.parse(value)).toISOString()!==value)throw fail('collection_invalid','at');return value;};
+const text=(value,max,name)=>{const out=typeof value==='string'?value.trim():'';if(!out||[...out].length>max)throw fail('collection_invalid',name);return out;};
+const originOf=value=>{if(!ORIGINS.includes(value))throw fail('collection_invalid','origin');return value;};
+const collectionIdOf=value=>{if(typeof value!=='string'||!/^collection:./.test(value)||value.length>200)throw fail('collection_invalid','collection');return value;};
+const filmIdOf=value=>{if(typeof value!=='string'||!value.startsWith('film:')||value.length>300)throw fail('collection_invalid','film');return value;};
+
+// Runs the statements as one batch; the answer is the number of rows each statement changed.
+async function write(db,statements){
+ const out=await db.batch(statements.flatMap(([sql,params])=>[db.prepare(sql).bind(...params),db.prepare('SELECT changes() AS n').bind()]));
+ return statements.map((_,index)=>Number(out[index*2+1].results?.[0]?.n)||0);
+}
+async function requireCollection(db,id){
+ const row=await one(db,'SELECT id,name,created_at,updated_at FROM collection WHERE id=?',[collectionIdOf(id)]);
+ if(!row)throw fail('collection_unknown',id);
+ return row;
+}
+// A merged id resolves to its survivor (redirects are kept flat by mergeFilms).
+async function survivorOf(db,id){
+ const film=filmIdOf(id);
+ const survivor=(await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[film]))?.to_film_id??film;
+ if(!(await one(db,'SELECT id FROM film WHERE id=?',[survivor])))throw fail('collection_film_unknown',id);
+ return survivor;
+}
+const shape=row=>({id:row.id,name:row.name,createdAt:row.created_at,updatedAt:row.updated_at});
+
+// ---- collections ----
+export async function createCollection(env,{id='collection:'+crypto.randomUUID(),name,at}={}){
+ const db=handle(env),key=collectionIdOf(id),title=text(name,200,'name'),now=stamp(at);
+ const [changed]=await write(db,[['INSERT INTO collection (id,name,created_at,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',[key,title,now,now]]]);
+ const row=await requireCollection(db,key);
+ if(!changed&&row.name!==title)throw fail('collection_conflict',key);
+ return {changed:changed>0,collection:shape(row)};
+}
+export async function renameCollection(env,{id,name,at}){
+ const db=handle(env),title=text(name,200,'name'),now=stamp(at);
+ await requireCollection(db,id);
+ const [changed]=await write(db,[['UPDATE collection SET name=?,updated_at=? WHERE id=? AND name<>?',[title,now,id,title]]]);
+ return {changed:changed>0,collection:shape(await requireCollection(db,id))};
+}
+// The foreign keys cascade to what the collection owns (recommendations, additions, local exclusions, imports, baseline) and to nothing else.
+export async function deleteCollection(env,{id}){
+ const db=handle(env);
+ const [changed]=await write(db,[['DELETE FROM collection WHERE id=?',[collectionIdOf(id)]]]);
+ return {changed:changed>0};
+}
+export async function getCollection(env,id){return shape(await requireCollection(handle(env),id));}
+export async function listCollectionRows(env){
+ const rows=await many(handle(env),'SELECT id,name,created_at,updated_at FROM collection ORDER BY id LIMIT ?',[COLLECTION_MAX+1]);
+ if(rows.length>COLLECTION_MAX)throw fail('collections_too_large','collections');
+ return rows.map(shape);
+}
+
+// ---- sources ----
+// A source is one logical publication: a later edition uses the same key. The first stored name and URL stay; the stored row is returned.
+export async function registerSource(env,{sourceKey,name,url,at}){
+ const db=handle(env),key=text(sourceKey,200,'sourceKey');
+ const [changed]=await write(db,[['INSERT INTO collection_source (source_key,name,url,created_at) VALUES (?,?,?,?) ON CONFLICT(source_key) DO NOTHING',[key,text(name,300,'name'),text(url,2000,'url'),stamp(at)]]]);
+ const row=await one(db,'SELECT source_key,name,url FROM collection_source WHERE source_key=?',[key]);
+ return {changed:changed>0,source:{sourceKey:row.source_key,name:row.name,url:row.url}};
+}
+
+// ---- membership ----
+const VISIBILITY_SQL='SELECT CASE WHEN NOT ('+notRemoved('f.id')+") THEN 'hidden_removed'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_global_exclusion g WHERE g.film_id=f.id) THEN 'excluded_global'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.film_id=f.id AND e.collection_id=?) THEN 'excluded_local'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=? AND r.film_id=f.id)"
+ +" OR EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=? AND a.film_id=f.id) THEN 'active'"
+ +" ELSE 'not_member' END AS visibility FROM film f WHERE f.id=?";
+const visibility=async(db,collectionId,filmId)=>(await one(db,VISIBILITY_SQL,[collectionId,collectionId,collectionId,filmId]))?.visibility??'not_member';
+
+async function change(env,{collectionId,filmId},statement){
+ const db=handle(env);
+ await requireCollection(db,collectionId);
+ const film=await survivorOf(db,filmId);
+ const [changed]=await write(db,[statement(film)]);
+ return {changed:changed>0,filmId:film,visibility:await visibility(db,collectionId,film)};
+}
+// An addition never lifts an exclusion: restore is its own owner action.
+export async function addManual(env,{collectionId,filmId,origin,at}){
+ const by=originOf(origin),now=stamp(at);
+ return change(env,{collectionId,filmId},film=>['INSERT INTO collection_manual_addition (collection_id,film_id,origin,added_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]]);
+}
+export async function addRecommendation(env,{collectionId,filmId,sourceKey,at}){
+ const source=text(sourceKey,200,'sourceKey'),now=stamp(at);
+ if(!(await one(handle(env),'SELECT source_key FROM collection_source WHERE source_key=?',[source])))throw fail('collection_source_unknown',source);
+ return change(env,{collectionId,filmId},film=>['INSERT INTO collection_recommendation (collection_id,film_id,source_key,added_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id,source_key) DO NOTHING',[collectionId,film,source,now]]);
+}
+// The owner's removal from one collection. Provenance is kept.
+export async function excludeLocal(env,{collectionId,filmId,origin,at}){
+ const by=originOf(origin),now=stamp(at);
+ return change(env,{collectionId,filmId},film=>['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) VALUES (?,?,?,?) ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now]]);
+}
+export async function restoreLocal(env,{collectionId,filmId}){
+ return change(env,{collectionId,filmId},film=>['DELETE FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]]);
+}
+export async function excludeGlobal(env,{filmId,origin,at}){
+ const db=handle(env),by=originOf(origin),now=stamp(at),film=await survivorOf(db,filmId);
+ const [changed]=await write(db,[['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) VALUES (?,?,?) ON CONFLICT(film_id) DO NOTHING',[film,by,now]]]);
+ return {changed:changed>0,filmId:film};
+}
+// Every earlier membership returns by derivation, except where a local exclusion exists.
+export async function restoreGlobal(env,{filmId}){
+ const db=handle(env),film=await survivorOf(db,filmId);
+ const [changed]=await write(db,[['DELETE FROM collection_global_exclusion WHERE film_id=?',[film]]]);
+ return {changed:changed>0,filmId:film};
+}
+
+// ---- composition reads ----
+const MEMBERS_SQL='WITH m AS (SELECT collection_id,film_id,source_key,0 AS manual,added_at FROM collection_recommendation WHERE collection_id IN (SELECT value FROM json_each(?))'
+ +' UNION ALL SELECT collection_id,film_id,NULL,1,added_at FROM collection_manual_addition WHERE collection_id IN (SELECT value FROM json_each(?)))'
+ +' SELECT m.collection_id,m.film_id,json_group_array(m.source_key) AS sources,MAX(m.manual) AS manual,MIN(m.added_at) AS added_at FROM m'
+ +' WHERE NOT EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=m.collection_id AND e.film_id=m.film_id)'
+ +' AND NOT EXISTS (SELECT 1 FROM collection_global_exclusion g WHERE g.film_id=m.film_id)'
+ +' AND '+notRemoved('m.film_id')
+ +' GROUP BY m.collection_id,m.film_id ORDER BY m.collection_id,m.film_id LIMIT ?';
+// The active members of the given collections, one statement: -> Map(collectionId -> [{filmId,sources:[sourceKey],manual,addedAt}]).
+export async function readActiveMembers(env,collectionIds){
+ const out=new Map(collectionIds.map(id=>[collectionIdOf(id),[]]));
+ if(!out.size)return out;
+ const json=JSON.stringify([...out.keys()]);
+ const rows=await many(handle(env),MEMBERS_SQL,[json,json,MEMBERSHIP_ROW_MAX+1]);
+ if(rows.length>MEMBERSHIP_ROW_MAX)throw fail('collections_too_large','members');
+ for(const row of rows)out.get(row.collection_id).push({filmId:row.film_id,sources:JSON.parse(row.sources).filter(Boolean).sort(),manual:Number(row.manual)===1,addedAt:row.added_at});
+ return out;
+}
+// Everything the owner's restore needs: the local exclusions of one collection and the global ones.
+export async function readExclusions(env,{collectionId}={}){
+ const db=handle(env);
+ if(collectionId!==undefined)await requireCollection(db,collectionId);
+ const local=collectionId===undefined?[]:await many(db,'SELECT film_id,origin,excluded_at FROM collection_exclusion WHERE collection_id=? ORDER BY film_id LIMIT ?',[collectionId,MEMBERSHIP_ROW_MAX]);
+ const global=await many(db,'SELECT film_id,origin,excluded_at FROM collection_global_exclusion ORDER BY film_id LIMIT ?',[MEMBERSHIP_ROW_MAX]);
+ const of=row=>({filmId:row.film_id,origin:row.origin,excludedAt:row.excluded_at});
+ return {local:local.map(of),global:global.map(of)};
+}
+
+// ---- imports (storage of items and outcomes; identity resolution by trusted id and admission belong to the import API, AIR-1260) ----
+const ITEM_FIELDS=['itemKey','filmId','tmdbId','externalScheme','externalValue','title','year'];
+function itemsOf(items){
+ if(!Array.isArray(items)||!items.length||items.length>IMPORT_ITEM_MAX)throw fail('collection_invalid','items');
+ const seen=new Set();
+ return items.map(item=>{
+  const key=text(item?.itemKey,200,'itemKey');
+  if(seen.has(key))throw fail('collection_invalid','duplicate itemKey');
+  seen.add(key);
+  return Object.fromEntries(ITEM_FIELDS.map(field=>[field,field==='itemKey'?key:item[field]??null]));
+ }).sort((a,b)=>a.itemKey<b.itemKey?-1:1);
+}
+const importShape=row=>({importKey:row.import_key,collectionId:row.collection_id,sourceKey:row.source_key,state:row.state,startedAt:row.started_at,updatedAt:row.updated_at});
+const itemShape=row=>({itemKey:row.item_key,outcome:row.outcome,filmId:row.film_id,sourceIsNew:row.source_is_new===null?null:Number(row.source_is_new)===1,reason:row.reason,
+ supplied:{filmId:row.supplied_film_id,tmdbId:row.tmdb_id,externalScheme:row.external_scheme,externalValue:row.external_value,title:row.title,year:row.year===null?null:Number(row.year)}});
+const importRow=(db,key)=>one(db,'SELECT * FROM collection_import WHERE import_key=?',[key]);
+const itemRow=(db,key,item)=>one(db,'SELECT * FROM collection_import_item WHERE import_key=? AND item_key=?',[key,item]);
+
+// Idempotent by key: the same content answers the stored import (whatever its state), a different content is refused. Items are stored before anything is resolved.
+export async function openImport(env,{importKey,collectionId,sourceKey,items,at}){
+ const db=handle(env),key=text(importKey,200,'importKey'),list=itemsOf(items),now=stamp(at);
+ await requireCollection(db,collectionId);
+ if(!(await one(db,'SELECT source_key FROM collection_source WHERE source_key=?',[sourceKey])))throw fail('collection_source_unknown',sourceKey);
+ const digest=sha256Hex(JSON.stringify({collectionId,sourceKey,items:list}));
+ let changed;
+ try{
+  [changed]=await write(db,[
+   ['INSERT INTO collection_import (import_key,collection_id,source_key,content_digest,started_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(import_key) DO NOTHING',[key,collectionId,sourceKey,digest,now,now]],
+   ["INSERT INTO collection_import_item (import_key,item_key,supplied_film_id,tmdb_id,external_scheme,external_value,title,year) SELECT ?,json_extract(value,'$.itemKey'),json_extract(value,'$.filmId'),json_extract(value,'$.tmdbId'),json_extract(value,'$.externalScheme'),json_extract(value,'$.externalValue'),json_extract(value,'$.title'),json_extract(value,'$.year') FROM json_each(?) WHERE EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open' AND content_digest=?) ON CONFLICT(import_key,item_key) DO NOTHING",[key,JSON.stringify(list),key,digest]],
+  ]);
+ }catch(error){
+  if(/constraint failed|cannot store/i.test(String(error?.message)))throw fail('collection_invalid','items');
+  throw error;
+ }
+ const row=await importRow(db,key);
+ if(row.content_digest!==digest)throw fail('collection_import_conflict',key);
+ return {changed:changed>0,import:importShape(row)};
+}
+async function pendingItem(db,importKey,itemKey){
+ const parent=await importRow(db,importKey);
+ if(!parent)throw fail('collection_import_unknown',importKey);
+ const item=await itemRow(db,importKey,itemKey);
+ if(!item)throw fail('collection_import_item_unknown',itemKey);
+ // A settled item answers its stored outcome, so a retried call repeats nothing.
+ if(item.outcome!=='pending')return {parent,item,settled:true};
+ if(parent.state!=='open')throw fail('collection_import_closed',importKey);
+ return {parent,item,settled:false};
+}
+const touch=(importKey,now)=>["UPDATE collection_import SET updated_at=? WHERE import_key=? AND state='open'",[now,importKey]];
+// Ends an item as unresolved or refused, with a reason.
+export async function rejectImportItem(env,{importKey,itemKey,outcome,reason,at}){
+ const db=handle(env),now=stamp(at);
+ if(!['unresolved','refused'].includes(outcome))throw fail('collection_invalid','outcome');
+ const why=text(reason,200,'reason');
+ if(!(await pendingItem(db,importKey,itemKey)).settled)await write(db,[["UPDATE collection_import_item SET outcome=?,reason=? WHERE import_key=? AND item_key=? AND outcome='pending' AND EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open')",[outcome,why,importKey,itemKey,importKey]],touch(importKey,now)]);
+ return itemShape(await itemRow(db,importKey,itemKey));
+}
+const SETTLE_SQL='UPDATE collection_import_item SET film_id=s.film,outcome=s.outcome,source_is_new=CASE WHEN s.outcome=\'already_member\' THEN s.new_source END FROM ('
+ +'SELECT f.id AS film,CASE WHEN NOT ('+notRemoved('f.id')+") THEN 'hidden_removed'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_global_exclusion g WHERE g.film_id=f.id) THEN 'excluded_global'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=p.collection_id AND e.film_id=f.id) THEN 'excluded_local'"
+ +" WHEN EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=p.collection_id AND r.film_id=f.id)"
+ +" OR EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=p.collection_id AND a.film_id=f.id) THEN 'already_member'"
+ +" ELSE 'added' END AS outcome,"
+ +'NOT EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=p.collection_id AND r.film_id=f.id AND r.source_key=p.source_key) AS new_source'
+ +" FROM collection_import p,film f WHERE p.import_key=? AND p.state='open' AND f.id=?) s"
+ +" WHERE collection_import_item.import_key=? AND collection_import_item.item_key=? AND collection_import_item.outcome='pending'";
+const RECOMMEND_ITEM_SQL='INSERT INTO collection_recommendation (collection_id,film_id,source_key,added_at) SELECT p.collection_id,i.film_id,p.source_key,? FROM collection_import_item i JOIN collection_import p ON p.import_key=i.import_key'
+ +" WHERE i.import_key=? AND i.item_key=? AND i.film_id=? AND p.state='open' ON CONFLICT(collection_id,film_id,source_key) DO NOTHING";
+// Ends an item with its resolved Film. Outcome and recommendation commit together; excluded and removed Films still record the recommendation.
+export async function settleImportItem(env,{importKey,itemKey,filmId,at}){
+ const db=handle(env),now=stamp(at);
+ const {item,settled}=await pendingItem(db,importKey,itemKey);
+ if(settled)return itemShape(item);
+ const film=await survivorOf(db,filmId);
+ const year=(await one(db,'SELECT year FROM film_metadata WHERE film_id=?',[film]))?.year;
+ if(item.year!==null&&year!=null&&Math.abs(Number(item.year)-Number(year))>1)return rejectImportItem(env,{importKey,itemKey,outcome:'unresolved',reason:'year_mismatch',at:now});
+ await write(db,[[SETTLE_SQL,[importKey,film,importKey,itemKey]],[RECOMMEND_ITEM_SQL,[now,importKey,itemKey,film]],touch(importKey,now)]);
+ return itemShape(await itemRow(db,importKey,itemKey));
+}
+// `processed` needs every item ended; `closed` ends an open import as it is. Both are final.
+export async function finishImport(env,{importKey,state,at}){
+ const db=handle(env),now=stamp(at);
+ if(!['processed','closed'].includes(state))throw fail('collection_invalid','state');
+ const pending=state==='processed'?" AND NOT EXISTS (SELECT 1 FROM collection_import_item i WHERE i.import_key=collection_import.import_key AND i.outcome='pending')":'';
+ const [changed]=await write(db,[["UPDATE collection_import SET state=?,updated_at=? WHERE import_key=? AND state='open'"+pending,[state,now,importKey]]]);
+ const row=await importRow(db,importKey);
+ if(!row)throw fail('collection_import_unknown',importKey);
+ if(row.state!==state)throw fail(row.state==='open'?'collection_import_pending':'collection_import_closed',importKey);
+ return {changed:changed>0,import:importShape(row)};
+}
+// The import, its counts by outcome and one keyset page of items.
+export async function readImport(env,{importKey,outcome,after='',limit=100}){
+ const db=handle(env),size=Math.max(1,Math.min(Math.trunc(Number(limit))||100,IMPORT_PAGE_MAX));
+ const row=await importRow(db,importKey);
+ if(!row)throw fail('collection_import_unknown',importKey);
+ const counts=await many(db,'SELECT outcome,COUNT(*) AS n FROM collection_import_item WHERE import_key=? GROUP BY outcome',[importKey]);
+ const items=outcome===undefined
+  ?await many(db,'SELECT * FROM collection_import_item WHERE import_key=? AND item_key>? ORDER BY item_key LIMIT ?',[importKey,after,size])
+  :await many(db,'SELECT * FROM collection_import_item WHERE import_key=? AND outcome=? AND item_key>? ORDER BY item_key LIMIT ?',[importKey,outcome,after,size]);
+ return {import:importShape(row),counts:Object.fromEntries(counts.map(item=>[item.outcome,Number(item.n)])),items:items.map(itemShape),next:items.length===size?items.at(-1).item_key:null};
+}
