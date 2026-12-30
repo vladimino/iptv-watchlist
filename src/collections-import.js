@@ -2,7 +2,7 @@
 // verified TMDB movie through the one admission coordinator. A title and a year are never identity. No queue or scheduler: the owner repeats the call until nothing is pending.
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
-import {callBudget} from './call-budget.js';
+import {callBudget,withOneWake} from './call-budget.js';
 import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,rejectImportItem,settleImportItem} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
@@ -148,7 +148,11 @@ export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
 
 // Steps of the same import until nothing is left to try or a bound is reached. Every step settles an item or adds it to `skip`, so the loop ends.
 // Concurrent runs are safe as single steps are: items are settled only while pending and admission is one per identity. Nothing starts after `expiresAt`.
-export async function runImportRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.COLLECTIONS_RUN_QUERY_BUDGET??IMPORT_RUN_QUERY_BUDGET,timeBudget=env.COLLECTIONS_RUN_TIME_BUDGET_MS??IMPORT_RUN_TIME_BUDGET_MS}){
+// The run wakes the enrichment drain once, after its last write; a single step (/api/collections) wakes per write.
+export async function runImportRun(env,{importKey},options){
+ return withOneWake(env,scoped=>importRun(scoped,{importKey},options));
+}
+async function importRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.COLLECTIONS_RUN_QUERY_BUDGET??IMPORT_RUN_QUERY_BUDGET,timeBudget=env.COLLECTIONS_RUN_TIME_BUDGET_MS??IMPORT_RUN_TIME_BUDGET_MS}){
  const budget=callBudget({queries:queryBudget,ms:timeBudget}),skip=new Set(),reasons={};
  const gate=cost=>!(Date.now()<=expiresAt)?'confirmation_expired':budget.take(cost)?null:'call_budget';
  const run={steps:0,settled:0,admissionAttempts:0,temporary:0,pendingReasons:{},stoppedBy:null};

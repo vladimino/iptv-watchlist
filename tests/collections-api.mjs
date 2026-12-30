@@ -236,6 +236,32 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.deepEqual([done.import.state,done.counts,Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n)-films],['processed',{added:6},6]);
 }
 
+// ---- one enrichment wake per run call, after the last write: on a full run, on an early stop and on a throw ----
+{
+ const f=world(),db=d1Standin(f),asks=[];
+ let kicks=0;
+ const films=()=>Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n);
+ globalThis.CatalogEnrichmentRunner={hasRunnable:async()=>{asks.push(films());return true;},kick:async()=>{kicks++;}};
+ try{
+  await Store.createCollection({DB:db},{id:'collection:w',name:'W'});
+  const start=(importKey,from,n)=>startImport({DB:db},{importKey,collectionId:'collection:w',source,items:Array.from({length:n},(_,at)=>({itemKey:'i'+at,tmdbId:String(from+at)}))});
+  const readMovie=async(_,tmdb)=>movie(tmdb),run=(importKey,env={DB:db},options={})=>runImportRun(env,{importKey},{readMovie,expiresAt:Date.now()+3600000,...options});
+  const woke=async(call)=>{asks.length=0;kicks=0;const before=films();await call();return [asks.length,kicks,asks[0]===films(),films()-before];};
+  // Seven admissions take two steps.
+  await start('w1',700,7);
+  assert.deepEqual(await woke(()=>run('w1')),[1,1,true,7]);
+  await start('w2',710,4);
+  assert.deepEqual(await woke(()=>run('w2',{DB:db},{queryBudget:IMPORT_ADMISSION_QUERIES+IMPORT_ITEM_QUERIES})),[1,1,true,1]);
+  // The read of the second step fails after the first one admitted.
+  await start('w3',720,7);
+  let parents=0;
+  const failing={...db,batch:db.batch,prepare:text=>{if(text.startsWith('SELECT import_key,source_key,state')&&++parents===2)throw new Error('lost');return db.prepare(text);}};
+  assert.deepEqual(await woke(()=>assert.rejects(run('w3',{DB:failing}),/lost/)),[1,1,true,IMPORT_STEP_ADMISSIONS]);
+  // Nothing written, nothing woken.
+  assert.deepEqual(await woke(()=>run('w1')),[0,0,false,0]);
+ }finally{delete globalThis.CatalogEnrichmentRunner;}
+}
+
 // ---- resumption, a closed admission marker, a merge between read and write, and the D1 bounds ----
 {
  const f=world({admission:false}),db=d1Standin(f),on={DB:db};
