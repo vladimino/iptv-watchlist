@@ -21,7 +21,9 @@ async function collectionsRoute(request,env,url){
   const query=Object.fromEntries(url.searchParams),rest=url.pathname.slice('/api/collections'.length).split('/').filter(Boolean);
   let parts;try{parts=rest.map(decodeURIComponent);}catch{return refuse('not_found',404);}
   const work=!parts.length?()=>CollectionsApi.readOverview(env,query)
-   :parts.length===1&&parts[0]==='exclusions'?()=>CollectionsApi.readExcluded(env,query)
+   :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env):CollectionsApi.readExcluded(env,query)
+   :parts.length===1&&parts[0]==='history'?()=>CollectionsApi.readImportHistory(env,query)
+   :parts.length===1&&parts[0]==='unsettled'?()=>CollectionsApi.readOpenItems(env,query)
    :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]})
    :parts.length===2&&parts[0]==='imports'?()=>CollectionsApi.readImportReport(env,{...query,importKey:parts[1]})
    :null;
