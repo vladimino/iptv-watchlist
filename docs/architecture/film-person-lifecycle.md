@@ -447,7 +447,7 @@ flowchart LR
   avail["EPG availability"] --> facts["film_facts remaining"]
 ```
 
-TMDB credits follow the source: a fresh, complete TMDB answer also removes the TMDB credits it no longer lists ([ADR 0323](../adr/0323-tmdb-film-credits-follow-the-source.md), Proposed; [details](../reference/domain/catalog-enrichment.md#credits-that-left-tmdb)).
+TMDB credits follow the source: a fresh, complete TMDB answer also removes the TMDB credits it no longer lists ([ADR 0323](../adr/0323-tmdb-film-credits-follow-the-source.md), Accepted; [details](../reference/domain/catalog-enrichment.md#credits-that-left-tmdb)).
 
 ```mermaid
 flowchart TD

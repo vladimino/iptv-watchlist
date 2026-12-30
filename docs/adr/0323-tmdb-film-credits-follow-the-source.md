@@ -1,9 +1,9 @@
 # ADR 0323: TMDB credits of a Film follow a fresh, complete TMDB answer
 
-**Status:** Proposed
-**Original decision date:** 2026-12-30
+**Status:** Accepted
+**Original decision date:** 2026-12-30 (Europe/Madrid). Selected option: **A. TMDB credits follow a fresh, complete TMDB answer**
 **Recorded at:** 2026-12-30
-**Approval source:** not documented (the owner chose option "A. Follow TMDB" on 2026-12-30 (Europe/Madrid) in a picker; acceptance of this record is not given)
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2536#issuecomment-8210092407
 **Related work:** [AIR-1287](https://trello.com/c/1o9XbMFN)
 **Supersedes:** In part, the add-only credit rule of [ADR 0128](0128-epg-canonical-producer-durable-execution.md), [ADR 0211](0211-catalog-enrichment-producer.md), [ADR 0214](0214-film-metadata-per-field-provenance.md), [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) and [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md), for TMDB credits written by Catalog Enrichment only
 **Superseded by:** None
@@ -17,7 +17,7 @@ Catalog Enrichment, the only automatic writer of `film_person_credit` (ADR 0269)
 On a fresh, complete and readable TMDB credits answer of the current step, Catalog Enrichment removes from the Film's credits the TMDB people (`person:tmdb_actor/*`, `person:tmdb_director/*`) that the answer no longer lists.
 
 - **Whole set.** A stored pair is stale only against the whole expected set, never against one chunk. Removal runs after every expected pair is stored.
-- **Fresh only.** A step that completes a published plan from D1 removes nothing. An interrupted removal is not lost: while it is owed, the plan is completed only from a new TMDB answer.
+- **Fresh only.** A step that completes a published plan from D1 removes nothing. While a removal interrupted part-way is owed, the plan is completed only from a new TMDB answer. If that answer is empty, it removes nothing and the stale rows stay until the Film's next re-read.
 - **Silence removes nothing.** A failed or unreadable answer removes nothing. An empty answer removes nothing. A role the answer names nobody of (no cast, no recognised director) keeps its stored credits of that role.
 - **Same human stays.** A stored pair is kept when its Person holder (membership, then redirect) is the holder of a listed record in the same role, or claims a listed TMDB key.
 - **Letterboxd credits are never removed**, and a Film whose chosen credit source is Letterboxd loses nothing.
@@ -30,7 +30,6 @@ Not decided: a cleanup of rows already accumulated in production. No bulk run, r
 ## Alternatives considered
 
 - Keep add-only (the status quo): stale people stay in the cast. Not chosen by the owner.
--
 
 ## Consequences
 
@@ -39,7 +38,6 @@ Not decided: a cleanup of rows already accumulated in production. No bulk run, r
 - Ordinals may have gaps.
 - A removal changes the Film's credits signature, so the prediction basis compares as changed and the existing refresh rules apply to that Film. Person filmography and cast pages stop listing the removed credit. A Person may be left without any credit.
 - A record credit from a source other than `legacy` is not removed. No current runtime writer creates one.
-- The differential exception `credits_not_pruned_by_the_planner` concerns the canonical producer planner, which is unchanged.
 
 ## Recovery and migration boundary
 
