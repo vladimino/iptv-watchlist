@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [Predictions vNext: executor shadow runs and Taste Profile v4](predictions-vnext-shadow-runs-2026-12-30.md) | 30 Dec 2026, shadow runs on 40 rated films: no accuracy gain from the v4 profile is shown; field probe results; v4 published as a cleanup on the owner's decision. |
 | [AIR-946: by-film availability guard once per identity capture](air-946-by-film-guard-once-per-capture-2026-12-27.md) | 27 Dec 2026, offline local D1, synthetic data: the by-film statement of 50 Films reads 22,607 → 2,966 rows with identical answers. Not production measurement |
 | [Owner Film title entries in production](owner-title-entries-2026-12-25.md) | 25 Dec 2026, read-only: 4 Film entries, none of a series, no Film with two. |
 | [EPG titles with a glued year and genre](epg-title-glued-tail-2026-12-25.md) | 25 Dec 2026, SELECT-only production read and a local run of the new rule: 316 of 4485 unverified current observations are cleaned, 212 of them then agree with exactly one catalog Film by name and year. No provider call, no write. |
