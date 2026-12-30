@@ -1390,11 +1390,11 @@ The same file rebuilds `catalog_enrichment_state` with the same columns, rows, r
 
 ## Airing Rarity projection (staged, not applied)
 
-[`migrations/staged/film-airing-rarity.sql`](../../../migrations/staged/film-airing-rarity.sql) (AIR-1269; [ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted) is an unnumbered carrier: two STRICT tables, one index, no row. The maintenance step and the history repair protocol (AIR-1270) are delivered inert while the tables are absent; no page or route reads them yet. The ADR is the contract for the rules; this section says what each column holds. The projection is not an authority and can be rebuilt. Days are Europe/Madrid `YYYY-MM-DD`; instants are 24-character UTC ISO strings. [Draft apply runbook](../../runbooks/airing-rarity-schema-apply.md).
+[`migrations/staged/film-airing-rarity.sql`](../../../migrations/staged/film-airing-rarity.sql) (AIR-1269; [ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted) is an unnumbered carrier: two STRICT tables, one index, no row. The maintenance step and the history repair protocol (AIR-1270) are delivered inert while the tables are absent, and the [operator fill](../../runbooks/airing-rarity-backfill.md) (AIR-1271) is not run; no page or route reads them yet. The ADR is the contract for the rules; this section says what each column holds. The projection is not an authority and can be rebuilt. Days are Europe/Madrid `YYYY-MM-DD`; instants are 24-character UTC ISO strings. [Draft apply runbook](../../runbooks/airing-rarity-schema-apply.md).
 
 | Table | Key | Writers |
 | --- | --- | --- |
-| `film_airing_rarity` | `film_id` (canonical Film, no foreign key); `WITHOUT ROWID` | maintenance step and fill (compare-and-set); history repair (`stale`, `revision`) |
+| `film_airing_rarity` | `film_id` (canonical Film, no foreign key); `WITHOUT ROWID` | maintenance step and fill (compare-and-set); history repair (`stale`, `revision`); the fill's verification (`stale` on a mismatch) |
 | `film_airing_rarity_state` | `id = 1`; no row until a writer creates it | maintenance step and fill; history repair (`repair_run`, `repair_epoch`, `early_covered_days`); the phase 6 activation (`activated_at`) |
 
 Readers and the notification pass write neither table. Index `film_airing_rarity_by_latest_day` `(latest_day)` serves candidate detection; the key follows it, so `(latest_day, film_id)` pages in index order. `stale` rows have no index (the ADR names one secondary index): paging them scans the table by key.
@@ -1403,7 +1403,7 @@ Readers and the notification pass write neither table. Index `film_airing_rarity
 
 | Column | Meaning |
 | --- | --- |
-| `recent_days` | JSON array of the latest distinct airing days, newest first, at most 6; `[]` for a row created only for a snapshot or as `stale` |
+| `recent_days` | JSON array of distinct airing days, newest first, at most 6: the days of the 60-day window and only the latest day before it, as computed at the last write; `[]` for a row created only for a snapshot or as `stale` |
 | `latest_day` | `recent_days[0]`, NULL when empty (checked) |
 | `rare_from` | NULL with fewer than 6 stored days, else the 6th day plus 60 days. Rare by days when NULL or `<= today` |
 | `stale` | 1: the answer is `unknown` whatever the other columns say |
