@@ -8,8 +8,8 @@ import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
-import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,cleanAspects,executionQuery,generalQuery,missingAspects,missingQuery,observedBy,rankCandidates,readPublications,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -180,15 +180,20 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  const metadata={...raw,...(raw.synopsis?{synopsis:withoutPublicOpinion(raw.synopsis)}:{})};
  const page=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''},wiki={...page,text:withoutPublicOpinion(withoutPublicSections(page.text))};
  const searched=new Map();
- const search=async query=>{
+ const search=async(query,options)=>{
   if(!searched.has(query)){
    await alive();
    await reserve(env,now,'search',SEARCH_USD,patient,serial);
-   searched.set(query,(await searchWeb(env.AI,raw,query)).map(row=>({url:row.url,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text),query})).filter(row=>row.text));
+   searched.set(query,(await searchWeb(env.AI,raw,query,options)).map(row=>({url:row.url,name:row.title,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text),query})).filter(row=>row.text));
   }
   return searched.get(query);
  };
- const merge=(first,second)=>[...first,...second.filter(row=>!first.some(other=>other.url===row.url))];
+ // the pages about this Film only, the new ones after the ones already chosen, within the usual size of the excerpts
+ const addRelevant=(chosen,found)=>{
+  const rows=[...chosen];let chars=rows.reduce((total,row)=>total+row.text.length,0);
+  for(const row of found)if(chars+row.text.length<=WEB_MAX_CHARS&&!rows.some(other=>other.url===row.url)&&relevantPage(row,raw,tmdb.titles)){rows.push(row);chars+=row.text.length;}
+  return rows;
+ };
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const names=[raw.title,raw.original,...(tmdb.titles??[])];
  const body=scrubTarget({...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,raw,filmId)},names);
@@ -228,12 +233,15 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  const wanted=ARMS.filter(arm=>arms.includes(arm)),out={},same=other=>({sameAs:other,rating:out[other].rating,p4:out[other].p4});
  if(wanted.includes('A'))out.A=await predict(await extract(await search(generalQuery(raw))));
  if(wanted.some(arm=>arm!=='A')){
-  const first=await search(executionQuery(raw,tmdb)),b=await extract(first);
+  let first=addRelevant([],await search(targetedQuery(raw),{limit:TARGETED_LIMIT,maxChars:TARGETED_LIMIT*2000}));
+  // the general query is arm A's: one call serves both
+  if(first.length<MIN_RELEVANT)first=addRelevant(first,await search(generalQuery(raw)));
+  const b=await extract(first);
   if(wanted.includes('B'))out.B=await predict(b);
   if(wanted.includes('C')||wanted.includes('D')){
-   // the second query is asked only when an applicable aspect has no confirmed observation
-   const gap=!b.failed&&b.missing.length?missingQuery(raw,tmdb,b.missing):null,rows=gap?merge(first,await search(gap)):first;
-   const c=gap?await extract(rows):b;
+   // the general query is added only when an applicable aspect has no confirmed observation and it was not asked for B already
+   const rows=!b.failed&&b.missing.length&&first.length>=MIN_RELEVANT?addRelevant(first,await search(generalQuery(raw))):first;
+   const gap=rows.length>first.length,c=gap?await extract(rows):b;
    if(wanted.includes('C'))out.C=!gap&&out.B?same('B'):await predict(c);
    if(wanted.includes('D')){
     const pages=await readPublications(rankCandidates(rows.map(row=>row.url),tmdb),fetchImpl);
