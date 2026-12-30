@@ -2474,7 +2474,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
  const completedOnly=pinned?.epgPin?.authority==='d1';
- const viewScope=!indexRead||typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(env));
+ const viewScope=!indexRead||typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(compute?Object.freeze({...env,MATERIAL_READ:'fresh'}):env));
  const canonicalIndex=!!viewScope&&!viewScope.legacy;
  if(indexRead&&!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.

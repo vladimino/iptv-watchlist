@@ -2112,6 +2112,9 @@ export const FILES={
  "hourly-tick-handoff.mjs": {
   "suite": "core"
  },
+ "prediction-material-read-cache.mjs": {
+  "suite": "core"
+ },
  "cron-schedule-simulation.mjs": {
   "suite": "core"
  },
