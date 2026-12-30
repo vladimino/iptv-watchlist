@@ -14,7 +14,7 @@ The recovery writes are also published there as [`admin_preview` and `admin_exec
 
 ## What is read
 
-The live routes read the membership of the current published run and the owning D1 facts, as each section below says. No Admin page reads the run's programme document; the one route that still does, the [prediction recovery read](#prediction-recovery-get-apiadminprediction-recovery), is called by no page ([ADR 0273 amendment 9](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-9-no-admin-read-of-the-programme-document)): an EPG title, a programme alias or a programme name that no owning fact holds is not shown, searched or used as a name, and `tests/admin-programme-read-guard.mjs` fails if a read of that document appears. The one exception is not an Admin answer: after an owner's policy exclusion the prediction queue rebuild takes `programme.json` as its input.
+The live routes read the membership of the current published run and the owning D1 facts, as each section below says. No Admin answer reads the run's programme document ([ADR 0273 amendment 9](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-9-no-admin-read-of-the-programme-document)): an EPG title, a programme alias or a programme name that no owning fact holds is not shown, searched or used as a name, and `tests/admin-programme-read-guard.mjs` fails if a read of that document appears. The one exception is not an Admin answer: after an owner's policy exclusion the prediction queue rebuild takes `programme.json` as its input.
 
 ## Routes
 
@@ -351,66 +351,16 @@ AIR-599 ([ADR 0207 decision 4b](../../adr/0207-letterboxd-admissions-coordinated
 
 Retired by AIR-959 (ADR 0256 decision 6, 2026-12-16): the dormant reverse-only adapter (`src/letterboxd-reverse-resolve.js`), transport (`src/letterboxd-reverse-transport.js`), verification (`src/letterboxd-reverse-verification.js`), the owner Admin composition and route `POST /api/admin/letterboxd/reverse-verification`, their two null grants and constants, their bundle entries and tests were removed. They never had a caller or an active grant, and no upstream call or data write was ever made through them. The shared page parser (`pageEvidence`), claims, reservations, receipts, the shared cooldown coordinator, Watchlist priority and the typed S3 evidence family are unchanged. A code revert restores the code only; no data, flag, Access or Task changed. The route no longer exists; a request to it is an ordinary unknown `/api/admin/` path. Dated historical evidence of the delivery stays in [evidence](../../evidence/README.md).
 
-## Prediction recovery: `GET /api/admin/prediction-recovery`
+## Film prediction: `/api/admin/films/<id>/prediction`
 
-This read stays read-only and keeps `targetedAction.available: false` and `writer.exists: false`. The separate owner-only capability that can make an exact cohort of films re-scored is the [scoped prediction recovery intent](admin-actions.md#scoped-prediction-recovery-intent) under `/api/admin/prediction-recovery-intent/` ([ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md), Accepted, dormant until migration `0024`). While an intent for the film is pending, this read reports the film's prediction as not current, which is what the queue acts on.
+Source: [`src/admin/film-prediction.js`](../../../src/admin/film-prediction.js) (routes), [`src/admin/film-prediction-client.js`](../../../src/admin/film-prediction-client.js) (the card block and the list). Tests: [`tests/admin-film-prediction.mjs`](../../../tests/admin-film-prediction.mjs), [`tests/film-prediction-recovery-lib.mjs`](../../../tests/film-prediction-recovery-lib.mjs) (real schema). AIR-1298; it replaced `GET /api/admin/prediction-recovery`, which loaded the programme document and no page called.
 
-Under serving `film_id` ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)) `film` may also be the runner's `film--…` id, the queue facts are the computed per-Film diagnostics (`snapshot.queue.status: "computed"`), neither the queue document nor the view index is read, and an exhausted retry budget is cause `retry_exhausted`.
+All three read D1 only, serve the `film_id` route only and answer `{state: "unavailable"}` anywhere else.
 
-`GET /api/admin/prediction-recovery?film=<storedId>[&pin=<pin>]` explains why one stored film has or lacks a current prediction and what will happen to it, from the objects the system already keeps. It is read-only, behind the same Access application, and has no `POST`, no action and no capability: it never requeues, resets a retry, refreshes the queue, takes or clears a lease, starts a run or calls a model. Source: [`src/admin/prediction-recovery.js`](../../../src/admin/prediction-recovery.js) (handler), [`src/domain/prediction-recovery.js`](../../../src/domain/prediction-recovery.js) (pure assessment, bundled as `PredictionRecovery`), [`src/admin/prediction-recovery-view.js`](../../../src/admin/prediction-recovery-view.js) (the panel), `loadPredictionRecovery` in [`src/admin/limbo-client.js`](../../../src/admin/limbo-client.js). Tests: [`tests/prediction-recovery.mjs`](../../../tests/prediction-recovery.mjs), [`tests/admin-prediction-recovery-api.mjs`](../../../tests/admin-prediction-recovery-api.mjs), [`tests/admin-prediction-recovery-page.mjs`](../../../tests/admin-prediction-recovery-page.mjs); the [GET side-effect test](../../../tests/get-side-effects.mjs) pins its read set.
-
-### What is read
-
-The handler gives the loader a bucket wrapper that has only `get`, so no code path of the route can put, list or delete. It reads what `prediction_film_diagnostics` reads ([prediction diagnostics](prediction-diagnostics.md)) plus two runner objects, each a single object:
-
-| Key | Use |
-| --- | --- |
-| `enrichment/profile/current.json` | the profile version and hash a prediction is judged against; the profile text is never returned |
-| The D1-derived view index | whether the index agrees with the film's own objects |
-| `epg/published-generation.json`, the generation's `programme.json` and `discovered-films.json` | programme and catalog membership of the film; the generation copy of the catalog falls back to the root `epg/discovered-films.json` as every reader does |
-| `enrichment/films/<id>/fingerprint.json`, `enrichment/films/<id>/predictions.json` | fingerprint and prediction presence, freshness and profile compatibility under the rule in force |
-| `enrichment/runner-lease.json`, `enrichment/latest-run.json` | whether a run is live (lease not expired) and whether that run selected the film and has no result for it yet |
-
-A read that throws is `unavailable` for that source, a missing object is `not_recorded`; neither is treated as empty or healthy.
-
-The stored prediction queue is not read (AIR-892). Lane, eligibility and retry facts come from the computed reader at the `film_id` route; without it the queue is `not_recorded` and the assessment is `queue_unavailable`.
-
-### Parameters and pin
-
-| Parameter | Rule |
-| --- | --- |
-| `film` | Required. Letters, digits, `_` or `-`, at most 80; otherwise 400 `invalid_film`, before any read |
-| `pin` | Optional. `R1.` + 32 lowercase hex digits; otherwise 400 `invalid_pin`. A pin that is not the version set just read is 409 `stale_pin` |
-
-The pin is a digest of every key read with its R2 etag (`absent` when missing, `unavailable` when the read threw). Any change to one of those objects, including a lease heartbeat that rewrites the lease with the same content, makes the pin stale. A key read twice in one request (the generation pointer) keeps every version it showed, so a pointer that moves between those reads yields a pin no later read can match. The page uses the pin only to say "the state changed since your last check"; it confirms nothing and authorizes nothing.
-
-### Answer
-
-`{pin, evaluatedAt, atomic: false, assessment, snapshot, sources}`. `atomic: false` because the objects are read one by one. `snapshot` carries `consistent` and `reasons` (the diagnostic's disagreement codes), the queue's `status`, `refreshedAt`, `programmeRunId` and `lastActivityAt` (the later of `lastCheckAt` and `lastBatch.finishedAt`), the profile `status` and `version`, the programme and published generation run ids, `runnerLease` and `latestRun` read statuses and `nominalNextRunAt` (always `null`: the Worker does not know the next ChatGPT Task time). `sources` lists the keys read.
-
-`assessment` is `{version, filmId, status, cause, work, nextExpected: {kind, at}, targetedAction: {available: false, capability: null, reason}, writer: {exists: false, decision: "no_go"}, missingPrerequisites, evidence: {completeness, missing}, facts, runner}`. `facts` holds the fingerprint (presence, current, usable, reason, migration), the prediction (presence, current, `profileCompatible`, cause, reason, required work), the queue lane and eligibility, the retry (classification, scope, attempts, `failedAt`, `retryAt`, `lastRunId`, validation stage and issue count) and the index agreement. `runner` is `{live, runId, leaseExpiresAt, filmSelected}`, with `null` where the lease or run could not be read.
-
-**Verdicts.** `status` is `no_action`, `wait`, `investigate`, `blocked` or `unknown`. `cause` is decided in this order; the first that applies wins:
-
-| Order | Cause | Status | `nextExpected.kind` | `targetedAction.reason` |
-| --- | --- | --- | --- | --- |
-| 1 | `film_unreadable` — the film objects could not be read | `unknown` | `reread` | `evidence_incomplete` |
-| 2 | `queue_unavailable` — queue missing or unreadable, or the lane is unknown | `unknown` | `reread` | `evidence_incomplete` |
-| 3 | `profile_missing` — the taste profile is missing or unreadable | `blocked` | `reread` | `evidence_incomplete` |
-| 4 | `snapshot_partial` — any disagreement reason other than the queue-wide `index_ahead_of_queue` | `blocked` | `reread` | `evidence_incomplete` |
-| 5 | `in_flight` — a live lease, the latest run is that lease's run, it selected the film and has no result for it | `wait` | `run_progress` | `ordinary_schedule` |
-| 6 | the prediction is current: `index_inconsistent` (`investigate`), `index_ahead_of_queue` when still queued (`wait`, `queue_refresh`), otherwise `prediction_current` (`no_action`, `none`, `not_needed`) | | | |
-| 7 | `index_inconsistent` — index and film objects disagree | `investigate` | `owner_investigation` | `other_subsystem` |
-| 8 | `not_in_catalog` — read programme and catalog, the film is in neither | `investigate` | `owner_investigation` | `other_subsystem` |
-| 9 | `queue_refresh_pending` — not current and not queued | `wait` | `queue_refresh` | `queue_derived` |
-| 10 | `retry_backoff` — a future `retryAt`; `repeated_failures` from 5 attempts | `wait` / `investigate` | `retry_at` / `owner_investigation` | `backoff_respected` / by failure kind (below) |
-| 11 | ready now: `repeated_failures` from 5 attempts, `run_active` under a live lease, `ready_no_runs` when the queue's last activity is older than 24 hours (`investigate`, `check_scheduled_tasks`), otherwise `queued_ready` (`wait`, `scheduled_run` with `at` null) | | | |
-| 12 | `waiting_behind_hot` — cold film while hot work remains | `wait` | `hot_drain` | `ordinary_schedule` |
-| 13 | `queue_state_unknown` — anything else | `unknown` | `reread` | `evidence_incomplete` |
-
-The 5 attempts and 24 hours are the data health thresholds `repeatedFailureAttempts` and `queueStalledMs`. The reason of `repeated_failures` follows the retry's classification: `caller_contract` for `validation_error`, `parse_error` and `format_error_storm` (the model output breaks the contract); `system_failure` for `storage_error`, `quota`, `time_budget`, `model_unavailable`, `api_error`, `lease_lost`, `lease_expired` and `external_termination` (the infrastructure around the run); `failure_unclassified` for everything else, including the classifier's catch-all `model_error` and a missing classification. Unknown programme or catalog membership is never read as absence. An unreadable lease or latest run leaves the verdict to the queue and marks `evidence.completeness: partial` with `runner_lease` or `latest_run` in `evidence.missing`. The same holds for a recorded lease without a readable `expiresAt` (`runner.live: null`, never "no run"), a live lease without a `runId` (the film's in-flight state is `null`; the verdict can still be `run_active`) and a latest run of the lease's run without a `runId`, a `selectedIds` list or a `results` object; an unknown last activity adds `queue_activity` and is not taken as proof of an idle schedule. `missingPrerequisites` names `taste_profile`, `prediction_queue`, `catalog_membership` or `film_state` when one of them is what blocks a prediction.
-
-**Errors.** 400 `invalid_film`, 400 `invalid_pin`, 405 `method_not_allowed`, 409 `stale_pin`, 503 `storage_unavailable` (the loader itself failed; individual unreadable objects are reported in the answer instead).
+- **GET** `…/<id>/prediction` is a pure read: `{state: "ready", prediction, failure, queued}`, `{state: "absent"}` (unknown, merged or removed Film) or `{state: "unavailable"}` (also a conflicting pointer). `prediction` is `{rating, generatedAt}` of the current pointer or `null`. `failure` is the retry record or `null`: `{stuck, attempts, failedAt, retryAt, reason, version}`; `stuck` means the [ADR 0152](../../adr/0152-prediction-retry-attempt-budget.md) budget of ten is exhausted. `queued` is `true` only for a Film with no prediction and no retry holding it back that is eligible under the planner's admission relation and not held by a run; it is read with keyed statements for that one Film (the planner is not run), and an unread or unproven answer is `false`.
+- **GET** `/api/admin/films/prediction-stuck` is a pure read: `{state: "ready", total, items: [{filmId, title, year, reason}]}`, the exhausted Films that are neither removed nor merged, newest failure first, at most 100 items.
+- **`reason`** comes from the stored kind and validation summary: `thin_facts` (the caller claimed `insufficient_evidence`), `bad_format` (a Worker schema failure, `parse_error`, or a claimed `json_unparseable`), `rejected` (`validation_error`, `validation_failure`, or a claimed `preflight_validation_failed`), `not_saved` (`storage_error`), otherwise `unknown`. No raw issue or claim text leaves the Worker.
+- **POST** `…/<id>/prediction` `{"action": "requeue", "requestId", "attempts", "version"}` is the owner's «Вернуть в очередь»: Access assertion of the configured owner, same `Origin`, `X-IPTV-Admin-Action: prediction_requeue`. It removes the Film's retry row only while the budget is exhausted and `attempts` and `version` are those the read returned (compare-and-set), and reads the row back. Answers: `requeued` (the `DELETE` removed the row; with `queued`), `not_stuck` (nothing to remove, so a repeat writes nothing), `changed` (the row moved). After an error or a lost response the card reads the Film again and words its message from that read. It starts no run and calls no model.
 
 ## Discovery observation recovery: `GET /api/admin/discovery-recovery`
 
@@ -763,7 +713,7 @@ A refresh also asserts, inside its batch, the fence marker, the Film revision, t
 ## Limits
 
 - The queues cover the published run's members unless `population=all`. Unresolved observations and the resolution ledger are not searched; identity codes that need the ledger (`ambiguous`, `rejected`) are not produced here.
-- The catalogue routes do not read fingerprint and prediction state; see `queue_unavailable` above. Only the [prediction recovery read](#prediction-recovery-get-apiadminprediction-recovery) reads them, for one film per request.
+- The catalogue routes do not read fingerprint and prediction state; see `queue_unavailable` above. Only the [film prediction read](#film-prediction-apiadminfilmsidprediction) reads the retry state, for one Film per request (and the list of stuck Films).
 - The catalogue GET routes edit nothing. `POST /api/admin/films/<storedId>/title-review` is the [film title review](#film-title-review-post-apiadminfilmsstoredidtitle-review): one confirmed title, one conditional put of the overlay. The health read suggests actions as the model states them and offers no way to run one.
 - Two admin pages of this list can cause a write. `/admin/limb` calls the reconsideration and identity-correction posts of one observation, each after the owner's confirmation; `/admin/letterboxd` starts the [archive import](#letterboxd-archive-import-post-and-get-apiadminletterboxd-archiveimport) with one press.
 

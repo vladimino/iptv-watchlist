@@ -28,8 +28,8 @@ async function world(films=6,options={}){
  Object.assign(w.ctx,{PredictionRecoveryIntent:Intent,FilmPersonAuthority,CanonicalCatalogReader,Headers,Uint32Array,DataView,atob,btoa,structuredClone,TextDecoder,
   ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[]});
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),w.ctx);
- for(const [file,name] of [['src/domain/data-health.js','DataHealth'],['src/domain/limbo-inventory.js','LimboInventory'],['src/domain/prediction-recovery.js','PredictionRecovery']])vm.runInContext(scoped(file,name),w.ctx);
- for(const file of ['src/admin/owner-reviews.js','src/admin/read.js','src/admin/limbo.js','src/prediction-diagnostics.js','src/admin/prediction-recovery.js','src/admin/prediction-recovery-intent.js'])vm.runInContext(fs.readFileSync(file,'utf8'),w.ctx);
+ for(const [file,name] of [['src/domain/data-health.js','DataHealth'],['src/domain/limbo-inventory.js','LimboInventory']])vm.runInContext(scoped(file,name),w.ctx);
+ for(const file of ['src/admin/owner-reviews.js','src/admin/read.js','src/admin/limbo.js','src/prediction-diagnostics.js','src/admin/prediction-recovery-intent.js'])vm.runInContext(fs.readFileSync(file,'utf8'),w.ctx);
  // Canonical identities: tmdb_1..n trusted; the last one is retired by a redirect, the one before it carries a conflicting claim.
  sql(w.file,VERIFY);
  // Production-faithful prediction marker (AIR-478 preflight, 18 Nov 2026): mode d1 with writes held. `writes` is the r2-mode gate; the

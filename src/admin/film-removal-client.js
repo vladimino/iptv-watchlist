@@ -86,9 +86,11 @@ function adminBindRemoval(host){
     // The list beside the card still holds the row that was read before the removal.
     const row=document.querySelector('#admin-results [data-admin-id="'+String(filmId).replace(/["\\]/g,'\\$&')+'"]');
     if(row)row.remove();
+    if(typeof adminStuckLoad==='function')adminStuckLoad();
     paint();return focus('[data-removal-action="restore"]');
    }
    if(answer.result==='restored'){
+    if(typeof adminStuckLoad==='function')adminStuckLoad();
     return adminRender().then(()=>adminNote('Вернул в каталог. Показы появятся после следующего обновления программы.'));
    }
    const words={changed:'Пока смотрели, данные фильма изменились. Ничего не изменили, попробуй ещё раз.',merged:'Этот фильм объединён с другим. Открой тот фильм.',error:'Ответ не получен: неизвестно, записано ли. Обнови страницу.'};

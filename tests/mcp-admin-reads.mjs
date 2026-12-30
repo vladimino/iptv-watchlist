@@ -27,7 +27,7 @@ const VIEWS=[
  [{view:'discovery_receipt',idempotencyKey:IDEM},'/api/admin/discovery-recovery/receipt?idempotencyKey='+IDEM],
  [{view:'identity_receipt',idempotencyKey:IDEM},'/api/admin/discovery-recovery/identity-receipt?idempotencyKey='+IDEM],
  [{view:'group_receipt',groupKey:'nothing'},'/api/admin/discovery-recovery/group-receipt?groupKey=nothing'],
- [{view:'prediction_recovery',id:'w1'},'/api/admin/prediction-recovery?film=w1'],
+ [{view:'prediction_recovery',id:'film:w1'},'/api/admin/films/film%3Aw1/prediction'],
  [{view:'prediction_recovery_cohort',id:'pr_000000000000000000000000'},'/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
  [{view:'channels',q:'sport',queue:'unclassified',limit:5},'/api/admin/channels?q=sport&queue=unclassified&limit=5'],
 ];

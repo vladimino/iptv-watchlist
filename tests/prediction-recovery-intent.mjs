@@ -59,8 +59,6 @@ import * as CanonicalCatalogReader from '../src/canonical-catalog-reader.js';
  assert.doesNotMatch(route,/saveJSON|mergeStoredJSON|refreshPredictionQueue|mutatePredictionQueue|BUCKET\.(?:put|list|delete)|\.put\(|\bfetch\(|runnerLease\(|\.prepare\(|hotPending\s*=|coldPending\s*=/,'the route itself never writes storage, the queue or a lease');
  const module=fs.readFileSync('src/prediction-recovery-intent.js','utf8');
  assert.doesNotMatch(module,/prediction_queue|prediction_lease|prediction_lineage|INSERT INTO prediction_pointer|UPDATE prediction_pointer|DELETE FROM|BUCKET/,'the store never names the queue, a lease, the history, a pointer write, a delete or R2');
- const recovery=fs.readFileSync('src/domain/prediction-recovery.js','utf8');
- assert.match(recovery,/PREDICTION_RECOVERY_WRITER = Object\.freeze\(\{exists: false, decision: 'no_go'\}\)|PREDICTION_RECOVERY_WRITER=Object\.freeze\(\{exists:false,decision:'no_go'\}\)/,'the read-only assessment keeps saying no targeted writer exists');
  assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname\.startsWith\('\/api\/admin\/prediction-recovery-intent\/'\)\)return await adminPredictionRecoveryIntentRoute\(request,env,url\)/);
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.indexOf("scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent'")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');

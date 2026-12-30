@@ -678,7 +678,7 @@ img.gd-poster{display:block;height:auto;padding:0;object-fit:cover}
 /* AIR-1195: «Убрать из каталога» and «Убранные». */
 .pc-confirm h5{margin:14px 0 6px;font-size:14px}.pc-confirm ul{margin:0;padding-left:18px;font-size:14px;color:var(--muted);line-height:1.55}
 .pc-error ul+p,.pc-error p+p{margin-top:8px}
-.admin-removed-link{margin:6px 0 0}.admin-removed-link[hidden],.admin-removed[hidden]{display:none}
+.admin-removed-link{margin:6px 0 14px}.admin-removed-link[hidden],.admin-removed[hidden]{display:none}
 .admin-removed{max-width:760px;margin-top:14px}.admin-removed h2{font-size:20px;margin:14px 0}
 .pc-removed{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
 .pc-removed li{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
@@ -873,3 +873,6 @@ button.fc-home{cursor:pointer}button.fc-home:hover:enabled{color:var(--lime);bac
 .cl-limits input{width:100%;min-height:38px}
 .cl-limits p:empty{display:none}
 @media(max-width:760px){.cl-limits label,.cl-limits button{flex:1 0 100%}.cl-limits input,.cl-limits button{min-height:44px}}
+/* AIR-1298: «Прогноз» on the Film card. */
+.fc-pred{margin:24px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:14px}.fc-pred[hidden]{display:none}.fc-pred>b{display:block;color:var(--muted);font-size:13px;margin-bottom:2px}.fc-pred p{margin:0 0 2px}.fc-pred .fc-stuck{color:#f3c981}.fc-pred>.pc-link{min-height:44px}.fc-pred>.pc-error{margin-top:8px}
+#admin-stuck{margin-bottom:22px}
