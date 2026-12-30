@@ -1,0 +1,28 @@
+// Browser client of /api/collections (AIR-1264), behind the same Cloudflare Access session as the page. Reads are GETs; every write is one same-origin JSON POST of one command.
+const COLLECTIONS_API='/api/collections';
+async function collectionsCall(path,init){
+ let response;
+ try{response=await fetch(COLLECTIONS_API+path,{credentials:'same-origin',cache:'no-store',...init});}
+ catch{return {ok:false,status:0,error:'network',body:null};}
+ let body=null;
+ try{body=await response.json();}catch{body=null;}
+ if(!response.ok)return {ok:false,status:response.status,error:body&&typeof body.error==='string'?body.error:'http_'+response.status,body};
+ // A 2xx that is not a readable JSON object says nothing about what happened: never a success.
+ if(!body||typeof body!=='object')return {ok:false,status:response.status,error:'unreadable',body:null};
+ return {ok:true,status:response.status,error:null,body};
+}
+const collectionsGet=(path,params)=>{
+ const search=new URLSearchParams(Object.entries(params||{}).filter(([,value])=>value!==undefined&&value!==null&&value!=='')).toString();
+ return collectionsCall(path+(search?'?'+search:''),{headers:{Accept:'application/json'}});
+};
+const collectionsPost=command=>collectionsCall('',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'collections'},body:JSON.stringify(command)});
+// A write's outcome is unknown when no answer arrived or it cannot be read: a platform 5xx can follow a committed batch.
+const collectionsUnknown=result=>!result.ok&&(result.status===0||result.status>=500||result.error==='unreadable');
+// Catalogue search of the Film to add (GET /api/catalog/search, the public reader).
+async function collectionsFindFilm(query){
+ try{
+  const response=await fetch('/api/catalog/search?'+new URLSearchParams({q:query}),{credentials:'same-origin',headers:{Accept:'application/json'}});
+  const body=response.ok?await response.json():null;
+  return Array.isArray(body?.items)?body.items:null;
+ }catch{return null;}
+}
