@@ -440,12 +440,14 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  c1["C1 credits unit"] --> store[("film_person_credit add-only")]
+  c1["C1 credits unit"] --> store[("film_person_credit")]
   epgCred["EPG peopleOf film_credits"] -.->|retired| store
   epgPerson["EPG person_mutation and person_state"] --> person[("person")]
   epgMeta["EPG film_facts metadata"] -.->|D8c AIR-818| meta[("film_metadata")]
   avail["EPG availability"] --> facts["film_facts remaining"]
 ```
+
+TMDB credits follow the source: a fresh, complete TMDB answer also removes the TMDB credits it no longer lists ([ADR 0323](../adr/0323-tmdb-film-credits-follow-the-source.md), Proposed; [details](../reference/domain/catalog-enrichment.md#credits-that-left-tmdb)).
 
 ```mermaid
 flowchart TD

@@ -72,7 +72,7 @@ function readCredits(credits){
  const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
  const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>credit('actor',item));
  const directors=credits.crew.filter(isDirector).map(item=>credit('director',item));
- // Credits are add-only, so a list without a director never removes a stored one.
+ // A role the list names nobody of removes no stored credit of that role (ADR 0323).
  return {status:'ok',items:[...directors,...cast],...(credits.crew.length>0&&directors.length===0?{directorsRecognized:false}:{})};
 }
 // The ONE parser of the Russian-first observation (ADR 0224). `observation` is the typed contract (`{value, language, languageBasis, coverage}` per field, see the planner); `fields` are the same values, flat, for the producer's

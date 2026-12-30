@@ -240,7 +240,7 @@ flowchart TD
   epg --> facts["film_facts metadata until D8c"]
   epg --> person["person_mutation and person_state"]
   epg -.->|not emitted| cred["retired film_credits child"]
-  c1["C1 credits"] --> store[("film_person_credit add-only")]
+  c1["C1 credits"] --> store[("film_person_credit")]
 ```
 
 ## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; the E1a/E1b writers and the E1c reader exist, the Person catalog reads it, the other consumer cutovers are not implemented)

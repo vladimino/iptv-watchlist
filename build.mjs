@@ -587,6 +587,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/catalog-enrichment-dead-tmdb.js','CatalogEnrichmentDeadTmdb','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {mutateFilm}=CanonicalMutations;\n'+
   'const {fetchImdbFromWikidata,findTmdbByImdb,fetchImdbRedirect,fetchTmdbIdentity}=CatalogEnrichmentSources;\n'),
+ scopedImports('src/catalog-enrichment-credit-removal.js','CatalogEnrichmentCreditRemoval','const {database,many}=FilmPersonAuthority;\n'),
  scopedImports('src/catalog-enrichment-producer.js','CatalogEnrichmentProducer','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
@@ -598,6 +599,7 @@ writeAtomic('dist/server/index.js',[
  'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
+  'const {staleTmdbCredits}=CatalogEnrichmentCreditRemoval;\n'+
   'const {writeFilmTmdbDetail,missingSchema}=FilmTmdbDetail;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),

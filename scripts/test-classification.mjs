@@ -1510,6 +1510,9 @@ export const FILES={
  "catalog-credits-census-production.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-credits-follow-source.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
