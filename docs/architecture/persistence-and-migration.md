@@ -138,6 +138,10 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 
 Production countries and played or voiced characters of a Film are relations of their own (`film_production_country`, `film_character`, queue `film_tmdb_detail`; [ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), [schema](../reference/data/d1-schema.md#production-countries-and-characters-migration-0116-not-applied)), owned by Catalog Enrichment.
 
+## Film release facts
+
+The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-not-applied)). The schema (0120) is prepared and not applied; no writer or reader exists yet.
+
 ## Display count summary
 
 Display counts have one stored summary, `display_count_summary` ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md), [schema](../reference/data/d1-schema.md#display-count-summary-migration-0115-applied-26-dec-2026)). It is derived display state, not a domain authority: nothing chooses, orders, admits or writes work from it. The hourly scheduled step is its only writer ([scheduling](scheduling-and-orchestration.md#display-count-summary-step)); reads are pure `SELECT`s. The stored groups are `catalogue` (read by the footer's `part=index`) and `queue` (read by the footer's queue counts and the queue status reads); run Events still compute on read. While the table or a group's row is absent, its readers compute on read too.
