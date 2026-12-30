@@ -2853,6 +2853,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1113, AIR-1119: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, the block of «Люди», and «Это разные люди» with its take back (owner checks, one row, no identity fact)."
  },
+ "person-duplicate-merge.mjs": {
+  "suite": "core",
+  "note": "AIR-1310: the hourly merge of People with one full name and one shared Film (off and paused read nothing, refusals stay manual, undo is never repeated, the writer proves it again, bounded and resumable), and the preview in «Возможные дубли»."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."

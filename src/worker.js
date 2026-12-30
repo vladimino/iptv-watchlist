@@ -4090,7 +4090,9 @@ const counted=hourly.catch(()=>{}).then(()=>typeof refreshDisplayCounts==='funct
 execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.deliverProducerOutcomes==='function'?CanonicalProducerWorkflow.deliverProducerOutcomes(env):undefined).catch(()=>{}));
 const notified=counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof AiringRarityMaintenance!=='undefined'?AiringRarityMaintenance.maintainAiringRarity(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(notified);
 // ADR 0321 decision 8: the hourly milestone evaluation of all collections, after the Notification Center chain and not beside it (AIR-993). Held only by «stop all» ('collections' has no pause row of its own).
-execution.waitUntil(notified.then(()=>unlessHeld('collections',()=>typeof CollectionEvaluator!=='undefined'?CollectionEvaluator.sweepCollections(env,{now:Date.now()}):undefined)).catch(()=>{}));},
+const swept=notified.then(()=>unlessHeld('collections',()=>typeof CollectionEvaluator!=='undefined'?CollectionEvaluator.sweepCollections(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(swept);
+// AIR-1310: obvious duplicate People, after the whole chain above and never beside it. Inert unless PERSON_AUTO_MERGE is `on`; it asks the owner's pause of `people` itself.
+execution.waitUntil(swept.then(()=>typeof PersonDuplicateSweep!=='undefined'?PersonDuplicateSweep.mergeDuplicatePeople(env,{now:Date.now()}):undefined).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserReadCost(request,env,execution,this?.scheduled);}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran

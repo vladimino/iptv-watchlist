@@ -5,6 +5,8 @@
 // `adminEscape` comes from the page script and `adminCall` and the person reads from the modules bundled with it.
 const ADMIN_DUPLICATES_PAGE = 5;
 const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle', dismissed: [],
+  // AIR-1310: the pairs that merge by themselves, listed only on request.
+  auto: [], autoEnabled: false, autoListed: false, autoShown: ADMIN_DUPLICATES_PAGE,
   // The pair just removed {pair, name}, whether all removed pairs are on screen, and a refused «Вернуть».
   said: null, listed: false, failed: null, restoring: false, loading: null, deps: {}};
 // The two ids of a pair in either order.
@@ -35,6 +37,15 @@ function adminDuplicatesSaid(model) {
   const said = model.said ? `<div class="pl-pair pl-said" role="status">${adminDuplicatesBack(model.said.pair, 'Разные люди: ' + model.said.name)}</div>` : '';
   return said + (model.failed ? `<p class="pl-note" role="alert">${adminEscape(model.failed)}</p>` : '');
 }
+// AIR-1310: what merges by itself stays out of the list; before the merge is switched on the owner looks through it here.
+function adminDuplicatesAuto(model) {
+  if (!model.auto || !model.auto.length) return '';
+  const label = (model.autoEnabled ? 'Объединятся сами: ' : 'Объединятся сами после включения: ') + model.auto.length;
+  const toggle = `<button type="button" class="pc-link pl-more" data-auto-list aria-expanded="${model.autoListed}">${model.autoListed ? 'Скрыть объединяемые' : label}</button>`;
+  if (!model.autoListed) return toggle;
+  const more = model.auto.length > model.autoShown ? '<button type="button" class="pc-link pl-more" data-auto-more>Показать ещё из объединяемых</button>' : '';
+  return toggle + `<ul class="pl-list">${model.auto.slice(0, model.autoShown).map(adminDuplicatesRow).join('')}</ul>` + more;
+}
 // A pair whose names cannot be read is still listed, so it can be taken back.
 function adminDuplicatesRemoved(model) {
   if (!model.dismissed.length) return '';
@@ -55,7 +66,7 @@ function adminDuplicatesMarkup(model) {
     : '<p class="pl-note" role="status">Среди людей из программы возможных дублей нет.</p>';
   const list = !rows ? empty
     : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
-  return head + list + adminDuplicatesRemoved(model);
+  return head + list + adminDuplicatesAuto(model) + adminDuplicatesRemoved(model);
 }
 function adminDuplicatesPaint() {
   const host = adminDuplicates.host;
@@ -66,7 +77,8 @@ function adminDuplicatesPaint() {
 // The names of the pairs on screen; a Person already read is not read again.
 async function adminDuplicatesNames(seq) {
   const removed = adminDuplicates.listed ? adminDuplicates.dismissed : [];
-  const wanted = [...new Set([...adminDuplicates.pairs.slice(0, adminDuplicates.shown), ...removed].flat())].filter(id => !adminDuplicates.people.has(id));
+  const auto = adminDuplicates.autoListed ? adminDuplicates.auto.slice(0, adminDuplicates.autoShown) : [];
+  const wanted = [...new Set([...adminDuplicates.pairs.slice(0, adminDuplicates.shown), ...auto, ...removed].flat())].filter(id => !adminDuplicates.people.has(id));
   // A read still waiting for the gate is not made once a newer list was asked.
   const read = await Promise.all(wanted.map(id => adminListRead(() => (seq === adminDuplicates.seq ? adminDuplicatesPerson(id) : null))));
   if (seq !== adminDuplicates.seq) return false;
@@ -94,6 +106,8 @@ async function adminDuplicatesFetch() {
   const status = !result.ok || !body || !Array.isArray(body.pairs) ? 'error' : body.unavailable ? 'unavailable' : 'ready';
   adminDuplicates.pairs = status === 'ready' ? body.pairs : [];
   adminDuplicates.dismissed = status === 'ready' && Array.isArray(body.dismissed) ? body.dismissed : [];
+  adminDuplicates.auto = status === 'ready' && Array.isArray(body.auto) ? body.auto : [];
+  adminDuplicates.autoEnabled = !!(body && body.autoEnabled);
   if (!await adminDuplicatesNames(seq)) return;
   adminDuplicates.status = status;
   adminDuplicatesPaint();
@@ -114,7 +128,8 @@ async function adminDuplicatesDismiss(pair, name) {
   if (error) return error;
   adminDuplicates.said = {pair, name};
   adminDuplicates.failed = null;
-  adminDuplicatesMove(adminDuplicatesKey(pair), 'pairs', 'dismissed');
+  const key = adminDuplicatesKey(pair);
+  adminDuplicatesMove(key, adminDuplicates.auto.some(each => adminDuplicatesKey(each) === key) ? 'auto' : 'pairs', 'dismissed');
   // A list not read yet, or being read (its answer may be older than this write), is read now.
   if (adminDuplicates.status !== 'ready') adminDuplicatesLoad();
   else if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
@@ -147,6 +162,13 @@ async function adminDuplicatesClick(event) {
   }
   const back = target.closest('[data-different-restore]');
   if (back) return adminDuplicatesRestore(back.getAttribute('data-different-restore'));
+  const unfold = target.closest('[data-auto-list]'), further = target.closest('[data-auto-more]');
+  if (unfold || further) {
+    if (unfold) adminDuplicates.autoListed = !adminDuplicates.autoListed;
+    else adminDuplicates.autoShown += ADMIN_DUPLICATES_PAGE;
+    if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
+    return null;
+  }
   if (target.closest('[data-different-list]')) {
     adminDuplicates.listed = !adminDuplicates.listed;
     if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
@@ -166,8 +188,8 @@ function adminDuplicatesBind(host, open, deps) {
 function adminDuplicatesRefresh() {
   adminDuplicates.said = adminDuplicates.failed = null;
   // Back to one page: a refresh does not read again every name that was once unfolded.
-  adminDuplicates.shown = ADMIN_DUPLICATES_PAGE;
-  adminDuplicates.listed = false;
+  adminDuplicates.shown = adminDuplicates.autoShown = ADMIN_DUPLICATES_PAGE;
+  adminDuplicates.listed = adminDuplicates.autoListed = false;
   return adminDuplicates.status === 'idle' ? null : adminDuplicatesLoad();
 }
 // On screen in «Люди» without a search. The first time it is shown it is read; coming back reads nothing.

@@ -55,5 +55,7 @@ export const PersonSearchIndex = Object.freeze({
   namesOf: ids => ({sql: 'SELECT person_id,name_id,term,src_mask FROM ' + T.term + ' INDEXED BY ' + T.byPerson + " WHERE person_id IN (" + placeholders(ids) + ") AND kind='name' ORDER BY person_id,name_id", params: ids}),
   // AIR-1113: every indexed full name of many Persons at once (the ids are one bound JSON list), for the duplicate candidates of Admin.
   namesOfMany: json => ({sql: 'SELECT t.person_id AS person_id,t.term AS term FROM json_each(?) j CROSS JOIN ' + T.term + ' t INDEXED BY ' + T.byPerson + " ON t.person_id=j.value AND t.kind='name'", params: [json]}),
+  // AIR-1310: who in the WHOLE catalogue shares a full name with one of these People (one bound JSON list). A name of more than `cap` People identifies nobody and is skipped.
+  namesakesOf: (json, cap) => ({sql: 'SELECT DISTINCT t.term AS term,t.person_id AS person_id,n.person_id AS other_id FROM json_each(?) j CROSS JOIN ' + T.term + ' t INDEXED BY ' + T.byPerson + " ON t.person_id=j.value AND t.kind='name' CROSS JOIN " + T.term + " n ON n.kind='name' AND n.term=t.term AND n.person_id<>t.person_id WHERE (SELECT COUNT(*) FROM (SELECT 1 FROM " + T.term + " x WHERE x.kind='name' AND x.term=t.term LIMIT ?))<=?", params: [json, cap + 1, cap]}),
   sortOf: ids => ({sql: 'SELECT person_id,sort_key,unnamed,indexed_partial AS partial FROM ' + T.sort + ' WHERE person_id IN (' + placeholders(ids) + ')', params: ids}),
 });

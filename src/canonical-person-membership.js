@@ -31,10 +31,11 @@
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
+import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readSameFilmFacts} from './person-same-film-facts.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
-import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
+import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, judgeSameFilmName, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
 // `owner` is not a basis a caller can claim on its own word: it is accepted only when the owner-review authority STORED an owner `same` between the decided records (src/canonical-person-owner.js).
@@ -202,11 +203,8 @@ function memberFence(mergeId, rows) {
 // never truncated (a partial holder set would break the proof).
 export const NEIGHBOR_PARAM_BYTES_CAP = 512 * 1024;
 
-const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
 const SLOT_JOIN = "json_each(?) j JOIN film_person_credit_record c ON c.film_id=json_extract(j.value,'$[0]') AND c.role=json_extract(j.value,'$[1]')";
 
-// The record ids whose own id carries one native key (the inverse of the native-key function).
-const nativeRecordIds = (scheme, value) => (scheme === 'tmdb_person' ? ['person:tmdb_actor/' + value, 'person:tmdb_director/' + value] : scheme === 'letterboxd_person' ? ['person:actor/' + value, 'person:director/' + value] : []);
 // The native key of a stored record as SQL, from its id alone: scheme and value, NULL for a record with none.
 const nativeOf = alias => {
   const id = alias + '.record_id';
@@ -344,8 +342,11 @@ const withPendingLinks = (snapshot, pairs) => {
 // The READ half of a merge: the stored identity of the Persons, the neighbourhood of their evidence, the owner evidence and the identity decision (the single resolver). SELECT only. mergePersons runs it before it writes and
 // previewMerge (the owner command preview, ADR 0270 decision 7) runs the very same function, so what is previewed is what the writer judges. `proposeLinks` (preview of an owner merge whose evidence is not stored yet) models the
 // owner links the confirmation would write, between the carrier of the survivor and the carrier of every retired Person, as stored.
-async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = null, proposeLinks = false}) {
-  const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
+async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = null, proposeLinks = false, sameFilmName = false}) {
+  // AIR-1310: a same-name, same-Film merge is judged by its own proof, not by the role-bound co-credit of the resolver.
+  const byName = sameFilmName ? await sameFilmNameProof(db, ids) : null;
+  const slots = basis === 'co_credit' && !byName;
+  const identity = await readIdentity(db, ids, {withCredits: slots});
   const facts = ids.map(id => ({
     id,
     recordIds: identity.records.filter(row => row.person_id === id).map(row => row.record_id),
@@ -368,7 +369,7 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
-  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit', identity});
+  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: slots, identity});
   let proposed = [];
   if (basis === OWNER_MERGE_BASIS) {
     // The stored owner `same` links of the decided records (one bounded, generation-pinned read of the existing owner rows). A relevant link that leaves the decided set (an owner link to another record, stored or not)
@@ -381,23 +382,41 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
     owner = {snapshot: stored, incident};
     for (const person of incident.persons) ownerLinks.set(person.id, person.roleLinks);
   }
-  const human = humanOf(resolve(nb));
+  const human = byName ? byName.human : humanOf(resolve(nb));
   // `chained`: one step of a human of more Persons than one batch can fence. The records must still be ONE resolver human (no record outside it is joined) and the step must be connected by that human's links;
   // the rest of the human stays with its Persons and is reached by the next step.
   const personOfRecord = Object.fromEntries(facts.flatMap(item => item.recordIds.map(id => [id, item.id])));
-  const proven = human && (chained === true
+  const proven = byName ? true : human && (chained === true
     ? connectedStep({links: human.links, personOfRecord, personIds: ids, basis})
     : !human.memberIds.some(id => !setRecords.has(id)) && human.links.some(link => link.basis === basis));
   if (!proven) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
   const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.incident.links}} : {})});
-  return {identity, facts, plan, survivor, recordIds, outsideSql, nb, human, parent, digest, owner, proposed};
+  return {identity, facts, plan, survivor, recordIds, outsideSql, nb, human, parent, digest, owner, proposed, proof: byName ? byName.statements : []};
+}
+
+// ---- AIR-1310: one full name and one shared Film ----
+// The writer's proof of a same-name, same-Film merge: the judgment over exactly the listed People, and the facts it stands on asserted again inside the batch.
+async function sameFilmNameProof(db, ids) {
+  const facts = await readSameFilmFacts(db, ids);
+  const [group, ...others] = judgeSameFilmName(facts);
+  if (!group || others.length || group.refused || group.personIds.length !== ids.length) throw failed('person_merge_unproven');
+  const current = JSON.stringify([...facts.currentIds]);
+  const statements = [
+    assertion('NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', [JSON.stringify(ids)]),
+    assertion("NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", [current, current]),
+  ];
+  const named = group.edges.flatMap(edge => edge.personIds.map(id => [edge.name, id]));
+  const credited = group.edges.flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
+  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]')))=?", [boundedJson(named), named.length]));
+  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
+  return {human: {links: group.edges}, statements};
 }
 
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
 // input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
-//         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
+//         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?, sameFilmName? (AIR-1310: with basis co_credit, proven by one full name and one shared Film instead of the resolver's co-credit)}
 // basis `owner` judges the owner `same` decisions the owner-review authority stored, read by the writer itself (a link that leaves the set is refused); there is no `decisions` input: any is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed.
 // AIR-982 S6b (ADR 0270 decision 7): `ownerDecision` (a stored `merge` decision id, basis `owner`) is the authenticated owner command. The caller supplies neither the Persons, the revisions nor the merge id: they are the stored decision's
 // (`owner:<id>` is the ledger id, one revision per listed Person, the survivor the decision names must be the one the planner derives), and the batch pins the owner snapshot it read, the SAME snapshot the identity decision judged.
@@ -436,7 +455,9 @@ export async function mergePersons(env, input) {
   const entities = owner ? ids.map(id => ({kind: 'person', id, expected: owner.decision.revisions[id]})) : expectedOf(input, ids);
   if (ids.length < 2) throw failed('film_person_invalid');
   if (ids.length > MERGE_PERSON_CAP) throw failed('film_person_bounded');
-  const read = await readMergePlan(env, db, {ids, basis, chained: input.chained === true, snapshot: owner ? owner.snapshot : null});
+  const sameFilmName = input.sameFilmName === true;
+  if (sameFilmName && (basis !== 'co_credit' || owner || input.chained === true)) throw failed('film_person_invalid');
+  const read = await readMergePlan(env, db, {ids, basis, chained: input.chained === true, snapshot: owner ? owner.snapshot : null, sameFilmName});
   const {identity, plan, survivor, recordIds, outsideSql, nb, human, parent, digest} = read;
   // The survivor is derived from the evidence, never named by a caller: a decision about another survivor was not what the owner confirmed.
   if (owner && owner.decision.survivorId !== survivor) throw failed('film_person_precondition');
@@ -445,7 +466,7 @@ export async function mergePersons(env, input) {
   const moving = plan.moving;
   const losers = plan.retired;
   const statements = prefix(gate, entities, authority, ids);
-  statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
+  statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films), ...read.proof);
   // A record the owner edges reach is evidence like a key holder: its native key joins the candidate keys, so the holder fence pins where it is stored AND that a not-yet-stored target stays absent (its admission replans).
   if (read.owner) statements.push(...ownerSnapshotStatements(read.owner.snapshot, assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).

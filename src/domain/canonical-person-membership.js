@@ -12,6 +12,9 @@ export const MEMBERSHIP_VERSION = 1;
 // (`film_person_bounded`) and is the explicit prerequisite of card S3 (see the contract).
 export const MERGE_PERSON_CAP = 19;
 export const SPLIT_GROUP_CAP = 6;
+// AIR-1310: a full name held by more People than this identifies nobody; People are asked for their namesakes this many at a time.
+export const PERSON_NAMESAKE_CAP = 50;
+export const NAMESAKE_PAGE = 2000;
 export const SCOPED_FACT_KINDS = ['owner_name', 'owner_preferred', 'ai_localization', 'person_decision'];
 const SCHEME_RANK = ['tmdb_person', 'letterboxd_person'];
 
@@ -165,4 +168,37 @@ export function connectedStep({links = [], personOfRecord = {}, personIds = [], 
     for (const id of held.slice(1)) parent.set(find(id), find(held[0]));
   }
   return basisJoin && new Set(personIds.map(find)).size === 1;
+}
+
+// AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
+// `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
+// Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
+export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false} = {}) {
+  const list = [...persons].sort((a, b) => text(a.id, b.id));
+  const shared = (left, right) => sorted(left).find(value => right.includes(value)) ?? null;
+  const edges = [], parent = new Map(list.map(item => [item.id, item.id]));
+  const find = id => { while (parent.get(id) !== id) id = parent.get(id); return id; };
+  for (let a = 0; a < list.length; a += 1) for (let b = a + 1; b < list.length; b += 1) {
+    const name = shared(list[a].names, list[b].names), filmId = name === null ? null : shared(list[a].films, list[b].films);
+    if (filmId === null) continue;
+    edges.push({basis: 'co_credit', personIds: [list[a].id, list[b].id], name, filmId});
+    parent.set(find(list[b].id), find(list[a].id));
+  }
+  const groups = new Map();
+  for (const item of list) groups.set(find(item.id), [...(groups.get(find(item.id)) || []), item]);
+  return [...groups.values()].filter(members => members.length > 1).map(members => {
+    const ids = members.map(item => item.id);
+    const values = new Map();
+    for (const key of members.flatMap(item => item.keys)) values.set(key.scheme, (values.get(key.scheme) || new Set()).add(key.value));
+    const pairs = members.flatMap((left, at) => members.slice(at + 1).map(right => [left, right]));
+    const refused = members.length > MERGE_PERSON_CAP ? 'too_many'
+      : [...values.values()].some(set => set.size > 1) ? 'keys_differ'
+      : pairs.some(([left, right]) => dismissed.has(left.id + '\u0000' + right.id)) ? 'declared_different'
+      : members.some(item => item.split) ? 'undone'
+      : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
+      : pairs.some(([left, right]) => shared(left.names, right.names) === null) ? 'names_differ'
+      : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
+      : null;
+    return {personIds: ids, edges: edges.filter(edge => ids.includes(edge.personIds[0])), refused};
+  });
 }
