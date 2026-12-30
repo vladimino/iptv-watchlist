@@ -20,9 +20,9 @@ export async function workerdD1(file){
  for(const suffix of ['-wal','-shm'])fs.rmSync(stored+suffix,{force:true});
  server=start();
  const database=await server.getD1Database('DB');
- const zero=()=>({statements:0,trips:0,rowsRead:0,sqlMs:0});
+ const zero=()=>({statements:0,trips:0,rowsRead:0,rowsWritten:0,sqlMs:0});
  let stats=zero();
- const note=result=>{stats.statements++;stats.rowsRead+=result.meta.rows_read;stats.sqlMs+=result.meta.duration;return result;};
+ const note=result=>{stats.statements++;stats.rowsRead+=result.meta.rows_read;stats.rowsWritten+=result.meta.rows_written??0;stats.sqlMs+=result.meta.duration;return result;};
  const statement=(sql,params)=>{
   const bound=params.length?database.prepare(sql).bind(...params):database.prepare(sql);
   return {bound,async all(){stats.trips++;return note(await bound.all());},async first(){return (await this.all()).results[0]??null;}};

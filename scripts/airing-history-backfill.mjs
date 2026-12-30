@@ -10,6 +10,7 @@
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget} from './published-epg-production.mjs';
+import {beginRarityRepair,finishRarityRepair} from '../src/airing-rarity-repair.js';
 import {AIRING_HISTORY_COLUMNS,AIRING_HISTORY_CUTOFF,AIRING_HISTORY_PROBE_SQL,AIRING_HISTORY_SELECT} from '../src/published-epg.js';
 
 export const CONFIRMATION='apply-airing-history-backfill';
@@ -20,6 +21,7 @@ const AFTER=' AND (s.start_ms,s.channel_id,s.film_id)>(?,?,?)';
 const ORDER=' ORDER BY s.start_ms,s.channel_id,s.film_id';
 export const COUNT_SQL='SELECT COUNT(*) AS n FROM published_epg_show s INDEXED BY published_epg_show_by_generation'+WITHIN;
 export const PAGE_END_SQL='SELECT s.start_ms AS start,s.channel_id AS channel,s.film_id AS film FROM published_epg_show s INDEXED BY published_epg_show_by_generation'+WITHIN+AFTER+ORDER+' LIMIT 1 OFFSET ?';
+export const FILMS_SQL='SELECT DISTINCT canonical_film_id AS film FROM airing_history WHERE canonical_film_id IS NOT NULL';
 const FILLED=['source_lid','source_tmdb','canonical_film_id'];
 const insertSql=bounded=>'INSERT INTO airing_history ('+AIRING_HISTORY_COLUMNS+') '+AIRING_HISTORY_SELECT+WITHIN+AFTER+(bounded?' AND (s.start_ms,s.channel_id,s.film_id)<=(?,?,?)':'')+ORDER
  +' ON CONFLICT(channel_id,start_ms) DO UPDATE SET '+FILLED.map(column=>column+'=COALESCE(airing_history.'+column+',excluded.'+column+')').join(',')
@@ -32,6 +34,8 @@ export async function backfill(adapter,{apply=false,page=DEFAULT_PAGE}={}){
  if(!(await adapter.all(AIRING_HISTORY_PROBE_SQL,[])).length)throw new Error('airing_history_absent');
  const runs=(await adapter.all(RUNS_SQL,[])).map(row=>row.run);
  const report={apply,runs:runs.length,eligibleRows:0,statements:0};
+ // ADR 0322: the airing rarity projection is held over the writes; an interrupted run leaves it held until a repeat finishes.
+ if(apply)await beginRarityRepair(adapter,CONFIRMATION);
  for(const run of runs){
   report.eligibleRows+=Number((await adapter.all(COUNT_SQL,[run,run]))[0].n);
   if(!apply)continue;
@@ -45,6 +49,8 @@ export async function backfill(adapter,{apply=false,page=DEFAULT_PAGE}={}){
    after=to;
   }
  }
+ // Every Film of the history: a repeat of an interrupted run cannot know which ones the first try touched.
+ if(apply)await finishRarityRepair(adapter,CONFIRMATION,(await adapter.all(FILMS_SQL,[])).map(row=>row.film));
  return report;
 }
 
