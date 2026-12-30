@@ -1,6 +1,6 @@
 # Apply migration 0120 (release facts and the release part)
 
-**Status: prepared, not applied.** The Product Owner assigned number 0120 on 30 December 2026. Assignment is not an apply GO. Merge and deploy never apply it; the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). **The pull request with this file must not merge before 0119 is applied and accepted.**
+**Status: prepared, not applied.** The Product Owner assigned number 0120 on 30 December 2026. Assignment is not an apply GO. Merge and deploy never apply it; the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). 0119 is applied and accepted ([evidence](../evidence/d1-migration/0119-apply-2026-12-30.md)).
 
 ## Scope and pins
 
@@ -62,6 +62,8 @@ Expected: version 119; 27 columns; the table, `sqlite_autoindex_catalog_enrichme
 ```sh
 npx wrangler d1 execute iptv --remote --file=migrations/0120_film_release.sql
 ```
+
+While wrangler imports a file, D1 may not serve other queries: expect site requests to fail for a short time.
 
 One attempt. A failed, lost or ambiguous answer stops the operation: run the precheck again and report before any retry.
 

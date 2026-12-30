@@ -888,6 +888,8 @@ export function projectCastRows(rows){
 // write of them bumps in the same batch: a Film's selected credit holders under the Film revision (credits, a merge or split that moves a record), a Person's name under the Person revision (every name, alias,
 // membership and owner write). The revisions are read on every request, so a kept value is served only while nothing about it moved; identity (claims, redirects, retirement, proofs) is never kept. The hour is the
 // backstop for a write that bumps no revision. `keep` is the caller's per-isolate owner of the memory; without it nothing is kept. Nothing is stored: a GET writes nothing (ADR 0107).
+// Each read is kept as soon as it answers, also when the request is refused later: a cold read that D1 refuses for load (`window_limit`) otherwise starts over from nothing and repeats the same load. A kept entry is
+// never served on trust: the next request checks its revision, and an entry read after a write carries the older revision and is read again. Facts that give no name are not kept early.
 export const CAST_MEMORY_TTL_MS=3600000;
 const CAST_MEMORY_FILMS=5000,CAST_MEMORY_HOLDERS=40000,CAST_HOLDERS_CHUNK=500;
 const castMemories=new WeakMap();
@@ -993,8 +995,7 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
  const filmProof=new Map([...identityIds].map(id=>[id,hop.get(id)||null]));
  const memory=keep?castMemory(keep,proof.generation):{films:new Map(),holders:new Map()},at=Date.now();
  const fresh=entry=>!!entry&&at>=entry.at&&at-entry.at<CAST_MEMORY_TTL_MS;
- // What this request reads is kept only after every fence below has passed.
- const readFilms=new Map(),readHolders=new Map(),selected=new Map(),stale=[];
+ const readHolders=new Map(),selected=new Map(),stale=[];
  for(const id of readable){
   const held=memory.films.get(id);
   if(fresh(held)&&held.revision===revisionBefore.get(id))selected.set(id,held.list);
@@ -1007,7 +1008,7 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
   catch(error){throw failed('canonical_read_unavailable',error);}
   if(rows.some(row=>Number(row.guard)===1))throw failed('canonical_read_unavailable');// the statement's mode guard row: the marker left 'canonical' after the opening proof
   const picked=canonicalCastSelection(rows,CAST_CAP+1);
-  for(const id of chunk){const list=picked.get(id)||[];selected.set(id,list);readFilms.set(id,{revision:revisionBefore.get(id),at,list});}
+  for(const id of chunk){const list=picked.get(id)||[];selected.set(id,list);memory.films.set(id,{revision:revisionBefore.get(id),at,list});}
  }
  const personRevisions=async ids=>{
   let rows;
@@ -1033,6 +1034,7 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
    let display;try{display=canonicalCreditName({...row,name:null},declaredLanguage);}catch{display=null;}
    const entry={at,revision:row.holder_revision==null?null:Number(row.holder_revision),role_id:row.role_id,...(display?{display:{name:display.name,original:display.original}}:{name_facts:row.name_facts,original:row.original})};
    holders.set(row.person_id,entry);readHolders.set(row.person_id,entry);
+   if(display)memory.holders.set(row.person_id,entry);
   }
  }
  for(const id of readable){
@@ -1090,7 +1092,6 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
   const view=projected.get(item.id)||{directors:[],actors:[],creditsPartial:false,creditsUnnamed:0};
   cast.set(String(film.id),{directors:view.directors,actors:view.actors,creditsPartial:view.creditsPartial,creditsUnnamed:view.creditsUnnamed});
  }
- for(const [id,entry] of readFilms)memory.films.set(id,entry);
  for(const [id,entry] of readHolders)memory.holders.set(id,entry);
  return {...fenced,cast};
 }

@@ -7,7 +7,7 @@ import {costOf,readReply} from './person-enrichment-ai.js';
 import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
-import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
+import {PROBE_SYSTEM,cleanProbe,EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-2';
@@ -119,20 +119,30 @@ async function ask(env,now,alive,messages,usable,maxTokens,patient,serial,model=
 }
 
 // One Film of a started run: research, facts, prediction, shaped as one item of the submit contract.
-export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct,serial=direct,compare=[]}){
+export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct,serial=direct,compare=[],draft=null,probe=false}){
  // `search` rises when stored research must be read again: 2 = all research before it saw no web text (AIR-1233)
  const metadata=film.modelMetadata||{},tmdbId=tmdbIdOf(metadata),failure={filmId:film.filmId,prediction:{}};
  const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,search:2,title:metadata.title??null,original:metadata.original??null,year:metadata.year??null,synopsis:metadata.synopsis??null,directors:metadata.directors??null,actors:metadata.actors??null}));
  const tmdb=await readTmdbMovie(env,tmdbId,fetchImpl);
  if(write&&tmdb.known)await serial(()=>patient(()=>writeFilmCollection(env,{filmId,tmdbId,collectionId:tmdb.collectionId,now:now()})));
  let research=await patient(()=>readResearch(env,filmId));
- if(!research||research.inputDigest!==inputDigest||research.model!==EXECUTOR_MODEL){
+ let probed=null;
+ // a probe reads the sources afresh: stored research keeps no page text
+ if(probe||!research||research.inputDigest!==inputDigest||research.model!==EXECUTOR_MODEL){
   const wiki=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''};
   await alive();
   await reserve(env,now,'search',SEARCH_USD,patient,serial);
   const web=await searchWeb(env.AI,metadata);
   const excerpts=web.map((row,index)=>'['+(index+1)+'] '+row.title+': '+row.text).join('\n');
-  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},{role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')}],usableFacts,2000,patient,serial);
+  const material={role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')};
+  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},material],usableFacts,2000,patient,serial);
+  if(probe)try{
+   const answer=await ask(env,now,alive,[{role:'system',content:PROBE_SYSTEM},material],candidate=>!!candidate.dimensions,1200,patient,serial);
+   probed=answer?cleanProbe(answer):{failed:'probe_unreadable'};
+  }catch(error){
+   if(error?.reason!=='model_unavailable'&&error?.reason!=='quota')throw error;
+   probed={failed:error.reason};
+  }
   if(!facts)return {item:failure,failed:'facts_unreadable'};
   const read={wiki:wiki.ref,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
   // the stored row holds the URL list; which of them is the article, the excerpts in their numbered order, and how much text was read travel with the facts
@@ -143,30 +153,37 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  // a reused fingerprint keeps its own confidence: this run's research did not produce it
  const confidence=['low','medium','high'].includes(fingerprint?.confidence)?fingerprint.confidence:'low';
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
- const body=scrubTarget({...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,metadata,filmId)},[metadata.title,metadata.original,...(tmdb.titles??[])]);
+ const names=[metadata.title,metadata.original,...(tmdb.titles??[])];
+ // the target leaves every profile text, the published one and a draft alike
+ const forTarget=source=>scrubTarget({...source,anchorFilms:withoutTarget(source?.anchorFilms,metadata,filmId)},names);
+ const body=forTarget(profile.body);
  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
- const messages=[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(body)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],usable=candidate=>Number.isFinite(Number(candidate.predictedRating));
+ const messagesFor=profileBody=>[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(profileBody)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],usable=candidate=>Number.isFinite(Number(candidate.predictedRating));
+ const messages=messagesFor(body);
  const answer=await ask(env,now,alive,messages,usable,1800,patient,serial);
+ // A shadow run may also put every model to a draft profile, on the same facts: `<model>#draft`.
+ const arms=[...compare.map(model=>[model,model,messages]),...(draft?[EXECUTOR_MODEL,...compare].map(model=>[model+'#draft',model,messagesFor(forTarget(draft))]):[])];
  const compared={};
- for(const model of compare){
+ for(const [name,model,prompt] of arms){
+  const price=COMPARE_MODELS[model];
   try{
-   const other=await ask(env,now,alive,messages,usable,COMPARE_MODELS[model].maxTokens,patient,serial,model);
+   const other=await ask(env,now,alive,prompt,usable,price?price.maxTokens:1800,patient,serial,...(price?[model]:[]));
    const shaped=other&&buildPrediction(other,{facts,sources,confidence,model,metadata});
-   compared[model]=shaped?{rating:shaped.prediction.predictedRating,p4:shaped.prediction.probability4Plus}:{failed:'prediction_unreadable'};
+   compared[name]=shaped?{rating:shaped.prediction.predictedRating,p4:shaped.prediction.probability4Plus}:{failed:'prediction_unreadable'};
   }catch(error){
    if(error?.reason!=='model_unavailable'&&error?.reason!=='quota')throw error;
-   compared[model]={failed:error.reason};
+   compared[name]={failed:error.reason};
   }
  }
  const predicted=buildPrediction(answer,{facts,sources,confidence,model:EXECUTOR_MODEL,metadata});
  if(!predicted)return {item:failure,failed:'prediction_unreadable'};
- return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted},webChars:read?.webChars??null,...(compare.length?{compared}:{}),color:tmdb.blackAndWhite?'чёрно-белый':null};
+ return {item:{filmId:film.filmId,...(reuse?{}:{fingerprint}),...predicted},webChars:read?.webChars??null,...(arms.length?{compared}:{}),...(probed?{probe:probed}:{}),color:tmdb.blackAndWhite?'чёрно-белый':null};
 }
 
 const STEP={retries:{limit:1,delay:'30 seconds'},timeout:'10 minutes'};
 // A Film step is never repeated: its paid calls are not paid twice.
 const FILM_STEP={retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'};
-const COMPARE_STEP={...FILM_STEP,timeout:'20 minutes'};
+const COMPARE_STEP={...FILM_STEP,timeout:'30 minutes'};
 const plain=id=>String(id).replaceAll('--',':');
 
 // `ports` (src/enrichment.js `predictionExecutorPorts`): `post(path,body)` is the batch API, `shadowPlan(size)` the read-only selection with its model view, `validate(item,film)` the submit's pure validators.
@@ -230,7 +247,7 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  const results=[...(picked?plan.skipped:[])];let stop=null,unexpected=0;
  const serial=serialQueue();
  // Paid work of one Film. Its item is the step's stored result, so nothing that fails later pays for it again.
- const compute=(film,index)=>step.do('film-'+index,picked&&payload.compareModels?COMPARE_STEP:FILM_STEP,async()=>{
+ const compute=(film,index)=>step.do('film-'+index,picked&&(payload.compareModels||payload.draftProfile||payload.probeFields)?COMPARE_STEP:FILM_STEP,async()=>{
   const alive=async()=>{
    const paused=await patient(()=>backgroundHeld(env,'predictions'));
    if(paused)throw new SourceStop(heldReason(paused));
@@ -241,8 +258,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
   };
   try{
    await alive();
-   const computed=await computeFilm(env,{film,profile:plan.profile,filmId:plain(film.filmId),write,now,fetchImpl,alive,patient,serial,compare:picked&&Array.isArray(payload.compareModels)?Object.keys(COMPARE_MODELS).filter(model=>payload.compareModels.includes(model)):[]});
-   if(picked){const prediction=computed.item.prediction;return {...(computed.compared?{compared:computed.compared}:{}),filmId:film.filmId,title:film.modelMetadata?.title??null,failed:computed.failed??null,rating:prediction.predictedRating??null,p4:prediction.probability4Plus??null,basis:computed.item.assessment?.ratingBasis??null,webChars:computed.webChars??null,color:computed.color??null};}
+   const computed=await computeFilm(env,{film,profile:plan.profile,filmId:plain(film.filmId),write,now,fetchImpl,alive,patient,serial,probe:!!(picked&&payload.probeFields),draft:picked&&payload.draftProfile&&typeof payload.draftProfile==='object'?payload.draftProfile:null,compare:picked&&Array.isArray(payload.compareModels)?Object.keys(COMPARE_MODELS).filter(model=>payload.compareModels.includes(model)):[]});
+   if(picked){const prediction=computed.item.prediction;return {...(computed.compared?{compared:computed.compared}:{}),...(computed.probe?{probe:computed.probe}:{}),filmId:film.filmId,title:film.modelMetadata?.title??null,failed:computed.failed??null,rating:prediction.predictedRating??null,p4:prediction.probability4Plus??null,basis:computed.item.assessment?.ratingBasis??null,webChars:computed.webChars??null,color:computed.color??null};}
    if(!write)return {filmId:film.filmId,failed:computed.failed??null,issues:computed.failed?[]:ports.validate(computed.item,film),prediction:computed.item.prediction,basis:computed.item.assessment?.ratingBasis??null};
    return {filmId:film.filmId,item:computed.item};
   }catch(error){

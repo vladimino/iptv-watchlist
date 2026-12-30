@@ -86,5 +86,26 @@ assert.deepEqual(await starts(), [1, 2, 3], 'a publication shows at once');
 show(4);
 now += ASSIGNED_ROWS_TTL_MS;
 assert.deepEqual(await starts(), [1, 2, 3, 4]);
+
+// A read D1 refuses partway keeps what it already read, so the next request reads only the rest (the burst of 29 Dec 2026: a refused cold cast read started over).
+const refusing = test => ({BUCKET: {}, DB: d1Standin(file, {onBatch: statements => { if (statements.some(item => test(item.text))) throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.'); statements.forEach(item => count(item.text)); }})});
+const isolate = {};
+const attempt = target => catalogEmbeddedCast(target, [{id: 'tmdb_1'}], {keep: isolate});
+reads = 0;
+await assert.rejects(attempt(refusing(text => /holder_revision/.test(text))), {code: 'canonical_read_unavailable'});
+assert.equal(reads, 1, 'the credit rows were read, the names were refused');
+reads = 0;
+await attempt(env());
+assert.equal(reads, 1, 'the next request reads the names only');
+now += CAST_MEMORY_TTL_MS;
+reads = 0;
+const late = refusing(() => false), prepare = late.DB.prepare.bind(late.DB);
+let modeReads = 0;
+late.DB.prepare = text => { if (text === 'SELECT mode,generation FROM canonical_person_authority WHERE id=1' && ++modeReads === 2) throw new Error('D1_ERROR: D1 DB is overloaded.'); return prepare(text); };
+await assert.rejects(attempt(late));
+assert.equal(reads, 2, 'refused at the closing check, after both reads');
+reads = 0;
+await attempt(env());
+assert.equal(reads, 0, 'both are kept from the refused request');
 Date.now = clock;
 console.log('programme-read-memory: ok');
