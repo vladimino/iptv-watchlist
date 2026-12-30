@@ -724,7 +724,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const reserve=(limit+1)*PROBE_ENTRY_OCTETS,allowance=Math.max(0,maxBytes-reserve);
   const [rows,probe,narrative=[]]=await batchRead([tokensOnly?[READ_STATEMENTS.lineageTokens,[filmId,limit,allowance]]:[READ_STATEMENTS.lineageFacts,[detailMaxBytes,filmId,limit,allowance]],[READ_STATEMENTS.lineageCountBounded,[filmId,limit+1]],...(tokensOnly?[]:[[READ_STATEMENTS.currentNarrative,[filmId]]])]);
   const total=probe.length,matched=rows.length?Number(rows[0].total_rows):Math.min(limit,total);
-  const probeOctets=probe.reduce((sum,row)=>sum+Buffer.byteLength(String(row.version_id),'utf8'),0);
+  const probeOctets=probe.reduce((sum,row)=>sum+new TextEncoder().encode(String(row.version_id)).length,0);
   return {window:limit,total,more:total>limit,rows:plain(rows),currentNarrative:narrative[0]??null,bytes:octetsOf(rows)+probeOctets+rowOctets(narrative),truncated:rows.length<Math.min(limit,Math.max(total,matched))};
  }
  async function readGenerationFacts(filmId,eventIds,{tokensOnly=false,producedFieldsMaxBytes=1000,maxBytes=2**31}={}){

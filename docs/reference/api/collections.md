@@ -11,6 +11,9 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections` | every collection with progress, `segments` and `sourceCount`; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
 | `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
+| `GET /api/collections/exclusions?detail=1` | one entry per excluded Film: title, year, `removed`, `global`, `local[]` and `memberOf[]` (every collection with a recommendation or manual addition, so what a restore brings back) |
+| `GET /api/collections/history?collectionId=` | `sources[]` (per collection, with the number of Films) and the newest 200 `imports[]` with source name, URL and counts by outcome; `more` |
+| `GET /api/collections/unsettled?collectionId=&afterImport=&afterItem=` | 50 import items that are `unresolved`, `refused` or `pending`, with `current`: what the catalogue says now by the import's identity rule (`admissible` only for a `pending` item, `absent` for a settled one whose Film the catalogue does not hold, `unidentified`, `member`, `not_member`, `excluded_local`, `excluded_global`, `hidden_removed`). The stored outcome does not change |
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
 | `POST /api/collections` | one command |
 
@@ -56,6 +59,10 @@ Every command is a set-state or keyed by an id, so a repeated call repeats nothi
 - Create, rename and delete; delete asks first. A repeated submit of one «Новый список» dialog sends the same id.
 - A filter that cannot be answered is shown as unavailable with a retry, never as an empty list. Under «Показы», a partly read programme (`sources.programme` `incomplete`) is said to make the result possibly incomplete, empty or not.
 - Closing a dialog while its command is on the way still reads the list again.
+
+## Admin section «Списки»
+
+`/admin/collections` reads the three routes above and the import report, and writes only the commands of this page: `restore`, `restore_global`, `add` (manual, from the catalogue search), `import` (one more step of an open import, sent with its stored items) and `import_close`, each after a confirmation in place. It has no identity resolution of its own: a manual addition leaves the import item as it was and records no source. Exclusions are created elsewhere. Sources and recommendations cannot be removed.
 
 ## Import
 

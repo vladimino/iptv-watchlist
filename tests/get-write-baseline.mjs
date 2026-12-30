@@ -32,7 +32,7 @@ export const PREFIX_ROUTES={
  '/api/admin/discovery-recovery/':['/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/identity-receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],
  '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/import'],
  '/api/anticipated':['/api/anticipated'],
- '/api/collections/':['/api/collections','/api/collections/collection:1','/api/collections/exclusions','/api/collections/imports/k1'],
+ '/api/collections/':['/api/collections','/api/collections/collection:1','/api/collections/exclusions','/api/collections/exclusions?detail=1','/api/collections/history','/api/collections/unsettled','/api/collections/imports/k1'],
  '/api/channel-favourites':['/api/channel-favourites'],
  '/api/notifications':['/api/notifications'], // AIR-1072: reads over a seeded store are also held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
@@ -52,7 +52,7 @@ export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/e
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
-export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin-limb.js','/admin/limbo','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/countries.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
+export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin-limb.js','/admin/limbo','/admin/channels','/admin/collections','/admin-collections.js','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/countries.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},

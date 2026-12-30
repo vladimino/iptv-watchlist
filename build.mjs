@@ -67,6 +67,9 @@ assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-a
 assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html','utf8'),type:'text/html'};
 // The owner's archive import page (ADR 0292): the two requests and the pure view over the job read.
 assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
+// AIR-1264: the owner's section «Списки»: exclusions with restore, sources and imports, unsettled import items.
+assets['/admin/collections']={body:fs.readFileSync('public/admin-collections.html','utf8'),type:'text/html'};
+assets['/admin-collections.js']={body:bundleAdmin([fs.readFileSync('src/admin/collections-client.js','utf8'),fs.readFileSync('public/admin-collections.js','utf8')]),type:'text/javascript'};
 // Every page carries the one site header (src/site-header.html); a page without its marker fails the build.
 for(const asset of new Set(Object.values(assets)))if(asset.type==='text/html')asset.body=withSiteHeader(asset.body);
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
@@ -817,7 +820,9 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
- scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
+  'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
+ scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
   'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
   'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;'),
  fs.readFileSync('src/collections-route.js','utf8'),

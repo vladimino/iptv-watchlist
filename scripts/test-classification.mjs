@@ -14,6 +14,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1261: the «Списки» overview page rules, served assets and navigation entry."
  },
+ "admin-collections.mjs": {
+  "suite": "core",
+  "note": "AIR-1264: the Admin section «Списки»: its owner reads write nothing and its page commands against the built Worker."
+ },
  "admin-film-titles.mjs": {
   "suite": "core",
   "note": "AIR-1250: the owner read of TMDB titles of one Film; refusals ask TMDB nothing."
@@ -1600,6 +1604,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-film-throw.mjs": {
+  "suite": "core"
+ },
+ "bundle-undefined-names.mjs": {
   "suite": "core"
  },
  "worker-bundle-scope-names.mjs": {
