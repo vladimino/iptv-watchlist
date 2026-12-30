@@ -13,6 +13,9 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql as rawSql} from './prediction-d1-flow-lib.mjs';
 import * as AvailabilityReader from '../src/availability-reader.js';
+import * as AiringRarityRead from '../src/airing-rarity-read.js';
+import {addDays} from '../src/airing-rarity.js';
+import {madridDayKey} from '../src/domain/orchestration-policy.js';
 import {attaching} from './attach-shows.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {STAGE_A_OPEN_SQL,watchedMovieSql} from './stage-a-consumed.mjs';
@@ -266,10 +269,10 @@ function insertPageFilm(file,item,rating,shows){
  sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES "+shows.map(s=>"('"+G1+"','"+item.id+"','"+s.channelId+"',"+Number(s.start)+","+Number(s.end)+",'"+s.channel+"','discovery','slot')").join(','));
  sql(file,"INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES ('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:rating,probability4Plus:.8,confidence:'high',stale:false}).replace(/'/g,"''")+"',"+rating+")");
 }
-async function fetchD1Available(file,index,search=''){
+async function fetchD1Available(file,index,search='',globals={}){
  const sqlLog=[];
  const db=d1Standin(file,{onQuery:text=>sqlLog.push(text),onBatch:async statements=>{for(const item of statements)sqlLog.push(item.text);}});
- const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},AvailabilityReader,DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},AvailabilityReader,DiscoveryAuthority,PublishedEpg:RealPublishedEpg,...globals});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  for(const name of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(name,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -410,5 +413,40 @@ const periodGet=await fetchD1Available(periodFile,periodIndex,'?channel=Beta&per
 assert.equal(periodGet.status,200,JSON.stringify(periodGet.body));
 assert.deepEqual(periodGet.body.films.map(item=>item.id),soonOnly,'period=soon excludes archive+future on the selected channel before LIMIT');
 assert.ok(!periodGet.body.films.some(item=>String(item.id).startsWith('tmdb_330')),'LIMIT is not spent on archive+future rows');
+
+// AIR-1274 (ADR 0322): the best «rare guest» below the page LIMIT is read by its own bounded statement and joins the page; an unanswerable projection leaves the page as it was.
+const rareFile=migrated();
+seedPublishedRun(rareFile);
+const rareIndex={};
+for(let n=1;n<=24;n++){
+ const item=film('tmdb_'+(3500+n),3500+n,[archiveSlot],{title:'Rank '+n});
+ insertPageFilm(rareFile,item,4.99-(n-1)*0.01,[archiveSlot]);
+ seedTrustedLid(rareFile,3500+n,'rank'+n);
+ rareIndex[item.id]=current();
+}
+const withReader={AiringRarityRead};
+const rareIds=answer=>answer.body.films.filter(item=>item.rarity?.status==='rare').map(item=>item.id);
+const unready=await fetchD1Available(rareFile,rareIndex,'',withReader);
+assert.equal(unready.status,200,JSON.stringify(unready.body));
+assert.equal(unready.body.films.length,16);
+assert.ok(unready.body.films.every(item=>!('rarity' in item)),'no projection: the page is as before');
+sql(rareFile,fs.readFileSync('migrations/staged/film-airing-rarity.sql','utf8'));
+const today=madridDayKey(now),iso=new Date(now).toISOString();
+const days=(first,count)=>JSON.stringify(Array.from({length:count},(_,i)=>addDays(today,-first-i)));
+sql(rareFile,`DELETE FROM notification_pass;
+INSERT INTO film_airing_rarity_state (id,fill_started_at,fill_paged_at,fill_completed_at,history_since,last_success_at,maintained_published_at,strict_from_day,early_covered_days) VALUES (1,'${iso}','${iso}','${iso}','${addDays(today,-59)}','${iso}','${iso}','${addDays(today,1)}','${JSON.stringify(Array.from({length:60},(_,n)=>addDays(today,-n)))}');
+INSERT INTO notification_pass (id,baseline_at,last_success_at) VALUES (1,'${iso}','${iso}');`);
+// Ranks 1-22 are frequent (six airing days), ranks 23 and 24 are rare.
+for(let n=1;n<=24;n++){
+ const count=n<23?6:2,list=days(1,count);
+ sql(rareFile,`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day,rare_from) VALUES ('film:tmdb:${3500+n}','${list}','${addDays(today,-1)}',${count>5?`'${addDays(today,54)}'`:'NULL'})`);
+}
+const ready=await fetchD1Available(rareFile,rareIndex,'',withReader);
+assert.equal(ready.status,200,JSON.stringify(ready.body));
+assert.deepEqual(rareIds(ready),['tmdb_3523','tmdb_3524'],'the rare candidates below the LIMIT join the page');
+assert.equal(ready.body.films.length,18);
+assert.equal(ready.body.films[0].id,'tmdb_3501','the rating order is kept');
+const only=await fetchD1Available(rareFile,rareIndex,'?rare=1',withReader);
+assert.deepEqual(only.body.films.map(item=>item.id),['tmdb_3523','tmdb_3524'],'«Редкие гости» is cut before the LIMIT');
 
 console.log('catalog-available-window-snapshot ok');

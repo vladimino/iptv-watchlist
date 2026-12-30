@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {workerBundle} from './worker-bundle.mjs';
 
 const context=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/notifications.js','utf8')+'\n;globalThis.N=Notifications;',context);
+vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+fs.readFileSync('public/notifications.js','utf8')+'\n;globalThis.N=Notifications;',context);
 const N=context.N,plain=value=>JSON.parse(JSON.stringify(value));
 const NOW=Date.parse('2026-12-24T12:00:00.000Z');
 const EVA={id:'person:tmdb_actor/1',name:'Ева Грин'};

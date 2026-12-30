@@ -16,6 +16,7 @@
 .f-switch[aria-checked=true] i{background:var(--f-on);border-color:var(--lime)}
 .f-switch[aria-checked=true] i::after{left:16px;background:var(--lime)}
 .f-switch:disabled{cursor:default;opacity:.45}
+.f-switch[hidden]{display:none}
 .f-head .reset:disabled{cursor:default;opacity:.4}
 /* Segmented control: one choice of several */
 .f-seg{display:flex;flex-wrap:wrap;gap:2px;width:100%;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:2px}

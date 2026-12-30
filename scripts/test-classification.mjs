@@ -128,6 +128,9 @@ export const FILES={
  "anticipated-finds-route.mjs": {
   "suite": "core"
  },
+ "airing-rarity-ui.mjs": {
+  "suite": "core"
+ },
  "anticipated-filter.mjs": {
   "suite": "core"
  },

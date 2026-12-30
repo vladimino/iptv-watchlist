@@ -15,9 +15,9 @@ const Notifications=(()=>{
  const svg=(path,size=16,width=2)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
  const MAILBOX=svg('M3 13l3-8h12l3 8v6H3zM3 13h5a4 4 0 0 0 8 0h5',22,1.7);
  const ENVELOPE=svg('M3 10l9-7 9 7v10H3zM3 10l9 7 9-7');   // an open envelope: «mark read»
- // The bell is the one of «Особо жду» (app.js); the diamond marks a find, a star being a rating; the comet marks a rare guest (ADR 0322).
+ // The bell is the one of «Особо жду» (app.js); the diamond marks a find, a star being a rating; a rare guest has the comet of rare-comet.js (ADR 0322).
  const ICONS={anticipated:'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4',person:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-6 8-6s8 2 8 6',find:'M6 4h12l4 5-10 11L2 9zM2 9h20M9 4L8 9l4 11 4-11-1-5'};
- ICONS.rare=ICONS.rare_find='M15 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM11 12l-8 8M10 8l-6 6M16 14l-6 6';
+ const icon=kind=>kind==='rare'||kind==='rare_find'?rareCometSVG(16,2):svg(ICONS[kind]||ICONS.find);
  const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
  // ---- words ----
@@ -70,7 +70,7 @@ const Notifications=(()=>{
  const groupTitle=group=>group.kind==='person'?personName(group.person):GROUP_TITLES[group.kind]||GROUP_TITLES.find;
  function groupNameHtml(group){
   const href=group.kind==='person'?personHref(group.person?.id):null,text=escape(groupTitle(group));
-  return svg(ICONS[group.kind]||ICONS.find)+(href?`<a href="${escape(href)}">${text}</a>`:`<span>${text}</span>`);
+  return icon(group.kind)+(href?`<a href="${escape(href)}">${text}</a>`:`<span>${text}</span>`);
  }
  // What a row says beyond its group: the other reasons of the Film, the predicted rating of a find, and that a reason came later (ADR 0291 decision 4).
  function subLine(item,group){
@@ -475,7 +475,7 @@ const Notifications=(()=>{
   feed.load();
  }
 
- return {icon:kind=>svg(ICONS[kind]),store,mount,rowHtml,groupHtml,menuHtml,showText,addedText,titleOf,filmHref,badgeText,notificationsText,unreadText,markedText};
+ return {icon,store,mount,rowHtml,groupHtml,menuHtml,showText,addedText,titleOf,filmHref,badgeText,notificationsText,unreadText,markedText};
 })();
 
 // In a browser the script runs once while the page is built; tests load the file without a current script and call the functions directly.
