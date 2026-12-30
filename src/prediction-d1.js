@@ -2,7 +2,8 @@
 // the import fence of the retired r2 mode and is not part of that rule). A marker in mode r2, a missing binding, a missing schema contract or
 // missing tables are refused with prediction_domain_unavailable when PREDICTION_DB_REQUIRED is on (production); only without that variable
 // (local development and tests) is a database that has not installed this domain the stand-in that keeps the R2 objects. Mode d1 reads and
-// writes these tables and does not fall back to the objects. Immutable bodies stay in R2 and are verified before a pointer moves.
+// writes these tables and does not fall back to the objects. It writes no mutable R2 copy of them (ADR 0245 section 11). Immutable bodies stay in R2 and are
+// verified before a pointer moves.
 // This module imports only the P18 journal statement builders below (the Worker bundle scope supplies them; offline it is a
 // plain ES import). It does not insert a film row.
 // AIR-864 (ADR 0245 decision 16, P18 S2): every fenced write batch below also carries the inert change-journal producer of
@@ -459,10 +460,6 @@ export async function routeRead(env,key,options=null){
  return {handled:false};
 }
 
-async function mirror(bucket,key,value,text){
- try{await bucket.put(key,text??JSON.stringify(value),{httpMetadata:{contentType:'application/json'}});}catch{/* the D1 commit stands; the mirror may lag */}
-}
-
 async function saveFingerprint(env,filmId,value,authority){
  const hash=value?.fingerprintHash;
  if(typeof hash!=='string'||!hash)throw failed('prediction_domain_body_missing');
@@ -484,7 +481,6 @@ async function saveFingerprint(env,filmId,value,authority){
   ['INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO UPDATE SET fingerprint_hash=excluded.fingerprint_hash,schema_version=excluded.schema_version,prompt_version=excluded.prompt_version,generated_at=excluded.generated_at,invalidated_at=excluded.invalidated_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,features_json=excluded.features_json',Object.values(row)],
   ...journalTail(head.commitId,events),
  ]);
- await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/fingerprint.json',value);
 }
 const COMMIT_EXTRA=Symbol.for('iptv.prediction.commitExtra');
 // `env[COMMIT_EXTRA]` = {filmId, statements}: statements that commit with that film's prediction batch and nowhere else.
@@ -562,7 +558,6 @@ async function savePredictions(env,filmId,bundle,authority){
  statements.push(...extraStatements(env,filmId));
  statements.push(...journalTail(head.commitId,events));
  await fenced(env.DB,statements);
- await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/predictions.json',bundle);
 }
 // AIR-1192: a publication on the switched store is one fenced D1 batch over the record tables. It writes no R2 object and no legacy `prediction_profile` row.
 // A publication validated against one version commits only while that version is still active: the generation read at write time cannot say so.
@@ -627,7 +622,6 @@ async function saveProfile(env,value,authority,predecessor){
   ['INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (?,?,1,?,?,?,?) ON CONFLICT(version) DO UPDATE SET profile_hash=excluded.profile_hash,active=1,created_at=excluded.created_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,lineage_json=excluded.lineage_json',[version,hash,createdAt,key,digest,lineage]],
   ...journalTail(head.commitId,events),
  ]);
- await mirror(env.BUCKET,PROFILE_KEY,value);
 }
 async function saveRun(env,run,authority,elect){
  const runId=run?.runId;
@@ -670,8 +664,6 @@ async function saveRun(env,run,authority,elect){
  if(!elect)statements.push(...extraRunStatements(env,runId));
  statements.push(...journalTail(head.commitId,events));
  await fenced(env.DB,statements);
- await mirror(env.BUCKET,'enrichment/runs/'+runId+'.json',run);
- if(elect)await mirror(env.BUCKET,LATEST_KEY,run);
 }
 // The statements of one lease write, without running them: the generation bump, the fence and the insert or the token-guarded update. AIR-553 composes them with the
 // auxiliary manifest rows into ONE batch (the readiness edit of a deferred start); saveLease runs exactly these statements, so a lease written either way is the same lease.
@@ -687,7 +679,6 @@ export function leaseStatements(authority,name,value,previousToken){
  else statements.push(['UPDATE prediction_lease SET token=?, expires_at=?, document_json=? WHERE name=? AND token=?',[token,Number(value?.expiresAt)||0,text,name,previousToken]]);
  return {token,statements};
 }
-export async function mirrorLease(env,name,value){await mirror(env.BUCKET,name==='writer'?WRITER_KEY:RUNNER_KEY,value);}
 async function saveLease(env,name,value,previousToken,authority){
  const {token,statements}=leaseStatements(authority,name,value,previousToken);
  // AIR-864: a lease write moves the main generation, so it carries a journal commit head for exact coverage. It has
@@ -695,7 +686,6 @@ async function saveLease(env,name,value,previousToken,authority){
  // state the closure takes directly (P11 steps 1-2), read live at the fence — never parity content.
  const head=headFor(authority,authority.generation+1,'prediction-d1:saveLease:'+name,[]);
  await fenced(env.DB,[...head.statements,...statements,...journalTail(head.commitId,[])]);
- await mirror(env.BUCKET,name==='writer'?WRITER_KEY:RUNNER_KEY,value);
  return token;
 }
 
@@ -826,57 +816,6 @@ export async function derivedIndex(env,moodFacet){
  const next={};
  for(const filmId of [...byFilm.keys()].sort())next[filmId]=overlayedItem(undefined,byFilm.get(filmId),moodFacet);
  return next;
-}
-
-// ADR 0229, preparatory only. This function does not read and nothing in the runner calls it.
-// Input contract. `authorized` is the Film's spellings: omitting it is not an empty set.
-// `facts` is one complete observation of those spellings, a Map or a plain object. Omitting it,
-// or passing null, is not an empty bag. A key absent from that bag is proven empty. A pointer
-// counts only when `bodyVerified` is true. `coverage` is `absent_seeds` or `complete`; omitting
-// it is not proof that seeds are absent. `retries`, when passed, may defer another spelling for
-// an active backoff, exhaustion, or `held: true`. A retry on the work key itself is not decided
-// here. A first write needs a nonempty queue id that is one of the authorized spellings.
-const WORK_KEY_COVERAGE_REFUSED=new Set(['partial','unreadable','unresolved','conflict','held','moved']);
-const WORK_KEY_COVERAGE_ALLOWED=new Set(['absent_seeds','complete']);
-function workKeyBag(bag){
- if(bag instanceof Map)return key=>bag.has(key)?bag.get(key):undefined;
- if(!bag||typeof bag!=='object'||Array.isArray(bag))return null;
- return key=>Object.hasOwn(bag,key)?bag[key]:undefined;
-}
-export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retries,now=Date.now(),retryBudget=10}={}){
- if(!Array.isArray(authorized))return {action:'defer',reason:'authorization_unavailable',workKey:null};
- if(!authorized.length)return {action:'defer',reason:'authorization_empty',workKey:null};
- const readFact=workKeyBag(facts);
- if(!readFact)return {action:'defer',reason:'facts_unavailable',workKey:null};
- const queue=String(queueId??'');
- const keys=[...new Set(authorized.map(String))];
- if(!queue||!keys.includes(queue))return {action:'defer',reason:queue?'not_authorized':'queue_unavailable',workKey:null};
- const classes=new Map();
- for(const key of keys){
-  const fact=readFact(key);
-  if(!fact)continue;
-  if(fact.pointer){
-   if(fact.bodyVerified!==true)return {action:'defer',reason:'unproven_body',workKey:null};
-   classes.set(key,'prediction');
-  }else if(fact.fingerprint)classes.set(key,'fingerprint');
-  else if(fact.lineage)classes.set(key,'lineage');
- }
- const holders=[...classes.keys()];
- if(holders.length>1)return {action:'defer',reason:'multi_holder',workKey:null};
- const workKey=holders.length===1?holders[0]:queue;
- const readRetry=retries==null?()=>undefined:workKeyBag(retries);
- if(!readRetry)return {action:'defer',reason:'retries_unavailable',workKey:null};
- for(const key of keys){
-  if(key===workKey)continue;
-  const record=readRetry(key);
-  if(!record)continue;
-  if(record.held===true)return {action:'defer',reason:'retry_held_other_spelling',workKey:null};
-  if(Number.isInteger(record.attempts)&&record.attempts>=retryBudget)return {action:'defer',reason:'retry_exhausted_other_spelling',workKey:null};
-  if(Number(record.retryAt)>now)return {action:'defer',reason:'retry_pending_other_spelling',workKey:null};
- }
- if(!WORK_KEY_COVERAGE_ALLOWED.has(coverage))return {action:'defer',reason:WORK_KEY_COVERAGE_REFUSED.has(coverage)?'coverage_'+coverage:'coverage_unavailable',workKey:null};
- if(!holders.length)return {action:'work',workKey,reason:coverage==='absent_seeds'?'d6a_first':'no_holder'};
- return {action:'work',workKey,reason:'unique_holder'};
 }
 
 // ADR 0311: a forecast is stored under a public key, so a removed Film's key is one of its trusted claims (a programme show of it stays, without a forecast). Part of the same statements.

@@ -12,9 +12,9 @@
 const R=(n,starts,delivery,nodes,cases,existing=[],existingFact='')=>({n,starts,delivery,nodes,cases,existing,existingFact});
 
 export const MATRIX=[
- R(1,'Outbreak-type and inverse alias','target',['P2','P4'],['identity:outbreak_inverse_alias'],['prediction-work-key.mjs','letterboxd-sync-bundle-open-authority.mjs'],'the dormant (not called by the runner) decidePredictionWorkKey states: tmdb_6950 and 21io resolve to the sole holder in both directions'),
- R(2,'Dual equivalent holders','target',['P4'],['identity:three_holders_equivalent','identity:different_hash_equal_outcome','comparator:equal_bodies_two_holders'],['prediction-work-key.mjs'],'the dormant decidePredictionWorkKey defers two holders (multi_holder); the reachable runner path is covered by its own tests'),
- R(3,'Dual conflicting holders, comparable','target',['P4'],['comparator:dominating_holder'],[],'the dormant decidePredictionWorkKey defers two holders (multi_holder); the reachable runner path is covered by its own tests'),
+ R(1,'Outbreak-type and inverse alias','target',['P2','P4'],['identity:outbreak_inverse_alias'],['letterboxd-sync-bundle-open-authority.mjs'],'the retired work-key decision resolved tmdb_6950 and 21io to the sole holder in both directions'),
+ R(2,'Dual equivalent holders','target',['P4'],['identity:three_holders_equivalent','identity:different_hash_equal_outcome','comparator:equal_bodies_two_holders'],[],'the retired work-key decision deferred two holders (multi_holder); the reachable runner path is covered by its own tests'),
+ R(3,'Dual conflicting holders, comparable','target',['P4'],['comparator:dominating_holder'],[],'the retired work-key decision deferred two holders (multi_holder); the reachable runner path is covered by its own tests'),
  R(4,'Dual conflicting holders, incomparable','target',['P4'],['comparator:incomparable_classes_disagree','comparator:legacy_disagree','comparator:fraction_against_count','comparator:non_transitive_disagreeing_maxima']),
  R(5,'Stale-only candidates','target',['P4'],['comparator:stale_only']),
  R(6,'Comparator: compatible vs stale','target',['P4'],['comparator:compatible_over_stale'],['prediction-compatibility.mjs']),
@@ -27,7 +27,7 @@ export const MATRIX=[
  R(13,'Fingerprint identity','target',['P2','P6'],['ledger:*','identity:multiple_generation_occurrences','identity:legacy_missing_provenance'],['prediction-recovery-intent.mjs']),
  R(14,'Selection predicate and memo','target',['P5'],['selection:predicate_no_false_negative','selection:eligibility:conflict_pointer_is_missing_work','selection:eligibility:missing_fingerprint_refresh','selection:eligibility:invalidated_fingerprint_refresh','selection:eligibility:hash_mismatch_refresh','selection:eligibility:profile_change_compatible_verdict','selection:eligibility:fully_clean','selection:compose:recovery_denial_of_fresh_version','selection:target:memo_invalidation_*']),
  R(15,'Composition counterexample','amended',['P5'],['selection:compose:composition_counterexample'],[],'queueBatchIds caps migration at ceil(slots*0.5) and may leave slots empty'),
- R(16,'Unproven or conflicting identity of a holder','target',['P4'],['identity:unresolved_holder','identity:conflicting_identity_holder','identity:tv_key','identity:retired_without_survivor','comparator:unproven_never_wins','comparator:all_unproven'],['prediction-identity-observation.mjs'],'observePredictionIdentity returns typed refusals instead of adopting'),
+ R(16,'Unproven or conflicting identity of a holder','target',['P4'],['identity:unresolved_holder','identity:conflicting_identity_holder','identity:tv_key','identity:retired_without_survivor','comparator:unproven_never_wins','comparator:all_unproven'],[],'observePredictionIdentity returns typed refusals instead of adopting'),
  R(17,'No rating, no show, no prediction','target',['P5'],['selection:eligibility:no_rating_no_show_no_prediction']),
  R(18,'Watched state','target',['P5'],['selection:watched:*','selection:compose:u1_ranking','selection:outage']),
  R(19,'Hot order against code','existing',['P5'],['selection:hot_order'],[],'buildPredictionQueue orders the Hot lane exactly as the oracle comparator (expiry for rank 0 only)'),

@@ -3828,6 +3828,9 @@ export const FILES={
   "kind": "mutation",
   "note": "Each oracle mutant breaks one harness rule and must fail the matching case. The functional harness contract stays in prediction-p0-harness.mjs."
  },
+ "prediction-mirrors-retired.mjs": {
+  "suite": "core"
+ },
  "prediction-model-input.mjs": {
   "suite": "core",
   "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
@@ -3902,9 +3905,6 @@ export const FILES={
  "prediction-footer-health.mjs": {
   "suite": "core"
  },
- "prediction-repository.mjs": {
-  "suite": "core"
- },
  "prediction-step-timing.mjs": {
   "suite": "split",
   "kind": "performance",
@@ -3912,18 +3912,6 @@ export const FILES={
  },
  "prediction-versions.mjs": {
   "suite": "core"
- },
- "prediction-work-key.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S1: the pure work-key decision only. No queue, reader or batch proof."
- },
- "prediction-identity-observation.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
- },
- "prediction-identity-reader.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S2b and AIR-948 audit: retain. Sixteen films prove the read binding. Heap is logged, not asserted. No runner call or commit fence."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"

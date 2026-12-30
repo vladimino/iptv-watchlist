@@ -3684,8 +3684,8 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    const canonical=new Set(['metadata.json','titles.json']);
    const records=await Promise.all(keys.map(async key=>{
     if(canonical.has(key))return {key,uploadedAt:null,etag:filmPersonGate?.mode==='d1'?'d1:'+filmPersonGate.generation:null,value:null};
-    // AIR-1192: a switched profile store has no current R2 object; the record keeps its export name.
-    if(key===profileKey&&typeof PredictionD1!=='undefined'&&(await PredictionD1.openProfile(env)).store)return {key,uploadedAt:null,etag:null,value:await readLiveProfile(env)};
+    // AIR-893 (ADR 0245 section 11): while D1 serves the profile no current R2 object is written; the record keeps its export name.
+    if(key===profileKey&&typeof PredictionD1!=='undefined'&&(await PredictionD1.openProfile(env)).mode==='d1')return {key,uploadedAt:null,etag:null,value:await readLiveProfile(env)};
     const object=await env.BUCKET.get(key);
     return {key,uploadedAt:object?.uploaded?.toISOString?.()||null,etag:object?.etag||null,value:object?await object.json():null};
    }));
