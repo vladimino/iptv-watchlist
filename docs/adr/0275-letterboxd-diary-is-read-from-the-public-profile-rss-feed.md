@@ -68,17 +68,17 @@ No schema change is intended (`personal_viewing.identity_lid` already allows no 
 **Approval source:** None yet  
 **Related work:** [AIR-1302](https://trello.com/c/Fx9hYrHE); [ADR 0057](0057-tmdb-tv-identity-and-retired-movie-ids.md), [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md), [ADR 0327](0327-the-owner-corrects-a-film-from-tmdb-movie-to-tmdb-tv.md)
 
-Decision 4 stores no TV item. The catalogue has since held Films known by a TMDB TV id, so a viewing of such a Film is lost once the item leaves the feed. On 30 December 2026 the Product Owner chose to save series viewings too.
+Decision 4 stores no TV item, although the catalogue already held Films known by a TMDB TV id when this record was accepted (ADR 0057, ADR 0262). The feed therefore never records a viewing of such a Film; only the owner's export brings it. On 30 December 2026 the Product Owner chose to save series viewings too.
 
 **Decision.** It replaces the TV part of the last sentence of decision 4.
 
-1. A TV item whose `tmdb:tvId` is held by a trusted, non-conflicting `tmdb_tv` claim is a viewing of that Film. The claim must be the only claim of that TV id, of any trust, and the Film must be neither merged away nor removed (ADR 0311). The entry has the same keys, merge rules and writer as a movie item. As for a movie, a stored entry of the item's viewing id names the Film first; a removed Film takes nothing.
+1. A TV item whose `tmdb:tvId` is held by a trusted, non-conflicting `tmdb_tv` claim is a viewing of that Film. The claim must be the only claim of that TV id, of any trust, and the Film must not be merged away. The entry has the same keys, merge rules and writer as a movie item. As for a movie, a stored entry of the item's viewing id names the Film first, and a removed Film receives the viewing like every personal fact that arrives after a removal (ADR 0311).
 2. A TV item admits nothing and asks TMDB nothing. One that names no Film this way is not stored: the run counts it as `tv`, and it is tried again while it stays in the feed.
 3. The watched and rating facts of a TV viewing are written through the Film's Letterboxd id. **A Film without one gets the viewing only, no watched mark and no rating**: the fact writer of this read names a Film by its Letterboxd id or its movie id. This narrows decision 4 for such a Film.
 4. A TV viewing already names its Film, so the Letterboxd page check of an id without a movie id is not run for it.
 
 A movie item under a replaced or retired movie id is unchanged by this amendment.
 
-**Alternatives.** Keeping decision 4 loses the viewing. Admitting a Film from a TV item would make every watched series a catalogue entry, which was not asked.
+**Alternatives.** Keeping decision 4 leaves series viewings to the next manual import. Admitting a Film from a TV item would make every watched series a catalogue entry, which was not asked.
 
 **Consequences.** It applies from the delivering release to the items the feed still holds; older ones come from the owner's export. No schema change and no data rewrite. A code revert stops new TV viewings and keeps the stored ones.

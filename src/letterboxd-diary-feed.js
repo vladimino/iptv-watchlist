@@ -4,7 +4,6 @@
 import {database,many,one} from './film-person-authority.js';
 import {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
-import {removedFilmIds} from './film-removal.js';
 
 const REDIRECT_HOPS=4,ADMIT_MARGIN_MS=5000;
 const trusted=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
@@ -76,15 +75,15 @@ async function resolveOne(env,db,tmdb,tied,remaining){
  return filmId?answer(db,filmId,tmdb):null;
 }
 
-// AIR-1302 (ADR 0275 amendment): a TV item names the one live Film that holds its TV id. Any other claim row of the id, whatever its trust, contests it, and a merged or removed Film takes nothing.
-async function seriesFilm(env,db,tvId){
+// AIR-1302 (ADR 0275 amendment): a TV item names the one live Film that holds its TV id. Any other claim row of the id, whatever its trust, contests it, and a merged-away Film takes nothing. A removed Film takes its facts like any other (ADR 0311).
+async function seriesFilm(db,tvId){
  const claims=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb_tv' AND value=?",[tvId]);
  if(claims.length!==1||!trusted(claims[0]))return null;
  const id=claims[0].film_id;
- return await filmOf(db,id)===id&&!(await removedFilmIds(env,[id])).size?id:null;
+ return await filmOf(db,id)===id?id:null;
 }
 // A TV viewing states no movie id.
-const series=async(env,db,filmId)=>filmId&&!(await removedFilmIds(env,[filmId])).size?{filmId,lid:await lidOf(db,filmId),tmdb:null}:null;
+const series=async(db,filmId)=>filmId?{filmId,lid:await lidOf(db,filmId),tmdb:null}:null;
 
 // -> one entry per row: {filmId, lid, tmdb} or null. `entries` is the stored history, read first: a stored viewing id names its Film whatever the item's movie id says.
 // A database failure is thrown: the read fails and is repeated.
@@ -96,8 +95,8 @@ export async function resolveFeedFilms(env,rows,{remaining=()=>Infinity,entries=
  for(const row of rows){
   if(!db){out.push(null);continue;}
   const tv=row.mediaType==='tv',entry=own(row);
-  if(entry){const filmId=await storedFilm(db,entry);out.push(tv?await series(env,db,filmId):filmId?await answer(db,filmId,row.tmdb):null);continue;}
-  if(tv){out.push(row.tvId?await series(env,db,await seriesFilm(env,db,row.tvId)):null);continue;}
+  if(entry){const filmId=await storedFilm(db,entry);out.push(tv?await series(db,filmId):filmId?await answer(db,filmId,row.tmdb):null);continue;}
+  if(tv){out.push(row.tvId?await series(db,await seriesFilm(db,row.tvId)):null);continue;}
   if(!row.tmdb){out.push(null);continue;}
   if(!seen.has(row.tmdb))seen.set(row.tmdb,await resolveOne(env,db,row.tmdb,()=>tied(row.tmdb),remaining));
   out.push(seen.get(row.tmdb));

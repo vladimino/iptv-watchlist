@@ -174,12 +174,12 @@ function context(){
  run(file,"INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,origin,recorded_at) VALUES ('rm706','film:tvgone','remove','site','"+AT+"')");
  const show=(tvId,viewingId='8'+tvId)=>({tvId,tmdb:null,mediaType:'tv',viewingId,slug:'show-'+tvId}),films=count(),calls=asked.length;
  assert.deepEqual(await resolveFeedFilms(env,['700','701','702','703','704','705','706','707','10',null].map(id=>show(id))),
-  [{filmId:'film:tvlid',lid:'LidS',tmdb:null},{filmId:'film:tvbare',lid:null,tmdb:null},null,null,null,null,null,null,null,null],
-  'contested, conflicting, untrusted, redirected, removed, unknown, a movie id of the same number and no id all name no Film');
+  [{filmId:'film:tvlid',lid:'LidS',tmdb:null},{filmId:'film:tvbare',lid:null,tmdb:null},null,null,null,null,{filmId:'film:tvgone',lid:'LidGone',tmdb:null},null,null,null],
+  'contested, conflicting, untrusted, redirected, unknown, a movie id of the same number and no id all name no Film; a removed Film still takes its facts (ADR 0311)');
  assert.deepEqual([count(),asked.length],[films,calls],'a TV id never admits a Film and asks TMDB nothing');
- // A stored viewing id names its Film, as for a movie; a removed Film still takes nothing.
+ // A stored viewing id names its Film, as for a movie, a removed one too (ADR 0311).
  const storedTv={'viewing:1':{viewingId:'1',filmId:'film:tvbare',identity:null,aliases:[]},'viewing:2':{viewingId:'2',filmId:'film:tvgone',identity:null,aliases:[]}};
- assert.deepEqual(await resolveFeedFilms(env,[show('999','1'),show('700','2')],{entries:storedTv}),[{filmId:'film:tvbare',lid:null,tmdb:null},null]);
+ assert.deepEqual(await resolveFeedFilms(env,[show('999','1'),show('700','2')],{entries:storedTv}),[{filmId:'film:tvbare',lid:null,tmdb:null},{filmId:'film:tvgone',lid:'LidGone',tmdb:null}]);
 
  // The whole read: stored once under the Film, the same on every later read, and an unknown series is counted.
  const t=context();t.env.DB=env.DB;t.useFeed({resolveFeedFilms,survivingFilms,filmOfId,lidsOfFilm});
