@@ -1000,6 +1000,15 @@ async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
 // AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
 // The owner's floor and card count of the home «Находки» block; null without the module (a vm stand-in).
 async function findsHomeRules(env){return typeof OwnerSettings!=='undefined'?await OwnerSettings.readHomeFinds(env):null;}
+const FINDS_RARE_CANDIDATES=5;
+async function findsRareCandidates(env,input,query,options,now){
+ if(query.rareOnly||options.pageLimit||typeof AiringRarityRead==='undefined')return [];
+ const rare=await AiringRarityRead.rarityFilter(env,{nowMs:now});
+ if(!rare.available)return [];
+ // Priority only: a failed read leaves the ordinary page.
+ try{return (await PublishedEpg.readFindsPage(env,{...input,filmPredicate:rare.where('pe.film_id'),limit:FINDS_RARE_CANDIDATES})).tmdbIds;}
+ catch{logFindsStage('rare','error');return [];}
+}
 // AIR-1272 / ADR 0322: `films[].rarity` of the list answers; absent while the projection gives no answer (and in the vm stand-in without the reader).
 async function attachAiringRarity(env,films,nowMs){if(typeof AiringRarityRead!=='undefined')await AiringRarityRead.attachRarity(env,films,{nowMs});}
 async function catalogAvailableRoute(env,request,options={}){
@@ -1074,12 +1083,15 @@ async function catalogAvailableRoute(env,request,options={}){
    try{
     if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
     const input=findsPageInput(publication,query,now,predictionScope);
+    // AIR-1274 (ADR 0322): the best «rare guests» of the same conditions, picked by their own bounded page statement before any LIMIT, so the block can keep a slot for one that the
+    // rating order leaves outside the page. No answer from the projection: no extra read and the page is as before. A paged consumer (`pageLimit`) is not widened.
+    const rareIds=await findsRareCandidates(env,input,query,options,now);
     // The page is picked first, so the by-film read covers the showings of its Films only, not of every Film of the window. It runs for an empty page too: a window that cannot be read is refused, not empty.
     let page=await PublishedEpg.readFindsPage(env,input),showings;
     // AIR-1155: the page statement runs again in the batch of the by-`film.id` read, so the page and its showings are one snapshot (ADR 0267). The carry run is picked again inside the batch; a replay
     // mark written between the two picks, or a page that gained a Film between the two reads, is read once more.
     for(let attempt=0;attempt<2;attempt++){
-     const asked=new Set(page.tmdbIds),only=PublishedEpg.findsShowingsRows(page.tmdbIds);
+     const wantedIds=[...new Set([...page.tmdbIds,...rareIds])],asked=new Set(wantedIds),only=PublishedEpg.findsShowingsRows(wantedIds);
      page=await PublishedEpg.readFindsPage(env,input,{execute:async(sql,params)=>{
       showings=await AvailabilityReader.readShowsByTmdb(env,{nowMs:now,programmeRunId:pinnedRunId,only,also:{sql,params}});
       if(showings.status!=='ok')throw showings.cause||Object.assign(new Error(showings.reason),{code:'published_epg_unavailable'});
@@ -1090,7 +1102,7 @@ async function catalogAvailableRoute(env,request,options={}){
     if(options.observe)options.observe.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
-    pageTmdbIds=page.tmdbIds;
+    pageTmdbIds=[...new Set([...page.tmdbIds,...rareIds])];
     showsByTmdb=showings.showsByTmdb;
    }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
