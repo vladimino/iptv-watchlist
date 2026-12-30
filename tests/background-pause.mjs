@@ -16,6 +16,13 @@ assert.equal(await backgroundHeld(env, 'epg'), null);
 assert.deepEqual(await readBackgroundPause(env), {available: false, reason: 'schema_missing', rows: {}});
 assert.equal(await backgroundHeld({DB: {prepare: () => { throw new Error('D1_ERROR: overloaded'); }}}, 'epg'), 'unreadable');
 assert.equal(await backgroundHeld({}, 'epg'), null);
+{
+  // AIR-1306: one failed read is repeated; only a read that keeps failing holds the step.
+  let calls = 0;
+  const flaky = {DB: {prepare: () => ({bind: () => ({all: async () => { if (++calls === 1) throw new Error('D1_ERROR: overloaded'); return {results: []}; }})})}};
+  assert.equal(await backgroundHeld(flaky, 'epg'), null);
+  assert.equal(calls, 2);
+}
 
 const refused = migrated(108);
 assert.throws(() => sql(refused, M110), 'follows a complete 109 only');

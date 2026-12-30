@@ -7,7 +7,7 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 const worker=fs.readFileSync('src/worker.js','utf8');
 const classifier=worker.slice(worker.indexOf('function readRefusalCauseClass('),worker.indexOf('// AIR-649: the cause line'));
 const lines=[],capture=text=>lines.push(JSON.parse(text));
-const context=vm.createContext({console:{log:capture,warn:capture},Date,Math,JSON,Promise,Object,String,Number,Array,Set,Map,RegExp,Error});
+const context=vm.createContext({console:{log:capture,warn:capture},Date,Math,JSON,Promise,setTimeout,Object,String,Number,Array,Set,Map,RegExp,Error});
 vm.runInContext(classifier,context);
 vm.runInContext(scoped('src/background-pause.js','BackgroundPause'),context);
 const failing={prepare(){throw new Error('D1_ERROR: D1 DB is overloaded. secret-detail');}};
