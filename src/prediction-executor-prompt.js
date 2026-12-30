@@ -36,7 +36,9 @@ export function cleanProbe(answer){
   dimensions[key]=[PROBE_VALUES.includes(value)?value:'unknown',sourceOf(source)];
  }
  const named=(value,allowed)=>[...new Set((Array.isArray(value)?value:[]).map(item=>[item].flat()[0]).filter(item=>allowed.includes(item)))];
- return {dimensions,humorStyles:named(answer.humorStyles,PROBE_HUMOR).slice(0,4),mechanics:named(answer.mechanics,PROBE_MECHANICS)};
+ const mechanics=new Map();
+ for(const entry of Array.isArray(answer.mechanics)?answer.mechanics:[]){const [name,source]=[entry].flat();if(PROBE_MECHANICS.includes(name)&&!mechanics.has(name))mechanics.set(name,[name,sourceOf(source)]);}
+ return {dimensions,humorStyles:named(answer.humorStyles,PROBE_HUMOR).slice(0,4),mechanics:[...mechanics.values()]};
 }
 
 export const PREDICT_SYSTEM=`Ты предсказываешь личную оценку фильма одним конкретным зрителем (шкала 0.5-5, шаг 0.5). Он этот фильм ещё не оценил.

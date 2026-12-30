@@ -183,7 +183,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
 const STEP={retries:{limit:1,delay:'30 seconds'},timeout:'10 minutes'};
 // A Film step is never repeated: its paid calls are not paid twice.
 const FILM_STEP={retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'};
-const COMPARE_STEP={...FILM_STEP,timeout:'20 minutes'};
+const COMPARE_STEP={...FILM_STEP,timeout:'30 minutes'};
 const plain=id=>String(id).replaceAll('--',':');
 
 // `ports` (src/enrichment.js `predictionExecutorPorts`): `post(path,body)` is the batch API, `shadowPlan(size)` the read-only selection with its model view, `validate(item,film)` the submit's pure validators.
