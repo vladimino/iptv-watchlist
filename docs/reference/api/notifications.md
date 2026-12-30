@@ -82,7 +82,7 @@ The switches are on `/admin/settings` ([AIR-1188](https://trello.com/c/SZtYeaWK)
 
 ## Person subscriptions (`person-subscriptions/1`, stage 2)
 
-An `anticipated` notification needs an availability episode that opened after the bell was set. For a subscribed Film a new episode opens after 3 covered days with no known show, for every other Film after 14 ([ADR 0291 amendment 4](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-4-2026-12-25-air-1153-a-shorter-gap-for-a-subscribed-film), AIR-1153).
+An `anticipated` notification needs an availability episode that opened after the bell was set. For a subscribed Film a new episode also opens when it returns after 3 covered days out of the programme (its last known show that long past); while a show is still ahead, further listings do not notify again. Every other Film needs 14 covered days ([ADR 0291 amendment 8](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-8-2026-12-30-air-1153-the-short-gap-is-an-absence-from-the-programme), AIR-1153).
 
 The `person` reason is added only for a Film that is unwatched and, like `find`, not in the Watchlist (AIR-1149; a merged Film family counts as one). An unreadable Personal or Watchlist authority skips the kind for that run. Reasons stored earlier stay.
 

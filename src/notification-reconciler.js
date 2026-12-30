@@ -422,17 +422,25 @@ async function pass(env,{nowMs,predictions,read,only=null}){
  const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.short||film.unsure)[0]).filter(value=>value!=null);
  const days=froms.length?coveredDays(await many(db,COVERAGE_SQL,[iso(froms.reduce((a,b)=>Math.min(a,b))-GENERATION_REACH_MS)])):new Set();
  const gapAlong=(chain,needed)=>chain.some((start,at)=>at>0&&coveredBetween(days,chain[at-1],start)>=needed);
- // A Film whose answer depends on the unreadable subscriptions is left untouched: advancing its last known show would lose the episode. A later pass decides it.
- for(const [filmId,film] of films){
-  if(film.unsure&&gapAlong(chainOf(filmId,film,true),rules.anticipatedGapDays)&&!gapAlong(chainOf(filmId,film,false),rules.gapDays))films.delete(filmId);
- }
  const generation=await one(db,GENERATION_SQL,[window.marker.programmeRunId]);
  const published=Date.parse(generation?.published_at??generation?.created_at??'');
  if(!Number.isFinite(published))return {outcome:'generation_unreadable',mode};
  const generationAt=iso(published);
 
+ // ADR 0291 amendment: the short gap is an absence, not a distance between two show dates. The Film must have had no known show for that many covered days up to its
+ // reappearance (the publication that lists it again, or the new show if that is earlier); while its last known show is still ahead it never left the programme. The long rule also applies to a subscribed Film.
+ const opens=(filmId,film,short)=>{
+  if(gapAlong(chainOf(filmId,film,false),rules.gapDays))return true;
+  const chain=short?chainOf(filmId,film,true):[];
+  return chain.length>1&&coveredBetween(days,chain[0],Math.min(published,chain[1]))>=rules.anticipatedGapDays;
+ };
+ // A Film whose answer depends on the unreadable subscriptions is left untouched: advancing its last known show would lose the episode. A later pass decides it.
  for(const [filmId,film] of films){
-  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.short),film.short?rules.anticipatedGapDays:rules.gapDays);
+  if(film.unsure&&opens(filmId,film,true)&&!opens(filmId,film,false))films.delete(filmId);
+ }
+
+ for(const [filmId,film] of films){
+  const held=film.held,gap=opens(filmId,film,film.short);
   film.last=Math.max(held?.last??0,film.latest);
   if(mode!=='normal'){
    film.silent=1;
