@@ -1,10 +1,11 @@
 // AIR-1282 (E3a): the research arms of a named shadow run: queries, the public-opinion filter, the ten observed aspects and the bounded reading of
 // author publications. No normal run uses any of it.
-import {USER_AGENT} from './prediction-executor-sources.js';
+import {USER_AGENT,readCapped} from './prediction-executor-sources.js';
 import {FACTS_SYSTEM,PREDICT_SYSTEM} from './prediction-executor-prompt.js';
 
-// A current research; B execution query; C B + an adaptive second query; D C + up to three author publications.
-export const ARMS=Object.freeze(['A','B','C','D']);
+// A current research; B critics' reviews query; C B + the general query on a gap; D C + up to three author publications; E B + Kinopoisk viewer
+// reviews only when the search gave no review evidence.
+export const ARMS=Object.freeze(['A','B','C','D','E']);
 // One result of a Film carries its model inputs; three Films keep a run's output within the Workflow limit.
 export const MAX_ARM_FILMS=3;
 export const ARM_FACTS_TOKENS=4000;
@@ -129,14 +130,14 @@ export function withoutPublicOpinion(value){
 
 // An observation counts only when it names a source that was read; the model's own knowledge and bare metadata confirm nothing.
 // `count` numbered materials, of which the first `excerpts` are search excerpts and the rest publication texts.
-export function cleanAspects(answer,wiki,count,excerpts=count){
+export function cleanAspects(answer,wiki,count,excerpts=count,after='publication'){
  return Object.fromEntries(Object.keys(ASPECTS).map(key=>{
   const entry=Array.isArray(answer?.[key])?answer[key]:[answer?.[key]],raw=typeof entry[0]==='string'?entry[0].trim():'';
   if(raw==='not_applicable')return [key,{status:'not_applicable'}];
   const text=withoutPublicOpinion(raw.slice(0,300));
   if(!text||text==='unknown')return [key,{status:'missing'}];
   const n=Number(entry[1]),source=Number.isInteger(n)&&n>0&&n<=count?n:entry[1]==='wiki'&&wiki?'wiki':null;
-  return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?'publication':'snippet'}];
+  return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?after:'snippet'}];
  }));
 }
 // Databases and aggregators hold both reviews and bare title cards (their pages are never fetched). A page there is a review by its address
@@ -154,9 +155,9 @@ export function reviewPage(row,metadata,titles){
 }
 // Whether anything about execution came from a read page or from the excerpt of a review page; the encyclopedia and title cards tell the plot.
 // A plot-only excerpt of a real review site still counts: nothing here reads what the excerpt says.
-export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='snippet'&&reviewPage(rows[one.source-1],metadata,titles));
+export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='viewer_review'||one.basis==='snippet'&&reviewPage(rows[one.source-1],metadata,titles));
 // A search excerpt is not a read review: the three bases are counted apart.
-export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
+export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication','viewer_review'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));
 
 // Author publications only: encyclopedias, databases, aggregators, social networks and shops are not.
@@ -267,4 +268,47 @@ export async function readPublications(candidates,fetchImpl=fetch){
   read.push({candidate,...page});
  }
  return read;
+}
+
+// The arm E fallback (ADR 0332): viewer reviews of the unofficial Kinopoisk API, which allows 500 requests a day. At most two API requests a Film
+// (the id search only without a Wikidata id), the first page of reviews only, bounded text. No failure here fails a Film or a run.
+const KINOPOISK_API='https://kinopoiskapiunofficial.tech/api/v2.2/films';
+export const MAX_REVIEWS=10,REVIEW_CHARS=1500,REVIEWS_CHARS=12000;
+// a sentence with a viewer's own score, in digits or words
+const OWN_SCORE=/\d+(?:[.,]\d+)?\s*(?:\/\s*(?:5|10|100)(?!\d)|из\s+(?:5|10|100|пяти|десяти)(?!\d)|балл|зв[её]зд)|(?:один|два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:из\s+(?:пяти|десяти)|балл|зв[её]зд)|(?:оценка|ставлю|поставлю|поставил[а]?)[^.!?\d]{0,30}\d|\b\d+(?:[.,]\d+)?\s+out of\s+(?:5|10)\b/i;
+export const withoutScores=text=>withoutPublicOpinion(String(text??'').replace(/<[^>]*>/g,' ').split(/(?<=[.!?…]["”»’)\]]?)\s+|\n+/).filter(sentence=>!OWN_SCORE.test(sentence)).join('\n'));
+async function readJson(fetchImpl,url,headers){
+ try{
+  const response=await fetchImpl(url,{headers,signal:AbortSignal.timeout(PAGE_TIMEOUT_MS)});
+  return {status:response.status,body:response.ok?await readCapped(response,1_000_000):null};
+ }catch{return {status:0,body:null};}
+}
+const kinopoiskId=value=>/^[1-9]\d{0,9}$/.test(String(value??''))?String(value):null;
+// {failed} when nothing was observed; otherwise {id, reviews}, with no id and no review when Kinopoisk does not know the Film.
+// The author, the review's positive or negative type and its votes are never taken: they are verdicts or personal data.
+export async function readKinopoiskReviews(env,{wikidataId,imdbId},fetchImpl=fetch){
+ if(!env.KINOPOISK_API_KEY)return {failed:'no_key'};
+ const headers={'X-API-KEY':env.KINOPOISK_API_KEY,Accept:'application/json'};
+ let id=null;
+ if(/^Q\d+$/.test(wikidataId??'')){
+  const claim=await readJson(fetchImpl,'https://www.wikidata.org/w/api.php?action=wbgetclaims&property=P2603&format=json&entity='+wikidataId,{'User-Agent':USER_AGENT,Accept:'application/json'});
+  id=kinopoiskId(claim.body?.claims?.P2603?.[0]?.mainsnak?.datavalue?.value);
+ }
+ if(!id){
+  if(!/^tt\d+$/.test(imdbId??''))return {failed:'film_id_unknown'};
+  const found=await readJson(fetchImpl,KINOPOISK_API+'?imdbId='+imdbId,headers);
+  if(!Array.isArray(found.body?.items))return {failed:'api_unavailable',status:found.status};
+  id=kinopoiskId(found.body.items.find(item=>item?.imdbId===imdbId)?.kinopoiskId);
+  if(!id)return {id:null,reviews:[]};
+ }
+ const page=await readJson(fetchImpl,KINOPOISK_API+'/'+id+'/reviews?page=1',headers);
+ if(!Array.isArray(page.body?.items))return {failed:'api_unavailable',status:page.status};
+ const reviews=[];let chars=0;
+ for(const item of page.body.items){
+  if(reviews.length>=MAX_REVIEWS||chars>=REVIEWS_CHARS)break;
+  const whole=withoutScores([item?.title,item?.description].filter(Boolean).join('.\n')),text=whole.slice(0,Math.min(REVIEW_CHARS,REVIEWS_CHARS-chars));
+  if(!text)continue;
+  chars+=text.length;reviews.push({url:'https://www.kinopoisk.ru/film/'+id+'/reviews/',access:whole.length>text.length?'partial':'full',text});
+ }
+ return {id,reviews};
 }

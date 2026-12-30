@@ -114,9 +114,55 @@ async function armCases({env,run,prompts,predicted,count}){
   const fallback=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;
   assert.deepEqual([queries.length,queries[1].endsWith('film plot ending review'),fallback.C.sameAs],[2,true,'B']);
   assert.ok(fallback.B.sources.filter(source=>source.query).every(source=>source.query===queries[1]),'a foreign page reaches no model');
-  for(const payload of [{filmIds:[predicted],arms:['E']},{filmIds:[predicted],arms:[]},{filmIds:[1,2,3,4].map(n=>'film:'+n),arms:'A'},{filmIds:[predicted],arms:'A',compareModels:[]}])assert.equal((await run(payload)).reason,'invalid_arm_run',JSON.stringify(payload));
+  for(const payload of [{filmIds:[predicted],arms:['F']},{filmIds:[predicted],arms:[]},{filmIds:[1,2,3,4].map(n=>'film:'+n),arms:'A'},{filmIds:[predicted],arms:'A',compareModels:[]}])assert.equal((await run(payload)).reason,'invalid_arm_run',JSON.stringify(payload));
   assert.deepEqual(writes(),before,'a research arm writes no prediction, run or research');
+  await reviewArm({env,run,predicted,aspects,queries,inputs});
  }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
+}
+
+// Arm E: the review search, and Kinopoisk viewer reviews only when it left no review observation; no score to the model, no review text in the
+// output, and no failure of the run.
+async function reviewArm({env,run,predicted,aspects,queries,inputs}){
+ const saved=globalThis.fetch,calls=[],answered=env.AI.run,mark='The father chooses his daughter in the last scene.';
+ let claim='77407',status=200,searchEvidence=false;
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input?.url??input);
+  if(url.includes('wbgetclaims')){calls.push(url);return Response.json({claims:claim?{P2603:[{mainsnak:{datavalue:{value:claim}}}]}:{}});}
+  if(url.startsWith('https://api.themoviedb.org/')){const body=await (await saved(input,init)).json();return Response.json({...body,external_ids:{...body.external_ids,imdb_id:'tt1'}});}
+  if(!url.startsWith('https://kinopoiskapiunofficial.tech/'))return saved(input,init);
+  calls.push(url);assert.equal(init.headers['X-API-KEY'],'test-key');
+  if(status!==200)return new Response('',{status});
+  if(url.includes('?imdbId=tt1'))return Response.json({items:[{kinopoiskId:5,imdbId:'tt1'}]});
+  return Response.json({total:1,items:[{type:'POSITIVE',author:'Somebody',title:'Отзыв',description:mark+' Моя оценка 7 из 10. Восемь из десяти. Фильм вторичен.'}]});
+ };
+ // excerpts are 1-3; the review is the material after them. Without search evidence every observation of the search rests on the article.
+ env.AI.run=async(model,input)=>{
+  const out=await answered(model,input);
+  if(!input.messages[0].content.startsWith('Извлеки'))return out;
+  const reviewed=input.messages[1].content.includes('(отзыв зрителя'),source=reviewed?4:searchEvidence?1:'wiki';
+  return {...out,response:JSON.stringify({...JSON.parse(out.response),aspects:Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The father chooses his daughter.',source]]))})};
+ };
+ const arm=async()=>{inputs.length=0;calls.length=0;queries.length=0;const out=await run({filmIds:[predicted],arms:['E']});assert.equal(out.status,'done');assert.ok(queries.length>=1&&queries.length<=2);return [out,out.results[0].arms.E];};
+ try{
+  searchEvidence=true;env.KINOPOISK_API_KEY='test-key';
+  assert.deepEqual([(await arm())[1].kinopoisk,calls],[{fired:false,reason:'search_has_review_evidence'},[]]);
+  searchEvidence=false;delete env.KINOPOISK_API_KEY;
+  const [,none]=await arm();
+  assert.deepEqual([none.kinopoisk.outcome,none.prediction.confidence,calls],['no_key','low',[]]);
+  env.KINOPOISK_API_KEY='test-key';
+  const [out,read]=await arm(),sent=inputs[1][1].content;
+  assert.ok(sent.includes(mark)&&!/7 из 10|из десяти|вторичен|Somebody|POSITIVE/.test(sent),sent);
+  assert.ok(!JSON.stringify(out).includes(mark)&&!JSON.stringify(out).includes('test-key'),'no review text and no key in the output');
+  assert.deepEqual([read.kinopoisk,read.aspects.finale.basis,calls.length],[{fired:true,reason:'no_review_evidence',outcome:'used',id:'77407',reviews:1},'viewer_review',2]);
+  assert.match(calls[1],/\/films\/77407\/reviews\?page=1$/);
+  claim=null;
+  assert.equal((await arm())[1].kinopoisk.id,'5','without a Wikidata id the API is searched by the IMDb id');
+  assert.equal(calls.length,3,'one claim read, one id search, one reviews request');
+  for(status of [402,429,500]){
+   const [,skipped]=await arm();
+   assert.deepEqual([skipped.kinopoisk.outcome,skipped.kinopoisk.status,skipped.rating,inputs.length],['api_unavailable',status,4,2],'the arm goes on with the search');
+  }
+ }finally{globalThis.fetch=saved;env.AI.run=answered;delete env.KINOPOISK_API_KEY;}
 }
 
 // The reading of a publication: https public hosts only, on every hop; capped, typed by access, reprints not counted.
