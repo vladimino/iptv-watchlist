@@ -180,6 +180,59 @@ const ordinary=await call("advanceDiscovery(__env,{caller:'internal',chunkBudget
 assert.equal(ordinary.dayPass,undefined);
 assert.notEqual(ordinary.replayLapAt,finishedLap,'an ordinary series laps the replay again');
 
+// 9a. A daytime chunk that ends after its cheap-pass status and before its final one (here a typed refusal on the score preview) hands the next chunk the
+// same run: the finished laps, the sweep count, the replay statistics and the daytime mark. Production, 30 Dec: new laps during the day and whole chunk budgets
+// spent on a series with almost nothing to do.
+const verified={status:'verified',filmId:'tmdb_5',tmdbId:'5'};
+const seeded={programmeRunId:RUN,hopId:'hop-before',replayAfter:'',replayLapAt:finishedLap,legacyAfter:'',legacyLapAt:finishedLap,bindAfter:'',bindLapAt:finishedLap,
+ legacyRevalidation:{totals:{sweepChunks:7}},replayStats:{programmeRunId:RUN,chunks:9,firstReplayChunkAt:finishedLap},remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0};
+const seed=()=>db.sql("UPDATE discovery_status SET payload_json="+text(JSON.stringify(seeded))+" WHERE id=1");
+const dayRecord={stage:'paused',reason:'due_work',at:PAST,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN};
+const advance=()=>call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+const stored=async()=>json(await run("loadJSON(__env,'epg/discovery-status.json')"));
+const unfinishedChunk=async()=>{
+ run("globalThis.__preview=saveScorePreview;saveScorePreview=async()=>{throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});}");
+ try{return await advance();}finally{run('saveScorePreview=globalThis.__preview');}
+};
+const due=async()=>persist('Continuation',{...(await read('Continuation')).record,retryAt:PAST,nextCatchUpAt:PAST});
+
+await observe('seen',{decision:verified});
+seed();await persist('Continuation',dayRecord);
+assert.equal((await unfinishedChunk()).availabilityRevalidation,true);
+let left=await stored();
+assert.equal(left.checkpoint,'cheap_pass','the chunk left its interim status');
+assert.deepEqual([left.replayLapAt,left.bindLapAt,left.legacyLapAt,left.legacyRevalidation.totals.sweepChunks],[finishedLap,finishedLap,finishedLap,7]);
+assert.equal((await read('Continuation')).record.dayPass,true,'a refused hop keeps the daytime mark');
+await due();
+const after=await advance();
+assert.equal(after.dayPass,true);
+assert.deepEqual([after.replayLapAt,after.bindLapAt,after.legacyLapAt],[finishedLap,finishedLap,finishedLap],'no new lap');
+assert.equal(after.assignment.bulkResting,true);
+assert.equal(after.legacyRevalidation.totals.sweepChunks,7,'the sweep allowance is not reset');
+assert.deepEqual([after.replayStats.firstReplayChunkAt,after.replayStats.chunks,after.replayStats.unfinishedChunks],[finishedLap,9,1]);
+assert.equal((await read('Continuation')).record.stage,'complete','nothing to do ends the series: '+JSON.stringify(after));
+
+// 9b. The same with a name the unfinished chunk could have verified: the replay laps once more (decision 5 is the repair), from the first key.
+await observe('due',{decision:waiting(PAST)});
+seed();await persist('Continuation',dayRecord);
+await unfinishedChunk();
+left=await stored();
+assert.deepEqual([left.replayLapAt,left.replayAfter,left.bindLapAt,left.legacyLapAt],[null,'',finishedLap,finishedLap]);
+await due();
+const repaired=await advance();
+assert.equal(repaired.assignment.bulkResting,false);
+assert.equal(repaired.legacyRevalidation.resting,true);
+
+// 9c. A hop that never reached its checkpoint: the running record, the resumed chunk and the fail-closed record all keep the mark.
+await observe('seen',{decision:verified});
+for(const interruptions of [0,1]){
+ seed();await persist('Continuation',{...dayRecord,stage:'running',reason:null,hopId:'hop-killed',dayPass:true,...(interruptions?{interruptions}:{})});
+ const resumed=await advance();
+ const record=(await read('Continuation')).record;
+ if(interruptions){assert.equal(record.reason,'interrupted');assert.equal(record.dayPass,true);}
+ else{assert.equal(resumed.dayPass,true,JSON.stringify(resumed));assert.equal(resumed.assignment.bulkResting,true);}
+}
+
 // 10. A daytime chunk that verified a name but could not write its showings asks for the replay again and does not complete.
 const found={id:901,title:'Film missed',original_title:'Film missed',release_date:'2001-06-01',runtime:100,overview:'x',genres:[{id:18,name:'Drama'}],credits:{cast:[],crew:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
 tmdb=url=>url.includes('/search/')?{total_pages:1,results:[found]}:found;

@@ -20,7 +20,7 @@ function adminPersonCard(item){
  const fallback=item.nameFallback&&typeof item.nameFallback.value==='string'?item.nameFallback.value:null;
  return {
   id:item.personId,name,nameState:item.nameState||'resolved',nameTier:item.nameTier||null,nameFallback:fallback,nameConflict:item.nameConflict&&Array.isArray(item.nameConflict.candidates)?item.nameConflict.candidates:null,
-  originalName:item.originalName??null,roles:Array.isArray(item.roles)?item.roles:[],matched:item.matched&&typeof item.matched==='object'?item.matched:null,matchedStale:item.matchedStale===true,
+  originalName:item.originalName??null,roles:Array.isArray(item.roles)?item.roles:[],...(item.gender?{gender:item.gender}:{}),matched:item.matched&&typeof item.matched==='object'?item.matched:null,matchedStale:item.matchedStale===true,
   indexed:item.indexed||null,
  };
 }

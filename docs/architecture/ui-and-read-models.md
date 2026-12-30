@@ -393,4 +393,6 @@ One reader, `src/airing-rarity-read.js`, over the shared predicate of `src/airin
 
 The [rare notification types](../reference/api/notifications.md#rare-reasons-adr-0322) (AIR-1275) appear after their activation: the groups «Редкий гость» and «Редкие находки» with the same comet mark, their type filters (hidden until the feed counts them) and two switches on `/admin/settings`.
 
-The comet has one definition, `rareCometSVG` of `public/rare-comet.js`; the build appends it to the served `app.js` and `notifications.js`.
+**`/films` and the Person filmography.** A card carries the same tag in its tag row only for a `rare` Film with a current or upcoming show (`programme` `archive` or `soon` of the same answer), never for a rare Film without one (`PersonPage.rareHTML`). The «Похожие фильмы» cards of the Film page apply the same rule with the same renderer to watchlist and catalog candidates, under the genres line, from the `rarity` and shows the answers already carry; selection and ranking do not read it. `/films` and «Программа» also offer the [«Редкие гости» filter](../reference/domain/programme-filters.md#редкие-гости), applied server-side by the search read and by the guide index.
+
+The comet and the tag have one definition each, `rareCometSVG` and `rareTag` of `public/rare-comet.js`; the build appends it to the served `app.js` and `notifications.js`.

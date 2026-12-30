@@ -6,7 +6,7 @@
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2514#issuecomment-8203041433  
 **Related work:** [AIR-1276](https://trello.com/c/dYDnb44s)  
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md) and [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md): their rule that the MCP action keeps its refusals and adds nothing)  
-**Superseded by:** None
+**Superseded by:** None (decision 2 amended in part by [ADR 0326](0326-one-confirmation-may-answer-a-packet-of-limb-records.md))
 
 ## Context
 

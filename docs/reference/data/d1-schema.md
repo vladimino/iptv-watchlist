@@ -1429,3 +1429,17 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 | `needs_refill` | cleared only by a completed fill |
 | `repair_run`, `repair_epoch` | the history repair protocol of the ADR; every step or fill write requires `repair_run IS NULL` and the epoch read before computing |
 | `strict_from_day`, `early_covered_days` | the coverage boundary and the JSON array of covered days before it; set together |
+
+## Person source gender (migration 0123, not applied)
+
+[`migrations/0123_person_gender_source.sql`](../../../migrations/0123_person_gender_source.sql) (AIR-1291) follows a complete version 122 and adds one STRICT table, no row ([apply runbook](../../runbooks/person-gender-schema-apply.md)).
+
+| Column | Meaning |
+| --- | --- |
+| `record_id` | the member record that carries the looked-up key (references `person_record`); no `person_id` copy, so a merge or split moves it with the record |
+| `source` | `tmdb` or `wikidata`; primary key with `record_id` |
+| `gender` | `female`, `male`, `other` or `unknown` (the source states none) |
+| `observed_at` | observation time; an older observation never replaces a newer one |
+
+The only writer is the Person Enrichment writer, in the fenced batch of the name or portrait effect whose response stated the gender. The effective gender is computed at read time ([canonical Person](../domain/canonical-person.md#gender)).
+

@@ -231,6 +231,7 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 | `discovery_reconsider` | `key`, `pin?` | `key`, `pin` | decision digest ([contract](#discovery-reconsideration-discovery_reconsider1)) |
 | `discovery_identity_correct` | `key`, `pin?` | `key`, `pin`, `effect`, `tmdbId`, `basis`, `supersedes?`, `manualChoice?`, `addFilm?` ([ADR 0320](../../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md)) | decision digest |
 | `discovery_not_film` | `key` | `key`, `notFilm`, `expectedDecisionHash` | decision hash |
+| `discovery_answer_packet` | `items` | `items` (each with `expectedDecisionHash`; [ADR 0326](../../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [contract](mcp.md)) | digest of the list; the framework issues it, one hour |
 | `discovery_added_film_remove` | `key`, `requestId` | `key`, `requestId` | the assign is revoked and the Film's removal conditions |
 | `discovery_identity_revoke` | `key`, `requestId` | `key`, `pin`, `requestId`, `basis` | decision digest and revoke provenance |
 | `discovery_identity_group_assign` | `tmdbId` | `tmdbId`, `pin`, `keys`, `basis` | per-key digest and the group barrier |
@@ -412,7 +413,7 @@ There is **no per-film queue write for a prediction**, and none is to be declare
 | In flight or run active | It would race the live run |
 | Index inconsistent, outside the programme and catalog | The cause is the view index or the identity subsystem |
 
-The queue object has several writers: the prediction runner's routes and `POST /api/enrichment/queue/reconcile`. Every one of them writes conditionally on the etag it read and rebuilds on conflict, carrying forward the `retries` of the queue it last read ([queue writes](prediction-runner.md#queue-writes), [ADR 0064](../../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31). A retry override stored inside the queue would still be dropped by the next rebuild, because a rebuild keeps only the records of outstanding films and derives everything else. A targeted prediction writer therefore needs a durable design of its own that `refreshPredictionQueue` honours. [ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md) (Accepted) is that design; the limb panel still offers no control.
+Historical (AIR-892 removed the legacy runner, `queue/reconcile` and every queue writer; the paragraph records why a queue override was never enough). The queue object had several writers: the prediction runner's routes and `POST /api/enrichment/queue/reconcile`. Every one of them writes conditionally on the etag it read and rebuilds on conflict, carrying forward the `retries` of the queue it last read ([queue writes](prediction-runner.md#queue-writes), [ADR 0064](../../adr/0064-prediction-queue-conditional-writes.md), Accepted 2026-10-31). A retry override stored inside the queue would still be dropped by the next rebuild, because a rebuild keeps only the records of outstanding films and derives everything else. A targeted prediction writer therefore needs a durable design of its own that `refreshPredictionQueue` honours. [ADR 0165](../../adr/0165-scoped-prediction-recovery-intent.md) (Accepted) is that design; the limb panel still offers no control.
 
 ### Scoped prediction recovery intent
 

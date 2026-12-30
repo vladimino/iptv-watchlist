@@ -446,7 +446,7 @@ const refused=(promise,code)=>assert.rejects(promise,error=>error instanceof S.F
  }
 }
 
-// ---- caller level: the real `readFilmState` / `readFilmStateCurrent` of src/enrichment.js and the real per-film diagnostic read, with the seam defined / undefined --------------------------------------------------------------------
+// ---- caller level: the real `readFilmState` of src/enrichment.js and the real per-film diagnostic read, with the seam defined / undefined --------------------------------------------------------------------
 const loads=[];
 const context=vm.createContext({Date,Map,Set,JSON,Promise,encodeURIComponent,decodeURIComponent,Error,
  loadJSON:async(env,key,options)=>{loads.push([key,options?.currentOnly===true]);return key.endsWith('fingerprint.json')?{legacy:'fingerprint',fingerprintHash:'legacy-hash'}:{current:{legacy:'prediction'},history:[]};}});
@@ -462,9 +462,9 @@ const env={};
  route={route:'legacy',token:'m1'};resolved=[];
  context.PredictionFilmState={readerFor:()=>reader};
  const before=statements.length;
- const legacyRead=await context.readFilmStateCurrent(env,'film:1');
+ const legacyRead=await context.readFilmState(env,'film:1');
  assert.equal(legacyRead.predictions.current.legacy,'prediction');
- assert.deepEqual(loads.map(l=>l[1]),[false,true],'currentOnly is preserved on the old path');
+ assert.equal(loads.length,2);
  assert.deepEqual(resolved,[]);assert.equal(statements.length,before);
  // legacy -> film_id while the actual loadJSON runs: refused, the stale old answer is not returned
  loads.length=0;route={route:'legacy',token:'m1'};
@@ -475,13 +475,13 @@ const env={};
  // film_id route: the addressed adapter answers; the old authority (R2 documents, queue, aliases) is never read
  loads.length=0;route={route:'film_id',token:'m2'};
  const state=await context.readFilmState(env,'film:1');
- const currentOnly=await context.readFilmStateCurrent(env,'tmdb_11');
+ const currentOnly=await context.readFilmState(env,'tmdb_11');
  assert.equal(loads.length,0,'no loadJSON (R2 / whole-document / alias) read under film_id');
  assert.equal(state.predictions.current.filmId,'film:1');assert.equal(currentOnly.predictions.current.filmId,'film:1');
  assert.equal(state.fingerprint.fingerprintHash,regenerated.fingerprintHash);
  // unknown never falls back: the existing callers' "unavailable" path takes it
  await assert.rejects(()=>context.readFilmState(env,'tmdb_12'),S.FilmStateError);
- await assert.rejects(()=>context.readFilmStateCurrent(env,'film:5'),S.FilmStateError);
+ await assert.rejects(()=>context.readFilmState(env,'film:5'),S.FilmStateError);
  failBatch=new Error('d1 down');
  await assert.rejects(()=>context.readFilmState(env,'film:1'),S.FilmStateError);
  failBatch=null;
@@ -489,9 +489,9 @@ const env={};
  assert.equal(loads.length,0,'an unknown Film is not answered from the old authority');
  assert.deepEqual((await context.readFilmState(env,'film:2')),{fingerprint:null,predictions:null});
  // the per-film recovery read side expression (src/admin/prediction-recovery-intent.js) and the diagnostic record read
- const intent=await context.readFilmStateCurrent(env,'film:6').then(s=>({status:'recorded',prediction:s?.predictions?.current??null,fingerprint:s?.fingerprint??null}),()=>({status:'unavailable'}));
+ const intent=await context.readFilmState(env,'film:6').then(s=>({status:'recorded',prediction:s?.predictions?.current??null,fingerprint:s?.fingerprint??null}),()=>({status:'unavailable'}));
  assert.equal(intent.status,'recorded');
- assert.equal(await context.readFilmStateCurrent(env,'film:3').then(()=>'ok',()=>({status:'unavailable'})).then(x=>x.status),'unavailable');
+ assert.equal(await context.readFilmState(env,'film:3').then(()=>'ok',()=>({status:'unavailable'})).then(x=>x.status),'unavailable');
  assert.equal((await context.predictionDiagnosticReadRecord(env,'film:6')).status,'recorded');
  assert.equal((await context.predictionDiagnosticReadRecord(env,'film:5')).status,'unavailable');
  // a DEFINED global whose reader is missing is a misconfiguration, not an unwired bundle: it throws and reads nothing (no fallback)
@@ -507,18 +507,11 @@ const env={};
  assert.doesNotMatch(source,/^\s*import\b/m,'the adapter imports nothing: the facade, the resolver and the identity bridge are injected');
  assert.doesNotMatch(source.replace(/\/\/.*$/gm,''),/\b(BUCKET|loadJSON|saveJSON|INSERT|UPDATE|DELETE|prediction_queue|prediction_pointer)\b/i,'no R2, legacy document or write access');
  await assertBundleReachability('src/film-prediction-film-state.js',{allowed:['src/enrichment.js']});
- // the traced callers of the two readers (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md): every one still goes through readFilmState / readFilmStateCurrent
+ // the traced callers of the reader (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md). AIR-892 retired the legacy submit and recovery preview: the per-film diagnostic read is left, and
+ // nothing consumes `predictions.history` of a state any more
  const enrichment=fs.readFileSync('src/enrichment.js','utf8').split('\n');
- const hits=enrichment.flatMap((line,i)=>/\breadFilmState(Current)?\(env,/.test(line)&&!/^async function/.test(line)?[i+1]:[]);
- assert.equal(hits.length,1,'src/enrichment.js single-Film callers of readFilmState / readFilmStateCurrent (a submit item): '+hits.join(','));
- assert.equal(enrichment.filter(line=>/\bwithFilmStates\(env,/.test(line)&&!/^async function (withFilmStates)\b/.test(line)).length,8,'the bulk callers read under one route pin (P11a W5)');
+ assert.equal(enrichment.filter(line=>/\bwithFilmStates\(env,/.test(line)&&!/^async function (withFilmStates)\b/.test(line)).length,3,'the bulk callers read under one route pin (P11a W5)');
  assert.match(fs.readFileSync('src/prediction-diagnostics.js','utf8'),/readFilmState\(env,id\)/);
- assert.match(fs.readFileSync('src/admin/prediction-recovery-intent.js','utf8'),/readFilmStateCurrent\(readEnv,id\)/);
- // the only consumer of `predictions.history` of a state is the legacy submit writer (P6); it fails closed on the omitted-history marker, and no other caller reads it
- const readers=['src/enrichment.js','src/prediction-diagnostics.js','src/admin/prediction-recovery-intent.js'].flatMap(name=>fs.readFileSync(name,'utf8').split('\n').flatMap((text,i)=>/state\??\.predictions\??\.history(?![A-Za-z])/.test(text)?[name+':'+(i+1)]:[]));
- assert.equal(readers.length,1,readers.join(','));
- const writer=fs.readFileSync('src/enrichment.js','utf8').split('\n');
- const at=Number(readers[0].split(':')[1]);
- assert.match(writer[at-2],/historyOmitted\)throw new Error\('prediction_history_unavailable'\)/,'the guard sits immediately before the history read');
+ assert.doesNotMatch(enrichment.join('\n'),/state\??\.predictions\??\.history(?![A-Za-z])/);
 }
 console.log('film-prediction-film-state: ok');

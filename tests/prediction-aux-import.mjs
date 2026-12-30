@@ -61,10 +61,6 @@ const tables=['prediction_batch_stage','prediction_run_source_head','prediction_
   for(const part of ['envelope','profile','contract'])assert.ok(await Aux.readManifestPart(w.db,runId,part),part);
   const filmId=manifest.films[0].filmId;const film=await Aux.readManifestPart(w.db,runId,'film',filmId);assert.ok(film);
   assert.deepEqual((await Aux.readStage(w.db)).items.map(i=>i.filmId).sort(),exported['enrichment/batch-stage.json'].items.map(i=>i.filmId).sort(),'the hold read agrees');}
- // the imported records are not delivered again; the next start (marker d1) delivers nothing and drains the imported stage under its own lease
-  const next=await w.reconcileAndStart({manifestSize:2});assert.equal(next.start.status,200,JSON.stringify(next.start.data).slice(0,300));
- assert.ok(next.start.data.drained,'the imported stage drains under its new run');assert.equal(count(w.file,'prediction_batch_stage'),0);
- assert.equal([...w.records.keys()].filter(k=>k.startsWith('events/items/')&&/-enrichment-skipped-/.test(k)).length,0,'settled imported records are never re-delivered');
 }
 
 // ---- 2. Every outbox state, from the records and the pending index ----

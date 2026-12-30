@@ -68,7 +68,7 @@ async function reads(db,{authority='d1'}={}){
 vm.runInContext('globalThis.now='+NOW,context);
 const finds=({programme,catalog},completedOnly=true)=>{
  const input={catalog,programme,watchlist:{films:[{id:'member-1',tmdbId:'101'}]},index:Object.fromEntries(Object.keys(catalog).map(id=>[id,facet])),profile:{version:1},metadata:{},programmeRunId:RUN,pinned:true,completedOnly,now:NOW,titleExclusion:{state:'unavailable'}};
- return plain(vm.runInContext('(()=>{const input=Object.assign({},'+JSON.stringify(input)+');input.freshness={indexed:()=>true};input.showsByTmdb=completedShowsByTmdb(input.programme);return catalogAvailable(input).films.map(film=>[film.id,film.shows.map(show=>show.start)]);})()',context));
+ return plain(vm.runInContext('(()=>{const input=Object.assign({},'+JSON.stringify(input)+');input.freshness={indexed:()=>true};input.showsByTmdb=(programme=>{const out=new Map();for(const entry of [...(programme?.films||[]),...(programme?.catalogFilms||[])]){if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;out.set(String(entry.tmdbId),[...(out.get(String(entry.tmdbId))||[]),...entry.shows]);}return out;})(input.programme);return catalogAvailable(input).films.map(film=>[film.id,film.shows.map(show=>show.start)]);})()',context));
 };
 // (a) a scan-confirmed catalog observation: no row yet, so no showing (the legacy record shows are not a source); the replay assigns it and Finds shows it (the typed Film read is tests/film-page-sections.mjs).
 {

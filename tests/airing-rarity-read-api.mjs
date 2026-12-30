@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {attachRarity,filmRarity,rarityByFilm,rarityFilter,RARITY_CLAIMS_SQL,RARITY_CONTEXT_SQL} from '../src/airing-rarity-read.js';
 import {addDays} from '../src/airing-rarity.js';
+import {openAvailabilityWindow} from '../src/availability-reader.js';
+import {searchFilms} from '../src/film-search-reader.js';
+import {guideIndex} from '../src/guide-route.js';
+import {filmCardFacts} from '../src/person-page-route.js';
 import {madridDayKey} from '../src/domain/orchestration-policy.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql as rawSql} from './prediction-d1-flow-lib.mjs';
@@ -85,6 +89,23 @@ const row=(film,days,extra={})=>{
  await attachRarity(env,cards,{nowMs:now});
  assert.deepEqual(cards.map(item=>item.rarity.status),['rare','not_rare','unknown','unknown']);
 
+ // «Редкие гости» on /films: `showing` keeps the Films with a current or upcoming show, inside the read and before the limit. Film 10 is rare and has no show.
+ run("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
+ const bare='film:tmdb:1010';
+ run(`INSERT INTO film (id,contract_version,updated_at) VALUES ('${bare}',1,'${iso(now)}');`+row(bare,daysAgo(2)));
+ run([...films,bare].map((id,n)=>`INSERT OR REPLACE INTO film_search_sort (film_id,unnamed,sort_key) VALUES ('${id}',0,'${id===bare?'0':'f'+n}');`).join(''));
+ const search=async(params)=>(await searchFilms(env,params,{rarity:rarityFilter,availability:openAvailabilityWindow,now:()=>now})).body;
+ const ids=async params=>{const answer=await search(params);assert.ok(answer.items,JSON.stringify(answer));return answer.items.map(item=>item.filmId);};
+ assert.ok((await ids({rare:'1',limit:'50'})).includes(bare));
+ assert.deepEqual(await ids({rare:'true',showing:'true',limit:'50'}),[2,4,5,6].map(film));
+ assert.deepEqual(await ids({rare:'1',showing:'true',limit:'1'}),[film(2)],'cut before the limit');
+ // The same facts reach the /films cards and the «Программа» index.
+ const facts=await filmCardFacts(env,new URLSearchParams([['id',film(2)],['id',bare]]),{nowMs:now});
+ assert.deepEqual(facts.body.films.map(card=>[card.rarity.status,card.programme]),[['rare','soon'],['rare',null]],JSON.stringify(facts.body));
+ const index=async()=>(await guideIndex(env,new URLSearchParams(),{nowMs:now})).body;
+ const guide=await index();
+ assert.equal(guide.facts.rare,'ok',JSON.stringify(guide));
+ assert.deepEqual(guide.films.filter(item=>item[4]===1).map(item=>item[0]).sort(),[2,4,5,6].map(film));
  // The filter cuts before the LIMIT and combines with last chance.
  const where=(await rarityFilter(env,{nowMs:now})).where('pe.film_id');
  const input={programmeRunId:G,generation:1,from:now-96*hour,to:now+24*hour,now,minRating:4,minProbability:.7,limit:2};
@@ -111,6 +132,10 @@ const row=(film,days,extra={})=>{
  run('UPDATE film_airing_rarity_state SET repair_run=\'repair-1\'');
  assert.deepEqual(await rarityFilter(env,{nowMs:now}),{available:false,reason:'repair_in_progress'});
  assert.equal(await rarityByFilm(env,films,{nowMs:now}),null);
+ const closed=await index();
+ assert.ok(!('rare' in closed.facts)&&closed.films.every(item=>item.length===4),'no projection: the index is as before');
+ assert.doesNotMatch(JSON.stringify((await filmCardFacts(env,new URLSearchParams([['id',film(2)]]),{nowMs:now})).body),/rarity/);
+ assert.deepEqual((await search({rare:'1',showing:'true'})).unavailable,[{kind:'filter',facet:'rare',capability:'unavailable',reason:'repair_in_progress'}]);
 }
 
 // ---- the routes of the production bundle: unchanged until the projection answers ----

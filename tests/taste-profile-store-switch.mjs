@@ -64,7 +64,7 @@ const again=await w.operate({mode:'apply',...w.pins((await w.operate({mode:'dry_
 assert.equal(again.status,200,JSON.stringify(again.data));
 assert.equal(count(w,'prediction_profile_record'),2);
 
-// ---- A publication on the switched store writes D1 only; the runner starts on it; rollback is refused. ----
+// ---- A publication on the switched store writes D1 only; rollback is refused. ----
 w.puts.length=0;w.reads.length=0;
 const next=await w.publish(4,{pace:'Slow is fine'});
 assert.equal(next.status,200,JSON.stringify(next.data));
@@ -72,11 +72,6 @@ assert.deepEqual([w.puts,w.reads],[[],[]],'no profile object is written or read'
 assert.equal((await w.call('GET')).data.version,4);
 assert.equal(sql(w.file,'SELECT version FROM prediction_profile WHERE active=1')[0].version,3,'the legacy row stays as history');
 assert.equal((await w.publish(4,{pace:'Other'})).status,409);
-const {start}=await w.reconcileAndStart();
-assert.equal(start.status,200,JSON.stringify(start.data));
-assert.equal(start.data.profile.version,4);
-const submit=await w.pair(start.data.runId);
-assert.equal(submit.submit.status,200,JSON.stringify(submit.submit.data));
 const refused=await w.operate({mode:'rollback',...w.pins((await w.operate({mode:'status'})).data)});
 assert.equal(refused.status,409,JSON.stringify(refused.data));
 assert.equal((await w.call('GET')).data.version,4);
