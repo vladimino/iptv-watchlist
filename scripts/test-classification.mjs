@@ -3049,9 +3049,6 @@ export const FILES={
  "film-prediction-read-facade.mjs": {
   "suite": "core"
  },
- "film-prediction-import-loader.mjs": {
-  "suite": "core"
- },
  "film-prediction-import.mjs": {
   "suite": "core"
  },
@@ -3097,8 +3094,9 @@ export const FILES={
  "film-prediction-runtime-consumers-lib.mjs": {
   "suite": "core"
  },
- "film-prediction-runtime-canary-lib.mjs": {
-  "suite": "core"
+ "film-prediction-runtime.mjs": {
+  "suite": "core",
+  "note": "AIR-892 (ADR 0245): host of the film.id runtime suite on a fenced and flipped world of the real schema: the serving marker of migration 0109 and every film-prediction runtime library entry point. Offline."
  },
  "taste-profile-preview-lib.mjs": {
   "suite": "core"
@@ -3884,10 +3882,6 @@ export const FILES={
   "suite": "core",
   "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
  },
- "prediction-change-capture.mjs": {
-  "suite": "core",
-  "note": "AIR-834 (ADR 0245 P18): the dormant change capture and old-writer closure mechanism on the real old-authority writers. Statement, row and decode counts are measured and asserted as relations; no wall-clock or ceiling."
- },
  "prediction-migration-control.mjs": {
   "suite": "core",
   "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
@@ -3900,27 +3894,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
- "prediction-shadow-final-parity.mjs": {
-  "suite": "core"
- },
- "prediction-shadow-interim-parity.mjs": {
-  "suite": "core"
- },
- "prediction-shadow-operator.mjs": {
-  "suite": "core",
-  "note": "AIR-925 (ADR 0245 P8): the dormant offline cycle (loader dry-run, guarded import, durable ack, bounded catch-up) on the real chain. Counts and refusals are asserted as relations; no wall-clock or ceiling, no production read."
- },
- "prediction-shadow-operator-production.mjs": {
-  "suite": "core",
-  "note": "Inert production caller of the existing P8 cycle: default invocation writes nothing, commit refuses without L3 pins and staged schema, and the only writer remains runOfflineCycle. Offline fixture, no production read."
- },
  "prediction-shadow-schema-candidate.mjs": {
   "suite": "core",
   "note": "AIR-926 numbered package 0084-0086: generated from the staged P8 carriers (predecessor guard, verbatim carrier, monotonic bump). Assignment is not an apply GO. Proves apply order, row preservation, alias refusal and a second apply refused."
- },
- "prediction-legacy-holder-loader.mjs": {
-  "suite": "core",
-  "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-p18-s2-journal-writers.mjs": {
   "suite": "core",
