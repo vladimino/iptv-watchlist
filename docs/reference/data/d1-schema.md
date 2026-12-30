@@ -1352,7 +1352,7 @@ The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series memb
 
 [`migrations/0118_person_alias_original_index.sql`](../../../migrations/0118_person_alias_original_index.sql) follows a complete version 117 (applied 28 December 2026, [evidence](../../evidence/d1-migration/0118-apply-2026-12-28.md)) and adds one index, `person_record_alias_original` on `person_record_alias (record_id, kind, <Cyrillic TMDB rank>, <type rank>, value)`. The two expressions are those of the `ORDER BY` of `PERSON_ORIGINAL_SQL` (and of `CANONICAL_CAST_FACTS_SQL`, which reads the first alias of each record for the programme cast), so the statement reads only the first aliases of each member record instead of all of them. No code depends on it: without it the same name is chosen with more rows read. Procedure and cost: [apply runbook](../../runbooks/person-alias-original-index-apply.md).
 
-## Collections (migration 0119, not applied)
+## Collections (migration 0119, applied 30 Dec 2026)
 
 [`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. No code reads or writes them yet. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
 
