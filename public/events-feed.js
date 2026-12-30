@@ -3,8 +3,7 @@
 // The toasts are the programme's own (toastPlan, commitToasts), read on its cadence: every LIVE_REFRESH_MS, on focus and on tab return. The first read is the baseline.
 // A toast that names a Film opens it: here another document.
 function openFilm(id){
- const path='/film/'+encodeURIComponent(String(id).replace(/^film:/,'')).replace(/%3A/g,':');
- window.location.assign(typeof ReturnHome!=='undefined'?ReturnHome.withReturn(path,window.location.pathname):path);
+ window.location.assign(ReturnHome.withReturn(ReturnHome.filmPath(id),ReturnHome.fromSearch(window.location.search)));
 }
 (()=>{
  const list=document.getElementById('activity-list');

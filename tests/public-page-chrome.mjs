@@ -70,7 +70,7 @@ for(const [id,expected] of [['collection:a',side],['collection:b',side],[null,fi
   const sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,setTimeout:()=>1,clearTimeout(){},
    setInterval(fn,ms){tick=fn;every=ms;},window:{location:{search:'',pathname:'/collections'},addEventListener(type,fn){handlers[type]=fn;}},
    document:{hidden:false,body:{},getElementById:id=>id==='toast-region'?region:node(id),querySelector:()=>node('scroll'),addEventListener(type,fn){handlers[type]=fn;},
-    createElement:()=>({setAttribute(){},addEventListener(){}})},
+    createElement:()=>({handlers:{},setAttribute(){},addEventListener(type,fn){this.handlers[type]=fn;}})},
    fetch:async(url,options)=>{methods.push(options?.method||'GET');return down?{ok:false,status:503}:{ok:true,json:async()=>({events,cursor:null})};}});
   vm.runInContext(context+script,sandbox);await settle();
   const fire=async()=>{(trigger==='interval'?tick:handlers[trigger])();await settle();};
@@ -82,6 +82,11 @@ for(const [id,expected] of [['collection:a',side],['collection:b',side],[null,fi
   assert.equal(toasts.length,1,`${trigger}: the new Event toasts`);assert.match(toasts[0].innerHTML,/Обновлён EPG/);
   await fire();assert.equal(toasts.length,1,'once');
   assert.ok(methods.every(method=>method==='GET'));
+  // A toast that names a Film opens its page with the way back.
+  let opened='';sandbox.window.location.assign=href=>{opened=href;};
+  events=[event('bell',0,{type:'started',film:{filmId:'film:tmdb:5',title:'Фильм'}}),...events];await fire();
+  sandbox.window.location.search='?return=%2Fguide';toasts[1].handlers.click();
+  assert.equal(opened,'/film/tmdb:5?return=%2Fguide');
  }
 }
 // A refresh while the feed is scrolled down keeps the card being read in place, though newer events arrive above it.
