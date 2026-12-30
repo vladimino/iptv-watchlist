@@ -2,7 +2,7 @@
 // Owner-only production operator of the Catalog Enrichment PERSON scope activation (ADR 0236 O4).
 // THIN: it adds no activation SQL. It runs the accepted `personActivationPreflight`, `activatePerson` and
 // `readPersonActivation` of src/person-enrichment-activation.js over the existing strict D1 REST adapter pattern of
-// scripts/catalog-enrichment-activation-production.mjs and scripts/published-epg-production.mjs: pinned account and
+// scripts/published-epg-production.mjs: pinned account and
 // database `iptv`, the owner's `D1_BACKFILL_*` credentials from the environment (never printed), zero retries, one
 // atomic D1 batch per write unit of the module (the person-scope insert, each bootstrap page), strict reads, an
 // independent readback, a Time Travel bookmark before and after, no blind re-run.

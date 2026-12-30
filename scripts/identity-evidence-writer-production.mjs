@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Owner-only production operator of the identity evidence writer control (AIR-622 handoff; ADR 0215 decision 4; runbook docs/runbooks/identity-evidence-writer-activation.md).
 // THIN: it adds no SQL. Every transition is the accepted `changeWriter` of src/identity-evidence-writer.js (ONE statement: the change row, whose trigger applies the transition; the control row is never written
-// directly, there is no raw INSERT here), over the strict D1 REST adapter pattern of scripts/catalog-enrichment-activation-production.mjs: pinned account and database `iptv`, the owner's `D1_BACKFILL_*`
+// directly, there is no raw INSERT here), over the strict D1 REST adapter pattern of scripts/catalog-enrichment-universal-production.mjs: pinned account and database `iptv`, the owner's `D1_BACKFILL_*`
 // credentials from the environment (never printed), ZERO retries, one atomic D1 batch per transition, strict reads (a response without a result array is an error), an independent readback of the control row AND
 // the change history that must show exactly the requested transition, and no blind re-run.
 // The digest covers the files named in PINNED_FILES (this operator, the writer module, the D1 REST adapter, the target pins, the authority read helpers and the strict wiring); it is NOT a full dependency closure, so the GO
