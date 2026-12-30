@@ -1767,7 +1767,7 @@ function predictionRunFact(row,now){
 function predictionFactMs(fact){const at=integrationTime(fact?.endedAt||fact?.startedAt||fact?.at);return at?Date.parse(at):NaN;}
 // When a progress fact proved progress, never later than a commit (AIR-596 review): a completed run at its completion (which settles its films in the
 // same write and proves the drained queue); any other productive run (still working, interrupted, expired, partial) at its first committed film, else at
-// its start, a conservative lower bound. Its end is never used: for an expired run it is the lease expiry that `projectedDiagnostic` fills in, not a commit.
+// its start, a conservative lower bound. Its end is never used: the end of an interrupted or expired run is not a commit.
 function predictionProgressTime(fact){
  if(!fact)return null;
  const complete=fact.status==='complete'||fact.status==='completed';
@@ -1781,7 +1781,7 @@ const predictionValidProgressMs=(value,now)=>{const ms=Date.parse(value||'');ret
 function predictionRunEvidence({run,recentRuns,now}){
  const facts=[];
  const seen=new Set();
- // The same run can arrive as a diagnostic checkpoint and as latest-run.json. A checkpoint written before `updated` existed has no recalculation count, so the
+ // The same run can arrive from the run history and as the latest run. A record without the `updated` count has no recalculation count, so the
  // two are merged by run id: counts take the larger value and a missing end time is filled, never dropped in favour of whichever arrived first.
  const byRun=new Map();
  const push=row=>{
@@ -2584,11 +2584,11 @@ async function predictionRunHistory(env,limit){
  const stored=typeof PredictionD1==='undefined'?null:await PredictionD1.recentRuns(env,limit);
  return stored?.handled?stored.value:[];
 }
-// One listed run. A `running` row that does not hold the live lease is shown as interrupted; nothing is written.
+// One listed run. A `running` row that does not hold the live lease is shown as interrupted, with `lease_expired` (`runner_aborted` when it never held a lease); nothing is written.
 function presentRun(run,lease,now=Date.now()){
  const summary=runSummary({...run,selectedIds:run.selectedIds||[]});
  const state=run.status!=='running'?run.status??null:lease?.runId===run.runId&&lease.expiresAt>now?'running':'interrupted';
- return {...summary,...(run.selectedIds?{}:{selectedCount:null,batchSize:run.batchSize??null}),state};
+ return {...summary,...(run.selectedIds?{}:{selectedCount:null,batchSize:run.batchSize??null}),...(state==='interrupted'&&!summary.stopReason?{stopReason:run.leaseAcquiredAt?'lease_expired':'runner_aborted'}:{}),state};
 }
 // AIR-417 / AIR-424. While an EPG publication holds or loads the Discovery authority, the catalog cannot be read and the queue cannot be rebuilt.
 // That is a wait, not a storage failure: start answers 503 blocked `prediction_catalog_held`, keeps no lease and writes no stop Event.

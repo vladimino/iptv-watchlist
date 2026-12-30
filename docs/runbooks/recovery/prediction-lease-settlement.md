@@ -1,6 +1,6 @@
 # Prediction expired-lease settlement
 
-A prediction run whose runner lease has expired is **shown** by `GET /api/enrichment/status`, `GET /api/enrichment/runs` and MCP `enrichment_status` as `interrupted` / `lease_expired`. Those reads compute that from the D1 run record, the runner lease and the clock. They do not rewrite the run, the diagnostic object or the journal ([ADR 0107](../../adr/0107-get-head-read-side-effect-boundary.md), [AIR-415](https://trello.com/c/NHyIKM6z)).
+A prediction run whose runner lease has expired is **shown** by `GET /api/enrichment/status`, `GET /api/enrichment/runs` and MCP `enrichment_status` as `interrupted` / `lease_expired` (a record that carries its own `stopReason` keeps it; one that never held a lease shows `runner_aborted`). Those reads compute that from the D1 run record, the runner lease and the clock. They do not rewrite the run, the diagnostic object or the journal ([ADR 0107](../../adr/0107-get-head-read-side-effect-boundary.md), [AIR-415](https://trello.com/c/NHyIKM6z)).
 
 A start (`prediction_batch_start`) still marks the previous lease holder interrupted when it recovers that `runId`. The historic R2 diagnostic rows under `enrichment/run-diagnostics/` are no longer read or settled (AIR-892).
 

@@ -109,7 +109,7 @@ Runs after the flip, by the owner or under the owner's GO. It authorizes no Task
 - Manifest `part=item` is refused (`item_not_served`), although the tool description still offers it; held items are committed with `useHeld`.
 - `unknownEligibility` lists Films left out because eligibility cannot be decided. The batch can be shorter than asked, or `idle`.
 - `manifestSize` defaults to 100.
-- The film.id runner writes no per-run diagnostics: `recentRuns`, and `diagnostics` of `enrichment_status`, describe legacy runs only and prove nothing here.
+- The film.id runner writes no per-step diagnostics. `recentRuns` of `enrichment_status` lists its D1 run records ([row shape](../reference/api/run-diagnostics.md)); there is no `diagnostics` field.
 
 ### Before the fence
 

@@ -3128,6 +3128,9 @@ export const FILES={
  "legacy-prediction-runner-retired.mjs": {
   "suite": "core"
  },
+ "prediction-run-list.mjs": {
+  "suite": "core"
+ },
  "film-prediction-submit-contract-lib.mjs": {
   "suite": "core"
  },
