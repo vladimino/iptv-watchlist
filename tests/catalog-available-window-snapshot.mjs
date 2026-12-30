@@ -415,7 +415,7 @@ assert.deepEqual(periodGet.body.films.map(item=>item.id),soonOnly,'period=soon e
 assert.ok(!periodGet.body.films.some(item=>String(item.id).startsWith('tmdb_330')),'LIMIT is not spent on archive+future rows');
 
 // AIR-1274 (ADR 0322): the best «rare guest» below the page LIMIT is read by its own bounded statement and joins the page; an unanswerable projection leaves the page as it was.
-const rareFile=migrated();
+const rareFile=migrated(121);
 seedPublishedRun(rareFile);
 const rareIndex={};
 for(let n=1;n<=24;n++){
