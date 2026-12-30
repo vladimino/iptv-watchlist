@@ -39,6 +39,7 @@ import vm from 'node:vm';
 import {database} from './film-person-authority.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET} from './film-aggregate-resolver.js';
 import {aliases as authorizedAliases,countedDatabase,fenceOf} from './film-aggregate.js';
+import {formerMovieIds,uncontestedFormerMovieIds} from './film-former-ids.js';
 import {readPersonalRatingHistory} from './personal-rating-history.js';
 
 export const FILM_HISTORY_AGGREGATE_CONTRACT='film-history-aggregate/v1';
@@ -327,8 +328,19 @@ function readbackMatches(expected,readback,limits){
 
 // The sections reader. `sources`: predictionBundle({storageId}), legacyLog({storageIds}), profile({}), diaryHistory({lids, filmId}), diaryState({}),
 // predictionVersion({storageId, record}) (page events only, optional) and recheck(list, {budget, limits}) (required); see the source contract above.
+// AIR-1302: the storage-keyed sources (legacy rating log, legacy prediction bundles) also read the movie ids the Film has left, unless another Film claims one.
+async function historyAliases(env,budget,resolution){
+ const set=authorizedAliases(resolution),former=formerMovieIds(resolution.claims,claim=>claim.retired===true);
+ if(!former.length)return set;
+ const db=countedDatabase(database(env),budget);
+ const read=async(sql,params)=>(await db.prepare(sql).bind(...params).all()).results||[];
+ const own=(await uncontestedFormerMovieIds(read,new Map([[resolution.filmId,former]]))).get(resolution.filmId);
+ return {...set,movies:[...set.movies,...own].sort(),storageIds:[...set.storageIds,...own.map(id=>'tmdb_'+id)].sort()};
+}
 async function readHistorySection(env,resolution,budget,sources,page){
- const set=authorizedAliases(resolution);
+ let set;
+ try{set=await historyAliases(env,budget,resolution);}
+ catch(error){return unavailableHistory(reasonOf(error)==='budget_exceeded'?'budget_exceeded':'canonical_read_unavailable');}
  // A cursor of another canonical survivor never applies, whatever else this request can or cannot read.
  if(page.cursor&&page.cursor.bound.survivor!==short(digestOf(resolution.filmId)))return {history:{status:'changed',reason:'identity_moved'}};
  // The Predictions route (P17a). A source set without `predictionRoute` (the default) is the legacy per-alias read below, unchanged. With the route `film_id` the canonical Film's predictions are

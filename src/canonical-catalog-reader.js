@@ -13,6 +13,7 @@
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
 import {notRemoved,removalAware} from './film-removal-sql.js';
+import {replacedMovieSuccessor} from './film-former-ids.js';
 import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
@@ -100,8 +101,8 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
    // ALL claims of the typed id are read and judged by the shared rule.
    const {state,owner}=typedClaimVerdict(rows);
    // ADR 0305: an absent movie id that a Film replaced with its successor still opens that Film.
-   const replaced=state==='absent'&&scheme==='tmdb'&&!options?.replaced?await one(db,"SELECT e.value AS value FROM film_external_id d JOIN film_external_id e ON e.film_id=d.film_id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE d.scheme='tmdb_dead' AND d.value=? LIMIT 1",[tmdbId]):null;
-   if(replaced)return catalogCanonicalFilmFromD1(env,String(replaced.value),{...options,replaced:true});
+   const successor=state==='absent'&&scheme==='tmdb'&&!options?.replaced?await replacedMovieSuccessor((sql,params)=>many(db,sql,params),tmdbId):null;
+   if(successor)return catalogCanonicalFilmFromD1(env,successor,{...options,replaced:true});
    // `removed` is its own verdict, never `absent`: an absent answer can lead to an admission.
    if(state==='found'&&rows.some(row=>row.film_id===owner&&Number(row.live)===0))result={state:'removed'};
    else if(state!=='found')result={state};

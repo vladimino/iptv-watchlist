@@ -8,6 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
 import {catalogCanonicalFilmFromD1} from '../src/canonical-catalog-reader.js';
+import {filmDetailVerdict,filmPageVerdict} from '../src/film-detail-route.js';
 import {resolveAdmissionFilm} from '../src/film-admission.js';
 import {planAdmissionFilm,discoveryLocalizationUnit} from '../src/canonical-discovery-admission-producer.js';
 import {planUnifiedAdmission} from '../src/film-admission-unified.js';
@@ -100,6 +101,18 @@ for(const failures of [19,155]){
  assert.equal(rows(w.file,"SELECT status FROM catalog_enrichment_state WHERE part='core' AND source='tmdb'")[0].status,'complete');
  const found=await catalogCanonicalFilmFromD1(w.env,DEAD);
  assert.deepEqual([found.state,found.film.tmdbId],['found',NEW]);
+ // Decision 6 on the Film page read too (AIR-1302): the old address opens the Film and its document redirects to the permalink.
+ const page=await filmDetailVerdict(w.env,'tmdb_'+DEAD);
+ assert.deepEqual([page.verdict,page.filmId,page.apiStatus,page.requested],['found',FILM,200,{scheme:'tmdb_movie',value:DEAD}]);
+ const doc=await filmPageVerdict(w.env,'tmdb_'+DEAD);
+ assert.deepEqual([doc.htmlStatus,doc.permalink],[200,'/film/tmdb:603'],'the document redirects to the Film permalink, not to the old id');
+ assert.equal((await filmDetailVerdict(w.env,'tmdb_5550001')).verdict,'absent','an id no Film ever had stays absent');
+ // Negative: two Films keeping the same dead id name none; a successor that is a TV id (ADR 0327) is not followed.
+ sqlite(w.file,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other',2,'${T}');INSERT INTO film_external_id VALUES ('film:other','tmdb_dead','${DEAD}',0,0,NULL);`);
+ assert.equal((await filmDetailVerdict(w.env,'tmdb_'+DEAD)).verdict,'absent');
+ assert.equal((await catalogCanonicalFilmFromD1(w.env,DEAD)).state,'absent');
+ sqlite(w.file,`DELETE FROM film_external_id WHERE film_id='film:other';UPDATE film_external_id SET scheme='tmdb_tv' WHERE film_id='${FILM}' AND scheme='tmdb';`);
+ assert.equal((await filmDetailVerdict(w.env,'tmdb_'+DEAD)).verdict,'absent','a bare movie id of a Film now on TV names no Film');
 }
 // A merged IMDb title: the old id resolves to nothing, IMDb's redirect names the surviving one.
 {

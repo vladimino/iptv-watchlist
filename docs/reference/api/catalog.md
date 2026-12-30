@@ -389,7 +389,7 @@ Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-cata
 
 ### Film detail base read (AIR-649)
 
-A `found` or `redirected` `GET /api/catalog/film-id/<segment>` costs three D1 round trips; `retired`, `conflict`, `unverified`, `cycle` and `absent` cost two. `HEAD` costs the same as `GET`; the `/film/<segment>` document asks for the status only and costs two.
+A `found` or `redirected` `GET /api/catalog/film-id/<segment>` costs three D1 round trips; `retired`, `conflict`, `unverified`, `cycle` and `absent` cost two. An `absent` `tmdb_<id>` address costs one statement and one round trip more (AIR-1302): a Film that [replaced that movie id](../domain/film-person.md#tmdb-tv-identity-and-retired-movie-ids) is then read by its successor, and answers `found` at the cost of that second read (ADR 0305 decision 6). `HEAD` costs the same as `GET`; the `/film/<segment>` document asks for the status only and costs two.
 
 1. One batch: the Film/Person authority gate, the Person authority mode and one statement that proposes the identity keys (the single trusted owner of the requested claim, its redirect chain and claims, and the other Films that claim those values). The proposal decides nothing: the verdict still comes from the snapshot, and a missed key is found by a further identity round.
 2. The identity snapshot statement.

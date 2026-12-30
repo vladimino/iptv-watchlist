@@ -158,6 +158,13 @@ function context(){
 
  assert.deepEqual([await filmOfId(env,'tmdb_10'),await filmOfId(env,'LidB'),await filmOfId(env,'none'),await lidsOfFilm(env,'film:both')],['film:both','film:both',null,['LidB']]);
 
+ // AIR-1302, current contract pending an owner decision: the feed names a Film by a trusted claim only (ADR 0275), so an item under a replaced or retired movie id, or a TV item, saves no viewing.
+ film('film:moved',[['tmdb','91'],['tmdb_dead','90',0]]);film('film:tvnow',[['tmdb_tv','9'],['tmdb','92',0],['letterboxd','LidTv']]);
+ run(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r92','film:tvnow','retire','LidTv','92','9','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request','{}','${AT}')`);
+ const total=count();
+ assert.deepEqual(await resolveFeedFilms(env,[item('90'),item('92'),item(null,'tv')]),[null,null,null]);
+ assert.equal(count(),total,'and no second Film is made of either id');
+
  // A redirected stored film id is the survivor's in the merge rule.
  run(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old-id','film:both','"+AT+"')");
  assert.deepEqual([...await survivingFilms(env,['film:old-id','film:both'])],[['film:old-id','film:both']]);

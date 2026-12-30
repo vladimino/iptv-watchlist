@@ -106,7 +106,7 @@ function personalStageBBundle(){
 function personalConsumerBundle(){
  const listingPreamble='const {database}=FilmPersonAuthority;const {readListingCapability,guardOf,LISTING_CATALOGUE_SQL,listingObjectsExact}=WatchlistD1;';
  const consumersPreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState,readFilms,PersonalFactsError,READ_MAX_FILMS}=PersonalFacts;const {everListed,readListingEvidenceState,EVER_LISTED_MAX_KEYS}=WatchlistListingEvidence;';
- const routePreamble='const {isRetiredHistoryClaim,retiredHistoryValues}=CanonicalCatalogReader;const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition}=PersonalConsumers;';
+ const routePreamble='const {formerMovieIds,uncontestedFormerMovieIds}=FilmFormerIds;const {isRetiredHistoryClaim,retiredHistoryValues}=CanonicalCatalogReader;const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition}=PersonalConsumers;';
  return scopedImports('src/watchlist-listing-evidence.js','WatchlistListingEvidence',listingPreamble)+'\n'+scopedImports('src/personal-consumers.js','PersonalConsumers',consumersPreamble)+'\n'+scopedImports('src/personal-consumer-route.js','PersonalConsumerRoute',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
@@ -145,6 +145,8 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/airing-rarity-read.js','AiringRarityRead','const {database}=FilmPersonAuthority;\n'+
   'const {RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_WINDOW_DAYS,parseDays,rareFilterSql,readFilmRarity,readRarityReliability,windowFirstDay}=AiringRarity;'),
 // ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
+ scoped('src/film-former-ids.js','FilmFormerIds'),
+// AIR-1302: former TMDB movie ids, read by the catalog reader, the history, the Film page and the Personal consumer route.
  scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;',{extra:['notRemoved','removalAware']}),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
@@ -369,6 +371,7 @@ writeAtomic('dist/server/index.js',[
   'const {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')}),
  scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {resolvePersonId}=PersonKeys;\n'+
+  'const {replacedMovieSuccessor}=FilmFormerIds;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\n'+
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n'),
@@ -434,8 +437,8 @@ writeAtomic('dist/server/index.js',[
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
  scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\nconst {holderSql}=PersonKeys;\n'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
-  'const {database,readBatch}=FilmPersonAuthority;\n'+
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {replacedMovieSuccessor}=FilmFormerIds;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
+  'const {database,many,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
  scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+

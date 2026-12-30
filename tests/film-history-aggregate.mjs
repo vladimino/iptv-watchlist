@@ -838,4 +838,34 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  for(const name of ['display','watchlist','availability','predictions'])assert.notEqual(tight.body[name]?.status,'present',name+': never presented as complete under a tight ceiling');
 }
 
+// AIR-1302: the rows stored under a movie id a Film has left stay its history: `tmdb_dead` (ADR 0305) and a retired untrusted claim (ADR 0057). An id another Film claims is never joined.
+{
+ const retire=(file,filmId,movie,tv)=>sqlite(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES (${q('r-'+movie)},${q(filmId)},'retire','a1',${q(movie)},${q(tv)},'{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request','{}',${q(AT)})`);
+ const log=ids=>ids.map((filmId,i)=>({filmId,observedAt:d(7+i),before:null,after:4,source:'scan'}));
+ const shapes={
+  replaced:{claims:[['tmdb','5'],['tmdb_dead','4',0]]},
+  movedToTv:{claims:[['tmdb_tv','9'],['tmdb','4',0]],retired:true},
+ };
+ for(const [name,shape] of Object.entries(shapes)){
+  const make=extra=>{
+   const file=blank();film(file,'film:tmdb:5',[...shape.claims,['letterboxd','a1']]);
+   if(shape.retired)retire(file,'film:tmdb:5','4','9');
+   if(extra)extra(file);
+   const s=state(['a1']);s.legacy=log(['tmdb_4','a1','tmdb_777']);s.bundles.tmdb_4={current:null,history:[prediction(3,3)]};
+   return {file,s};
+  };
+  const {file,s}=make();
+  const h=(await history(file,'a1',s,{limit:100})).body.history;
+  assert.ok(h.aliases.storageIds.includes('tmdb_4'),name+': the former id is read');
+  assert.deepEqual(h.events.filter(e=>e.type==='legacy_rating').flatMap(e=>e.storageIds).sort(),['a1','tmdb_4'],name+': its rating log rows are shown, a stranger\'s are not');
+  assert.ok(h.events.some(e=>e.type==='prediction'&&e.storageIds.includes('tmdb_4')),name);
+  for(const [rival,claims] of [['a live claim',[['tmdb','4']]],['another former holder',[['tmdb_dead','4',0]]],['a doubtful claim',[['tmdb','4',0]]]]){
+   const w=make(f=>film(f,'film:rival',claims));
+   const out=(await history(w.file,'a1',w.s,{limit:100})).body.history;
+   assert.equal(out.aliases.storageIds.includes('tmdb_4'),false,name+': '+rival+' keeps the id out');
+   assert.deepEqual(out.events.filter(e=>e.type==='legacy_rating').flatMap(e=>e.storageIds),['a1'],name+': '+rival);
+  }
+ }
+}
+
 console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver; rating facts are the relational rows of the canonical Film; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');

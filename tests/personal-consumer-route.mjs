@@ -101,6 +101,32 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.equal(viewSeen.some(writes),false,'GET view attach is write-free');
 }
 
+// AIR-1302: listing evidence stored under a movie id a Film has left still counts, for a replaced id (ADR 0305) and a retired claim (ADR 0057); an id another Film claims does not.
+{
+ const retire="INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r-104','film:tv','retire','tvlid','104','9','{}','{\"by\":\"owner\",\"at\":\""+STAMP+"\",\"source\":\"t\"}','owner_request','{}','"+STAMP+"');";
+ const build=rival=>{
+  const w=openWorld(['film:moved','film:tv','film:rival']);
+  sql(w.file,claimSql('film:moved','tmdb','101')+claimSql('film:moved','tmdb_dead','100',{trusted:0})+claimSql('film:tv','tmdb_tv','9')+claimSql('film:tv','tmdb','104',{trusted:0})+claimSql('film:tv','letterboxd','tvlid')+retire
+   +(rival?claimSql('film:rival','tmdb_dead','100',{trusted:0})+claimSql('film:rival','tmdb','104',{trusted:0}):''));
+  sealListing(w,{evidence:['tmdb:100','tmdb:104']});
+  return w;
+ };
+ const w=build(false),seen=[];
+ w.env.DB=d1Standin(w.file,{onQuery:text=>seen.push(text)});
+ assert.deepEqual(await resolveConsumerItems(w.env,[{key:'tmdb_101',tmdbId:'101'},{key:'tvlid'},{key:'both',tmdbId:'100',letterboxd:'tvlid'},{key:'tmdb_104',tmdbId:'104'}]),[
+  {key:'tmdb_101',filmId:'film:moved',sourceKeys:['tmdb:101','tmdb:100']},
+  {key:'tvlid',filmId:'film:tv',sourceKeys:['letterboxd:tvlid','tmdb:104']},
+  {key:'both',filmId:null,sourceKeys:[]},
+  {key:'tmdb_104',filmId:null,sourceKeys:[]},
+ ],'a former id of another Film contradicts a reference; a bare retired id names no Film');
+ assert.equal((await findsPersonalRoute(w.env,{tmdb_101:catalogFilm('tmdb_101',101)})).excluded.has('tmdb_101'),true,'listed under the replaced id is still listed');
+ const rivalled=build(true);
+ assert.deepEqual(await resolveConsumerItems(rivalled.env,[{key:'tmdb_101',tmdbId:'101'},{key:'tvlid'}]),[
+  {key:'tmdb_101',filmId:'film:moved',sourceKeys:['tmdb:101']},
+  {key:'tvlid',filmId:'film:tv',sourceKeys:['letterboxd:tvlid']},
+ ],'an id another Film claims is never joined');
+}
+
 {
  const moved=openWorld(['film:a']);
  sql(moved.file,claimSql('film:a','tmdb','101')+"UPDATE personal_stage SET state='held',generation=2 WHERE stage='A';");
