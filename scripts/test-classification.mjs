@@ -3086,8 +3086,9 @@ export const FILES={
  "film-prediction-runtime-consumers-lib.mjs": {
   "suite": "core"
  },
- "film-prediction-runtime-canary-lib.mjs": {
-  "suite": "core"
+ "film-prediction-runtime.mjs": {
+  "suite": "core",
+  "note": "AIR-892 (ADR 0245): host of the film.id runtime suite on a fenced and flipped world of the real schema: the serving marker of migration 0109 and every film-prediction runtime library entry point. Offline."
  },
  "taste-profile-preview-lib.mjs": {
   "suite": "core"
