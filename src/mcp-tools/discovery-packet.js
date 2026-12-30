@@ -43,50 +43,67 @@ function packetCommandReason(record,item,film){
 // One call of the packet reuses the positive schema and gate answers (AIR-688; every batch still asserts its own marker) and each TMDB read.
 const packetScope=env=>({...env,gateReuse:env.gateReuse||FilmPersonAuthority.createGateReuse(),tmdbMemo:env.tmdbMemo||new Map()});
 
+// How many movies the preview checks at once (each is one TMDB read).
+const PACKET_TMDB_PARALLEL=5;
 async function packetPreview(rawEnv,items){
  const env=packetScope(rawEnv);
  if(!await packetReady(env))return {refused:packetRefusal('not_authoritative',409)};
  const {bucket,versions}=drReadOnly(env.BUCKET);
- const rows=[],totals={assign:0,reject:0,not_film:0,addFilm:0,notEligible:0};
- let programmeRunId=null;
- for(const item of items){
-  const observed=await drObserve(bucket,versions,item.key,Date.now(),null,env);
-  programmeRunId??=observed.index.programmeRunId;
-  const row={key:item.key,effect:item.effect,title:observed.record?.title??null,expectedDecisionHash:observed.record?.decisionHash??null};
-  let reason=observed.record?null:'not_found',adding=false;
-  if(!reason&&item.effect==='not_film'){
-   if(observed.record.decision?.status==='verified')reason='already_resolved';
-   else if(observed.record.decision?.ownerNotFilm)reason='already_marked';
-  }else if(!reason){
-   const offer=diOfferFor(observed.identity,{manualChoice:item.manualChoice===true});
-   if(!offer?.available&&offer?.reason!=='writer_active')reason=offer?.reason||'not_eligible';
-   row.tmdbId=item.tmdbId;
-   if(!reason&&item.effect==='assign'){
-    if(typeof addFilmRemovedId==='function'&&await addFilmRemovedId(env,item.tmdbId))reason='film_removed';
-    else{
-     const film=await diCatalogFilm(env,item.tmdbId);
-     if(film.status==='unavailable')reason='catalogue_unread';
-     else{
-      let entry=film.film;
-      row.filmInCatalog=!!film.film;
-      if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
-      // Without addFilm an absent film is for the command rules: a confirmed id is accepted, any other is `film_absent`.
-      else if(item.addFilm){
-       // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
-       const built=await addFilmEntry(env,{tmdbId:item.tmdbId,key:item.key,observation:observed.record});
-       if(built.refused)reason=built.refused;else{entry=built.entry;adding=true;}
-      }
-      if(!reason)reason=packetCommandReason(observed.record,item,entry);
-     }
-    }
-   }else if(!reason)reason=packetCommandReason(observed.record,item,null);
+ const observed=await drObserveMany(bucket,versions,items.map(item=>item.key),Date.now(),null,env);
+ const totals={assign:0,reject:0,not_film:0,addFilm:0,notEligible:0};
+ // Set reads for every assign, then the rules item by item.
+ const assigned=[...new Set(items.filter(item=>item.effect==='assign').map(item=>item.tmdbId))];
+ const removed=typeof addFilmRemovedIds==='function'?await addFilmRemovedIds(env,assigned):new Map();
+ const wantedFilms=assigned.filter(id=>!removed.has(id));
+ const films=wantedFilms.length?await diCatalogFilms(env,wantedFilms):new Map();
+ const judged=items.map(item=>{
+  const seen=observed.get(item.key);
+  const row={key:item.key,effect:item.effect,title:seen.record?.title??null,expectedDecisionHash:seen.record?.decisionHash??null};
+  const out={item,row,record:seen.record,reason:seen.record?null:'not_found',entry:null,adds:false};
+  if(out.reason)return out;
+  if(item.effect==='not_film'){
+   if(seen.record.decision?.status==='verified')out.reason='already_resolved';
+   else if(seen.record.decision?.ownerNotFilm)out.reason='already_marked';
+   return out;
   }
+  const offer=diOfferFor(seen.identity,{manualChoice:item.manualChoice===true});
+  if(!offer?.available&&offer?.reason!=='writer_active')out.reason=offer?.reason||'not_eligible';
+  row.tmdbId=item.tmdbId;
+  if(out.reason||item.effect!=='assign')return out;
+  if(removed.has(item.tmdbId))out.reason='film_removed';
+  else{
+   const film=films.get(item.tmdbId);
+   if(film.status==='unavailable')out.reason='catalogue_unread';
+   else{
+    out.entry=film.film;row.filmInCatalog=!!film.film;
+    if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
+    // Without addFilm an absent film is for the command rules: a confirmed id is accepted, any other is `film_absent`.
+    else if(item.addFilm)out.adds=true;
+   }
+  }
+  return out;
+ });
+ // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
+ const adding=judged.filter(out=>out.adds);
+ // Movies run in parallel, the items of one movie in turn, so each movie is read once (`env.tmdbMemo`).
+ // No `Map.groupBy`: CI and `engines` allow Node 20.
+ const byMovie=new Map();
+ for(const out of adding)byMovie.set(out.item.tmdbId,[...(byMovie.get(out.item.tmdbId)||[]),out]);
+ const movies=[...byMovie.values()];
+ for(let at=0;at<movies.length;at+=PACKET_TMDB_PARALLEL)await Promise.all(movies.slice(at,at+PACKET_TMDB_PARALLEL).map(async group=>{
+  for(const out of group){
+   const built=await addFilmEntry(env,{tmdbId:out.item.tmdbId,key:out.item.key,observation:out.record});
+   if(built.refused)out.reason=built.refused;else out.entry=built.entry;
+  }
+ }));
+ const rows=judged.map(({item,row,record,reason,entry,adds})=>{
+  if(!reason&&item.effect!=='not_film')reason=packetCommandReason(record,item,entry);
+  if(!reason&&adds)totals.addFilm++;
   row.eligible=!reason;
-  if(!reason&&adding)totals.addFilm++;
   if(reason){row.reason=reason;totals.notEligible++;}else totals[item.effect]++;
-  rows.push(row);
- }
- return {rows,totals,programmeRunId};
+  return row;
+ });
+ return {rows,totals,programmeRunId:observed.get(items[0].key).index.programmeRunId};
 }
 
 // Three kinds of refusal. Only one about the record itself is final. A common fence stops the packet. Anything else (an unread source, a lost race, a
