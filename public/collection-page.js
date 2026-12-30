@@ -338,7 +338,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  const scenarioQuery=filters=>query({...filters,source:'',sort:'title'});
  function mountPresets(root){
   if(typeof Scenarios==='undefined')return;
-  presets=Scenarios.mount(root.querySelector('[data-collection-presets]'),{page:'collection',note:'Общие для всех списков. Источник и порядок не сохраняются.',
+  presets=Scenarios.mount(root.querySelector('[data-collection-presets]'),{page:'collection',
    getQuery:()=>model?scenarioQuery(model.filters):null,
    apply:stored=>{if(model)setFilters({...readFilters(stored),sort:model.filters.sort});},
    isCurrent:stored=>!!model&&scenarioQuery(readFilters(stored))===scenarioQuery(model.filters)});
