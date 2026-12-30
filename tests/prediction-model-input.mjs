@@ -334,9 +334,9 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.notEqual(display.modelInputDigest,base.modelInputDigest,'the batch-level input check still sees everything the model is shown (decision 7 level 1)');
  // a real EPG publication and Watchlist membership: actual rows in the schema's availability tables; the adapter reads none of them
  const quiet=JSON.stringify(await one(w,id));
- w.sql(`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},${q(AT)});INSERT INTO film_epg_last_airing (film_id,airing_ms,programme_run_id) VALUES (${q(id)},1,'run-1');INSERT INTO programme_generation (programme_run_id,phase,published_at) VALUES ('run-1','published',${q(AT)});INSERT INTO film_generation (programme_run_id,film_id) VALUES ('run-1',${q(id)});INSERT INTO film_show (programme_run_id,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES ('run-1',${q(id)},'c1','Ch',1000,2000,'t','b','m')`);
+ w.sql(`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},${q(AT)});INSERT INTO programme_generation (programme_run_id,phase,published_at) VALUES ('run-1','published',${q(AT)})`);
  assert.equal(JSON.stringify(await one(w,id)),quiet,'EPG rows and Watchlist membership move neither the input nor the basis');
- assert.equal(w.rows('SELECT COUNT(*) c FROM film_show')[0].c,1,'the EPG rows exist');
+ assert.equal(w.rows('SELECT COUNT(*) c FROM programme_generation')[0].c,1,'the EPG rows exist');
 }
 
 // ---- 7. the versioned basis: present, missing and unknown are kept apart and never become a fresh or stale claim ----------------------------------------------------------------------------

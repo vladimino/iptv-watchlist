@@ -90,7 +90,7 @@ const revisionOf=(file,id)=>Number(rows(file,`SELECT revision r FROM canonical_r
 // The canonical rows and revision a writer left, for every canonical table of v59 (the same list on every schema).
 let canonicalTables=null;
 function canonical(file){
- canonicalTables||=rows(template('v59','d1'),"SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'film%' OR name LIKE 'canonical_%') ORDER BY name").map(row=>row.name).filter(name=>!/^film_search_/.test(name));
+ canonicalTables||=rows(template('v59','d1'),"SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'film%' OR name LIKE 'canonical_%') ORDER BY name").map(row=>row.name).filter(name=>!/^film_search_/.test(name)&&!['film_show','film_generation','film_epg_last_airing'].includes(name));// the v1 show tables are retired by 0121 (AIR-860)
  const out={};
  for(const name of canonicalTables){
   // The columns of v59 only: later migrations add unrelated columns (not part of this proof).

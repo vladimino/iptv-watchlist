@@ -32,7 +32,6 @@ const SCENARIOS={
  'run-tests-runner-noisy-capture':{file:'run-tests-runner.mjs',marker:'70000'},
  'run-tests-runner-wide-concurrency':{file:'run-tests-runner.mjs',marker:'8 files'},
  'prediction-hot-reconcile-scale':{file:'prediction-hot-reconcile-same-generation.mjs',marker:'batchCatalog(3200,3100'},
- 'generation-stage-scaled':{file:'generation-stage.mjs',marker:'1.25x staged generation'},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
  'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},
