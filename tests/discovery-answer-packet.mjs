@@ -32,6 +32,8 @@ const names=['Туман','Берег','Остров','Маяк','Лес','Ре�
 const items=names.map(name=>item(name.toLowerCase()+'|2001',name,['Поле','Фильм 900'].includes(name)?name:'c1'));
 // A second record of the same title, for a group of two.
 items.push({...item('фильм 900|2002','Фильм 900','second'),year:2002});
+const extraKeys=['лента 0|2001','лента 1|2001','лента 2|2001'];
+items.push(...extraKeys.map((key,i)=>item(key,'Лента '+i,'extra'+i)));
 const namesake='фильм 900|2002';
 const [fog,shore,island,beacon,wood,river,field,hill]=items.map(row=>row.key);
 const authorityEnv={...env,discoveryLease:null};
@@ -132,4 +134,37 @@ const next=await confirm(hashed(two,await preview(two)));
 sqlite(file,`UPDATE discovery_decision SET decision_hash='changed' WHERE observation_key='${g}'`);
 const mixed=await run(next.body.confirmation);
 assert.deepEqual(mixed.body.items.map(row=>row.reason??row.outcome),['record_changed','applied'],mixed.text);
+// A held Discovery lease refuses nothing for good: the item waits and the same confirmation runs it later.
+const note=key=>({key,effect:'not_film'});
+const one=async key=>{const list=[note(key)];return (await confirm(hashed(list,await preview(list)))).body.confirmation;};
+const assigned=async(key,tmdbId,extraFlags={},idempotencyKey=idem())=>{const list=[{key,effect:'assign',tmdbId,...extraFlags}];return confirm(hashed(list,await preview(list)),idempotencyKey);};
+const free=extraKeys[0];
+env.DISCOVERY_OWNER_POLL_MS=1;env.DISCOVERY_OWNER_WAIT_MS=5;
+const busy=await assigned(free,'1',{},'x'.repeat(80));
+assert.equal(busy.error,false,busy.text);
+const holderEnv={...env,discoveryLease:null};
+const holder=await Authority.acquireLease(holderEnv,{programmeRunId:RUN});
+const waiting=await run(busy.body.confirmation);
+assert.deepEqual([waiting.body.state,waiting.body.totals.refused,waiting.body.totals.remaining],['partial',0,1],waiting.text);
+await Authority.releaseLease(holderEnv,holder.lease);
+const resumed=await run(busy.body.confirmation);
+assert.deepEqual(resumed.body.items.map(row=>row.outcome),['applied'],resumed.text);
+
+// Documentary and unknown TMDB ids are refused in the preview, before the owner approves.
+assert.deepEqual((await preview([{key:extraKeys[1],effect:'assign',tmdbId:'99',addFilm:true},{key:extraKeys[2],effect:'assign',tmdbId:'404',addFilm:true}])).body.items.map(row=>row.eligible),[false,false]);
+
+// A «Не фильм» whose result was lost, then undone, is not written again.
+const lost=await one(extraKeys[1]);
+const put=bucket.put.bind(bucket);let saves=0;
+bucket.put=async(name,...rest)=>{if(name.endsWith('.progress.json')&&++saves===2)throw new Error('lost');return put(name,...rest);};
+await run(lost);
+bucket.put=put;
+const state=(await tool('admin_preview',{action:'discovery_not_film',key:extraKeys[1]})).body;
+assert.equal(state.notFilm,true);
+const back=await tool('admin_execute',{action:'discovery_not_film',step:'confirm',idempotencyKey:idem(),key:extraKeys[1],notFilm:false,expectedDecisionHash:state.decisionHash});
+await tool('admin_execute',{action:'discovery_not_film',step:'run',confirmation:back.body.confirmation});
+for(const object of bucket.objects.keys())if(object.endsWith(lost.idempotencyKey+'.progress.json')){const held=await (await bucket.get(object)).json();await put(object,JSON.stringify({...held,heldUntil:0}));}
+const unproven=await run(lost);
+assert.deepEqual(unproven.body.items.map(row=>row.outcome),['unknown'],unproven.text);
+assert.equal((await tool('admin_preview',{action:'discovery_not_film',key:extraKeys[1]})).body.notFilm,false);
 console.log('discovery answer packet ok');

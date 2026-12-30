@@ -16,7 +16,7 @@ Under ADR 0320 every record needs its own confirm and run, and the client asks t
 
 1. One confirmation may cover an immutable list of up to 50 independent answers: assign, reject or «Не фильм», each on its own record. Disputed or unapproved records are not listed. Destructive actions are not part of a packet.
 2. A packet has no writer of its own. Each item passes the confirm and execute of the single action, with its guards, lease, identity fence, film admission and receipt. There is no transaction across items: each has its own outcome.
-3. Each item is bound to the decision hash the owner saw. A changed record is refused alone. A common condition (held lease, closed authority, another programme run, an unknown outcome) stops the packet.
+3. Each item is bound to the decision hash the owner saw. A changed record is refused alone. A common condition (held lease, closed authority, another programme run) stops the packet and leaves the item unexecuted. An unknown outcome also stops the call; it is reported as unknown, settled from stored proof where there is one, and never retried blindly.
 4. A run is synchronous and bounded by the D1 query limit of one invocation and by the client call time. It reports what is left, and the next run with the same confirmation continues it. A finished item is never executed again. There is no background work, queue, cron or migration.
 
 ## Alternatives considered

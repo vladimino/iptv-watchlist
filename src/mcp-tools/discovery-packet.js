@@ -22,7 +22,7 @@ function packetItems(list,bound){
   if(keys.has(key))return bad('the key is listed twice');
   keys.add(key);
   if(film&&!(typeof raw.tmdbId==='string'&&/^[1-9][0-9]{0,11}$/.test(raw.tmdbId)))return bad('needs tmdbId');
-  if(film&&bound&&!(typeof raw.basis==='string'&&raw.basis.length>0&&raw.basis.length<=500))return bad('needs basis (at most 500 characters)');
+  if(film&&bound&&!(typeof raw.basis==='string'&&raw.basis.length>0&&raw.basis.length<=200))return bad('needs basis (at most 200 characters)');
   if(!film&&(raw.tmdbId!==undefined||raw.manualChoice!==undefined||raw.addFilm!==undefined))return bad('not_film takes no film');
   if([raw.manualChoice,raw.addFilm].some(flag=>flag!==undefined&&typeof flag!=='boolean')||!assign&&raw.addFilm===true)return bad('invalid flag');
   if(bound&&typeof raw.expectedDecisionHash!=='string')return bad('needs expectedDecisionHash from the preview');
@@ -56,7 +56,16 @@ async function packetPreview(env,items){
     else{
      const film=await diCatalogFilm(env,item.tmdbId);
      if(film.status==='unavailable')reason='catalogue_unread';
-     else{row.filmInCatalog=!!film.film;if(!film.film){if(item.addFilm)totals.addFilm++;else reason='film_absent';}else row.film={title:film.film.title??null,year:film.film.year??null};}
+     else{
+      row.filmInCatalog=!!film.film;
+      if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
+      else if(!item.addFilm)reason='film_absent';
+      else{
+       // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
+       const built=await addFilmEntry(env,{tmdbId:item.tmdbId,key:item.key,observation:observed.record});
+       if(built.refused)reason=built.refused;else totals.addFilm++;
+      }
+     }
     }
    }
   }
@@ -67,25 +76,42 @@ async function packetPreview(env,items){
  return {rows,totals,programmeRunId};
 }
 
-// -> {outcome, reason?, ...} for a finished item, or {stop, reason} when the packet must not go on (nothing is recorded for the item).
-async function packetItem(env,item,requestId){
+// Only these refusals say something about the record itself and are final. Every other one (a busy writer, an unread catalogue, a lost race) stops the
+// packet with the item left for the next call.
+const PACKET_STOPS=['writer_active','lease_held','lease_unknown','lease_unread','not_authoritative','in_progress','stale_pin','catalogue_unread','confirmation_expired','confirmation_missing','idempotency_conflict','storage_unavailable','unavailable'];
+
+async function packetReadback(env,key){const stored=await DiscoveryAuthority.readActiveDecision(env,key);return {status:stored?.decision?.status??null,decisionHash:stored?.decisionHash??null};}
+
+// -> {outcome, ...} for a finished item, or {stop, reason, unknown?} when the packet must not go on. `started` says an earlier call began this item and
+// recorded no result: it is then settled from stored proof, never retried blindly.
+async function packetItem(env,item,base,started){
  const read=async response=>({status:response.status,body:await response.json()});
- const refused=answer=>{
-  const {body,status}=answer,reason=body.reason||body.refusal||body.error||'refused';
-  if(body.state==='unknown'||status>=500||['lease_held','not_authoritative','in_progress'].includes(body.refusal??body.error))return {stop:body.state==='unknown'?'unknown_outcome':reason,reason};
+ const refused=({body,status})=>{
+  const reason=body.reason||body.refusal||body.error||'refused';
+  if(body.state==='unknown'||status>=500)return {stop:'unknown_outcome',reason,unknown:true};
+  if(PACKET_STOPS.includes(reason)||PACKET_STOPS.includes(body.refusal??body.error))return {stop:reason,reason};
   return {outcome:'refused',reason};
  };
- const readback=async()=>{const stored=await DiscoveryAuthority.readActiveDecision(env,item.key);return {status:stored?.decision?.status??null,decisionHash:stored?.decisionHash??null};};
  const current=await DiscoveryAuthority.readActiveDecision(env,item.key);
  if(item.effect==='not_film'){
-  if(current?.decision?.ownerNotFilm&&current.decision.status!=='verified')return {outcome:'already_applied',readback:await readback()};
+  if(current?.decision?.ownerNotFilm&&current.decision.status!=='verified')return {outcome:'already_applied',readback:await packetReadback(env,item.key)};
+  // The mark has no receipt of its own: a begun one that is not there now may have been written and undone, so it is not written again.
+  if(started)return {outcome:'unknown',reason:'outcome_unproven',readback:await packetReadback(env,item.key)};
   if(current?.decisionHash!==item.expectedDecisionHash)return {outcome:'refused',reason:'record_changed'};
   const answer=await read(await notFilmApply(env,{key:item.key,notFilm:true,expectedDecisionHash:item.expectedDecisionHash}));
-  return answer.status===200?{outcome:'applied',readback:await readback()}:refused(answer);
+  return answer.status===200?{outcome:'applied',readback:await packetReadback(env,item.key)}:refused(answer);
  }
- // An item an earlier call began: its receipt is the answer, a started one without a receipt is unknown, an approved one is executed with its own confirmation.
- const earlier=(await DiscoveryAuthority.readIntent(env,requestId)).intent;
- let confirmation=earlier?.issued??null,filmAdded;
+ // One id per attempt: an approved confirmation that expired unused is left alone and the next id is taken.
+ let requestId,earlier=null;
+ for(let attempt=0;attempt<10;attempt++){
+  requestId=base+'-'+attempt;
+  earlier=(await DiscoveryAuthority.readIntent(env,requestId)).intent??null;
+  if(!earlier||earlier.receipt||earlier.state==='running'||Date.parse(earlier.issued.expiresAt)>Date.now())break;
+ }
+ // The id is this item's only when the stored answer is this item's: nothing else is ever executed or reported under it.
+ if(earlier&&!(earlier.observationKey===item.key&&earlier.command?.effect===item.effect&&String(earlier.command.tmdbId)===item.tmdbId&&(!earlier.command.addFilm||item.addFilm===true)))return {outcome:'refused',reason:'request_id_conflict'};
+ if(earlier&&!earlier.receipt&&earlier.state==='running')return {stop:'unknown_outcome',reason:'in_progress',unknown:true,requestId};
+ let confirmation=earlier?.issued??null;
  if(!earlier){
   if(current?.decisionHash!==item.expectedDecisionHash)return {outcome:'refused',reason:'record_changed'};
   const {bucket,versions}=drReadOnly(env.BUCKET);
@@ -96,21 +122,24 @@ async function packetItem(env,item,requestId){
  }
  const answer=await read(await diExecuteApply(env,{confirmation}));
  if(answer.body.state!=='applied')return refused(answer);
- filmAdded=!!answer.body.receipt?.filmAdded;
- return {outcome:'applied',requestId,...(filmAdded?{filmAdded:true}:{}),readback:await readback()};
+ return {outcome:'applied',requestId,...(answer.body.receipt?.filmAdded?{filmAdded:true}:{}),readback:await packetReadback(env,item.key)};
 }
 
 const packetProgressKey=key=>MCP_ADMIN_PREFIX+key+'.progress.json';
+// A run holds the packet this long after its last save; a dead one frees it by itself.
+const PACKET_RUN_HOLD_MS=120000;
 async function packetProgress(env,key){
  const object=await env.BUCKET.get(packetProgressKey(key));
- return object?{results:(await object.json()).results,etag:object.etag}:{results:{},etag:null};
+ if(!object)return {results:{},heldUntil:0,etag:null};
+ const {results,heldUntil}=await object.json();
+ return {results,heldUntil,etag:object.etag};
 }
 function packetReport(items,results,stopped){
- const rows=items.map((item,index)=>({key:item.key,effect:item.effect,...(item.tmdbId?{tmdbId:item.tmdbId}:{}),...(results[index]??{outcome:'not_executed'})}));
+ const rows=items.map((item,index)=>{const {started,...done}=results[index]??{outcome:'not_executed'};return {key:item.key,effect:item.effect,...(item.tmdbId?{tmdbId:item.tmdbId}:{}),...done};});
  const count=match=>rows.filter(match).length,remaining=count(row=>row.outcome==='not_executed');
  return {state:remaining?'partial':'finished',stopped,
-  totals:{items:rows.length,applied:count(row=>row.outcome==='applied'),alreadyApplied:count(row=>row.outcome==='already_applied'),refused:count(row=>row.outcome==='refused'),filmsAdded:count(row=>row.filmAdded),
-   markedNotFilm:count(row=>row.effect==='not_film'&&row.outcome==='applied'),remaining},
+  totals:{items:rows.length,applied:count(row=>row.outcome==='applied'),alreadyApplied:count(row=>row.outcome==='already_applied'),refused:count(row=>row.outcome==='refused'),unknown:count(row=>row.outcome==='unknown'),
+   filmsAdded:count(row=>row.filmAdded),markedNotFilm:count(row=>row.effect==='not_film'&&row.outcome==='applied'),remaining},
   ...(remaining?{next:'Call admin_execute step "run" again with the same confirmation.'}:{}),items:rows};
 }
 
@@ -118,29 +147,42 @@ async function packetRun(confirmation,env,stored){
  const {items}=packetItems(stored.args.items,true);
  const key=confirmation.idempotencyKey;
  if(!await packetReady(env))return packetRefusal('not_authoritative',409);
- let {results,etag}=await packetProgress(env,key);
+ let {results,heldUntil,etag}=await packetProgress(env,key);
  const started=Date.now(),timeBudget=env.DISCOVERY_PACKET_TIME_BUDGET_MS??PACKET_TIME_BUDGET_MS,queryBudget=env.DISCOVERY_PACKET_QUERY_BUDGET??PACKET_QUERY_BUDGET;
- const expired=!(started<=Date.parse(confirmation.expiresAt));
+ if(heldUntil>started)return Response.json(packetReport(items,results,'concurrent_run'));
+ const save=async(next,hold=Date.now()+PACKET_RUN_HOLD_MS)=>{
+  const saved=await env.BUCKET.put(packetProgressKey(key),JSON.stringify({results:next,heldUntil:hold}),{httpMetadata:{contentType:'application/json'},onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}});
+  if(saved===null)return false;
+  etag=saved.etag;results=next;return true;
+ };
+ const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
  let spent=0,stopped=null;
  for(const [index,item] of items.entries()){
-  if(results[index])continue;
-  if(expired){stopped='confirmation_expired';break;}
+  // A finished item is never run again. An unsettled one (begun, or unknown) is looked at again, from stored proof only.
+  const before=results[index];
+  if(before&&!before.started)continue;
+  if(expired&&!before){stopped='confirmation_expired';break;}
   const cost=packetCost(item);
   if(spent&&(spent+cost>queryBudget||Date.now()-started>=timeBudget)){stopped='call_budget';break;}
   spent+=cost;
+  // The item is marked before its writer is reached; a lost reply or a dead run is then never taken for «not started».
+  if(!await save({...results,[index]:{outcome:'unknown',started:true}})){stopped='concurrent_run';break;}
   let done;
   try{
    const {bucket,versions}=drReadOnly(env.BUCKET);
    const run=(await drObserve(bucket,versions,item.key,Date.now(),null,env)).index.programmeRunId;
-   done=run===stored.state?.programmeRunId?await packetItem(env,item,key+'-'+String(index).padStart(2,'0')):{stop:'generation_changed',reason:'generation_changed'};
-  }catch{done={stop:'unknown_outcome',reason:'storage_unavailable'};}
+   done=run===stored.state?.programmeRunId?await packetItem(env,item,base+'-'+String(index).padStart(2,'0'),!!before):{stop:'generation_changed',reason:'generation_changed'};
+  }catch{done={stop:'unknown_outcome',reason:'storage_unavailable',unknown:true};}
+  let next;
+  if(!done.stop)next={...results,[index]:done};
+  // An unknown outcome is reported as such and stops this call; the next one settles it or passes it by.
+  else if(done.unknown||before)next={...results,[index]:{outcome:'unknown',reason:done.reason,...(done.requestId?{requestId:done.requestId}:{}),...(before?{}:{started:true})}};
+  // A refusal that wrote nothing: the item is as if not begun.
+  else{next={...results};delete next[index];}
+  if(!await save(next)){stopped='concurrent_run';break;}
   if(done.stop){stopped=done.stop;break;}
-  results={...results,[index]:done};
-  const saved=await env.BUCKET.put(packetProgressKey(key),JSON.stringify({results}),{httpMetadata:{contentType:'application/json'},onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}});
-  // Another run of the same packet is writing: this one stops and the next call reads what was done.
-  if(saved===null){stopped='concurrent_run';break;}
-  etag=saved.etag;
  }
+ if(etag&&stopped!=='concurrent_run')await save(results,0);
  return Response.json(packetReport(items,results,stopped));
 }
 
