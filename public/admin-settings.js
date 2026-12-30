@@ -3,8 +3,8 @@
 // one bar that names what follows. Nothing is enabled until a valid read; one write at a time; an unconfirmed write is said and followed by a read before any retry.
 const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Исключительные находки'],['person','Люди'],['rare','Редкий гость в Watchlist'],['rare_find','Редкий гость вне Watchlist']];
 const settingsEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-// The diamond of «Исключительная находка» and the comet of «Редкий гость», as the notifications draw them.
-const settingsMark=kind=>['find','rare','rare_find'].includes(kind)&&typeof Notifications!=='undefined'?`<span class="set-find">${Notifications.icon(kind)}</span>`:'';
+// Each switch carries the mark of its reason, as the notification groups draw it (public/notifications.js).
+const settingsMark=kind=>typeof Notifications!=='undefined'?`<span class="set-mark is-${kind}">${Notifications.icon(kind)}</span>`:'';
 const settingsSet=value=>value?'задан':'не задан';
 const settingsClock=time=>String(time.hour).padStart(2,'0')+':'+String(time.minute).padStart(2,'0');
 const settingsNumber=value=>String(value).replace('.',',');
