@@ -4307,6 +4307,9 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/ui/filter-presets'&&request.method==='GET')return await filterPresetsRoute(request,env,url);
   if(url.pathname==='/api/ui/filter-presets'&&request.method==='POST')return await filterPresetsRoute(request,env,url);
   if(url.pathname.startsWith('/api/ui/filter-presets/')&&(request.method==='PATCH'||request.method==='DELETE'))return await filterPresetsRoute(request,env,url);
+  if(url.pathname==='/api/ui/collection-presets'&&request.method==='GET')return await filterPresetsRoute(request,env,url);
+  if(url.pathname==='/api/ui/collection-presets'&&request.method==='POST')return await filterPresetsRoute(request,env,url);
+  if(url.pathname.startsWith('/api/ui/collection-presets/')&&(request.method==='PATCH'||request.method==='DELETE'))return await filterPresetsRoute(request,env,url);
   if(url.pathname==='/api/sync/start'&&request.method==='POST')return await postSync(env,execution,'/api/sync/start',{});
   if(['/api/sync/metadata','/api/sync/epg'].includes(url.pathname)&&request.method==='POST'){const body=await request.json();return await postSync(env,execution,url.pathname,body);}
   return json({error:'Not found'},404);

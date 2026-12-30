@@ -3,6 +3,9 @@ html.collection-screen main>:not(#collection-screen):not(.status-footer){display
 html.collection-screen main{padding-top:0}
 html.collection-screen .status-footer{margin-top:28px}
 #collection-screen[hidden],#collection-screen [hidden]{display:none}
+/* A long name without spaces breaks instead of widening the page. */
+#collection-screen .guide-main,#collection-screen .guide-item{min-width:0}
+#collection-screen .guide-heading h1,#collection-screen .guide-title h3,.collection-dialog h2,.collection-dialog p,.collection-notice span{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .collection-back{align-self:flex-start;font-size:13px;color:var(--muted)}
 .collection-group{margin:0 0 12px}
 .collection-note{font-size:12px;color:var(--muted);margin:5px 0 0}

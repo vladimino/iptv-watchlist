@@ -75,9 +75,11 @@ for (const bad of [{prediction: '5'}, {rating: '7'}, {country: 'fr'}, {started: 
 const presets = vm.createContext({URLSearchParams, URL});
 vm.runInContext(fs.readFileSync('src/filter-presets.js', 'utf8'), presets);
 const stored = vm.runInContext('normalizePresetQuery', presets);
-assert.equal(stored('page=collection&watched=no&programme=archive&watchlist=1&started=1&anticipated=1&release=released&rating=low&prediction=4.5&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year=1999&country=FR&source=s1&sort=new&q=x'),
+const collectionStored = vm.runInContext('normalizeCollectionPreset', presets);
+assert.equal(stored('page=collection&watched=no'), null, 'never in the shared document');
+assert.equal(collectionStored('page=collection&watched=no&programme=archive&watchlist=1&started=1&anticipated=1&release=released&rating=low&prediction=4.5&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year=1999&country=FR&source=s1&sort=new&q=x'),
   'page=collection&watched=no&programme=archive&watchlist=1&started=1&anticipated=1&release=released&rating=low&prediction=4.5&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year=1999&country=FR');
-assert.equal(stored('page=collection&watched=maybe&release=unknown&country=france'), 'page=collection');
+assert.equal(collectionStored('page=collection&watched=maybe&release=unknown&country=france'), 'page=collection');
 
 // ---- the page module ----
 const page = vm.createContext({URLSearchParams, Intl, Date});
@@ -103,5 +105,44 @@ const document = await get('/collections/collection%3A1');
 assert.equal(document.status, 200);
 assert.match(await document.text(), /id="collection-screen"/);
 for (const path of ['/collection-page.js', '/collection-page.css']) assert.equal((await get(path)).status, 200, path);
+
+// ---- the scenarios are a second document: a release that does not know `page=collection` never reads it ----
+{
+  const objects = new Map(); let revision = 0;
+  const BUCKET = {
+    async get(key) { const hit = objects.get(key); return hit ? {etag: hit.etag, httpEtag: `"${hit.etag}"`, json: async () => JSON.parse(hit.value)} : null; },
+    async put(key, value, {onlyIf = {}} = {}) {
+      const hit = objects.get(key);
+      if (onlyIf.etagDoesNotMatch === '*' && hit || onlyIf.etagMatches && onlyIf.etagMatches !== hit?.etag) return null;
+      const etag = String(++revision); objects.set(key, {value, etag}); return {etag, httpEtag: `"${etag}"`};
+    },
+  };
+  const route = vm.createContext({Response, Request, Headers, URL, URLSearchParams, JSON, Date, Set, crypto: globalThis.crypto});
+  vm.runInContext(fs.readFileSync('src/filter-presets.js', 'utf8'), route);
+  const call = async (method, path, etag, body) => {
+    const request = new Request('https://iptv.example' + path, {method, headers: etag ? {'If-Match': etag} : {}, ...(body ? {body: JSON.stringify(body)} : {})});
+    const response = await route.filterPresetsRoute(request, {BUCKET}, new URL(request.url));
+    return {status: response.status, etag: response.headers.get('ETag'), body: await response.json()};
+  };
+  const main = '/api/ui/filter-presets', own = '/api/ui/collection-presets';
+  assert.equal((await call('POST', main, '"none"', {name: 'Главная', query: 'started=1'})).status, 201);
+  const mainBytes = objects.get('ui/filter-presets.json').value;
+  assert.equal((await call('POST', main, (await call('GET', main)).etag, {name: 'x', query: 'page=collection&watched=no'})).status, 400, 'the shared document refuses the page');
+  assert.equal((await call('POST', own, '"none"', {name: 'x', query: 'started=1'})).status, 400);
+  const created = await call('POST', own, '"none"', {name: 'Не смотрел', query: 'page=collection&watched=no'});
+  assert.equal(created.status, 201);
+  const id = created.body.presets[0].id;
+  const renamed = await call('PATCH', `${own}/${id}`, created.etag, {name: 'Дальше'});
+  assert.deepEqual([renamed.status, renamed.body.presets[0].query], [200, 'page=collection&watched=no']);
+  assert.equal(objects.get('ui/filter-presets.json').value, mainBytes, 'the document an older release reads is byte for byte untouched');
+  // The older reading rule: the pages it knows, and the whole document is refused on any other.
+  const older = JSON.parse(mainBytes).presets.every(item => [null, 'guide', 'films', 'people'].includes(new URLSearchParams(item.query).get('page')));
+  assert.equal(older, true);
+  assert.equal(route.inspectPresetDocument(JSON.parse(mainBytes)).error, undefined);
+  assert.match(route.inspectPresetDocument(JSON.parse(objects.get('ui/collection-presets.json').value)).error, /unreadable/, 'in the shared document it would have broken every page');
+  assert.deepEqual([...objects.keys()].sort(), ['ui/collection-presets.json', 'ui/filter-presets.json']);
+  assert.equal((await call('GET', main)).body.presets.length, 1);
+  assert.equal((await call('DELETE', `${own}/${id}`, renamed.etag)).body.presets.length, 0);
+}
 
 console.log('collection-page: ok');

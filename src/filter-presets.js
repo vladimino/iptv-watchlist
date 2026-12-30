@@ -1,4 +1,8 @@
 const PRESET_KEY='ui/filter-presets.json';
+// AIR-1262: the scenarios of the collection pages are their own document at their own route. A release refuses the whole main document on one page it
+// does not know (500 for every page, and it cannot delete), so a new page is never written there and a code rollback stays safe.
+const COLLECTION_PRESET_KEY='ui/collection-presets.json';
+const PRESET_PATHS=['/api/ui/filter-presets','/api/ui/collection-presets'];
 const EMPTY_PRESET_ETAG='"none"';
 const MAX_PRESETS=30;
 const MAX_PRESET_NAME=80;
@@ -30,7 +34,7 @@ function presetSearchScope(value){
  return !ordered.length||(ordered.length===1&&ordered[0]==='titles')?'':ordered.join(',');
 }
 // AIR-1106: `page` inside the stored query names the page a preset belongs to. No marker is the main page; «Программа» is `page=guide`, the
-// «Фильмы» catalog is `page=films`, «Люди» is `page=people`, a collection page is `page=collection`. The limit of 30 presets is shared by all pages.
+// «Фильмы» catalog is `page=films`, «Люди» is `page=people`, The limit of 30 presets is shared by these pages; the collection pages (`page=collection`) have their own document and limit.
 // The keys and values of `guide` are those of public/guide-page.js (channel is a channel id, the same pattern as `CHANNEL_ID` in src/guide-route.js).
 function normalizeGuideQuery(params){
  const out=new URLSearchParams({page:'guide'});
@@ -84,7 +88,7 @@ function normalizePresetQuery(input){
  if(source.length>MAX_PRESET_QUERY)return null;
  const params=new URLSearchParams(source.replace(/^\?/,''));
  // An unknown page is refused rather than read as the main page, which would drop its keys and show it there.
- if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):params.get('page')==='people'?normalizePeopleQuery(params):params.get('page')==='collection'?normalizeCollectionQuery(params):null;
+ if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):params.get('page')==='people'?normalizePeopleQuery(params):null;
  const url=new URL('https://iptv.example/');
  const add=(key,value)=>url.searchParams.append(key,String(value));
  // The page writes `soon`; `today` and `future` are the old names it still reads (AIR-434).
@@ -117,9 +121,16 @@ function normalizePresetQuery(input){
  if(['3.5','4','4.5','3','low','none'].includes(params.get('rating')))add('rating',params.get('rating'));
  return url.searchParams.toString();
 }
-function presetRecord(item){
+// The only queries of the collection document.
+function normalizeCollectionPreset(input){
+ const source=String(input??'');
+ if(source.length>MAX_PRESET_QUERY)return null;
+ const params=new URLSearchParams(source.replace(/^\?/,''));
+ return params.get('page')==='collection'?normalizeCollectionQuery(params):null;
+}
+function presetRecord(item,normalize=normalizePresetQuery){
  if(!item||typeof item!=='object'||typeof item.id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id))return null;
- const name=cleanPresetName(item.name),query=normalizePresetQuery(item.query||'');
+ const name=cleanPresetName(item.name),query=normalize(item.query||'');
  if(!name||query===null)return null;
  const createdAt=typeof item.createdAt==='string'&&Number.isFinite(Date.parse(item.createdAt))?item.createdAt:null;
  const updatedAt=typeof item.updatedAt==='string'&&Number.isFinite(Date.parse(item.updatedAt))?item.updatedAt:createdAt;
@@ -127,25 +138,25 @@ function presetRecord(item){
  return {id:item.id,name,schemaVersion:1,query,createdAt,updatedAt};
 }
 function presetDocument(presets){return {schemaVersion:1,presets};}
-function inspectPresetDocument(data){
+function inspectPresetDocument(data,normalize=normalizePresetQuery){
  if(!data||typeof data!=='object'||Array.isArray(data)||!Array.isArray(data.presets)||data.presets.length>MAX_PRESETS)return {error:'Stored filter presets are unreadable'};
  const presets=[];
- for(const item of data.presets){const record=presetRecord(item);if(!record)return {error:'Stored filter presets are unreadable'};presets.push(record);}
+ for(const item of data.presets){const record=presetRecord(item,normalize);if(!record)return {error:'Stored filter presets are unreadable'};presets.push(record);}
  return {presets};
 }
-async function readPresetDocument(env){
- const object=await env.BUCKET.get(PRESET_KEY);
+async function readPresetDocument(env,key=PRESET_KEY,normalize=normalizePresetQuery){
+ const object=await env.BUCKET.get(key);
  if(!object)return {etag:EMPTY_PRESET_ETAG,presets:[],missing:true};
  let data;try{data=await object.json();}catch{return {etag:presetHttpEtag(object),error:'Stored filter presets are unreadable'};}
- const inspected=inspectPresetDocument(data);
+ const inspected=inspectPresetDocument(data,normalize);
  if(inspected.error)return {etag:presetHttpEtag(object),error:inspected.error};
  return {etag:presetHttpEtag(object),presets:inspected.presets,missing:false};
 }
 function presetJson(data,status=200,etag){return new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...(etag?{ETag:etag}:{})}});}
-async function writePresetDocument(env,presets,ifMatch){
+async function writePresetDocument(env,presets,ifMatch,key=PRESET_KEY){
  const bare=barePresetEtag(ifMatch);
  const onlyIf=bare==='none'?{etagDoesNotMatch:'*'}:{etagMatches:bare};
- const stored=await env.BUCKET.put(PRESET_KEY,JSON.stringify(presetDocument(presets)),{onlyIf,httpMetadata:{contentType:'application/json'}});
+ const stored=await env.BUCKET.put(key,JSON.stringify(presetDocument(presets)),{onlyIf,httpMetadata:{contentType:'application/json'}});
  if(!stored)return null;
  return presetHttpEtag(stored);
 }
@@ -164,13 +175,17 @@ async function readD1PresetDocument(env){
  return {etag:FilterPresetsD1.filterPresetEtag(read.generation),generation:read.generation,presets:inspected.presets,missing:read.generation===0};
 }
 async function filterPresetsRoute(request,env,url){
- const authority=await presetAuthority(env);
+ // The collection document is one R2 object whatever the marker of the main one says.
+ const own=url.pathname===PRESET_PATHS[1]||url.pathname.startsWith(PRESET_PATHS[1]+'/');
+ const base=PRESET_PATHS[own?1:0],key=own?COLLECTION_PRESET_KEY:PRESET_KEY,normalize=own?normalizeCollectionPreset:normalizePresetQuery;
+ const gate=own?async()=>({state:'r2',writes:'open'}):()=>presetAuthority(env);
+ const authority=await gate();
  if(authority.state==='closed')return presetJson({error:'Filter presets storage unavailable'},503);
  const d1=authority.state==='d1';
- const current=d1?await readD1PresetDocument(env):await readPresetDocument(env);
+ const current=d1?await readD1PresetDocument(env):await readPresetDocument(env,key,normalize);
  if(current.unavailable)return presetJson({error:'Filter presets storage unavailable'},503);
  if(current.error)return presetJson({error:current.error},500,current.etag);
- const item=url.pathname.slice('/api/ui/filter-presets/'.length);
+ const item=url.pathname.slice(base.length+1);
  const id=item?decodeURIComponent(item):'';
  if(request.method==='GET'&&!id)return presetJson({schemaVersion:1,presets:current.presets},200,current.etag);
  if(id&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return presetJson({error:'Unknown filter preset'},404);
@@ -193,7 +208,7 @@ async function filterPresetsRoute(request,env,url){
  const presets=current.presets.map(preset=>({...preset}));
  if(request.method==='POST'){
   if(presets.length>=MAX_PRESETS)return presetJson({error:'Too many filter presets'},400);
-  const name=cleanPresetName(body.name),query=normalizePresetQuery(body.query||'');
+  const name=cleanPresetName(body.name),query=normalize(body.query||'');
   if(!name)return presetJson({error:'Invalid preset name'},400);
   if(query===null)return presetJson({error:'Invalid preset state'},400);
   presets.push({id:crypto.randomUUID(),name,schemaVersion:1,query,createdAt:now,updatedAt:now});
@@ -205,7 +220,7 @@ async function filterPresetsRoute(request,env,url){
    const hasName=Object.hasOwn(body,'name'),hasQuery=Object.hasOwn(body,'query');
    if(!hasName&&!hasQuery)return presetJson({error:'Nothing to update'},400);
    if(hasName){const name=cleanPresetName(body.name);if(!name)return presetJson({error:'Invalid preset name'},400);presets[index].name=name;}
-   if(hasQuery){const query=normalizePresetQuery(body.query||'');if(query===null)return presetJson({error:'Invalid preset state'},400);presets[index].query=query;}
+   if(hasQuery){const query=normalize(body.query||'');if(query===null)return presetJson({error:'Invalid preset state'},400);presets[index].query=query;}
    presets[index].updatedAt=now;
   }
  }
@@ -217,9 +232,9 @@ async function filterPresetsRoute(request,env,url){
  }
  // R2 branch. The marker was read at the start of the request; a hold may have been set since. Re-read it right before the PUT: a writer that passes this check
  // and is then delayed carries the R2 ETag it read, and the operator's fence write (runbook, "fence the R2 object") changes that ETag, so its PUT fails on the R2 condition.
- const again=await presetAuthority(env);
+ const again=await gate();
  if(again.state!==authority.state||again.writes==='held')return presetJson({error:again.state==='closed'?'Filter presets storage unavailable':'Filter presets are temporarily read-only'},503);
- const etag=await writePresetDocument(env,presets,ifMatch);
- if(!etag){const fresh=await readPresetDocument(env);return presetJson({error:'Filter presets changed',presets:fresh.presets||[]},412,fresh.etag);}
+ const etag=await writePresetDocument(env,presets,ifMatch,key);
+ if(!etag){const fresh=await readPresetDocument(env,key,normalize);return presetJson({error:'Filter presets changed',presets:fresh.presets||[]},412,fresh.etag);}
  return presetJson({schemaVersion:1,presets},request.method==='POST'?201:200,etag);
 }

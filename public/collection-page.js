@@ -148,6 +148,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   const tail=provenanceHTML(member,sources)+`<button type="button" class="collection-remove" data-collection-remove="${esc(member.filmId)}" aria-label="Убрать из списка: ${esc(member.title||'фильм без названия')}">Убрать из списка</button>`;
   return model.hooks.card(data,show,now,{when:whenHTML(model.shows,member,show),kind:!show?'':show.start>now?'is-future':'is-past',tail,title:member.title,filmId:member.filmId});
  }
+ const cardsFailed=()=>model.items.some(item=>model.cards.get(item.filmId)?.failed);
  function statusText(){
   const {data,items,loading,failure}=model;
   if(failure)return failure;
@@ -157,6 +158,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(!data.members)parts.push('В списке пока нет фильмов.');
   else if(!data.total)parts.push('Нет фильмов с такими условиями.');
   else parts.push(selected(model.filters)?`Подходит: ${data.total} из ${data.members}. Показано: ${items.length}.`:`Фильмов: ${data.total}. Показано: ${items.length}.`);
+  if(cardsFailed())parts.push('Часть сведений о фильмах не загрузилась.');
   if(data.sources.programme==='incomplete')parts.push('Программа: данные неполные.');
   if(data.sources.prediction==='incomplete')parts.push('Прогноз: данные неполные, фильмы с непрочитанным прогнозом не показаны.');
   return parts.join(' ');
@@ -173,7 +175,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   cards.innerHTML=items.map(member=>`<div class="guide-item${open.has(member.filmId)?' is-open':''}" data-film-id="${esc(member.filmId)}">${cardHTML(member,sources,now)}</div>`).join('');
   for(const item of cards.querySelectorAll('.guide-item.is-open')){const button=item.querySelector('[data-guide-more]');if(button){button.textContent='Свернуть';button.setAttribute('aria-expanded','true');}}
   action('more').hidden=model.loading||!!failure||data?.next==null;
-  action('retry').hidden=model.loading||!failure||model.absent;
+  action('retry').hidden=model.loading||!failure&&!cardsFailed()||model.absent;
   action('add-open').disabled=!data;
   root.querySelector('.guide-workspace').setAttribute('aria-busy',String(model.loading));
   paintFilters();
@@ -183,6 +185,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  // `more` appends the next page; anything else replaces the list, keeping as many films as were shown (`keep`).
  async function load({more=false,keep=0}={}){
   const current=model,run=++current.run;
+  for(const [id,card] of current.cards)if(card.failed)current.cards.delete(id);
   const offset=more?current.data.next:0,limit=Math.min(MAX_RELOAD,Math.max(PAGE,more?PAGE:keep));
   current.loading=true;current.failure='';paint();
   const answer=await json(API+'/'+encodeURIComponent(current.id)+'?'+apiQuery(current.filters,offset,limit));
@@ -205,7 +208,9 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   for(let at=0;at<wanted.length;at+=PAGE){
    const ids=wanted.slice(at,at+PAGE),answer=await json('/api/guide/cards?'+ids.map(id=>'film='+encodeURIComponent(id)).join('&'));
    if(model!==current)return;
-   for(const id of ids){const card=answer.body?.films?.[id];current.cards.set(id,card||{state:'unavailable'});}
+   // An unanswered read is marked `failed`: it is drawn as unavailable and read again by «Повторить» or the next read of the list.
+   const failed=answer.status!==200||!answer.body?.films;
+   for(const id of ids){const card=answer.body?.films?.[id];current.cards.set(id,card||{state:'unavailable',failed});}
    paint();
   }
  }
@@ -310,7 +315,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   const button=target.closest?.('[data-collection-action]');
   if(button){
    const name=button.dataset.collectionAction;
-   if(name==='more')load({more:true});else if(name==='retry'){load();readShows();}else if(name==='undo')undo();
+   if(name==='more')load({more:true});else if(name==='retry'){load({keep:model.items.length});readShows();}else if(name==='undo')undo();
    else if(name==='add-open'){const panel=part('add');panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)part('search').focus();}
    return;
   }
@@ -337,7 +342,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
    getQuery:()=>model?scenarioQuery(model.filters):null,
    apply:stored=>{if(model)setFilters({...readFilters(stored),sort:model.filters.sort});},
    isCurrent:stored=>!!model&&scenarioQuery(readFilters(stored))===scenarioQuery(model.filters)});
-  Scenarios.ensure();
+  Scenarios.ensure('collection');
  }
  // `context` is {navigation,url,id,hooks:{card,click},replace(search)}.
  function show(root,context){
