@@ -52,6 +52,7 @@ The report derives, with no stored counter:
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
 - Overview progress conditions: `completed`, `overHalf` (strictly more than half), `remainingPercentBelow`, `remainingCountBelow`; an empty collection matches neither remainder condition. Sorts: `name`, `progress`, `remaining` (unwatched count).
+- The Film page reads one Film's standing (`readFilmMemberships`), the main page filter the members of the chosen collections (`readSelection`, `selectedFilmIds`).
 - Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. Prediction, genre and country filters are not implemented.
 
 ## Bounds and reads

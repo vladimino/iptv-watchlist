@@ -19,6 +19,7 @@ assets['/filter-memory.js']={body:fs.readFileSync('public/filter-memory.js','utf
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/countries.js']={body:fs.readFileSync('public/countries.js','utf8'),type:'text/javascript'};
+assets['/film-lists.js']={body:fs.readFileSync('public/film-lists.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
 assets['/person-bell.js']={body:fs.readFileSync('public/person-bell.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
@@ -797,15 +798,15 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
-  'const {CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
+  'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\n'+
-  'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
+  'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
+  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

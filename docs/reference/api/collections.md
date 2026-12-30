@@ -12,6 +12,8 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
+| `GET /api/collections/selection?collection=<id>&collection=<id>` | `collections` (`id`, `name` of every collection, by name) and `ids`: the active members of the chosen ones (OR) as `film.id`, Letterboxd id, `tmdb_<n>` and `tmdb_tv:<n>`; an unknown id adds none |
+| `GET /api/collections/film?filmId=<film.id>` | `filmId`, `globallyExcluded`, `removed` and every collection with `state` `active`, `excluded_local` or `not_member` (under a global exclusion the state is the one that returns when it is lifted) |
 | `POST /api/collections` | one command |
 
 `release` is `unavailable` until a release reader is connected, so a release filter is refused.
@@ -29,6 +31,10 @@ A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `C
 | `import_close` | `importKey` |
 
 Every command is a set-state or keyed by an id, so a repeated call repeats nothing. Errors are `{error, message?}`: `collection_invalid` 400; `collection_unknown`, `collection_film_unknown`, `collection_source_unknown`, `collection_import_unknown` 404; `collection_conflict`, `collection_import_conflict`, `collection_import_closed`, `collection_write_conflict`, `collections_filter_unavailable` 409; `collections_too_large` 413; `collections_unavailable` 503.
+
+## Film page and main page
+
+The programme page (`public/film-lists.js`) is a client of these routes. The Film page has the section «Входит в списки» and a popup of checkboxes that saves each change at once: checking restores a local exclusion and, if nothing else puts the Film there, records the owner's `add`; unchecking is `exclude` (local); «Исключить из всех списков…» is `exclude_global` after a confirmation, and under it the boxes are locked until `restore_global`. «Сохранено» is shown only after a successful answer; a failed or lost write shows the stored state and «Повторить». A collection name links to `/collections/<encodeURIComponent(collectionId)>`, the collection page of AIR-1262; until that page is delivered the address answers 404. The main page filter is in [programme filters](../domain/programme-filters.md#списки-main-page-only).
 
 ## Import
 

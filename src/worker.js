@@ -988,12 +988,14 @@ async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
 // The owner's floor and card count of the home «Находки» block; null without the module (a vm stand-in).
 async function findsHomeRules(env){return typeof OwnerSettings!=='undefined'?await OwnerSettings.readHomeFinds(env):null;}
 const FINDS_RARE_CANDIDATES=5;
+// Conditions on the Film of a show (`pe.film_id`) of different owners combine by AND.
+const andFilmPredicate=(a,b)=>a?{sql:a.sql+' AND '+b.sql,params:[...a.params,...b.params]}:b;
 async function findsRareCandidates(env,input,query,options,now){
  if(query.rareOnly||options.pageLimit||typeof AiringRarityRead==='undefined')return [];
  const rare=await AiringRarityRead.rarityFilter(env,{nowMs:now});
  if(!rare.available)return [];
  // Priority only: a failed read leaves the ordinary page.
- try{return (await PublishedEpg.readFindsPage(env,{...input,filmPredicate:rare.where('pe.film_id'),limit:FINDS_RARE_CANDIDATES})).tmdbIds;}
+ try{return (await PublishedEpg.readFindsPage(env,{...input,filmPredicate:andFilmPredicate(input.filmPredicate,rare.where('pe.film_id')),limit:FINDS_RARE_CANDIDATES})).tmdbIds;}
  catch{logFindsStage('rare','error');return [];}
 }
 // AIR-1272 / ADR 0322: `films[].rarity` of the list answers; absent while the projection gives no answer (and in the vm stand-in without the reader).
@@ -1023,6 +1025,13 @@ async function catalogAvailableRoute(env,request,options={}){
    const rare=d1Page&&typeof AiringRarityRead!=='undefined'?await AiringRarityRead.rarityFilter(env,{nowMs:now}):{available:false,reason:'unsupported_publication'};
    if(!rare.available)return json({error:'The rare filter is not available right now',code:'rarity_unavailable',reason:rare.reason},503);
    query.filmPredicate=rare.where('pe.film_id');
+  }
+  // AIR-1263: the collections filter (OR) cuts by canonical film.id before the page LIMIT. An unread membership is refused, never an unfiltered or empty page.
+  if(query.collections&&d1Page){
+   let filmIds;
+   try{filmIds=await CollectionsRead.selectedFilmIds(env,query.collections);}
+   catch{return json({error:'The collection filter is not available right now',code:'collections_unavailable'},503);}
+   query.filmPredicate=andFilmPredicate(query.filmPredicate,{sql:'pe.film_id IN (SELECT value FROM json_each(?))',params:[JSON.stringify(filmIds)]});
   }
   if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(withFindsRules(emptyAvailableAnswer(pinnedRunId,true,now),query));
@@ -1306,6 +1315,7 @@ function availablePageQuery(request){
   if(separator<1)continue;
   execution.push([item.slice(0,separator),item.slice(separator+1)]);
  }
+ const collections=[...new Set(params.getAll('collection').filter(value=>/^collection:[^\p{Cc}]{1,190}$/u.test(value)))];
  const actors=[...params.getAll('actor').map(value=>value.trim()).filter(Boolean)];
  const directors=[...params.getAll('director').map(value=>value.trim()).filter(Boolean)];
  return {
@@ -1322,6 +1332,7 @@ function availablePageQuery(request){
   lastChanceOnly:params.get('lastChance')==='1',
   // AIR-1272 «Редкие гости»: present only when asked for.
   ...(params.get('rare')==='1'?{rareOnly:true}:{}),
+  ...(collections.length?{collections}:{}),
   anticipatedOnly:params.get('anticipated')==='1',
   minPrediction:[3.5,4,4.5].includes(prediction)?prediction:null,
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,

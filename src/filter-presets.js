@@ -95,6 +95,7 @@ function normalizePresetQuery(input){
  if(params.get('lastChance')==='1')add('lastChance','1');
  if(params.get('anticipated')==='1')add('anticipated','1');
  if(params.get('rare')==='1')add('rare','1');
+ for(const collection of uniquePresetValues(params.getAll('collection').filter(value=>/^collection:[^\p{Cc}]{1,190}$/u.test(value))).sort())add('collection',collection);
  for(const [key,param] of [['director','director'],['actor','actor']]){const id=params.get(param);if(id&&id.length<=200&&!/[\s#&?]/.test(id))add(key,id);}
  if(['3.5','4','4.5'].includes(params.get('prediction')))add('prediction',params.get('prediction'));
  if(['0.5','0.7','0.85'].includes(params.get('chance')))add('chance',params.get('chance'));

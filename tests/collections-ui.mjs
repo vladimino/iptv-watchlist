@@ -1,0 +1,104 @@
+// AIR-1263: public/film-lists.js (autosave, «Сохранено» only after success, restore and retry, the filter selection) with a fake server, and the main page's
+// address and scenario keys of the collections filter. Offline.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const source=fs.readFileSync(new URL('../public/film-lists.js',import.meta.url),'utf8');
+const dialog={open:false,innerHTML:'',showModal(){this.open=true;},close(){this.open=false;},contains:()=>false};
+const handlers={};
+const document={hidden:false,activeElement:null,querySelector:selector=>selector==='#film-lists-dialog'?dialog:null,addEventListener:(type,fn)=>{handlers[type]=fn;}};
+// The server: one Film, two lists. `fail` refuses the next write; `lost` writes and then loses the reply.
+const server={a:'not_member',b:'excluded_local',global:false,provenance:{a:false,b:true},fail:false,lost:false,down:false},posts=[];
+const answer=(status,body)=>({ok:status===200,status,json:async()=>body});
+const fetch=async(url,init)=>{
+ if(server.down)return answer(503,{});
+ if(init?.method==='POST'){
+  const body=JSON.parse(init.body);posts.push(body);
+  assert.equal(init.headers['X-IPTV-Admin-Action'],'collections');
+  if(server.fail){server.fail=false;return answer(503,{});}
+  const key=body.collectionId?.split(':')[1];
+  if(body.action==='add'){server.provenance[key]=true;server[key]=server[key]==='excluded_local'?'excluded_local':'active';}
+  if(body.action==='restore')server[key]=server.provenance[key]?'active':'not_member';
+  if(body.action==='exclude')server[key]='excluded_local';
+  if(body.action==='exclude_global')server.global=true;
+  if(body.action==='restore_global')server.global=false;
+  if(server.lost){server.lost=false;throw new Error('lost');}
+  return answer(200,{changed:true,visibility:server[key]});
+ }
+ if(url.startsWith('/api/collections/film?'))return answer(200,{filmId:'film:x',globallyExcluded:server.global,removed:false,collections:[{id:'collection:a',name:'A <b>',state:server.a},{id:'collection:b',name:'B',state:server.b}]});
+ const chosen=new URL(url,'https://iptv.local').searchParams.getAll('collection');
+ return answer(200,{collections:[{id:'collection:a',name:'A <b>'},{id:'collection:b',name:'B'}],ids:chosen.includes('collection:a')?['tmdb_1','film:x']:[]});
+};
+const context={fetch,document,URL,URLSearchParams,console,setTimeout:()=>0,clearTimeout(){}};
+vm.createContext(context);
+vm.runInContext(source+';globalThis.FilmLists=FilmLists;',context);
+const lists=context.FilmLists,settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+let changes=0;lists.onChange(()=>changes++);
+lists.start();await settle();
+
+// ---- the filter selection ----
+const chosen=new Set(['collection:a']);
+assert.equal(lists.status(new Set()),null,'no selection, no restriction');
+assert.equal(lists.matches(new Set(),['anything']),true);
+assert.equal(lists.status(chosen),'loading');
+assert.equal(lists.matches(chosen,['tmdb_1']),false,'nothing matches before the answer');
+await settle();
+assert.equal(lists.status(chosen),null);
+assert.deepEqual([lists.matches(chosen,['film:x']),lists.matches(chosen,['tmdb_1']),lists.matches(chosen,['tmdb_2'])],[true,true,false]);
+assert.deepEqual(Array.from(lists.options(new Set(['collection:gone'])),item=>item.label),['A <b>','B','Удалённый список'],'a deleted chosen list stays uncheckable');
+server.down=true;
+assert.equal(lists.status(new Set(['collection:b'])),'loading');await settle();
+assert.equal(lists.status(new Set(['collection:b'])),'unavailable');
+server.down=false;
+
+// ---- the Film page ----
+lists.ensure('film:x');await settle();
+assert.match(lists.section('film:x'),/Входит в списки<\/h2><p>Не входит ни в один список/);
+lists.open();await settle();
+assert.equal(dialog.open,true);
+const toast=()=>/film-lists-toast" role="status">Сохранено</.test(dialog.innerHTML),checked=id=>new RegExp(`data-collection="collection:${id}" checked`).test(dialog.innerHTML);
+assert.equal(toast(),false);
+await lists.save('collection:a',true);await settle();
+assert.deepEqual(posts.map(post=>post.action),['add'],'an addition records the owner\'s own provenance');
+assert.ok(toast()&&checked('a'));
+assert.match(lists.section('film:x'),/href="\/collections\/collection%3Aa">A &lt;b&gt;</);
+// Unchecking is a local exclusion; checking a recommended one again only restores it.
+posts.length=0;
+await lists.save('collection:a',false);await settle();
+await lists.save('collection:b',true);await settle();
+assert.deepEqual(posts.map(post=>post.action),['exclude','restore']);
+// A refused write: no «Сохранено», the box returns to the stored state, «Повторить» saves.
+server.fail=true;posts.length=0;
+await lists.save('collection:a',true);await settle();
+assert.equal(toast(),false);assert.equal(checked('a'),false);
+assert.match(dialog.innerHTML,/Не удалось сохранить\. <button[^>]*data-film-lists="retry" data-collection="collection:a"/);
+handlers.click({target:{closest:()=>({dataset:{filmLists:'retry',collection:'collection:a'}})}});await settle();
+assert.ok(toast()&&checked('a'));assert.doesNotMatch(dialog.innerHTML,/Не удалось сохранить/);
+// A lost reply is not a success; the box shows what is stored.
+server.lost=true;
+await lists.save('collection:a',false);await settle();
+assert.equal(toast(),false);assert.equal(checked('a'),false);assert.match(dialog.innerHTML,/Не удалось сохранить/);
+// A global exclusion: boxes are locked until it is lifted.
+await lists.save('global',true);await settle();
+assert.match(dialog.innerHTML,/Фильм исключён из всех списков[\s\S]*data-film-lists="restore-global"/);
+assert.match(dialog.innerHTML,/type="checkbox" data-collection="collection:b" disabled/);
+assert.match(lists.section('film:x'),/исключён из всех списков/);
+await lists.save('global',false);await settle();
+assert.match(dialog.innerHTML,/type="checkbox" data-collection="collection:b" checked>/);
+// Another Film closes the popup; an unknown list is an error, never an empty one.
+server.down=true;
+lists.ensure('film:y');await settle();
+assert.equal(dialog.open,false);
+assert.match(lists.section('film:y'),/Не удалось прочитать списки/);
+assert.match(lists.section(''),/Фильм ещё не в каталоге/);
+assert.match(lists.button(''),/ disabled>/);
+assert.ok(changes>0);
+
+// ---- the main page: the address, the saved scenario and the reset know the choice ----
+const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+assert.match(app,/const APP_QUERY_KEYS = \[[^\]]*'collection'/);
+assert.match(fs.readFileSync(new URL('../public/filter-memory.js',import.meta.url),'utf8'),/main:\{keys:\[[^\]]*'collection'/);
+assert.match(fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),/film-lists\.js"><\/script>\s*[\s\S]*app\.js/);
+assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.meta.url),'utf8'),/FilmLists|'collection'/,'«Программа» has no collection filter');
+console.log('collections-ui: ok');

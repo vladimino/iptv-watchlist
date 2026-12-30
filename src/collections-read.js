@@ -3,7 +3,7 @@
 import {database,many} from './film-person-authority.js';
 import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
 import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
-import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
+import {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
 
 export const PAGE_DEFAULT=50;
@@ -51,6 +51,23 @@ function request(filters,allowed,sort,sorts,direction){
  if(!['asc','desc'].includes(direction))throw fail('collection_invalid','direction');
 }
 const SAME_FILM=['programme','watchlist','release'];
+
+// AIR-1263: the names of all collections and the active members of the chosen ones (OR), as canonical film.id and as the typed ids a programme card carries
+// (Letterboxd id, `tmdb_<n>`, `tmdb_tv:<n>`). An unknown collection id has no members. Reads only.
+const ALIAS_PREFIX={letterboxd:'',tmdb:'tmdb_',tmdb_tv:'tmdb_tv:'};
+const ALIAS_SQL="SELECT scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb','tmdb_tv')";
+export async function selectedFilmIds(env,collectionIds){
+ if(collectionIds.length>COLLECTION_MAX)throw fail('collection_invalid','collections');
+ const members=await readActiveMembers(env,collectionIds);
+ return [...new Set([...members.values()].flat().map(member=>member.filmId))];
+}
+export async function readSelection(env,{collectionIds=[]}={}){
+ const rows=await listCollectionRows(env);
+ const films=await selectedFilmIds(env,collectionIds);
+ const aliases=films.length?await many(database(env),ALIAS_SQL,[JSON.stringify(films)]):[];
+ const collator=new Intl.Collator('ru');
+ return {collections:rows.map(({id,name})=>({id,name})).sort((a,b)=>collator.compare(a.name,b.name)||(a.id<b.id?-1:1)),ids:[...films,...aliases.map(row=>ALIAS_PREFIX[row.scheme]+row.value)]};
+}
 
 // The overview: every collection with its live progress.
 export async function listCollections(env,{filters={},sort='name',direction='asc'}={},deps={}){

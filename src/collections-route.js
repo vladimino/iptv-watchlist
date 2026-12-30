@@ -20,7 +20,9 @@ async function collectionsRoute(request,env,url){
  if(read){
   const query=Object.fromEntries(url.searchParams),rest=url.pathname.slice('/api/collections'.length).split('/').filter(Boolean);
   let parts;try{parts=rest.map(decodeURIComponent);}catch{return refuse('not_found',404);}
-  const work=!parts.length?()=>CollectionsApi.readOverview(env,query)
+  const work=parts.length===1&&parts[0]==='selection'?()=>CollectionsApi.readSelected(env,{collectionIds:url.searchParams.getAll('collection')})
+   :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)
+   :!parts.length?()=>CollectionsApi.readOverview(env,query)
    :parts.length===1&&parts[0]==='exclusions'?()=>CollectionsApi.readExcluded(env,query)
    :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]})
    :parts.length===2&&parts[0]==='imports'?()=>CollectionsApi.readImportReport(env,{...query,importKey:parts[1]})

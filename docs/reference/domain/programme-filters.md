@@ -74,6 +74,15 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 - «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
 
+## «Списки» (main page only)
+
+The sidebar group «Списки» (AIR-1263, [Collections](collections.md)) selects any number of collections, URL `collection=<collectionId>` (repeated). Several are **OR**; none is no restriction. It combines with every other filter and period by AND and narrows the programme cards (Watchlist), the shortlist, the Finds, the counters and the facet counts. It adds no Films: a member outside the main-page set is not listed. It does not apply to «Весь каталог», and «Программа» has no such filter. The group is shown only while there is a collection, or one is selected.
+
+- A card matches through its ids against the typed ids of the selection (`GET /api/collections/selection`, canonical `film.id`, Letterboxd id, `tmdb_<n>`), so members, exclusions and removed Films are the domain's own [composition](collections.md#composition).
+- **The Finds page is cut before its limit** by canonical `film.id`: `GET /api/catalog/available?collection=…` adds the condition to the page statement, together with «Редкие гости». An unreadable membership answers `503 collections_unavailable`. As for «Особо жду», the path without the published D1 authority ignores the parameter and the browser narrows the returned page.
+- While the selection is loading or unreadable, nothing matches, the counters show «—» and the page says why. A selected collection that was deleted stays in the group as «Удалённый список» so it can be unchecked.
+- It is kept by «Сценарии» and by the remembered filters of the main page; «Сбросить» clears it.
+
 ## «Редкие гости»
 
 `rare=1` of `GET /api/catalog/available` and `GET /api/catalog/search` keeps Films whose [airing rarity](../api/catalog.md#airing-rarity-air-1272) is `rare`, in the statement that selects the page, before its limit, and combines with every other filter by AND. It changes no availability, prediction floor, Watchlist membership or watched exclusion. It is refused, never empty, while the projection is not reliable.
@@ -102,7 +111,7 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 
 | `page` | Kept keys and values |
 | --- | --- |
-| absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
+| absent (main page) | The main page's URL keys, including `collection` (repeated, sorted), `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
 | `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `rare=1`, `channel` (one channel id, at most 100 characters, no control characters) |
 | `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
 | `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon`, `crare` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
