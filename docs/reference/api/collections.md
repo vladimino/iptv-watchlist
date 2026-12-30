@@ -105,6 +105,6 @@ A `collection_import` `run` takes bounded steps until nothing is left to try or 
 | `confirmation_expired` | the confirmation ended during the run; nothing more started |
 | a systemic code | closed admission or a closed import, as in one step |
 
-An item that failed temporarily is not tried again in the same run. The budget is charged per item (10) and per admission (140): offline, batch statements counted one each, one admitted item measured 64 queries on the admin path (`tests/collections-api.mjs`) and a catalogue hit about 3; each query or batch is at most one subrequest, as is each TMDB read. The bounds are checked before an item is taken or a movie is read; what was taken is admitted and settled.
+An item that failed temporarily is not tried again in the same run. The budget is charged per item (10) and per admission (140): offline, batch statements counted one each, one admitted item measured 64 queries on the admin path (`tests/collections-api.mjs`) and a catalogue hit about 3; each query or batch is at most one subrequest, as is each TMDB read. The bounds are checked before an item is taken. The movie documents of the taken items are read up to five at a time; what was taken is admitted and settled, except that after the confirmation's expiry no admission and no write of what was read starts.
 
 Two runs of one import may overlap: an item is settled only while pending and admission is one per identity. After a lost reply, repeat the same `run`.

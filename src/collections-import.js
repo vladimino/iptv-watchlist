@@ -2,7 +2,7 @@
 // verified TMDB movie through the one admission coordinator. A title and a year are never identity. No queue or scheduler: the owner repeats the call until nothing is pending.
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
-import {callBudget,withOneWake} from './call-budget.js';
+import {callBudget,inTmdbGroups,withOneWake} from './call-budget.js';
 import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,settleImportItems,survivorsOf} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
@@ -104,10 +104,12 @@ function admitted(out){
 }
 const codeOf=error=>typeof error?.code==='string'?error.code:'failed';
 
-// One bounded step over pending items: set reads resolve them, the verified new movies are admitted together by the one bulk admission and the answers are settled together.
+// One bounded step over pending items: set reads resolve them, the catalogue's answers are settled together, then the movie documents of the new films are read a few at a time, the verified ones are
+// admitted together by the one bulk admission and settled together. A second item naming a movie already taken waits and is resolved again after it, as one item after another would be.
 // The random order keeps an item that fails every time from holding back the rest.
-// A run of several steps passes `skip` (items that failed temporarily in this run), `gate` (the reason to start nothing more, asked before each item and each admission).
-export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
+// A run of several steps passes `skip` (items that failed temporarily in this run), `gate` (the reason to start nothing more, asked before each item and each admission)
+// and `expiresAt`, after which neither an admission nor a write of what was read starts.
+export async function runImportStep(env,{importKey},{readMovie,skip,gate,expiresAt}){
  const db=database(env);
  const parent=db&&await one(db,'SELECT import_key,source_key,state FROM collection_import WHERE import_key=?',[importKey]);
  if(!parent)throw new CollectionsError('collection_import_unknown',importKey);
@@ -115,49 +117,17 @@ export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
  if(parent.state!=='open')return step;
  const rows=await many(db,"SELECT * FROM collection_import_item WHERE import_key=? AND outcome='pending' AND item_key NOT IN (SELECT value FROM json_each(?)) ORDER BY random() LIMIT ?",[importKey,JSON.stringify([...skip??[]]),IMPORT_STEP_ITEMS]);
  step.seen=rows.length;
- const entries=[],inputs=[];
+ const expired=()=>expiresAt!==undefined&&!(Date.now()<=expiresAt);
  const failedItem=(itemKey,code)=>{console.warn(JSON.stringify({event:'collection_import_item_failed',code:code.slice(0,60)}));step.pendingReasons[itemKey]=code;};
- const take=(itemKey,answer)=>{
+ const take=(entries,itemKey,answer)=>{
   if(answer.pending)step.pendingReasons[itemKey]=answer.pending;
   else entries.push(answer.filmId?{itemKey,filmId:answer.filmId}:{itemKey,outcome:answer.outcome,reason:answer.reason});
  };
- const answers=await resolveItems(db,rows);
- for(const [at,item] of rows.entries()){
-  const itemKey=item.item_key,answer=answers[at];
-  if(answer.admit&&step.admissionAttempts>=IMPORT_STEP_ADMISSIONS)continue;
-  step.stoppedBy=gate?.(IMPORT_ITEM_QUERIES)??null;
-  if(step.stoppedBy)break;
-  if(!answer.admit){take(itemKey,answer);continue;}
-  step.stoppedBy=gate?.(IMPORT_ADMISSION_QUERIES)??null;
-  if(step.stoppedBy)break;
-  step.admissionAttempts++;
-  try{
-   const verified=await admissionOf(env,{importKey,sourceKey:parent.source_key},item,readMovie);
-   if(verified.input)inputs.push({itemKey,input:verified.input});else take(itemKey,verified);
-  }catch(error){failedItem(itemKey,codeOf(error));}
- }
- // What was taken is finished, whatever ended the taking.
- if(inputs.length){
-  try{
-   const done=await admitTmdbMany(env,inputs.map(entry=>entry.input));
-   for(const {index,...out} of done.results){
-    if(out.outcome==='failed')failedItem(inputs[index].itemKey,out.errorClass);
-    else take(inputs[index].itemKey,admitted(out));
-   }
-   if(done.stopped){
-    const answered=new Set(done.results.map(out=>out.index));
-    if(SYSTEMIC.has(done.stopped.code))step.stoppedBy=done.stopped.code;
-    else inputs.forEach(({itemKey},index)=>{if(!answered.has(index))failedItem(itemKey,done.stopped.code);});
-   }
-  }catch(error){
-   const code=codeOf(error);
-   if(SYSTEMIC.has(code))step.stoppedBy=code;else for(const {itemKey} of inputs)failedItem(itemKey,code);
-  }
- }
- if(entries.length){
+ const settle=async entries=>{
+  if(!entries.length)return;
   try{
    for(const done of await settleImportItems(env,{importKey,entries})){
-    if(done.outcome!=='pending')step.settled++;
+    if(done.outcome!=='pending'){step.settled++;delete step.pendingReasons[done.itemKey];}
     else if(done.error)failedItem(done.itemKey,done.error);
     else step.pendingReasons[done.itemKey]='film_moved';
    }
@@ -166,6 +136,60 @@ export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
    if(code==='collection_import_closed'||SYSTEMIC.has(code))step.stoppedBy=code;
    else for(const {itemKey} of entries)failedItem(itemKey,code);
   }
+ };
+ const admit=async(picked,entries)=>{
+  const inputs=[];
+  // Each item keeps its own answer or failure.
+  await inTmdbGroups(picked,async item=>{
+   try{
+    const verified=await admissionOf(env,{importKey,sourceKey:parent.source_key},item,readMovie);
+    if(verified.input)inputs.push({itemKey:item.item_key,input:verified.input});else take(entries,item.item_key,verified);
+   }catch(error){failedItem(item.item_key,codeOf(error));}
+  });
+  if(expired()){step.stoppedBy='confirmation_expired';entries.length=0;return;}
+  if(!inputs.length)return;
+  try{
+   const done=await admitTmdbMany(env,inputs.map(entry=>entry.input),{deadline:expiresAt});
+   for(const {index,...out} of done.results){
+    if(out.outcome==='failed')failedItem(inputs[index].itemKey,out.errorClass);
+    else take(entries,inputs[index].itemKey,admitted(out));
+   }
+   const answered=new Set(done.results.map(out=>out.index));
+   if(done.stopped){
+    if(SYSTEMIC.has(done.stopped.code))step.stoppedBy=done.stopped.code;
+    else inputs.forEach(({itemKey},index)=>{if(!answered.has(index))failedItem(itemKey,done.stopped.code);});
+   }else if(answered.size<inputs.length)step.stoppedBy='confirmation_expired';
+  }catch(error){
+   const code=codeOf(error);
+   if(SYSTEMIC.has(code))step.stoppedBy=code;else for(const {itemKey} of inputs)failedItem(itemKey,code);
+  }
+ };
+ for(let queue=rows;queue.length&&!step.stoppedBy;){
+  const answers=await resolveItems(db,queue);
+  const known=[],picked=[],later=[],movies=new Set();
+  let ended=null;
+  for(const [at,item] of queue.entries()){
+   const answer=answers[at];
+   if(answer.admit&&movies.has(answer.admit)){later.push(item);continue;}
+   if(answer.admit&&step.admissionAttempts>=IMPORT_STEP_ADMISSIONS)continue;
+   ended=gate?.(IMPORT_ITEM_QUERIES)??null;
+   if(ended)break;
+   if(!answer.admit){take(known,item.item_key,answer);continue;}
+   ended=gate?.(IMPORT_ADMISSION_QUERIES)??null;
+   if(ended)break;
+   step.admissionAttempts++;
+   movies.add(answer.admit);
+   picked.push(item);
+  }
+  // What was taken is finished, whatever ended the taking; only the confirmation's expiry starts nothing more.
+  await settle(known);
+  if(picked.length&&!step.stoppedBy){
+   const read=[];
+   await admit(picked,read);
+   await settle(read);
+  }
+  step.stoppedBy??=ended;
+  queue=later;
  }
  if(!step.stoppedBy){
   try{await finishImport(env,{importKey,state:'processed'});}
@@ -186,7 +210,7 @@ async function importRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.CO
  const run={steps:0,settled:0,admissionAttempts:0,temporary:0,pendingReasons:{},stoppedBy:null};
  let barren=0;
  while(!run.stoppedBy){
-  const step=await runImportStep(env,{importKey},{readMovie,skip,gate});
+  const step=await runImportStep(env,{importKey},{readMovie,skip,gate,expiresAt});
   run.steps++;run.settled+=step.settled;run.admissionAttempts+=step.admissionAttempts;run.stoppedBy=step.stoppedBy;
   const failed=Object.entries(step.pendingReasons);
   for(const [itemKey,reason] of failed){skip.add(itemKey);reasons[itemKey]=reason;}

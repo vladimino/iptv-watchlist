@@ -44,8 +44,6 @@ function packetCommandReason(record,item,film){
 // One call of the packet reuses the positive schema and gate answers (AIR-688; every batch still asserts its own marker) and each TMDB read.
 const packetScope=env=>({...env,gateReuse:env.gateReuse||FilmPersonAuthority.createGateReuse(),tmdbMemo:env.tmdbMemo||new Map()});
 
-// How many movies the preview checks at once (each is one TMDB read).
-const PACKET_TMDB_PARALLEL=5;
 async function packetPreview(rawEnv,items){
  const env=packetScope(rawEnv);
  if(!await packetReady(env))return {refused:packetRefusal('not_authoritative',409)};
@@ -91,12 +89,13 @@ async function packetPreview(rawEnv,items){
  const byMovie=new Map();
  for(const out of adding)byMovie.set(out.item.tmdbId,[...(byMovie.get(out.item.tmdbId)||[]),out]);
  const movies=[...byMovie.values()];
- for(let at=0;at<movies.length;at+=PACKET_TMDB_PARALLEL)await Promise.all(movies.slice(at,at+PACKET_TMDB_PARALLEL).map(async group=>{
+ // Each movie is one TMDB read.
+ await CallBudget.inTmdbGroups(movies,async group=>{
   for(const out of group){
    const built=await addFilmEntry(env,{tmdbId:out.item.tmdbId,key:out.item.key,observation:out.record});
    if(built.refused)out.reason=built.refused;else out.entry=built.entry;
   }
- }));
+ });
  const rows=judged.map(({item,row,record,reason,entry,adds})=>{
   if(!reason&&item.effect!=='not_film')reason=packetCommandReason(record,item,entry);
   if(!reason&&adds)totals.addFilm++;
