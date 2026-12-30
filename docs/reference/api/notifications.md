@@ -121,3 +121,5 @@ GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effec
 **Feed.** Each kind is its own type and group key. An item with a rare reason carries `rare`: `{kind, startDay, previousDay, coveredDays}` (`previousDay` null: first known), plus `predictedRating` and `confidence` for `rare_find`. The page names a number of days only when both ends are known and every day between them is covered. Missing airings can make a Film look rarer; «first known» is not «never broadcast».
 
 **Settings.** `rare` and `rare_find` follow the rules of `find`: a missing row is on, re-enabling moves `enabled_at`, nothing is backfilled.
+
+A `person` reason is once per Film: after a notification of an earlier episode with any Person, later episodes do not repeat it ([ADR 0291 amendment 9](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-9-2026-12-30-air-1153-person-is-once-per-film), AIR-1153).

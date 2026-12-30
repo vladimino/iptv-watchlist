@@ -342,3 +342,13 @@ Amendment 4 measured the short gap between two consecutive show dates. A daily p
 1. For a subscribed Film the short rule requires an absence: the last known show is at least the configured number of covered Madrid days (3) before the reappearance, which is the publication that lists the Film again, or the new show if that is earlier. While the last known show is ahead, no episode opens under this rule.
 2. It replaces points 2 and, for the short length, 5 of amendment 4. The long rule of section 3 is unchanged and applies to a subscribed Film too.
 3. No migration and no cleanup: episodes and notifications already written stay.
+
+## Amendment 9 (2026-12-30, AIR-1153): `person` is once per Film
+
+- **Status:** Accepted
+- **Date:** 2026-12-30
+- **Approval source:** APPROVAL
+
+1. A Film gets a `person` reason only in one episode of its life. A notification of an earlier episode with any Person, under the Film or a merged id, stops `person` for later episodes, also after a subscription to another Person of the Film.
+2. Inside that one episode each matching Person is still listed once.
+3. Other reasons are unchanged. No migration and no cleanup: stored reasons count, so what the owner already processed does not return.
