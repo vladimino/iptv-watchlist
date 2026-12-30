@@ -91,6 +91,23 @@ async function armCases({env,run,prompts,predicted,count}){
   complete=true;queries.length=0;inputs.length=0;
   const full=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;
   assert.deepEqual([queries.length,inputs.length,full.C],[1,2,{sameAs:'B',rating:4,p4:.6}]);
+  // full execution claims give a higher confidence with review observations; with the article alone the code marks it low and tells the model
+  const answered=env.AI.run;
+  const observedFrom=source=>async(model,input)=>{
+   const out=await answered(model,input);
+   if(!input.messages[0].content.startsWith('Извлеки'))return out;
+   const facts=JSON.parse(out.response);
+   facts.execution=Object.fromEntries(Object.entries(GENERAL_DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
+   facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
+   return {...out,response:JSON.stringify(facts)};
+  };
+  for(const [source,low] of [[1,false],['wiki',true]]){
+   env.AI.run=observedFrom(source);inputs.length=0;
+   const arm=(await run({filmIds:[predicted],arms:['B']})).results[0].arms.B;
+   assert.deepEqual([arm.prediction.confidence==='low',arm.fingerprint.confidence==='low',JSON.parse(arm.input.prediction).reviewObservations],[low,low,low?'нет':undefined],String(source));
+   assert.match(inputs.at(-1)[0].content,/reviewObservations «нет».*не повышает/s);
+  }
+  env.AI.run=answered;
   // no relevant page: the general query follows the targeted one, and C has nothing left to add
   complete=false;found=false;queries.length=0;
   const fallback=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;

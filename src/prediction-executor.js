@@ -9,7 +9,7 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
 import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
 export const EXECUTOR_PROMPT_VERSION='px-3';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
@@ -218,8 +218,10 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  };
  const predict=async found=>{
   if(found.failed)return found;
-  const {facts,aspects,read,limit,...rest}=found,fingerprint=buildFingerprint(facts,read,metadata,limit);
-  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,aspects:Object.fromEntries(Object.entries(aspects).filter(([,one])=>one.text).map(([key,one])=>[key,one.text])),execution:fingerprint.execution,plotMechanics:fingerprint.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
+  const {facts,aspects,read,limit,...rest}=found,fingerprint=buildFingerprint(facts,read,metadata,limit),reviewed=hasReviewObservations(aspects);
+  // no review was seen: the code, whatever the model says, marks the prediction as low confidence
+  if(!reviewed)fingerprint.confidence='low';
+  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,aspects:Object.fromEntries(Object.entries(aspects).filter(([,one])=>one.text).map(([key,one])=>[key,one.text])),execution:fingerprint.execution,plotMechanics:fingerprint.plotMechanics,...(reviewed?{}:{reviewObservations:'нет'}),...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
   const part=JSON.stringify(plot);
   const answer=await ask(env,now,alive,[{role:'system',content:ARM_PREDICT_SYSTEM},{role:'user',content:inputPrefix.prediction+part}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
   const input={...rest.input,prediction:part};

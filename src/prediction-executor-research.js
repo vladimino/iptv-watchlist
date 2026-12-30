@@ -61,7 +61,8 @@ export const ARM_FACTS_SYSTEM=FACTS_SYSTEM+`
 ${Object.entries(ASPECTS).map(([key,what])=>key+' — '+what).join(';\n')}.`;
 export const ARM_PREDICT_SYSTEM=PREDICT_SYSTEM+`
 Не используй репутацию фильма (популярность, сборы, награды, оценки зрителей, критиков и площадок), в том числе из своей памяти, как основание прогноза.
-Знакомый сюжет или приём не снижает оценку: важно, как это исполнено.`;
+Знакомый сюжет или приём не снижает оценку: важно, как это исполнено.
+Если в фактах есть reviewObservations «нет», наблюдений об исполнении из рецензий нет: совпадение завязки или сюжета с предпочтениями не повышает ни predictedRating, ни probability4Plus.`;
 
 // Public scores, popularity, awards, money and verdicts leave every external text before a model sees it (directive section 3): first whole Wikipedia
 // sections about numbers and prizes by their heading, then single sentences. Reception sections and critics' sentences stay: they say how the Film is made.
@@ -137,6 +138,8 @@ export function cleanAspects(answer,wiki,count,excerpts=count){
   return [key,source===null?{status:'unconfirmed',text}:{status:'observed',text,source,basis:source==='wiki'?'wikipedia':source>excerpts?'publication':'snippet'}];
  }));
 }
+// Whether anything about execution came from search material or a read page; the encyclopedia alone tells the plot.
+export const hasReviewObservations=aspects=>Object.values(aspects).some(one=>one.basis==='snippet'||one.basis==='publication');
 // A search excerpt is not a read review: the three bases are counted apart.
 export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));

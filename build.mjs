@@ -945,7 +945,7 @@ scopedImports('src/prediction-executor.js','PredictionExecutor','const {backgrou
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
   'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget}=PredictionExecutorPrompt;\n'+
   'const {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'+
-  'const {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections}=PredictionExecutorResearch;\n'),
+  'const {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readPublications,relevantPage,targetedQuery,withoutPublicOpinion,withoutPublicSections}=PredictionExecutorResearch;\n'),
  'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
