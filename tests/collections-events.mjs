@@ -177,6 +177,25 @@ for(const state of ['processed','closed']){
  assert.equal(sql(race.file,"SELECT COUNT(*) AS n FROM event_record WHERE json_extract(details,'$.kind')='imported'")[0].n,1,state);
 }
 
+// A run of several steps is one composition change: evaluated once, after the whole run.
+{
+ const many=world(),C3='collection:run';
+ exec(many.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+T+"';");
+ const run=(body,more)=>runCollectionCommand(many.env,body,{origin:'mcp',...more});
+ await run({action:'create',id:C3,name:'Run'});
+ await run({action:'add',collectionId:C3,filmId:'film:a'});
+ exec(many.file,`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,observation_id,source_key,rev,updated_at) VALUES ('film:a','watched',1,'${T}','owner','${'a'.repeat(64)}','k',1,'${T}');`);
+ await evaluateCollection(many.env,C3);
+ const revision=()=>Number(sql(many.file,'SELECT revision FROM collection_baseline')[0].revision),was=revision(),from=sql(many.file,'SELECT COUNT(*) AS n FROM event_record')[0].n;
+ const items=Array.from({length:12},(_,at)=>({itemKey:'n'+at,tmdbId:String(900+at)}));
+ const readMovie=async(_,tmdb)=>({id:Number(tmdb),title:'Movie '+tmdb,original_title:'Movie '+tmdb,overview:'A story.',runtime:100,release_date:'1999-05-01',adult:false,genres:[{id:18,name:'драма'}]});
+ const out=await run({action:'import',importKey:'long',collectionId:C3,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items},{readMovie,runUntil:Date.now()+3600000});
+ assert.deepEqual([out.import.state,out.counts.added,out.step.steps>=3],['processed',12,true]);
+ const fresh=sql(many.file,`SELECT details FROM event_record WHERE seq>(SELECT COALESCE(MAX(seq),0) FROM (SELECT seq FROM event_record ORDER BY seq LIMIT ${Number(from)})) ORDER BY seq`).map(row=>JSON.parse(row.details)).map(e=>e.kind+(e.cause?':'+e.cause:''));
+ assert.deepEqual(fresh.sort(),['imported','reopened:composition']);
+ assert.equal(revision(),was+1);
+}
+
 // Without Events on D1 the change is stored and nothing is evaluated.
 {
  const off=world(false);

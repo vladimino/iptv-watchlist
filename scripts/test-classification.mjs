@@ -103,7 +103,7 @@ export const FILES={
  },
  "collections-api.mjs": {
   "suite": "core",
-  "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds."
+  "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds; a run of several steps, its query budget, expiry, temporary failures and overlap (AIR-1256)."
   },
  "film-russian-recheck.mjs": {
   "suite": "core",
@@ -3206,6 +3206,9 @@ export const FILES={
   "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
  "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-census-slices.mjs": {
   "suite": "core"
  },
  "film-prediction-selection-rows-read.mjs": {

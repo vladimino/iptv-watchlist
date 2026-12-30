@@ -1,6 +1,7 @@
 # ADR 0305: A dead TMDB movie id moves to its successor when one IMDb id proves it
 
 **Status:** Accepted  
+**Amended by ADR 0327:** [ADR 0327](0327-the-owner-corrects-a-film-from-tmdb-movie-to-tmdb-tv.md) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2579#issuecomment-8221229841)): the owner may correct one Film to a TV id, stopped or not; decision 9 applies to that successor, and the dead-id lookup of decision 6 is not extended to it. The original text stays; not implemented.  
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
 **Approval source:** [Product Owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2319#issuecomment-8078216484) (option: accept, including the IMDb redirect request)  
