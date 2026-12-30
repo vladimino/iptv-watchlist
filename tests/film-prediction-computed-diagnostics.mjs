@@ -453,7 +453,6 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  footer.RatingsD1={readRatingsAuthority:async()=>({ready:true})};
  footer.predictionFreshness=async()=>({indexed:()=>false});
  footer.readDiscoveryQueue=async()=>null;
- footer.diagnosticHistory=async()=>({runs:[]});
  footer.ledgerStatusAggregates=async()=>null;
  const live=world();
  footer.PredictionComputedDiagnostics={readerFor:()=>live.reader};

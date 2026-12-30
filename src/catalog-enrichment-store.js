@@ -8,7 +8,7 @@
 import {readSchemaFact} from './schema-fact.js';
 import {database,failed,many,one,reuseSchemaFact} from './film-person-authority.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
+import {controlGuard,leaseGuard,tvAnchorSql} from './catalog-enrichment-plan.js';
 
 export const LEASE_PROJECTION='catalog_enrichment';
 export const LEASE_TTL_MS=5*60000;
@@ -440,10 +440,10 @@ const applicabilityKnown=alias=>`(CASE WHEN COALESCE(json_valid(${alias}.film_js
 // A row that exists is never missing, whatever its status (a typed `not_applicable` or terminal part is a recorded outcome, not an absence).
 // The recorded applicability must also MATCH the current planner derivation (`applicableSources`: letterboxd with a trusted non-conflicting letterboxd claim, tmdb and wikidata with a trusted non-conflicting tmdb claim): an empty,
 // stale or wrong-element array is unproven coverage, never a known empty set.
-const STALE_APPLICABILITY=alias=>`EXISTS (SELECT 1 FROM (SELECT column1 AS source,column2 AS scheme FROM (VALUES ('letterboxd','letterboxd'),('tmdb','tmdb'),('wikidata','tmdb'))) v WHERE EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=${alias}.film_id AND c.scheme=v.scheme AND c.trusted=1 AND c.conflicting=0) IS NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.applicable') y WHERE y.value=v.source))`;
+const STALE_APPLICABILITY=alias=>`EXISTS (SELECT 1 FROM (SELECT column1 AS source,column2 AS scheme FROM (VALUES ('letterboxd','letterboxd'),('tmdb','tmdb'),('wikidata','tmdb'))) v WHERE (EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=${alias}.film_id AND c.scheme=v.scheme AND c.trusted=1 AND c.conflicting=0) OR (v.scheme='tmdb' AND ${tvAnchorSql(alias+'.film_id')} IS NOT NULL)) IS NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.applicable') y WHERE y.value=v.source))`;
 // The recorded ANCHOR VALUES (`film_json.anchors`, written with the digest at every anchor check) must equal the Film's current trusted non-conflicting claims: the same source set under a changed anchor value is a stale plan, and a
 // source-level `not_applicable` row (written when the source left the plan) of a source that is applicable now is unscheduled work. A part-level typed verdict is neither.
-const STALE_ANCHORS=alias=>`EXISTS (SELECT 1 FROM (SELECT column1 AS scheme FROM (VALUES ('letterboxd'),('tmdb'))) v WHERE COALESCE(json_extract(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.anchors.'||v.scheme),'') IS NOT COALESCE((SELECT c.value FROM film_external_id c WHERE c.film_id=${alias}.film_id AND c.scheme=v.scheme AND c.trusted=1 AND c.conflicting=0 LIMIT 1),''))`;
+const STALE_ANCHORS=alias=>`EXISTS (SELECT 1 FROM (SELECT column1 AS scheme FROM (VALUES ('letterboxd'),('tmdb'))) v WHERE COALESCE(json_extract(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.anchors.'||v.scheme),'') IS NOT COALESCE((SELECT c.value FROM film_external_id c WHERE c.film_id=${alias}.film_id AND c.scheme=v.scheme AND c.trusted=1 AND c.conflicting=0 LIMIT 1),CASE v.scheme WHEN 'tmdb' THEN ${tvAnchorSql(alias+'.film_id')} END,''))`;
 const STALE_NOT_APPLICABLE=alias=>`EXISTS (SELECT 1 FROM json_each(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.applicable') x JOIN catalog_enrichment_state p ON p.film_id=${alias}.film_id AND p.source=x.value AND p.part<>'film' AND p.status='not_applicable' AND p.reason='source_not_applicable')`;
 const missingExpr=alias=>`(NOT ${applicabilityKnown(alias)} OR ${STALE_APPLICABILITY(alias)} OR ${STALE_ANCHORS(alias)} OR ${STALE_NOT_APPLICABLE(alias)} OR EXISTS (SELECT 1 FROM json_each(CASE WHEN ${applicabilityKnown(alias)} THEN ${alias}.film_json ELSE '{}' END,'$.applicable') x JOIN (${EXPECTED_PARTS}) e ON e.source=x.value WHERE NOT EXISTS (SELECT 1 FROM catalog_enrichment_state p WHERE p.film_id=${alias}.film_id AND p.part=e.part AND p.source=e.source AND p.slot=0)))`;
 const SETTLED_FILM_ROW="part='film' AND source='*' AND slot=0 AND status='active' AND reason IS NULL";
@@ -528,6 +528,23 @@ const SEED_COLUMNS="(film_id,part,source,slot,status,reason,due_since,updated_at
 // ADR 0321 decision 5: an existing Film with a TMDB id gets its release row from the same page. A Watchlist Film is asked at once; the others are spread over RELEASE_SPREAD_HOURS by rowid, so a pass never becomes one burst of TMDB requests.
 export const RELEASE_SPREAD_HOURS=168;
 const RELEASE_SEED=`INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at,recheck_at) SELECT f.id,'release','tmdb',0,'complete',?,?,CASE WHEN EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) THEN ? ELSE strftime('%Y-%m-%dT%H:00:00.000Z',?,'+'||(1+f.rowid%${RELEASE_SPREAD_HOURS})||' hours') END FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('tmdb','tmdb_tv') AND c.trusted=1 AND c.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)`;
+// ---- ADR 0328: settled series enter the normal cycle by computation ----
+// A Film with the TV anchor whose `film` row is at rest and that has no TMDB core row is owed its planning. Indexed from the trusted `tmdb_tv` claims; nothing new is stored and the selection is empty once every such Film is planned.
+const TV_UNPLANNED=`SELECT e.film_id AS film_id FROM film_external_id e JOIN catalog_enrichment_state f ON f.film_id=e.film_id AND f.part='film' AND f.source='*' AND f.slot=0 AND f.status='active' AND f.reason IS NULL AND f.held=0 WHERE e.scheme='tmdb_tv' AND e.trusted=1 AND e.conflicting=0 AND ${tvAnchorSql('e.film_id')} IS NOT NULL AND (SELECT COUNT(*) FROM film_external_id c WHERE c.film_id=e.film_id AND c.scheme='tmdb_tv' AND c.trusted=1)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme='tmdb_tv' AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state p WHERE p.film_id=e.film_id AND p.part='core' AND p.source='tmdb' AND p.status<>'not_applicable') AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=e.film_id) AND ${notRemoved('e.film_id')} ORDER BY e.film_id LIMIT ?`;
+export const TV_PLAN_BATCH=5;
+export async function dueTvFilms(env,{limit=TV_PLAN_BATCH}={}){
+ return removalAware(sql=>many(db(env),sql(TV_UNPLANNED),[limit]));
+}
+// Sets the existing anchor-check marker under the lease and the control generation: the ordinary step then creates the rows. -> the number of Films marked
+export async function markTvFilms(env,{now,leaseId,generation}){
+ const films=await dueTvFilms(env);
+ if(!films.length)return 0;
+ const lease=leaseGuard(leaseId,now),control=controlGuard(generation);
+ await db(env).prepare(`UPDATE catalog_enrichment_state SET reason='check_anchors',retry_at=NULL,due_since=?,updated_at=? WHERE part='film' AND source='*' AND slot=0 AND reason IS NULL AND film_id IN (SELECT value FROM json_each(?)) AND ${lease.sql} AND ${control.sql}`)
+  .bind(now,now,JSON.stringify(films.map(row=>row.film_id)),...lease.params,...control.params).run();
+ return films.length;
+}
+
 // ---- AIR-1292: which settled rows miss Russian data, and their first recheck time (the lane is `film-russian-recheck.js`) ----
 // A Film of the current or previous year (or of no known year) is where translations still appear; an older one is asked rarely.
 export const RECENT_RECHECK_DAYS=21,OLD_RECHECK_DAYS=84;
