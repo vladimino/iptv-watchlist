@@ -1,5 +1,9 @@
 // AIR-891 (ADR 0245 P11a W5): the built Worker on the fenced-and-flipped real schema. MCP batch start -> submit writes a film.id prediction. Offline: an in-memory R2, a local Access key.
 import {pathToFileURL} from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -16,13 +20,13 @@ const memoryBucket=()=>{const records=new Map(),etags=new Map();let revision=0;r
 
 // one key for every call: the Worker module caches the Access certificates by key id
 let signingKey=null;
-export async function runtimeEndToEnd({file,db,profileHash,after=null,scenario:run=scenario}){
+export async function runtimeEndToEnd({file,db,profileHash,after=null,scenario:run=scenario,bundle=null}){
  const pair=await (signingKey??=webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']));
  const jwk={...await webcrypto.subtle.exportKey('jwk',pair.publicKey),kid:'kid-1'};
  const realFetch=globalThis.fetch;
  globalThis.fetch=async input=>{if(String(input?.url??input)===TEAM+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});throw new Error('Unexpected network access: '+String(input?.url??input));};
  try{
-  const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
+  const worker=(await import(pathToFileURL(bundle??workerBundle().index).href)).default;
   const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],email:'owner@example.test',exp:now+600,iat:now,nbf:now,iss:TEAM,sub:'owner',type:'app'});
   const jwt=input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input))).toString('base64url');
   const env={DB:db,BUCKET:memoryBucket(),PREDICTION_DB_REQUIRED:'on',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
@@ -152,4 +156,32 @@ async function scenario({file,tool,env,worker,jwt,site}){
  assert.equal(idle.data.status,'idle',idle.text);assert.equal(idle.data.reason,'nothing_selectable');assert.deepEqual(idle.data.unknownEligibility,['film--8'],idle.text);
  assert.deepEqual(legacyStage(),preserved,'the legacy stage rows are preserved unchanged');
  console.log('film prediction runtime end to end: ok');
+}
+
+// AIR-1283 (ADR 0035 section 6): a run opened before a deploy that changes the contract takes no submit and no hold. The "deploy" is the same built Worker with another fingerprint prompt version.
+export async function contractFence({file,profileHash}){
+ const copy=file+'.contract';fs.copyFileSync(file,copy);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-contract-'));
+ fs.cpSync(path.dirname(workerBundle().index),dir,{recursive:true});
+ const index=path.join(dir,'index.js'),source=fs.readFileSync(index,'utf8'),line='const FINGERPRINT_PROMPT_VERSION=1;';
+ assert.ok(source.includes(line));fs.chmodSync(index,0o600);fs.writeFileSync(index,source.replace(line,'const FINGERPRINT_PROMPT_VERSION=2;'));
+ fs.writeFileSync(path.join(dir,'package.json'),'{"type":"module"}');
+ try{
+  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({tool,env,worker,jwt,site})=>{
+   readyFilms(copy);
+   const next=(await import(pathToFileURL(index).href)).default;
+   const post=async(handler,route,body)=>{const waiting=[],response=await handler.fetch(new Request(site+'/api/enrichment/batch/'+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:site,'Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify(body)}),env,{waitUntil:promise=>waiting.push(promise)});const data=await response.json();await Promise.allSettled(waiting);return {status:response.status,data};};
+   const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled'});assert.equal(start.data.status,'running',start.text);
+   const own={runId:start.data.runId,epoch:start.data.lease.epoch,taskId:'task00'},prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
+   assert.equal((await tool('prediction_batch_hold',{...own,items:[{filmId:'film--1',prediction}]})).data.status,'held');
+   const state=()=>JSON.stringify(['prediction_run','prediction_batch_stage','film_prediction_retry','film_prediction_version','film_prediction_pointer'].map(table=>sql(copy,'SELECT * FROM '+table)));
+   const before=state();
+   for(const [route,body] of [['submit',{...own,items:[{filmId:'film--2',failure:{kind:'parse_error'}}]}],['submit',{...own,useHeld:true}],['hold',{...own,items:[{filmId:'film--2',prediction}]}]]){
+    const out=await post(next,route,body);assert.deepEqual([out.status,out.data.code],[409,'contract_changed'],route+' '+JSON.stringify(out.data));
+   }
+   assert.equal(state(),before,'no failure, retry attempt or held commit was written');
+   const same=await post(worker,'submit',{...own,useHeld:true});assert.equal(same.status,200,JSON.stringify(same.data));assert.equal(same.data.results[0].status,'created');
+  }});
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+ console.log('film prediction contract fence: ok');
 }

@@ -895,7 +895,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
-  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget,PROBE_SYSTEM,cleanProbe}=PredictionExecutorPrompt;\n'+
+  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget}=PredictionExecutorPrompt;\n'+
   'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
  'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+

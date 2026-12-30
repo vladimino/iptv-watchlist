@@ -9,7 +9,7 @@ import {requireAuxD1} from '../src/prediction-aux-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {fingerprintFixture} from './prediction-p0/assessor.mjs';
-import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
+import {contractFence,readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 import {consumersAfterFlip} from './film-prediction-runtime-consumers-lib.mjs';
 import {tasteProfilePreviewCounts} from './taste-profile-preview-lib.mjs';
 import {setwiseStart} from './film-prediction-start-setwise-lib.mjs';
@@ -86,7 +86,7 @@ assert.throws(()=>sql(file,"UPDATE prediction_serving SET key_scheme='legacy', g
 assert.equal((await readServing(db)).keyScheme,'film_id');
 
 // ---- the runtime suite: every entry works on copies of the world; the end-to-end run and its consumers use the world itself, last. -----------------------------------------------------------
-for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId]){
+for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId,contractFence]){
  await entry({file,profileHash:PROFILE});
  console.log('runtime entry done: '+entry.name);
 }

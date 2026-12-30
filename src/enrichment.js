@@ -18,12 +18,15 @@ async function canonicalMoodDiagnostics(readPage){const fold=moodDiagnosticsFold
 function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item of Object.values(index||{}))fold.add(item);return fold.result();}
 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
-const FINGERPRINT_SCHEMA_VERSION=1;
+const FINGERPRINT_SCHEMA_VERSION=2;
 const FINGERPRINT_PROMPT_VERSION=1;
 const PREDICTION_PROMPT_VERSION=1;
 // ADR-0035 section 3: the append-only transition registry, one contiguous chain per axis from version 1. A version constant
-// above changes only together with its declaration here; the registry is empty until the first declared transition.
-const FINGERPRINT_TRANSITIONS=[];
+// above changes only together with its declaration here.
+const FINGERPRINT_TRANSITIONS=[
+ // ADR 0324: three plot mechanics; `global`, so every schema 1 fingerprint is generated again.
+ {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]}
+];
 // The fingerprint vocabulary of schema version 1, frozen: the base the evaluator derives every later schema from by applying
 // the registry. MECHANICS, EXECUTION, GENERAL_EXECUTION and PROFILE_GENRE_DOMAINS below stay the live contract of the
 // current schema; a test checks that the registry applied to this base reproduces them.
@@ -181,7 +184,7 @@ async function profilePublicationImpact(env,current,args){
  catch(error){return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
 }
 async function profileDeclarationHash(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('');}
-const MECHANICS=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict'];
+const MECHANICS=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];
 const EXECUTION={plot_engine:['weak','medium','strong','unknown'],pace:['slow','medium','fast','variable','unknown'],stakes:['low','medium','high','unknown'],decision_logic:['weak','mixed','strong','unknown'],protagonist_competence:['low','mixed','high','unknown'],opposition_competence:['low','mixed','high','not_applicable','unknown'],problem_solving:['weak','medium','strong','unknown'],plan_counterplan_strength:['none','weak','medium','strong','unknown'],multi_party_goals:['none','weak','medium','strong','unknown'],chemistry:['weak','medium','strong','unknown'],payoff:['weak','mixed','strong','unknown'],ending_quality:['weak','mixed','strong','unknown'],technical_plausibility:['weak','mixed','strong','not_applicable','unknown'],action_readability:['weak','mixed','strong','unknown'],hero_vulnerability:['low','mixed','high','unknown'],comedy_stupidity_for_gags:['low','mixed','high','unknown'],comedy_gross_out:['low','mixed','high','unknown'],horror_rule_consistency:['weak','mixed','strong','unknown'],horror_threat_causality:['weak','mixed','strong','unknown'],scifi_plot_driven_concept:['weak','medium','strong','unknown'],adventure_discovery_strength:['weak','medium','strong','unknown']};
 const GENERAL_EXECUTION=['plot_engine','pace','stakes','decision_logic','protagonist_competence','opposition_competence','problem_solving','plan_counterplan_strength','multi_party_goals','chemistry','payoff','ending_quality','technical_plausibility'];
 const GENRE_EXECUTION=Object.keys(EXECUTION).filter(key=>!GENERAL_EXECUTION.includes(key));
@@ -4802,6 +4805,8 @@ async function filmBatchWrite(env,body,requestId,kind){
  if(kind==='submit'&&body.dryRun===true)return filmSubmitDryRun(env,body);
  const found=await filmManifest(env,body.runId,body.taskId);if(found.refused)return found.refused;
  const {manifest}=found,{runner}=await filmRuntime(env);
+ // ADR 0035 section 6: a run opened under another contract records no failure, so consumes no retry attempt, and commits no held item
+ if(manifestContractChanged(manifest.contract)&&(await runner.readRun(body.runId))?.status==='running')return contractChangedResponse();
  return filmGated(env,{runId:body.runId,epoch:body.epoch,requestId},async lease=>{
   const items=(Array.isArray(body.items)?body.items:[]).map(item=>filmSubmitted(item,manifest));
   const out=kind==='hold'?await runner.hold({runId:body.runId,lease,items}):await runner.submit({runId:body.runId,lease,...(body.useHeld===true?{useHeld:true}:{items})});
@@ -5216,6 +5221,8 @@ async function runContractChanged(run){
  return run.fingerprintSchemaVersion!==FINGERPRINT_SCHEMA_VERSION||(run.fingerprintPromptVersion??1)!==FINGERPRINT_PROMPT_VERSION||run.predictionPromptVersion!==PREDICTION_PROMPT_VERSION||(run.fingerprintRegistryDigest??registry)!==registry;
 }
 const contractChangedResponse=()=>json({error:'Contract changed; start a new run',code:'contract_changed'},409);
+// The same fence for a `film_id` run, whose contract is pinned in its manifest.
+const manifestContractChanged=contract=>contract?.fingerprintSchemaVersion!==FINGERPRINT_SCHEMA_VERSION||contract.fingerprintPromptVersion!==FINGERPRINT_PROMPT_VERSION||contract.predictionPromptVersion!==PREDICTION_PROMPT_VERSION;
 async function enrichmentComplete(env,body,requestId){
  const run=await checkedRun(env,body?.runId);if(!run)return json({error:'Unknown run'},404);
  {const foreign=taskOwnerRefusal(run.taskId,body.taskId,run.runId);if(foreign)return foreign;}

@@ -24,14 +24,14 @@ const EXECUTION=plain(call('EXECUTION'));
 const unknownExecution=Object.fromEntries(Object.entries(EXECUTION).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
 const metadata={synopsis:'A crew plans a robbery.',genres:['Crime'],runtime:170,directors:['Michael Mann'],actors:['Al Pacino']};
 const item=(basis,refs,confidence='medium')=>({basis,refs,confidence});
-const legacy={fingerprintSchemaVersion:1,plotMechanics:['heist'],execution:{...unknownExecution},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
+const legacy={fingerprintSchemaVersion:2,plotMechanics:['heist'],execution:{...unknownExecution},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const withEvidence=(extra={})=>{const fingerprint={...legacy,...extra,execution:{...unknownExecution,...(extra.execution||{})}};if(extra.evidence)fingerprint.evidence=extra.evidence;return fingerprint;};
 const heistOnly=withEvidence({evidence:{plotMechanics:{heist:[item('metadata',['metadata:synopsis'])]}},sourceBasis:'metadata',sourceRefs:['metadata:synopsis']});
 
-assert.equal(call('FINGERPRINT_SCHEMA_VERSION'),1);
+assert.equal(call('FINGERPRINT_SCHEMA_VERSION'),2);
 assert.equal(call('FINGERPRINT_PROMPT_VERSION'),1);
 assert.equal(call('PREDICTION_PROMPT_VERSION'),1);
-assert.equal(call('FINGERPRINT_TRANSITIONS').length,0);
+assert.equal(call('FINGERPRINT_TRANSITIONS').length,1); // ADR 0324: the one global schema transition
 assert.equal(call('fingerprintCurrent')(legacy),true);
 assert.equal(call('fingerprintCurrent')(heistOnly),true);
 assert.deepEqual(issuesOf(legacy),[]);
@@ -267,9 +267,10 @@ assert.equal(Object.hasOwn(prompted.evidence.execution,'pace'),false);
 assert.equal(Object.hasOwn(prompted.evidence.execution,'technical_plausibility'),false);
 assert.deepEqual(issuesOf(legacy),[],'prediction_only still omits the map');
 
-const vocabulary={mechanics:plain(call('MECHANICS')),execution:plain(call('EXECUTION')),general:plain(call('GENERAL_EXECUTION')),domains:{}};
+// an empty-registry rule: rooted at schema 1 and its frozen vocabulary (ADR 0035), not the live schema 2 (ADR 0324)
+const vocabulary={...plain(call('FINGERPRINT_SCHEMA_BASE')),domains:{}};
 const options={vocabulary,digest:()=>'unused'};
-const stored={...legacy,fingerprintPromptVersion:1};
+const stored={...legacy,fingerprintSchemaVersion:1,fingerprintPromptVersion:1};
 const sameTarget={fingerprintSchemaVersion:1,fingerprintPromptVersion:1};
 const nextPrompt={fingerprintSchemaVersion:1,fingerprintPromptVersion:2};
 assert.equal(call('fingerprintCompatibility')(stored,{genres:['Crime']},[],sameTarget,'selective',options).outcome,'current');
