@@ -71,7 +71,7 @@ const context={URLSearchParams,Intl,Date,console,encodeURIComponent,location:{se
  document:{querySelector:()=>node,querySelectorAll:()=>[]},
  fetch:(path,init={})=>call(path,{method:init.method,body:init.body,headers:init.headers})};
 vm.createContext(context);
-vm.runInContext(fs.readFileSync('src/admin/collections-client.js','utf8')+'\n'+fs.readFileSync('public/admin-collections.js','utf8').replace(/\nclStart\(\);\s*$/,'\n')+'\nglobalThis.page={clState,clAskFor,clConfirmed,clLoad,clQuery,clSearch};',context);
+vm.runInContext(fs.readFileSync('src/admin/collections-client.js','utf8')+'\n'+fs.readFileSync('public/admin-collections.js','utf8').replace(/\nclStart\(\);\s*$/,'\n')+'\nglobalThis.page={clState,clAskFor,clConfirmed,clLoad,clQuery,clSearch,clLimitsLoad,clLimitsSave};',context);
 const {page}=context;
 const confirm=async(tab,key)=>{page.clState.tab=tab;await page.clLoad();page.clState.confirm=page.clAskFor(key);const text=page.clState.confirm.text;await page.clConfirmed();return text;};
 
@@ -133,4 +133,31 @@ assert.match(node.textContent,/^Импорт уже закрыт: шаг не в
  assert.doesNotMatch(node.innerHTML,/Ничего не найдено/);
  context.fetch=real;
 }
+// ---- the limits of the «Списки» overview: read on open, written one key at a time by the settings write, and the overview reader follows ----
+{
+ const settings=async(init={})=>call('/api/admin/settings/values',{method:init.method,body:init.body,headers:init.headers});
+ context.fetch=(path,init={})=>path.startsWith('/api/admin/settings/values')?settings(init):call(path,{method:init.method,body:init.body,headers:init.headers});
+ const fields={'#cl-near':{},'#cl-few':{},'#cl-limits-save':{},'#cl-limits-status':{}};
+ context.document.querySelector=selector=>fields[selector]||node;
+ const stored=()=>get('/api/collections/limits');
+ await page.clLimitsLoad();
+ assert.deepEqual([fields['#cl-near'].value,fields['#cl-few'].value,fields['#cl-near'].disabled],[5,5,false]);
+ fields['#cl-near'].value='12';await page.clLimitsSave();
+ assert.equal(fields['#cl-limits-status'].textContent,'Сохранено.');
+ assert.deepEqual(await stored(),{nearPercent:12,fewCount:5,state:'saved'});
+ // Changed elsewhere since this page read it: refused by the revision, and what is stored is shown.
+ const other=await settings({method:'POST',headers:{'Content-Type':'application/json','X-IPTV-Admin-Action':'owner_setting'},body:JSON.stringify({key:'collections.near_percent',value:20,expectedRevision:1})});
+ assert.equal(other.status,200);
+ fields['#cl-near'].value='30';await page.clLimitsSave();
+ assert.match(fields['#cl-limits-status'].textContent,/в другом месте/);
+ assert.equal(fields['#cl-near'].value,20);
+ fields['#cl-few'].value='0';await page.clLimitsSave();
+ assert.match(fields['#cl-limits-status'].textContent,/целые числа/);
+ assert.deepEqual(await stored(),{nearPercent:20,fewCount:5,state:'saved'});
+ context.fetch=async()=>Response.json({error:'x'},{status:503});
+ await page.clLimitsLoad();
+ assert.deepEqual([fields['#cl-near'].value,fields['#cl-near'].disabled],['',true]);
+ assert.match(fields['#cl-limits-status'].textContent,/не прочитаны/);
+}
+
 console.log('admin-collections: ok');

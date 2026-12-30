@@ -7,7 +7,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
-import {OWNER_SETTINGS, readHomeFinds, readOwnerSettings, validOwnerSetting, writeOwnerSetting} from '../src/owner-settings.js';
+import {OWNER_SETTINGS, readCollectionLimits, readHomeFinds, readOwnerSettings, validOwnerSetting, writeOwnerSetting} from '../src/owner-settings.js';
 import {NOTIFICATION_RULE_DEFAULTS, notificationRules} from '../src/notification-reconciler.js';
 
 const M114 = fs.readFileSync('migrations/0114_owner_setting.sql', 'utf8');
@@ -61,11 +61,29 @@ for (const [key, good, bad] of [
   ['reminder.gap_days', 14, [13, 3, 91]],
 ]) { assert.equal(validOwnerSetting(key, good), true, key); for (const value of bad) assert.equal(validOwnerSetting(key, value), false, key + ' ' + value); }
 assert.equal(validOwnerSetting('toString', 1), false);
-assert.equal(Object.keys(OWNER_SETTINGS).length, 8);
+assert.equal(Object.keys(OWNER_SETTINGS).length, 10);
 // The home «Находки» block: defaults without rows, the owner's value wins.
 assert.deepEqual(await readHomeFinds({}), {minRating: 4, minProbability: 0.7, cards: 5, custom: false});
 assert.equal(validOwnerSetting('home_finds.chance', 100), false);
 assert.equal(validOwnerSetting('home_finds.cards', 13), false);
+
+// ---- the «Списки» limits: 5 and 5 until saved, the owner's value after, a stand-in said as such when the store cannot be read; reading writes nothing ----
+for (const [key, good, bad] of [['collections.near_percent', 50, [0, 51, 2.5, '5']], ['collections.few_count', 999, [0, 1000, 1.5]]]) {
+  assert.equal(validOwnerSetting(key, good), true);
+  for (const value of bad) assert.equal(validOwnerSetting(key, value), false, key + ' ' + value);
+}
+assert.deepEqual(await readCollectionLimits({}), {nearPercent: 5, fewCount: 5, state: 'unavailable'});
+assert.deepEqual(await readCollectionLimits({DB: {prepare: () => ({all: async () => { throw new Error('boom'); }})}}), {nearPercent: 5, fewCount: 5, state: 'unavailable'});
+assert.deepEqual(await readCollectionLimits({DB: d1Standin(migrated(113))}), {nearPercent: 5, fewCount: 5, state: 'default'});
+{
+  const env = {DB: d1Standin(migrated())};
+  assert.deepEqual(await readCollectionLimits(env), {nearPercent: 5, fewCount: 5, state: 'default'});
+  assert.equal(await writeOwnerSetting(env, {key: 'collections.near_percent', value: 12, expectedRevision: 0, by: 'o'}), 'applied');
+  assert.equal(await writeOwnerSetting(env, {key: 'collections.near_percent', value: 20, expectedRevision: 0, by: 'o'}), 'conflict');
+  assert.deepEqual(await readCollectionLimits(env), {nearPercent: 12, fewCount: 5, state: 'saved'});
+  assert.equal(await writeOwnerSetting(env, {key: 'collections.near_percent', value: null, expectedRevision: 1, by: 'o'}), 'applied');
+  assert.equal((await readCollectionLimits(env)).state, 'default');
+}
 
 // ---- the route on the built Worker ----
 const served = vm.createContext({module: {}});

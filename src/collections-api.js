@@ -1,5 +1,6 @@
 // ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
 import {database,one} from './film-person-authority.js';
+import {readCollectionLimits} from './owner-settings.js';
 import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection} from './collections-read.js';
 import {importReport,runImportRun,runImportStep,startImport} from './collections-import.js';
@@ -51,6 +52,7 @@ export async function readOne(env,source,deps={}){
  const imports=await readImportList(env,{collectionId:source.id});
  return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
 }
+export const readLimits=env=>readCollectionLimits(env);
 export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
 // The Admin section «Списки» (AIR-1264).
 export const readBoard=env=>readExclusionBoard(env);

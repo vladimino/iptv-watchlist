@@ -4,7 +4,7 @@
 .lists-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin-bottom:16px}
 .lists-head h1{margin-right:auto}
 .lists-sort{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
-.lists-sort select,.lists-limits input,.lists-dialog input{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%}
+.lists-sort select,.lists-dialog input{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%}
 .lists-button{min-height:40px;padding:6px 14px;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font-size:14px}
 .lists-button:hover{color:var(--lime);border-color:var(--lime)}
 .lists-button.is-primary{background:var(--lime);color:var(--bg);border-color:var(--lime)}
@@ -13,11 +13,7 @@
 .lists-views button{min-height:36px;padding:6px 10px;border:0;border-radius:7px;background:none;color:var(--muted);text-align:left;font-size:14px}
 .lists-views button:hover{color:var(--text)}
 .lists-views button[aria-pressed=true]{background:var(--f-on);color:var(--lime);font-weight:600}
-.lists-limits{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}
-.lists-limits label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
-.lists-limits input{width:100%}
 .lists-shows{margin-bottom:16px}
-.lists-note{font-size:12px;color:var(--muted);margin:0 0 20px}
 .lists-status{color:var(--muted);font-size:14px;margin:0 0 14px}
 .lists-status:empty{display:none}
 .lists-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:0;padding:0;list-style:none}
@@ -60,4 +56,4 @@
 .lists-dialog-error:not(:empty){color:#ffb6a3}
 .lists-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 @media(max-width:1130px){.lists-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:760px){.lists-head h1{width:100%}.lists-button,.lists-views button,.lists-actions button,.lists-sort select,.lists-limits input{min-height:44px}.lists-page .filters[data-open=true]{margin-bottom:4px}}
+@media(max-width:760px){.lists-head h1{width:100%}.lists-button,.lists-views button,.lists-actions button,.lists-sort select{min-height:44px}.lists-page .filters[data-open=true]{margin-bottom:4px}}

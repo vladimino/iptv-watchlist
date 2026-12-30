@@ -2,17 +2,17 @@
 // AIR-1261 (ADR 0321): the Collections overview, «Списки». Every number comes from GET /api/collections, computed at read time; the only writes are the
 // create, rename and delete commands of POST /api/collections. What a filter cannot answer is shown as unavailable, never as an empty list.
 const CollectionsPage=(()=>{
- const DEFAULTS={view:'',shows:'',watchlist:'',future:'',nearPercent:'5',fewCount:'5',sort:'name'};
+ const DEFAULTS={view:'',shows:'',watchlist:'',future:'',sort:'name'};
+ // The owner's limits are stored on the site and changed in Admin; these stand in until they are read.
+ const LIMITS={nearPercent:5,fewCount:5,state:'unavailable'};
  const VIEWS={half:'Больше 50%',near:'Почти завершены',few:'Осталось мало',done:'Завершены'};
  const SORTS=['name','progress','progress-desc','remaining','remaining-desc'];
- const within=(value,max,fallback)=>/^\d{1,3}$/.test(value)&&Number(value)>=1&&Number(value)<=max?String(Number(value)):fallback;
  const escape=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
  function parse(search){
   const params=new URLSearchParams(search),get=key=>params.get(key)??'';
   return {view:Object.hasOwn(VIEWS,get('view'))?get('view'):'',shows:['archive','soon'].includes(get('shows'))?get('shows'):'',
    watchlist:get('watchlist')==='1'?'1':'',future:get('future')==='1'?'1':'',
-   nearPercent:within(get('nearPercent'),50,DEFAULTS.nearPercent),fewCount:within(get('fewCount'),999,DEFAULTS.fewCount),
    sort:SORTS.includes(get('sort'))?get('sort'):DEFAULTS.sort};
  }
  function serialize(state){
@@ -20,11 +20,11 @@ const CollectionsPage=(()=>{
   for(const [key,value] of Object.entries(state))if(value!==DEFAULTS[key])out.set(key,value);
   return out.toString();
  }
- function apiQuery(state){
+ function apiQuery(state,limits=LIMITS){
   const out=new URLSearchParams();
   if(state.view==='half')out.set('overHalf','true');
-  if(state.view==='near')out.set('remainingPercentBelow',state.nearPercent);
-  if(state.view==='few')out.set('remainingCountBelow',state.fewCount);
+  if(state.view==='near')out.set('remainingPercentBelow',String(limits.nearPercent));
+  if(state.view==='few')out.set('remainingCountBelow',String(limits.fewCount));
   if(state.view==='done')out.set('completed','true');
   if(state.shows)out.set('programme',state.shows);
   if(state.watchlist)out.set('watchlist','true');
@@ -88,11 +88,21 @@ const CollectionsPage=(()=>{
   if(state.future&&body.sources?.release==='read')text+=' Фильмы с неизвестной датой выхода не считаются будущими.';
   return text.trim();
  }
+ // Said only when the saved limits could not be read and the stand-ins are in use.
+ const limitsNote=limits=>limits.state==='unavailable'?'Сохранённые пороги не прочитаны: применены '+limits.nearPercent+'% и '+limits.fewCount+' фильмов.':'';
 
  function mount(doc,win){
   const $=id=>doc.getElementById(id),grid=$('lists-grid'),status=$('lists-status'),dialog=$('lists-dialog');
   const stored=FilterMemory.recall('lists',win.location.search);
-  let state=parse(stored||win.location.search),sequence=0,items=[],pending=null;
+  let state=parse(stored||win.location.search),sequence=0,items=[],pending=null,limits=LIMITS;
+  // Read until it succeeds once; a failed read keeps the stand-in and the next load asks again.
+  async function readLimits(){
+   if(limits.state!=='unavailable')return;
+   try{
+    const response=await win.fetch('/api/collections/limits',{credentials:'same-origin'}),body=await response.json();
+    if(response.ok&&Number.isInteger(body?.nearPercent)&&Number.isInteger(body?.fewCount))limits=body;
+   }catch{}
+  }
   const nav=$('nav-lists');nav?.setAttribute('aria-current','page');
   const address=()=>ReturnHome.keep('/collections'+(serialize(state)?'?'+serialize(state):''),win.location.search);
   if(stored)win.history.replaceState(null,'',address());
@@ -101,7 +111,7 @@ const CollectionsPage=(()=>{
    for(const button of doc.querySelectorAll('[data-view]'))button.setAttribute('aria-pressed',String(button.dataset.view===state.view));
    for(const button of doc.querySelectorAll('[data-shows]'))button.setAttribute('aria-pressed',String(button.dataset.shows===state.shows));
    FilterUI.paintSwitch($('lists-watchlist'),state.watchlist);FilterUI.paintSwitch($('lists-future'),state.future);
-   $('near-percent').value=state.nearPercent;$('few-count').value=state.fewCount;$('lists-sort').value=state.sort;
+   $('lists-sort').value=state.sort;
    const chosen=[VIEWS[state.view],state.shows==='archive'?'Есть в архиве':state.shows==='soon'?'Скоро':'',state.watchlist?'Watchlist':'',state.future?'Будущие':''].filter(Boolean);
    $('lists-filter-summary').textContent=chosen.join(', ')||'Все списки';
    FilterUI.paintReset($('lists-reset'),chosen.length);
@@ -109,8 +119,10 @@ const CollectionsPage=(()=>{
   async function load(){
    const run=++sequence;
    grid.setAttribute('aria-busy','true');
+   await readLimits();
+   if(run!==sequence)return;
    let response,body;
-   try{response=await win.fetch('/api/collections?'+apiQuery(state),{credentials:'same-origin'});body=await response.json();}catch{}
+   try{response=await win.fetch('/api/collections?'+apiQuery(state,limits),{credentials:'same-origin'});body=await response.json();}catch{}
    if(run!==sequence)return;
    grid.removeAttribute('aria-busy');
    if(!response?.ok||!Array.isArray(body?.items)){
@@ -119,8 +131,8 @@ const CollectionsPage=(()=>{
     return;
    }
    items=body.items;
-   grid.innerHTML=items.map(item=>card(item,Number(state.nearPercent))).join('');
-   status.textContent=statusText(state,body);
+   grid.innerHTML=items.map(item=>card(item,limits.nearPercent)).join('');
+   status.textContent=[statusText(state,body),limitsNote(limits)].filter(Boolean).join(' ');
   }
   function change(patch){
    state={...state,...patch};
@@ -174,8 +186,6 @@ const CollectionsPage=(()=>{
   for(const button of doc.querySelectorAll('[data-view]'))button.addEventListener('click',()=>change({view:button.dataset.view}));
   for(const button of doc.querySelectorAll('[data-shows]'))button.addEventListener('click',()=>change({shows:button.dataset.shows}));
   for(const [id,key] of [['lists-watchlist','watchlist'],['lists-future','future']])$(id).addEventListener('click',()=>change({[key]:state[key]?'':'1'}));
-  $('near-percent').addEventListener('change',event=>change({nearPercent:within(event.target.value,50,DEFAULTS.nearPercent)}));
-  $('few-count').addEventListener('change',event=>change({fewCount:within(event.target.value,999,DEFAULTS.fewCount)}));
   $('lists-sort').addEventListener('change',event=>change({sort:event.target.value}));
   $('lists-reset').addEventListener('click',()=>change({view:'',shows:'',watchlist:'',future:''}));
   $('filter-toggle').addEventListener('click',()=>{
