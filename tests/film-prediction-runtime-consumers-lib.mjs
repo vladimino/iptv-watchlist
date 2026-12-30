@@ -7,11 +7,6 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {sql} from './prediction-d1-flow-lib.mjs';
 
 // One top-level function of a source file, run alone over named stubs.
-function lone(path,name,globals){
- const source=fs.readFileSync(new URL('../'+path,import.meta.url),'utf8'),from=source.indexOf('async function '+name+'(');
- assert.ok(from>=0,name);
- return vm.runInNewContext('('+source.slice(from,source.indexOf('\n}\n',from)+2)+')',globals);
-}
 
 async function seedFrozenQueue({file,env}){
  const triggers=sql(file,"SELECT name,sql FROM sqlite_master WHERE name LIKE 'prediction_serving_closes_prediction_queue_%'");
@@ -64,7 +59,7 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
    const answer=await call('GET',path);assert.equal(answer.status,200,path+' '+JSON.stringify(answer.data));
   }
   const reconcile=await call('POST','/api/enrichment/queue/reconcile',{});
-  assert.deepEqual([reconcile.status,reconcile.data.code],[409,'prediction_queue_retired']);
+  assert.equal(reconcile.status,404,'the reconcile route is gone (AIR-892)');
   // the minute tick: no ordering writer of the queue document exists any more (ADR 0245 P12)
   const waiting=[];
   await worker.scheduled({scheduledTime:Date.now(),cron:'* * * * *'},env,{waitUntil:p=>waiting.push(p)});
@@ -96,8 +91,5 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
  assert.deepEqual(ordering,[]);
  assert.equal(stored(),frozen);
 
- // Callers that cannot be driven on this world, alone: the rebuild the legacy runner asks for.
- const retired={predictionQueueRetired:async()=>true};
- assert.equal(await lone('src/enrichment.js','refreshPredictionQueue',retired)({},{},'programme_updated'),null);
  console.log('film prediction consumers after the flip: ok');
 }
