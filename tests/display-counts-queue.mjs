@@ -139,6 +139,14 @@ for(const fail of [false,true]){
   world=failing('AS proven_refresh',1,message);out=await attempt(world,options);
   assert.equal(out.inputs,null,label);assert.deepEqual(out.pauses,[],label);assert.deepEqual(out.lines,[[false,'failed',false]],label);
  }
+ // The overload can hit the route read before the census: it arrives as `route_unreadable`, without its cause, and is repeated the same way.
+ world=failing('never-matches',0);
+ {
+  const read=seam.route;let refusals=1;
+  seam.route=async env=>refusals-->0?{problem:'route_unreadable'}:read(env);
+  out=await attempt(world);seam.route=read;
+ }
+ assert.equal(out.inputs.pendingCount,1);assert.deepEqual(out.pauses,[30000]);assert.deepEqual(out.lines,[[false,'failed',true],[true,null,false]]);assert.equal(await rows(world.path),1);
  // The write alone is repeated: no second census, and with `keep` the inputs return before it.
  world=failing('INSERT INTO display_count_summary',1);
  let kept=null,release;const gate=new Promise(resolve=>{release=resolve;});
