@@ -116,7 +116,7 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 | `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
 | `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon`, `crare` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
 
-Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
+Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first. Code older than AIR-1263 does not know `collection`: after such a rollback it drops the list filter from main-page scenarios when it reads them, and a later save stores them without it (accepted; re-select the lists after rolling forward).
 
 Code older than AIR-1106 ignores `page`: it drops the keys it does not know on read, and its next preset write stores them that way.
 

@@ -95,10 +95,55 @@ assert.match(lists.section(''),/Фильм ещё не в каталоге/);
 assert.match(lists.button(''),/ disabled>/);
 assert.ok(changes>0);
 
+// ---- the popup never shows a state it did not confirm: held, failed, superseded and out-of-order reads and writes ----
+{
+ const tick=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));};
+ async function world(){
+  const stored={a:false,b:false,global:false},reads=[],writes=[];
+  const node={open:false,innerHTML:'',showModal(){this.open=true;},close(){this.open=false;},contains:()=>false};
+  const held=(url,init)=>new Promise(resolve=>{
+   if(init?.method==='POST'){
+    const body=JSON.parse(init.body),key=body.collectionId?.split(':')[1];
+    writes.push(ok=>{
+     if(ok){if(!key)stored.global=body.action==='exclude_global';else stored[key]=body.action!=='exclude';}
+     resolve(answer(ok?200:503,{visibility:stored[key]?'active':'excluded_local'}));
+    });
+   }else if(url.startsWith('/api/collections/film?')){
+    const data={globallyExcluded:stored.global,removed:false,collections:['a','b'].map(key=>({id:'collection:'+key,name:key,state:stored[key]?'active':'not_member'}))};
+    reads.push(ok=>resolve(answer(ok?200:503,data)));
+   }else resolve(answer(200,{collections:[],ids:[]}));
+  });
+  const context={fetch:held,document:{querySelector:()=>node,activeElement:null,addEventListener(){}},console,setTimeout:()=>0,clearTimeout(){}};
+  vm.createContext(context);vm.runInContext(source+';globalThis.FilmLists=FilmLists;',context);
+  const api=context.FilmLists;
+  api.ensure('film:x');reads.shift()(true);await tick();api.open();reads.shift()(true);await tick();
+  const run=async(queue,index,ok=true)=>{queue.splice(index,1)[0](ok);await tick();};
+  return {api,node,stored,reads,writes,
+   write:(index=0,ok=true)=>run(writes,index,ok),read:(index=0,ok=true)=>run(reads,index,ok),
+   box:key=>new RegExp(`data-collection="collection:${key}"( checked)?`).exec(node.innerHTML)?.[1]?true:node.innerHTML.includes(`data-collection="collection:${key}"`)?false:'unknown',
+   toast:()=>node.innerHTML.includes('>Сохранено<'),unread:()=>node.innerHTML.includes('Не удалось прочитать списки'),failed:()=>node.innerHTML.includes('Не удалось сохранить')};
+ }
+ const table=[
+  ['the read back fails',async w=>{w.api.save('collection:a',true);await w.write();await w.read(0,false);},{a:'unknown',toast:false,unread:true}],
+  ['two boxes, the first read back superseded, the second fails',async w=>{w.api.save('collection:a',true);w.api.save('collection:b',true);await w.write();await w.write();await w.read(0);assert.equal(w.toast(),false,'a superseded read confirms nothing');await w.read(0,false);},{a:'unknown',b:'unknown',toast:false,unread:true}],
+  ['reads answer out of order',async w=>{w.api.save('collection:a',true);w.api.save('collection:b',true);await w.write();await w.write();await w.read(1);await w.read(0);},{a:true,b:true,toast:true}],
+  ['writes answer out of order',async w=>{w.api.save('collection:a',true);w.api.save('collection:b',true);await w.write(1);await w.read(0);await w.write(0);await w.read(0);},{a:true,b:true,toast:true}],
+  ['one write fails, the other saves',async w=>{w.api.save('collection:a',true);w.api.save('collection:b',true);await w.write(0,false);await w.write(0);await w.read(0);await w.read(0);},{a:false,b:true,failed:true}],
+  ['write and read both fail, then a retry of the read',async w=>{w.api.save('collection:a',true);await w.write(0,false);await w.read(0,false);assert.ok(w.unread());w.api.open();await w.read(0);},{a:false,toast:false,failed:true}],
+  ['the popup is closed before the failure arrives',async w=>{w.api.save('collection:a',true);w.api.close();await w.write(0,false);await w.read(0);w.api.open();await w.read(0);},{a:false,failed:true}],
+  ['global exclusion, read back fails',async w=>{w.api.save('global',true);await w.write();await w.read(0,false);},{a:'unknown',toast:false,unread:true}],
+  ['global restore, read back fails',async w=>{w.api.save('global',true);await w.write();await w.read();w.api.save('global',false);await w.write();await w.read(0,false);},{a:'unknown',toast:false,unread:true}],
+ ];
+ for(const [name,steps,want] of table){
+  const w=await world();await steps(w);
+  for(const [key,value] of Object.entries(want))assert.equal(key==='a'||key==='b'?w.box(key):w[key](),value,name+': '+key);
+ }
+}
 // ---- the main page: the address, the saved scenario and the reset know the choice ----
 const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 assert.match(app,/const APP_QUERY_KEYS = \[[^\]]*'collection'/);
 assert.match(fs.readFileSync(new URL('../public/filter-memory.js',import.meta.url),'utf8'),/main:\{keys:\[[^\]]*'collection'/);
 assert.match(fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),/film-lists\.js"><\/script>\s*[\s\S]*app\.js/);
+assert.match(app,/finally\{findsLoading=false;if\(findsListsStale\)loadCatalog\(\);\}/,'a Finds read overtaken by a membership change is repeated');
 assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.meta.url),'utf8'),/FilmLists|'collection'/,'«Программа» has no collection filter');
 console.log('collections-ui: ok');

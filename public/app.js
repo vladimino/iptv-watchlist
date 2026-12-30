@@ -1474,7 +1474,8 @@ function onFilmListsChange(){
  if(filmScreen)paintFilmLists();
  if(!report)return;
  renderPreservingScroll();
- if(state.lists?.size&&catalogFilterKey!==null)loadCatalog();
+ // A Finds read already in flight was cut with the old memberships: it is read once more when it ends.
+ if(state.lists?.size&&catalogFilterKey!==null){findsListsStale=true;loadCatalog();}
 }
 // The «Входит в списки» section and the header button of the open Film page.
 function paintFilmLists(){const film=currentFilm();if(!film||typeof FilmLists==='undefined')return;setFilmHtml('film-screen-actions',filmActions(film));setFilmHtml('film-screen-lists',FilmLists.section(filmPermalinkId(film)));}
@@ -2367,7 +2368,7 @@ function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node
 const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CACHE=8,SIMILAR_LIMIT=8,SIMILAR_WATCHLIST_CAP=4;
 // The owner's floor and card count of this block (set on «Настройки»), named by the catalog answer when changed. «Похожие» keeps the built-in floor.
 function findsRules(){return findsSource.finds||{minRating:FINDS_MIN_RATING,minProbability:FINDS_MIN_PROBABILITY,cards:FINDS_LIMIT};}
-let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false;
+let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false},findsLoading=false,findsListsStale=false;
 // One identity GET per selected actor or director. The cache keeps a few answers for this programme generation.
 // A generation change drops them. An in-flight answer for another generation or another selection is not shown.
 let findsPeople={generation:undefined,reader:undefined,cache:new Map(),inflight:new Set()};
@@ -3093,7 +3094,7 @@ let catalogFilterKey=null,enrichmentFilterKey=null;
 function loadCatalog(){return heavyTurn('catalog',signal=>loadCatalogNow(signal));}
 async function loadCatalogNow(signal){
  if(findsLoading)return 'busy';
- findsLoading=true;
+ findsLoading=true;findsListsStale=false;
  const wanted=filterStateKey(state);
  try{
   const response=await fetchUserRead(catalogAvailableUrl(),{signal});
@@ -3111,7 +3112,7 @@ async function loadCatalogNow(signal){
   catalogFilterKey=wanted;
   renderFinds();
   return false;
- }finally{findsLoading=false;}
+ }finally{findsLoading=false;if(findsListsStale)loadCatalog();}
 }
 
 function render(){

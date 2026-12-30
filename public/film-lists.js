@@ -50,24 +50,30 @@ const FilmLists=(()=>{
  }
 
  // ---- the Film page ----
- let film={id:'',status:'idle',data:null},filmTurn=0;
+ let film={id:'',status:'idle',data:null},filmTurn=0,filmRead=null,opened=0;
  const busy=new Map(),errors=new Map();// collection id (or 'global') -> the wanted state
  let confirming=false,savedTimer=null,saved=false;
- async function readFilm(){
+ // Only the newest read is applied, and a superseded one answers with the newest, so a waiting save sees what was read after its write. A failed
+ // newest read leaves nothing: the stored state is unknown, and an older answer is never shown in its place.
+ function readFilm(){
   const id=film.id,turn=++filmTurn;
-  if(!id)return;
-  let data=null;
-  try{data=await get('/film?filmId='+encodeURIComponent(id));if(!Array.isArray(data?.collections))data=null;}catch{}
-  if(turn!==filmTurn||id!==film.id)return;
-  if(data)film={id,status:'ready',data};
-  else if(film.status!=='ready')film={id,status:'unavailable',data:null};
-  changed();
+  if(!id)return Promise.resolve();
+  filmRead=(async()=>{
+   let data=null;
+   try{data=await get('/film?filmId='+encodeURIComponent(id));if(!Array.isArray(data?.collections))data=null;}catch{}
+   if(turn!==filmTurn)return filmRead;
+   film={id,status:data?'ready':'unavailable',data};
+   if(!data)saved=false;
+   changed();
+  })();
+  return filmRead;
  }
  function ensure(id){
   if(id===film.id)return;
   close();
+  opened++;filmTurn++;
   film={id,status:id?'loading':'idle',data:null};
-  busy.clear();errors.clear();
+  busy.clear();errors.clear();saved=false;
   readFilm();
  }
  function button(id){
@@ -123,7 +129,7 @@ const FilmLists=(()=>{
  function open(){
   const node=dialog();
   if(!node||!film.id)return;
-  confirming=false;errors.clear();saved=false;
+  confirming=false;saved=false;
   if(!node.open)node.showModal();
   paintDialog();
   readFilm();
@@ -137,10 +143,11 @@ const FilmLists=(()=>{
  }
  // `target` is a collection id or 'global'; `on` is «the Film is in that list» (for 'global', «the Film is excluded everywhere»).
  async function save(target,on){
-  const filmId=film.id;
+  const filmId=film.id,at=opened;
   if(!film.data)return;
   // A second press while the first is saving only repaints the box to the state being saved.
   if(busy.has(target))return paintDialog();
+  const excluded=film.data.collections.find(item=>item.id===target)?.state==='excluded_local';
   busy.set(target,on);errors.delete(target);confirming=false;saved=false;paintDialog();
   let ok=false;
   try{
@@ -148,18 +155,21 @@ const FilmLists=(()=>{
    else if(!on){const answer=await post({action:'exclude',collectionId:target,filmId});ok=answer.visibility!=='active';}
    else{
     // Lifting a local exclusion is enough when something already put the Film there; otherwise the owner's own addition is recorded.
-    const excluded=film.data.collections.find(item=>item.id===target)?.state==='excluded_local';
     let answer=excluded?await post({action:'restore',collectionId:target,filmId}):null;
     if(answer?.visibility!=='active')answer=await post({action:'add',collectionId:target,filmId});
     ok=answer.visibility==='active';
    }
   }catch{}
-  if(film.id!==filmId)return;
+  if(opened!==at)return;
   // The stored state is read back before anything is shown as saved or restored.
   await readFilm();
-  if(film.id!==filmId)return;
+  if(opened!==at)return;
   busy.delete(target);
-  if(ok)showSaved();else errors.set(target,on);
+  const data=film.data;
+  // «Сохранено» only when the read back shows the wanted state. An unread state says so by itself; the failed write stays for after the next read.
+  const stored=data&&(target==='global'?data.globallyExcluded:data.globallyExcluded?null:data.collections.find(item=>item.id===target)?.state==='active');
+  if(!ok||data&&stored!==null&&stored!==on)errors.set(target,on);
+  else if(data)showSaved();
   changed();
   if(selection.key)readSelection(selection.key);
  }
