@@ -72,7 +72,7 @@ As accepted, decision 7 and the delivered code also required the marker's `write
 
 **Status:** Accepted (2026-12-30).
 
-**Approval source:** The owner was asked, with mockup 2 (verbatim): «AIR-1298, макет 2: добавил причину (в списке и на карточке) и «Вернуть в очередь». Причины: мало сведений о фильме; модель ответила не по форме; ответ не прошёл проверку; не удалось сохранить. Кнопка обнулит счётчик попыток этого фильма (запись в базу, без миграции). Существующий механизм повторного прогноза застрявшие не берёт, поэтому сделаю отдельное действие. Принимаешь?» Answer: «Да, делаем (Recommended)» ([record](https://github.com/vladimino/iptv-watchlist/pull/2585#issuecomment-8223674886)). The question names the separate action beside the unchanged recovery mechanism; it does not name the retirement of the assessment read.
+**Approval source:** The owner was asked (verbatim): «AIR-1298: вместе с новым разделом PR удаляет старый «разбор застрявшего прогноза», который читал программу передач (ни один экран его не вызывал; ассистент через MCP будет читать новые данные по фильму). В вопросе по макету про удаление я не написал. Удаляем?» Answer: «Да, удалить (Recommended)» ([record](https://github.com/vladimino/iptv-watchlist/pull/2585#issuecomment-8226827807)).
 
 Decision 8 is replaced by [ADR 0152 amendment 1](0152-prediction-retry-attempt-budget.md#amendment-1-2026-12-30-the-owner-returns-one-exhausted-film-to-the-queue): `GET /api/admin/prediction-recovery` and its assessment are removed. The recovery intent and every other decision are unchanged, including the refusal of an exhausted Film.
 
