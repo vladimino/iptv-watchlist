@@ -235,6 +235,8 @@ function applyCollectionScreen(id,navigation){
  if(!id&&!collectionScreen)return;
  if(collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.hide();
  else movieScrollY=window.scrollY||0;
+ // CollectionPage.show rewrites its root: the feed leaves it first and comes back under the new filters.
+ collectionScreen=null;placeActivity();
  collectionScreen=id||null;
  document.documentElement?.classList?.toggle('collection-screen',!!collectionScreen);
  const root=$('#collection-screen');if(root)root.hidden=!collectionScreen;
@@ -243,6 +245,7 @@ function applyCollectionScreen(id,navigation){
  if(!collectionScreen)return;
  if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
   replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
+ placeActivity();
 }
 // Opens the guide on a channel (null: the last chosen one) as a new history entry that keeps the home target.
 function openGuide(channel){
@@ -259,9 +262,9 @@ function openGuide(channel){
  applyGuideScreen(true,'push');
 }
 let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareIds=[],filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
-// The feed is a single node: in the sidebar (compact) on the programme, guide (under the channel list) and film pages, in the main column on the events screen.
+// The feed is a single node: in the sidebar (compact) on the programme, guide (under the channel list), collection (under its filters) and film pages, in the main column on the events screen.
 function placeActivity(){
- const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
+ const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):typeof collectionScreen!=='undefined'&&collectionScreen?$('#collection-screen .guide-side'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
 }
 // Each filter button wears the icon and colour of what it filters, from the same tables as the cards and the result badges. «Все события» / «Все» stay neutral.

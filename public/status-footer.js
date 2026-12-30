@@ -304,7 +304,8 @@ const FOOTER_MARKUP = `<footer class="status-footer" aria-label="Состоян�
       </div>
     </footer>`;
 function mountStatusFooter(){
-  const shell=document.querySelector('main.admin-shell');
+  // Admin pages (and /notifications) by their shell; any other document by `<main data-status-footer>`.
+  const shell=document.querySelector('main.admin-shell')||document.querySelector('main[data-status-footer]');
   if(!shell||document.querySelector('.status-footer'))return;
   shell.insertAdjacentHTML('beforeend', FOOTER_MARKUP);
   if(typeof ReturnHome!=='undefined')ReturnHome.init();
@@ -318,7 +319,7 @@ function refreshStatusFooter(){
   loadPredictionQueue({quiet:true});
 }
 mountStatusFooter();
-if(document.body?.classList.contains('admin-page')&&document.querySelector('.status-footer')){
+if(document.querySelector('.status-footer')){
   loadPredictionQueue();
   setInterval(refreshStatusFooter,60000);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')loadPredictionQueue({quiet:true});});
