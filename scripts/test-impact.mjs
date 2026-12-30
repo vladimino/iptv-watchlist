@@ -5,7 +5,8 @@
 //   [--base REV] [--head REV]                                  another pair of commits
 // It extends scripts/test-classification.mjs: that registry says which files are tests, of which suite and kind. Edges are derived from the source:
 //   import  static import, re-export or literal import()
-//   path    a string literal that names a repository file (source text read, spawned script, fixture, migration, data)
+//   path    a string that names a repository file (source text read, spawned script, fixture, migration, data), also after an unknown directory (root+'/src/x.js'),
+//           in pieces (path.join(root,'src','x.js')) or inside a longer text ('node scripts/x.mjs')
 //   dir     a directory that is listed, or a computed path whose names cannot be read from the module
 //   bundle  any mention of dist/ or build.mjs: build.mjs and everything it names
 // It over-approximates: a literal that names a repository file counts even when it is only a message, and a loaded module counts whole.
@@ -77,24 +78,43 @@ function strings(node,found={out:[],names:[]}){
 }
 // 'src/'+name+'.js' and `src/${name}.js` -> ['src/',null,'.js'].
 function parts(node){
+ if(!node)return [null]; // a hole in an array
  if(node.type==='BinaryExpression'&&node.operator==='+')return [...parts(node.left),...parts(node.right)];
  if(node.type==='TemplateLiteral')return node.quasis.flatMap((quasi,index)=>[quasi.value.cooked,...(index<node.expressions.length?[null]:[])]).filter(part=>part!=='');
  return [constant(node)];
 }
+// path.join(root,'src',name) and ['src','x.js'].join('/') are the pieces of one path, as root+'/src/'+name is.
+const joined=nodes=>nodes.flatMap((node,index)=>[...(index?['/']:[]),...parts(node)]);
+// The paths inside a longer text: a shell command, the code given to node -e, a message.
+const PATH_IN_TEXT=/[\w.\/-]+/g;
+// The end of a text made of these characters. Read backwards: /[...]*$/ takes quadratic time on a long text.
+const ending=(text,characters)=>{let at=text.length;while(at&&characters.test(text[at-1]))at--;return text.slice(at);};
 export function scan(text){
  let tree;
  const options={ecmaVersion:'latest',allowHashBang:true,allowReturnOutsideFunction:true,allowAwaitOutsideFunction:true};
  try{tree=parse(text,{...options,sourceType:'module'});}
  catch{try{tree=parse(text,{...options,sourceType:'script'});}catch(error){return {parseError:error.message};}}
- const facts={imports:[],literals:new Set(),pathWords:new Set(),computed:[],listed:[],consts:new Map(),unknownImports:0};
+ const facts={imports:[],literals:new Set(),words:new Set(),pathWords:new Set(),computed:[],listed:[],consts:new Map(),unknownImports:0};
+ const note=value=>{if(value.length<300&&!/\s/.test(value))facts.literals.add(value);for(const word of value.match(PATH_IN_TEXT)??[])if(word!==value)facts.words.add(word.slice(0,word.length-ending(word,/\./).length));};
+ // The pieces of one string: neighbours are put together, and what stands before an unknown piece ends in the start of a path: root+'/src/'+name, `node scripts/${name}.mjs`.
+ const compute=(pieces,call)=>{
+  const list=[];for(const piece of pieces)if(piece!==null&&typeof list.at(-1)==='string')list[list.length-1]+=piece;else list.push(piece);
+  list.forEach((head,index)=>{
+   if(head===null)return;
+   note(head);if(index===list.length-1)return;
+   const rest=[];for(const piece of list.slice(index+1)){rest.push(piece);if(/[^\w.\/-]/.test(piece??''))break;}
+   const start=ending(head,/[\w.\/-]/);facts.computed.push([start,/^[\w.\/-]*/.exec(rest.at(-1)??'')[0],call,start===head]);
+  });
+ };
  const inner=new Set(),visit=node=>{
   const type=node.type,value=constant(node);
-  if(value!==null&&value.length<300)facts.literals.add(value);
+  if(value!==null)note(value);
   if(/^(Import|ExportNamed|ExportAll)Declaration$/.test(type)&&node.source)facts.imports.push(node.source.value);
   else if(type==='ImportExpression'){const source=constant(node.source);if(source!==null)facts.imports.push(source);else facts.unknownImports++;}
   else if(type==='VariableDeclarator'&&node.id.type==='Identifier'&&node.init&&!/Function/.test(node.init.type))facts.consts.set(node.id.name,strings(node.init));
   else if(type==='CallExpression'||type==='NewExpression'){
-   const name=calleeName(node.callee);
+   const name=calleeName(node.callee),array=node.callee.object?.type==='ArrayExpression';
+   if(/^(join|resolve)$/.test(name))compute(joined(array?node.callee.object.elements:node.arguments),true);
    if(LISTS.test(name)){if(node.arguments[0])facts.listed.push(strings(node.arguments[0]));}
    else for(const argument of node.arguments){
     const word=constant(argument);if(word===null)continue;
@@ -106,7 +126,7 @@ export function scan(text){
   if(walked?.type==='ArrayExpression')for(const item of walked.elements){const word=constant(item);if(word!==null)facts.listed.push({out:[word],names:[]});}
   if(((type==='BinaryExpression'&&node.operator==='+')||(type==='TemplateLiteral'&&node.expressions.length))&&!inner.has(node)){
    for(let left=node.left;left;left=left.left)inner.add(left); // a+b+c is one string, not also a+b
-   const list=parts(node);if(list.includes(null)&&typeof list[0]==='string')facts.computed.push([list[0],list.at(-1)??'']);
+   compute(parts(node));
   }
   children(node,visit);
  };
@@ -120,7 +140,8 @@ export function buildGraph(tree){
  const directories=new Set();
  for(const file of tree.files.keys())for(let dir=posix.dirname(file);dir!=='.';dir=posix.dirname(dir))directories.add(dir);
  tree.load([...tree.files.keys()].filter(file=>followed(file)&&/^((src|scripts|tests)\/|build\.mjs$)/.test(file)));
- const nodes=new Map();
+ const byName=new Map(),nodes=new Map();
+ for(const file of tree.files.keys()){const name=posix.basename(file);if(!byName.has(name))byName.set(name,[]);byName.get(name).push(file);}
  const node=file=>{
   if(nodes.has(file))return nodes.get(file);
   const result={edges:new Map(),dirs:new Map(),unresolved:[]};nodes.set(file,result);
@@ -130,8 +151,13 @@ export function buildGraph(tree){
   if(facts.parseError){result.unresolved.push('does not parse: '+facts.parseError);return result;}
   const here=posix.dirname(file);
   const edge=(target,kind)=>{if(target!==file&&!result.edges.has(target))result.edges.set(target,target==='build.mjs'?'bundle':kind);};
-  // A path is relative to the module or to the repository root, where every test runs.
-  const spots=value=>{const clean=value.replace(/[?#].*$/,'');return (/^\.\.?\//.test(clean)?[posix.join(here,clean),posix.normalize(clean)]:[posix.normalize(clean)]).map(spot=>spot.replace(/\/$/,''));};
+  // A path is relative to the module or to the repository root, where every test runs; so is what follows an unknown directory (root+'/src/x.js').
+  // In a module of src/ that imports neither fs nor child_process, what starts with a slash is a route.
+  const product=file.startsWith('src/')&&!facts.imports.some(source=>/^(node:)?(fs(\/promises)?|child_process)$/.test(source));
+  const spots=value=>{
+   const clean=value.replace(/[?#].*$/,'').replace(/^\/+/,''),relative=product?/^\.\.?\//.test(clean):value.includes('/');
+   return clean===''||(product&&value.startsWith('/'))?[]:(relative?[posix.join(here,clean),posix.normalize(clean)]:[clean]).map(spot=>spot.replace(/\/$/,''));
+  };
   for(const source of facts.imports){
    if(!/^[./]/.test(source))continue;
    const target=posix.join(here,source);
@@ -145,25 +171,29 @@ export function buildGraph(tree){
    };
    walk(start);
   }
-  for(const value of facts.literals){
-   if(value===''||/\s/.test(value)||value.startsWith('/'))continue;
-   if(/^(\.\.?\/)*dist(\/|$)/.test(value)){edge('build.mjs','bundle');continue;}
-   for(const spot of spots(value)){
-    if(tree.files.has(spot)&&(value.includes('/')||FILE_NAME.test(value)))edge(spot,'path');
-    else if(directories.has(spot)&&(value.includes('/')||facts.pathWords.has(value)))mentioned.add(spot);
-   }
-  }
+  // Of a longer text ('node scripts/x.mjs') only the words that have a slash or name a file count.
+  const follow=(value,literal)=>{
+   const slash=value.includes('/'),places=spots(value),files=places.filter(spot=>tree.files.has(spot));
+   if(/^\/*(\.\.?\/)*dist(\/|$)/.test(value)){if(slash||literal)edge('build.mjs','bundle');return;}
+   if(slash||FILE_NAME.test(value))for(const spot of files)edge(spot,'path');
+   if(slash||(literal&&facts.pathWords.has(value)))for(const spot of places)if(directories.has(spot))mentioned.add(spot);
+   // The directory is not known here (SRC+'/domain/x.js', SRC imported): every file with this end.
+   if(slash&&!files.length&&!product){const end='/'+value.replace(/^(\.{0,2}\/)+/,'');for(const spot of byName.get(posix.basename(value))??[])if(spot.endsWith(end))edge(spot,'path');}
+  };
+  for(const value of facts.literals)follow(value,true);
+  let source=result.edges.size+mentioned.size+listed.size; // a file that only a message names is not the source of an import(variable)
+  for(const value of facts.words)follow(value,false);
   // A computed name is looked up among the module's own literals. When none fits, the whole directory is an edge.
   const named=(dir,stem,tail,fits)=>{let found=false;for(const value of facts.literals){const target=dir+'/'+stem+value+tail;if(value&&fits(value)&&tree.files.has(target)){edge(target,'path');found=true;}}return found;};
-  const computed=new Set();
-  for(const [head,tail] of facts.computed){
-   const slash=head.lastIndexOf('/');if(slash<0||/\s/.test(head)||head.startsWith('/'))continue;
-   for(const dir of spots(head.slice(0,slash+1)))if(directories.has(dir)){computed.add(dir);if(!named(dir,head.slice(slash+1),tail,value=>!/\s/.test(value)))result.dirs.set(dir+'/'+head.slice(slash+1),'computed path');}
+  const computed=new Set(); // these replace the edge to a directory above them; the pieces of a path.join do not, 'src' may be joined with something else as well
+  for(const [head,tail,call,whole] of facts.computed){
+   const slash=head.lastIndexOf('/');if(slash<1)continue;
+   for(const dir of spots(head.slice(0,slash+1)))if(directories.has(dir)){if(!call)computed.add(dir);if(whole)source++;if(!named(dir,head.slice(slash+1),tail,()=>true))result.dirs.set(dir+'/'+head.slice(slash+1),'computed path');}
   }
   for(const dir of mentioned)if(!listed.has(dir)&&!named(dir,'','',value=>FILE_NAME.test(value))&&![...computed].some(item=>item===dir||item.startsWith(dir+'/')))result.dirs.set(dir+'/','directory');
   for(const dir of listed){result.dirs.set(dir+'/','directory');named(dir,'','',value=>FILE_NAME.test(value));}
   // import(variable) loads a built copy, a mutant or an argument. A module that names no source beside it cannot be followed.
-  if(facts.unknownImports&&!result.edges.size&&!result.dirs.size)result.unresolved.push('import() of a computed path');
+  if(facts.unknownImports&&!source)result.unresolved.push('import() of a computed path');
   return result;
  };
  const reach=test=>{
@@ -193,7 +223,12 @@ async function registryOf(tree){
  try{const file=path.join(dir,'classification.mjs');fs.writeFileSync(file,tree.read(REGISTRY));return (await import(pathToFileURL(file))).FILES;}
  finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
-const testsOf=(registry,suite)=>Object.keys(registry).filter(name=>!registry[name].parked&&(registry[name].suite===suite||registry[name].suite==='split')).sort();
+// An empty list would give green jobs that run nothing: a registry without a test of the suite is an error.
+function testsOf(registry,suite,exists=()=>true){
+ const tests=Object.keys(registry).filter(name=>!registry[name].parked&&(registry[name].suite===suite||registry[name].suite==='split')&&exists(name)).sort();
+ if(!tests.length)throw new Error(REGISTRY+' names no '+suite+' test');
+ return tests;
+}
 // The registry without its entries; null when the text no longer has the shape this reads.
 function registryCode(text){
  const at=text.indexOf('export const FILES={'),end=text.indexOf('\n};',at);
@@ -203,7 +238,7 @@ function registryCode(text){
 // ---- selection ----
 // head and base are graphs, changes is [{file,status}] with status D for a deletion. Returns selected: Map test -> reason, and the causes of a fallback.
 export async function select({head,base,changes,suite='non-functional'}){
- const registry=await registryOf(head.tree),tests=testsOf(registry,suite).filter(name=>head.tree.files.has('tests/'+name));
+ const registry=await registryOf(head.tree),tests=testsOf(registry,suite,name=>head.tree.files.has('tests/'+name));
  const selected=new Map(),fallback=[],pick=(name,reason)=>{if(!selected.has(name))selected.set(name,reason);};
  for(const {file} of changes){
   const broad=BROAD.find(([pattern])=>pattern.test(file));
@@ -286,7 +321,7 @@ async function main(args){
   let result;
   try{result=await selectBetween(root,from,to,'non-functional');}
   catch(error){
-   // Never "nothing selected": without a selection every performance and rehearsal file runs. A registry that cannot be loaded ends the job red.
+   // Never "nothing selected": without a selection every performance and rehearsal file runs. A registry that cannot be loaded, or names no test, ends the job red.
    const {FILES}=await import(pathToFileURL(path.join(root,REGISTRY)));
    result={tests:testsOf(FILES,'non-functional'),registry:FILES,selected:new Map(),fallback:['selector error: '+String(error.message).trim().split('\n')[0]],mutationNotSelected:[]};
   }
