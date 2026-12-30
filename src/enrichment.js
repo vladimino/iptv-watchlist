@@ -1278,7 +1278,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  let run=await checkedRun(env,id)||{runId:id,mode:'queued',trigger:fallback.trigger==='scheduled'?'scheduled':'manual',createdAt:new Date().toISOString(),selectedIds:[],results:{},failures:{}};
  if(fallback.protocol===BATCH_PROTOCOL&&run.protocol!==BATCH_PROTOCOL)run.protocol=BATCH_PROTOCOL;
  if(run.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
- const settled=await settleRunRetries(env,run,'stop_retries'),stopRow=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),existing=auxStopRecord(stopRow,run);let record=existing,stopJournaled=false;
+ const stopRow=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),existing=auxStopRecord(stopRow,run);let record=existing,stopJournaled=false;
  if(!record){let queue=null;try{queue=await loadJSON(env,predictionQueueKey);}catch{}const summary=runSummary(run),at=run.event?.at||run.completedAt||new Date().toISOString();
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
  let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
@@ -1509,83 +1509,9 @@ async function predictionWriter(env,work){
   else{const current=await env.BUCKET.get(PREDICTION_MUTATION_LEASE);if(current&&(await current.json()).id===lease.id)await env.BUCKET.put(PREDICTION_MUTATION_LEASE,JSON.stringify({...lease,expiresAt:0}),{onlyIf:{etagMatches:current.etag}});}
  }
 }
-// ADR 0064: every write of the prediction queue is conditional on the etag of the object it read. A conflict re-reads the
-// queue and its inputs and rebuilds, a bounded number of times; exhaustion throws and writes nothing. A put that throws is
-// an unknown outcome and is never repeated blindly.
-const PREDICTION_QUEUE_ATTEMPTS=5;
-class PredictionQueueConflictError extends Error{constructor(trigger){super('Prediction queue changed during write ('+trigger+')');this.name='PredictionQueueConflictError';this.code='prediction_queue_conflict';this.trigger=trigger;}}
-const predictionQueuePause=attempt=>attempt?new Promise(resolve=>setTimeout(resolve,10*2**attempt+Math.floor(Math.random()*10))):null;
-const putPredictionQueue=(env,object,queue)=>env.BUCKET.put(predictionQueueKey,JSON.stringify(queue),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});
-// A change of the stored queue that is not a rebuild. `apply` gets a copy of the current queue and returns the next value,
-// or null to leave it as it is; an absent queue is never created here.
-// AIR-442. `readQueueHead` is the read a conditional write is based on (the D1 head, or the object and its etag). `currentPredictionQueue` registers the head it read for the queue
-// it returns; a mutation of that very queue object (`seed`) starts from that head instead of reading the queue a second time within the request. The write is still conditional on
-// that head, so a change by another writer in between is a conflict, and the retry reads afresh like any other.
-const QUEUE_HEADS=new WeakMap();
-async function readQueueHead(env){
- const head=typeof PredictionD1==='undefined'?null:await PredictionD1.openQueue(env),object=head?head.object:await env.BUCKET.get(predictionQueueKey),current=head?head.queue:(object?await object.json():null);
- return {head,object,current};
-}
-async function mutatePredictionQueue(env,apply,trigger,seed=null){
- for(let attempt=0;attempt<PREDICTION_QUEUE_ATTEMPTS;attempt++){
-  await predictionQueuePause(attempt);
-  const known=attempt===0&&seed?QUEUE_HEADS.get(seed):null,{head,object,current}=known||await readQueueHead(env);if(!current)return null;
-  const next=apply(cloneJSON(current));if(next==null)return current;
-  if((head?await PredictionD1.writeQueue(env,head,next):await putPredictionQueue(env,object,next))!==null)return next;
- }
- throw new PredictionQueueConflictError(trigger);
-}
 // Ten saved per-film retryable failures exhaust automatic selection. Eligibility is this counter, not a Film status.
 const PREDICTION_RETRY_ATTEMPT_BUDGET=10;
-function retryablePerFilmFailure(failure){
- if(!failure||typeof failure!=='object')return false;
- if(failure.scope==='run')return false;
- const kind=failure.kind;
- return kind==='parse_error'||kind==='validation_error'||kind==='validation_failure';
-}
 function retryBudgetExhausted(record){return Number.isInteger(record?.attempts)&&record.attempts>=PREDICTION_RETRY_ATTEMPT_BUDGET;}
-function recountQueueLanes(queue){
- const pendingSet=new Set(queue.pending||[]);
- queue.priorityCount=queue.hotPending.length;queue.coldRemaining=queue.coldPending.length;queue.urgentCount=queue.hotPending.filter(id=>queue.priority[id]?.rank===0).length;queue.coldWithoutPrediction=queue.coldPending.filter(id=>!pendingSet.has(id)).length;
-}
-function holdRetryExhaustedFilm(queue,id){
- const gone=String(id);
- const inLane=queue.pending.includes(gone)||queue.hotPending.includes(gone)||queue.coldPending.includes(gone)||queue.priority[gone]||queue.work?.[gone];
- if(!inLane)return false;
- const keep=list=>list.filter(item=>item!==gone);
- queue.pending=keep(queue.pending);queue.hotPending=keep(queue.hotPending);queue.coldPending=keep(queue.coldPending);
- delete queue.priority[gone];if(queue.work)delete queue.work[gone];
- recountQueueLanes(queue);
- return true;
-}
-// A retry record only grows while its film is outstanding: attempts and retryAt never go back, and the same run's record
-// is written once. Systemic run failures do not increment the per-film budget.
-function mergeRetryRecord(existing,failure,runId){
- if(existing?.lastRunId===runId)return existing;
- if(!retryablePerFilmFailure(failure))return existing||null;
- const attempts=Math.max(failure.attempts||0,(existing?.attempts||0)+1),failedMs=Date.parse(failure.failedAt)||Date.now();
- return {...failure,attempts,retryAt:Math.max(failure.retryAt||0,existing?.retryAt||0,failedMs+Math.min(6*3600000,3600000*2**(attempts-1))),lastRunId:runId};
-}
-// The run's failures not yet in the queue (a lost or failed submit write) are recorded; returns whether any was added.
-function recordRunRetries(queue,run){
- queue.retries||={};let added=false;
- for(const [id,failure] of Object.entries(run.failures||{})){
-  const record=failure&&typeof failure==='object'?failure:{kind:failure};
-  const merged=mergeRetryRecord(queue.retries[id],{kind:record.kind||'storage_error',scope:record.scope||'run',retryable:true,failedAt:record.failedAt||run.completedAt||new Date().toISOString(),retryAt:record.retryAt||0,attempts:record.attempts||0,...(record.validation?{validation:record.validation}:{})},run.runId);
-  if(!merged||merged===queue.retries[id])continue;
-  queue.retries[id]=merged;added=true;
-  if(retryBudgetExhausted(merged))holdRetryExhaustedFilm(queue,id);
- }
- return added;
-}
-// A queued run's failure reaches the run record before the queue, marked `retryHeal: 'pending'` until a queue write confirms
-// the run's retries. A failed confirmation (conflict exhaustion, a put that throws, no queue) keeps the mark: the runner
-// lease keeps naming the run after release, so the next start confirms them before it selects anything, or starts nothing.
-async function settleRunRetries(env,run,trigger){
- if(run?.retryHeal!=='pending')return true;
- try{if(run.mode==='queued'&&!await mutatePredictionQueue(env,queue=>recordRunRetries(queue,run)?queue:null,trigger))return false;}catch{return false;}
- delete run.retryHeal;return true;
-}
 // A rebuild reads the whole catalog as one admission snapshot (ADR 0147). A continuation or status write that only
 // bumps the Discovery generation does not fence it. A held cutover, a non-seal load, or an EPG pin change still
 // throws `discovery_fence` / `discovery_incomplete`; those are retried a few times, then raised.

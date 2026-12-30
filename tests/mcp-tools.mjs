@@ -198,7 +198,8 @@ for(const route of ['start','next','submit']){
 const mismatch=await httpPost(env(),'/api/sync/metadata',{runId:'missing-run'});
 assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
 const unknown=await tool(env(),'prediction_complete',{taskId:'task00',runId:'missing-run'});
-assert.equal(unknown.body.result.structuredContent.httpStatus,404);
+// AIR-892: without the film.id serving marker there is no runner to hand a run tool to.
+assert.equal(unknown.body.result.structuredContent.httpStatus,409);
 assert.equal(unknown.body.result.isError,true);
 // A batch start without the D1 prediction authority (this R2-only environment) refuses and writes nothing: v2 is the only runner (ADR 0167).
 {const environment=env(),started=await tool(environment,'prediction_batch_start',{trigger:'scheduled',taskId:'task00',capacity:{remainingPercent:40}});
