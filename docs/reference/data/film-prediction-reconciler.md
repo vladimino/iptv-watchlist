@@ -2,7 +2,7 @@
 
 Module: `src/film-prediction-reconciler.js` ([AIR-884](https://trello.com/c/kYt5PxuU), [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) section 9 and the owner decisions C3 and C3a, Accepted). Inputs are the stored facts of the historical holders; outputs are a decision, a replayable explanation and the rows a later writer would store through the [relational repository](film-prediction-repository.md).
 
-**Status: offline and dormant.** No Worker file, route, script, page, planner or runner imports the module (asserted by name over `src/`, `scripts/` and `public/` and by the build). It has no I/O: no D1, R2, network, model, clock or randomness. It is not a backfill, not a baseline and not a cutover; the L3 shadow backfill (P8) is a separate, owner-gated card that will call it.
+**Status: offline and dormant.** Since AIR-892 its only caller is the relational repository's import writer; the loader and shadow operator that fed it were removed. No Worker file, route, script, page, planner or runner imports the module (asserted by name over `src/`, `scripts/` and `public/` and by the build). It has no I/O: no D1, R2, network, model, clock or randomness. It is not a backfill, not a baseline and not a cutover; the L3 shadow backfill (P8) is a separate, owner-gated card that will call it.
 
 ## Comparator: `compareCandidates(candidates, {assess})`
 

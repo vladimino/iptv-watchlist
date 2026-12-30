@@ -1,6 +1,6 @@
 // ADR 0245 decision 16 (node P11a, package W4): the persisted serving marker of migration 0109 and its consumers: the route answer of the Worker route seam
 // (the P17e wiring) and the cutover provider of the film.id runner. Read-only; the only writer of the marker is the
-// owner-gated operator scripts/prediction-cutover-production.mjs.
+// owner-gated cutover operator (retired after the cutover, AIR-892).
 export class ServingMarkerError extends Error{constructor(code){super(code);this.name='ServingMarkerError';this.code=code;}}
 export const SERVING_SQL='SELECT key_scheme, generation, new_commits FROM prediction_serving WHERE id=1';
 
