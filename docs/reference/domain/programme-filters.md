@@ -98,7 +98,7 @@ On «Программа» it is the same switch after «Особо жду», URL
 
 A preset is a named, normalized filter query of one page. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read, but an unknown `page` is invalid). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`. UI: `public/scenarios.js`.
 
-**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by all pages. The API returns every preset, and each page lists only its own.
+**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by the pages of one document (the collection pages have their own, below). The API returns every preset, and each page lists only its own.
 
 | `page` | Kept keys and values |
 | --- | --- |
@@ -106,6 +106,12 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 | `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `rare=1`, `channel` (one channel id, at most 100 characters, no control characters) |
 | `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
 | `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon`, `crare` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
+
+**Collection scenarios are a second document (AIR-1262).** The [collection pages](../api/collections.md#collection-page) keep one set for all collections at `/api/ui/collection-presets` (`GET`, `POST`, `PATCH /:id`, `DELETE /:id`, the contract below) in the R2 object `ui/collection-presets.json`, with its own ETag and limit of 30, independent of `filter_preset_authority`. It is a small owner preference document; a D1 home would need a migration. `query` must start from `page=collection`; `/api/ui/filter-presets` refuses that page. Every release refuses the whole shared document on a page it does not know, so this keeps a plain code rollback safe: older code never reads the object.
+
+| `page` | Kept keys and values |
+| --- | --- |
+| `collection` (a [collection page](../api/collections.md#collection-page), one set for all collections) | `watched=no\|yes`, `programme=archive\|soon`, `watchlist=1`, `started=1`, `anticipated=1`, `release=released\|unreleased`, `rating=4\|3\|low\|none`, `prediction=3.5\|4\|4.5`, `genre`, `year`, `country`. The source and the order are not kept |
 
 Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
 
