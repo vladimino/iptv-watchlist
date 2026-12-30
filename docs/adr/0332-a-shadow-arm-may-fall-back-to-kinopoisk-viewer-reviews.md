@@ -1,10 +1,10 @@
 # ADR 0332: A named shadow run may fall back to Kinopoisk viewer reviews
 
-**Status:** Proposed  
-**Original decision date:** `unknown (retrospective)`  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** not documented  
-**Related work:** [AIR-1282](https://trello.com/c/dof8QdSQ)  
+**Approval source:** [owner decision recorded on PR 2611](https://github.com/vladimino/iptv-watchlist/pull/2611#issuecomment-8231879890)  
+**Related work:** [AIR-1282](https://trello.com/c/dof8QdSQ), [PR 2611](https://github.com/vladimino/iptv-watchlist/pull/2611)  
 **Supersedes:** None (adds a source beside [ADR 0329](0329-a-shadow-arm-may-read-author-publications.md), for one research arm only)  
 **Superseded by:** None
 
@@ -24,7 +24,7 @@ Only research arm `E` of a named `shadow` run may call this API, and only as a f
 
 `on` runs, ordinary `shadow` runs and arms `A`–`D` call nothing of Kinopoisk. Not decided: any use outside this experiment.
 
-**Selected option:** none yet; proposed for a one-off test on the development sample.
+**Selected option:** Kinopoisk viewer reviews as a fallback of experimental research arm `E` only; use in the normal computation would be a separate decision.
 
 ## Alternatives considered
 
@@ -33,7 +33,7 @@ Only research arm `E` of a named `shadow` run may call this API, and only as a f
 
 ## Consequences
 
-- A new outbound integration with an unofficial provider, with no availability or legality guarantee. The owner accepted this terms risk for a test; that is not an acceptance of production use.
+- A new outbound integration with an unofficial provider, with no availability or legality guarantee. The owner accepted this terms risk for the experiment; that is not an acceptance of use in the normal computation.
 - Viewer reviews are amateur text; the filters are pattern lists and may let scores or verdicts through.
 
 ## Recovery and migration boundary
@@ -42,8 +42,8 @@ Reverting the code removes the path; removing the secret disables it. No stored 
 
 ## Evidence
 
-- **Original decision:** not documented
-- **Implementation:** the pull request that adds this record
+- **Original decision:** [owner decision recorded on PR 2611](https://github.com/vladimino/iptv-watchlist/pull/2611#issuecomment-8231879890)
+- **Implementation:** [PR 2611](https://github.com/vladimino/iptv-watchlist/pull/2611)
 - **Dated verification:** not recorded; offline tests only
 - **Uncertainty:** the provider's terms, and whether the reviews improve predictions
 

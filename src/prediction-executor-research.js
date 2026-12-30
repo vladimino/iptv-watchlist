@@ -274,12 +274,23 @@ export async function readPublications(candidates,fetchImpl=fetch){
 // (the id search only without a Wikidata id), the first page of reviews only, bounded text. No failure here fails a Film or a run.
 const KINOPOISK_API='https://kinopoiskapiunofficial.tech/api/v2.2/films';
 export const MAX_REVIEWS=10,REVIEW_CHARS=1500,REVIEWS_CHARS=12000;
-// a sentence with a viewer's own score, in digits or words
-const OWN_SCORE=/\d+(?:[.,]\d+)?\s*(?:\/\s*(?:5|10|100)(?!\d)|из\s+(?:5|10|100|пяти|десяти)(?!\d)|балл|зв[её]зд)|(?:один|два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:из\s+(?:пяти|десяти)|балл|зв[её]зд)|(?:оценка|ставлю|поставлю|поставил[а]?)[^.!?\d]{0,30}\d|\b\d+(?:[.,]\d+)?\s+out of\s+(?:5|10)\b/i;
+// a sentence with a viewer's own score: digits, words or school-mark nouns ("восьмерка")
+const SCORE='(?:(?:10|\\d(?:[.,]\\d+)?)(?![\\d])|(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять|десять|кол|единиц[ау]|двойк[ау]|тройк[ау]|четв[её]рк[ау]|пят[её]рк[ау]|шест[её]рк[ау]|сем[её]рк[ау]|восьм[её]рк[ау]|девятк[ау]|десятк[ау])(?![а-яё])|(?:one|two|three|four|five|six|seven|eight|nine|ten)(?![a-z]))';
+const OWN_SCORE=new RegExp([
+ '\\d+(?:[.,]\\d+)?\\s*(?:\\/\\s*(?:5|10|100)(?!\\d)|из\\s+(?:5|10|100|пяти|десяти)(?!\\d)|балл|зв[её]зд)',
+ '(?:один|два|три|четыре|пять|шесть|семь|восемь|девять|десять)\\s+(?:из\\s+(?:пяти|десяти)|балл|зв[её]зд)',
+ '(?:оценка|оценку|ставлю|поставлю|поставил[а]?)[^.!?\\d]{0,30}\\d',
+ '(?:ставлю|поставлю|поставил[а]?|поставить)\\s+(?:[а-яё]+\\s+){0,3}'+SCORE,
+ '(?:оценка|итог|итого|вердикт)[а-яё ]{0,20}[:—–=-]\\s*'+SCORE,
+ 'тв[её]рд(?:ая|ую|ые|ых)\\s+'+SCORE,
+ '\\b\\d+(?:[.,]\\d+)?\\s+out of\\s+(?:5|10)\\b',
+ '\\b(?:a )?(?:solid|strong) '+SCORE,
+ '\\b(?:I(?:\'d| would)? )?(?:give|rate)(?: (?:it|this))?(?: (?:a|an))?(?: solid| strong)? '+SCORE].join('|'),'i');
 export const withoutScores=text=>withoutPublicOpinion(String(text??'').replace(/<[^>]*>/g,' ').split(/(?<=[.!?…]["”»’)\]]?)\s+|\n+/).filter(sentence=>!OWN_SCORE.test(sentence)).join('\n'));
 async function readJson(fetchImpl,url,headers){
  try{
-  const response=await fetchImpl(url,{headers,signal:AbortSignal.timeout(PAGE_TIMEOUT_MS)});
+  // never followed, so the API key cannot leave for another host; a redirect is an unavailable answer (the Workers runtime has no 'error' mode)
+  const response=await fetchImpl(url,{headers,redirect:'manual',signal:AbortSignal.timeout(PAGE_TIMEOUT_MS)});
   return {status:response.status,body:response.ok?await readCapped(response,1_000_000):null};
  }catch{return {status:0,body:null};}
 }

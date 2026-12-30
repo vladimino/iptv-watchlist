@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -130,7 +130,7 @@ async function reviewArm({env,run,predicted,aspects,queries,inputs}){
   if(url.includes('wbgetclaims')){calls.push(url);return Response.json({claims:claim?{P2603:[{mainsnak:{datavalue:{value:claim}}}]}:{}});}
   if(url.startsWith('https://api.themoviedb.org/')){const body=await (await saved(input,init)).json();return Response.json({...body,external_ids:{...body.external_ids,imdb_id:'tt1'}});}
   if(!url.startsWith('https://kinopoiskapiunofficial.tech/'))return saved(input,init);
-  calls.push(url);assert.equal(init.headers['X-API-KEY'],'test-key');
+  calls.push(url);assert.deepEqual([init.headers['X-API-KEY'],init.redirect],['test-key','manual']);
   if(status!==200)return new Response('',{status});
   if(url.includes('?imdbId=tt1'))return Response.json({items:[{kinopoiskId:5,imdbId:'tt1'}]});
   return Response.json({total:1,items:[{type:'POSITIVE',author:'Somebody',title:'Отзыв',description:mark+' Моя оценка 7 из 10. Восемь из десяти. Фильм вторичен.'}]});
@@ -158,7 +158,7 @@ async function reviewArm({env,run,predicted,aspects,queries,inputs}){
   claim=null;
   assert.equal((await arm())[1].kinopoisk.id,'5','without a Wikidata id the API is searched by the IMDb id');
   assert.equal(calls.length,3,'one claim read, one id search, one reviews request');
-  for(status of [402,429,500]){
+  for(status of [302,402,429,500]){
    const [,skipped]=await arm();
    assert.deepEqual([skipped.kinopoisk.outcome,skipped.kinopoisk.status,skipped.rating,inputs.length],['api_unavailable',status,4,2],'the arm goes on with the search');
   }
@@ -195,7 +195,15 @@ async function pageCases(){
  assert.deepEqual(withoutPublicOpinion({a:'He escapes. Metascore 80.',b:['Получил премию зрителей.','Они бегут.']}),{a:'He escapes.',b:['Они бегут.']});
 }
 
+function scoreCases(){
+ for(const score of ['Ставлю восьмерку.','Ставлю пять.','Ставлю фильму твердую четверку.','Твердая 8.','Оценка: семь.','Моя оценка 7 из 10.','Итог — 6.5.','a solid 8','I give it an eight.','I would rate this 7.','8/10'])
+  assert.equal(withoutScores(score),'',score);
+ for(const kept of ['Герои ставят три палатки у реки.','Итог побега предрешён.','Твердая рука режиссёра видна в финале.','Она ставит пьесу.','He gives one of the guards a key.','The solid acting carries the ending.'])
+  assert.equal(withoutScores(kept),kept,kept);
+}
+
 function relevanceCases(){
+ scoreCases();
  const film={original:'Noah',title:'Ной',year:2014,directors:['Darren Aronofsky']};
  const row=(url,name,text='')=>({url,name,text});
  for(const one of [row('https://a.org/x','Noah (2014) review'),row('https://a.ru/x','«Ной» — рецензия','Фильм Aronofsky'),row('https://a.org/reviews/noah-2014','A review')])assert.ok(relevantPage(one,film),one.name);
