@@ -53,25 +53,8 @@ Stored genre names are mapped case-insensitively, after trimming, by `PROFILE_GE
 
 ## Prediction queue
 
-Every queue refresh evaluates each queue film against the current profile:
+The stored queue and its refresh are retired (AIR-892): no `compatibility` counters are recorded or served, and the computed queue status answers `compatibility: null`. The same rule decides which predictions are current when work is selected from D1: a `current` or `compatible` prediction is kept, every other predicted film is outstanding, and the runner chooses the work per film (`prediction_only` while the fingerprint is current). Inputs come from the `impactFeatures` of the derived view index (`{fingerprintHash, fingerprintSchemaVersion, invalidatedAt, plotMechanics, execution}`), built from the `prediction_fingerprint` row at read; an entry without them, or with another fingerprint hash, has unknown features.
 
-- **Inputs.** The fingerprint and features come from the film's `impactFeatures` in the derived view index: `{fingerprintHash, fingerprintSchemaVersion, invalidatedAt, plotMechanics, execution}`. They are built from the `prediction_fingerprint` row at read, so no write or backfill keeps them current. The display facet is never used as input. An entry whose `impactFeatures` is missing, or carries another fingerprint hash, has unknown features. The genres are the film's stored genres. Lineage approvals are re-checked with the SHA-256 of each link's declaration, computed once per refresh.
-- **Decision.** A `current` or `compatible` prediction stays out of the queue and every other predicted film is queued again. The runner chooses the work per film: `prediction_only` while the fingerprint is current.
-- **Counters.** `GET /api/enrichment/queue/status` carries `compatibility`:
-
-  ```json
-  {"mode": "selective", "evaluatorVersion": 1, "profileVersion": 2, "films": 4, "missing": 1,
-   "strict": {"current": 0, "stale": 3}, "selective": {"current": 0, "compatible": 1, "stale": 2},
-   "reasons": {"profile_unaffected": 1, "profile_impacted": 1, "film_features_unknown": 1},
-   "wouldKeep": 1, "wouldRequeue": 0, "strictDisagreements": 0}
-  ```
-
-  - `missing` counts films without a prediction; they are excluded from the other counts.
-  - `wouldKeep` counts predictions the selective rule keeps that strict equality would queue.
-  - `wouldRequeue` counts the reverse; it should stay 0, because an exact match is always current.
-  - `strictDisagreements` compares the evaluator in strict mode with the plain equality check; it should stay 0.
-
-  The same refresh records `fingerprintCompatibility` and a `work` map for the fingerprint transition rule, decided by its own switch ([fingerprint compatibility](fingerprint-compatibility.md#queue-and-runner)). Under that rule's `selective` mode one verdict per film decides, with this profile rule applied in its selective mode.
 ## One rule for every consumer
 
 `predictionFreshness(env, profile)` fixes the profile snapshot (version, hash, lineage, approval digests) once per request. Its two checks are what every consumer calls:
@@ -85,12 +68,11 @@ Both ask the evaluator in `selective` mode.
 
 | Consumer | Check |
 | --- | --- |
-| Prediction queue | `indexed` (with the counters above) |
 | View `GET /api/enrichment/view` (`stale`; it also reads the programme and catalog for genres) | `indexed` |
 | Coverage in the footer status and the prediction Events | `indexed` |
 | Catalog `GET /api/catalog/available` and therefore Finds | `indexed` |
 | Runner `start` (pending count), `next` (completion, retried failures, index repair, work selection), `submit` (`already_current`, caller-reported failure) and `complete` (pending count) | `state`, genres from the run's source metadata |
-| Diagnostics and MCP `prediction_film_diagnostics`, `prediction_queue_overview`, `prediction_pending` | `state` for the file, `indexed` for index agreement and `index_ahead_of_queue` |
+| Diagnostics and MCP `prediction_film_diagnostics` | `state` for the file, `indexed` for index agreement. `prediction_queue_overview` and `prediction_pending` read no stored queue (AIR-892) |
 | Film/Person lifecycle reader and domain | an optional evaluator verdict per film (`predictionCompatible(id)` on the store); without one, strict |
 
 The same `state` and `indexed` checks apply the fingerprint transition rule in the same call ([fingerprint compatibility](fingerprint-compatibility.md#readers-and-diagnostics)); the fingerprint rule follows its own switch, and the fingerprint is judged before the profile.

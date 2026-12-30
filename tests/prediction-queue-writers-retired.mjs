@@ -19,7 +19,12 @@ console.log('prediction queue writers: the retired paths have zero hits in the b
 // AIR-892, readers and store: the Worker cannot reach the frozen queue document at all. It names neither the R2 key nor a statement on its D1 table (the table
 // stays in the schema list only), so no route, tool or cron run can read or write it.
 assert.equal(hits('prediction-queue.json'),0,'the key of the queue document is back');
-assert.doesNotMatch(bundle,/\b(FROM|INTO|UPDATE|JOIN)\s+prediction_queue\b/i,'a statement on the queue table is back');
+// The table name may be quoted (`"prediction_queue"`, `[prediction_queue]`, backticks, escaped in a JS string) or qualified with `main.`.
+const QUEUE_STATEMENT=/\b(FROM|INTO|UPDATE|JOIN)\s+(?:[\\"'`\[]*main[\\"'`\]]*\.)?[\\"'`\[]*prediction_queue(?!\w)/i;
+for(const form of ['DELETE FROM prediction_queue','DELETE FROM "prediction_queue"','SELECT 1 FROM main.prediction_queue','INSERT INTO [prediction_queue]','UPDATE \\"prediction_queue\\"','JOIN `main`.`prediction_queue`'])
+ assert.match(form,QUEUE_STATEMENT,form);
+assert.doesNotMatch('UPDATE prediction_queue_marker',QUEUE_STATEMENT);
+assert.doesNotMatch(bundle,QUEUE_STATEMENT,'a statement on the queue table is back');
 for(const retired of ['function openQueue(','PredictionD1.writeQueue','saveQueueDocument','loadQueue(','decodeQueueDocument','loadPredictionQueueSnapshotLegacy'])
  assert.equal(hits(retired),0,'retired access to the queue document is back: '+retired);
 console.log('prediction queue document: zero hits in the built bundle');

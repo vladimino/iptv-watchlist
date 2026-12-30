@@ -397,7 +397,8 @@ function predictionFilmDiagnostic(snapshot,filmId){
   index:predictionDiagnosticIndex(snapshot,recordId,record,film),retry:{...PREDICTION_DIAGNOSTIC_NO_RETRY},
  };
 }
-// A cursor of the retired stored-queue page (`pd1.`) is still accepted in shape, so it is answered `snapshot_changed` rather than as a malformed argument.
+// A cursor of the retired stored-queue page (`pd1.`) is still accepted in shape, not refused as a malformed argument: the computed page answers `snapshot_changed` for it,
+// and a page without the computed reader answers `unavailable` as for any request.
 function predictionPendingCursorAccepted(cursor){
  return typeof cursor==='string'&&/^pd[12]\./.test(cursor)&&cursor.length<=500;
 }
