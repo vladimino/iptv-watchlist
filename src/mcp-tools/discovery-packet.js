@@ -33,8 +33,18 @@ function packetItems(list,bound){
 
 async function packetReady(env){return typeof DiscoveryAuthority!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready;}
 
+// The command check of the single confirm (year, identity and candidate rules), so the preview refuses what the run would refuse.
+function packetCommandReason(record,item,film){
+ const command=DiscoveryIdentity.identityCommand(record,{effect:item.effect,tmdbId:item.tmdbId,basis:item.basis||'preview',manualChoice:item.manualChoice===true},film);
+ return command.ok?null:command.reason;
+}
+
 // Read only: what each item would do now. `eligible` false names the reason; such an item belongs outside the confirmed packet.
-async function packetPreview(env,items){
+// One call of the packet reuses the positive schema and gate answers (AIR-688; every batch still asserts its own marker) and each TMDB read.
+const packetScope=env=>({...env,gateReuse:env.gateReuse||FilmPersonAuthority.createGateReuse(),tmdbMemo:env.tmdbMemo||new Map()});
+
+async function packetPreview(rawEnv,items){
+ const env=packetScope(rawEnv);
  if(!await packetReady(env))return {refused:packetRefusal('not_authoritative',409)};
  const {bucket,versions}=drReadOnly(env.BUCKET);
  const rows=[],totals={assign:0,reject:0,not_film:0,addFilm:0,notEligible:0};
@@ -43,7 +53,7 @@ async function packetPreview(env,items){
   const observed=await drObserve(bucket,versions,item.key,Date.now(),null,env);
   programmeRunId??=observed.index.programmeRunId;
   const row={key:item.key,effect:item.effect,title:observed.record?.title??null,expectedDecisionHash:observed.record?.decisionHash??null};
-  let reason=observed.record?null:'not_found';
+  let reason=observed.record?null:'not_found',adding=false;
   if(!reason&&item.effect==='not_film'){
    if(observed.record.decision?.status==='verified')reason='already_resolved';
    else if(observed.record.decision?.ownerNotFilm)reason='already_marked';
@@ -57,19 +67,22 @@ async function packetPreview(env,items){
      const film=await diCatalogFilm(env,item.tmdbId);
      if(film.status==='unavailable')reason='catalogue_unread';
      else{
+      let entry=film.film;
       row.filmInCatalog=!!film.film;
       if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
-      else if(!item.addFilm)reason='film_absent';
-      else{
+      // Without addFilm an absent film is for the command rules: a confirmed id is accepted, any other is `film_absent`.
+      else if(item.addFilm){
        // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
        const built=await addFilmEntry(env,{tmdbId:item.tmdbId,key:item.key,observation:observed.record});
-       if(built.refused)reason=built.refused;else totals.addFilm++;
+       if(built.refused)reason=built.refused;else{entry=built.entry;adding=true;}
       }
+      if(!reason)reason=packetCommandReason(observed.record,item,entry);
      }
     }
-   }
+   }else if(!reason)reason=packetCommandReason(observed.record,item,null);
   }
   row.eligible=!reason;
+  if(!reason&&adding)totals.addFilm++;
   if(reason){row.reason=reason;totals.notEligible++;}else totals[item.effect]++;
   rows.push(row);
  }
@@ -148,7 +161,8 @@ function packetReport(items,results,stopped,later={}){
   ...(remaining?{next:'Call admin_execute step "run" again with the same confirmation.'}:{}),items:rows};
 }
 
-async function packetRun(confirmation,env,stored){
+async function packetRun(confirmation,rawEnv,stored){
+ const env=packetScope(rawEnv);
  const {items}=packetItems(stored.args.items,true);
  const key=confirmation.idempotencyKey;
  if(!await packetReady(env))return packetRefusal('not_authoritative',409);

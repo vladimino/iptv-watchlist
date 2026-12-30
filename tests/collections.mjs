@@ -131,9 +131,9 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   await C.createCollection(env, {id: 'collection:3', name: 'Empty'});
   exec(file, watchedFactSql('film:a') + watchedFactSql('film:d') + "INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:b','" + T(1) + "');");
   const release = {readRelease: async () => new Map([['film:b', 'released'], ['film:c', 'unreleased']])};
-  const before = dump(file);
   const overview = await listCollections(env, {}, deps);
   assert.deepEqual(overview.items.map(i => [i.name, i.progress.watched, i.progress.total, i.progress.percent, i.progress.complete]), [['Alpha', 1, 1, 100, true], ['Empty', 0, 0, 0, false], ['Noir', 1, 3, 33, false]]);
+  assert.deepEqual(overview.items.map(i => i.sourceCount), [1, 0, 2], 'independent sources among the active members');
   const names = async (input, d = deps) => (await listCollections(env, input, d)).items.map(i => i.name);
   assert.deepEqual(await names({sort: 'progress', direction: 'desc'}), ['Alpha', 'Noir', 'Empty']);
   assert.deepEqual(await names({sort: 'remaining'}), ['Alpha', 'Empty', 'Noir']);
@@ -146,8 +146,18 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   assert.deepEqual(await names({filters: {programme: 'archive', watchlist: true}}), ['Noir']);
   assert.deepEqual(await names({filters: {programme: 'soon', watchlist: true}}), []);
   assert.deepEqual(await names({filters: {release: 'unreleased'}}, {...deps, ...release}), ['Noir']);
-  await assert.rejects(listCollections(env, {filters: {release: 'unreleased'}}, deps), code('collections_filter_unavailable'));
+  // The connected reader: no stored fact is `unknown`, never released or unreleased; a stored date of the Film's own trusted TMDB id decides.
+  assert.deepEqual([await names({filters: {release: 'unreleased'}}), await names({filters: {release: 'unknown'}})], [[], ['Noir']]);
+  assert.deepEqual((await readCollection(env, {id: 'collection:1'}, deps)).segments, {watched: 1, released: 0, unreleased: 0, unknown: 2, unreadRelease: 0});
+  exec(file, "INSERT INTO film_external_id VALUES ('film:c','tmdb','3',1,0,NULL);INSERT INTO film_release (film_id,source,source_id,release_date,release_status,observed_at) VALUES ('film:c','tmdb_movie','3','2027-05-01','In Production','" + T(1) + "');");
+  const dated = await readCollection(env, {id: 'collection:1', filters: {release: 'unreleased'}}, {...deps, nowMs: Date.parse(T(3))});
+  assert.deepEqual([ids(dated), dated.sources.release, dated.segments], [['film:c'], 'read', {watched: 1, released: 0, unreleased: 1, unknown: 1, unreadRelease: 0}]);
+  const stored = dump(file);
   await assert.rejects(listCollections(env, {filters: {programme: 'any'}}, {...deps, readProgramme: async () => ({state: 'unavailable', marks: new Map()})}), code('collections_filter_unavailable'));
+  // A Watchlist that cannot be read although its authority says it can is reported and refuses the filter.
+  const broken = {...env, DB: {...env.DB, prepare: text => { if (text.includes('FROM watchlist_film')) throw new Error('boom'); return env.DB.prepare(text); }}};
+  assert.equal((await listCollections(broken, {}, deps)).sources.watchlist, false);
+  await assert.rejects(listCollections(broken, {filters: {watchlist: true}}, deps), code('collections_filter_unavailable'));
   const one = input => readCollection(env, {id: 'collection:1', ...input}, deps);
   const page = await one({filters: {watched: false}, sort: 'year', direction: 'desc', limit: 1});
   assert.deepEqual([ids(page), page.total, page.next, page.progress.percent], [['film:c'], 2, 1, 33], 'filtered before paging; progress ignores filters');
@@ -157,7 +167,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   assert.deepEqual((await readCollection(env, {id: 'collection:1'}, {...deps, ...release})).segments, {watched: 1, released: 1, unreleased: 1, unknown: 0, unreadRelease: 0});
   await C.readImport(env, {importKey: 'none'}).catch(code('collection_import_unknown'));
   await C.readExclusions(env, {collectionId: 'collection:1'});
-  assert.equal(dump(file), before, 'no read writes');
+  assert.equal(dump(file), stored, 'no read writes');
   // The real title, watchlist and programme readers answer the same composition.
   assert.deepEqual(ids(await readCollection(env, {id: 'collection:1'})), ['film:a', 'film:b', 'film:c']);
 }
@@ -169,6 +179,16 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   await assert.rejects(readCollection(env, {id: 'collection:1', filters: {watched: false}}, deps), code('collections_filter_unavailable'));
   await assert.rejects(listCollections(env, {sort: 'progress'}, deps), code('collections_filter_unavailable'));
   assert.equal((await listCollections(env, {}, deps)).items.find(i => i.id === 'collection:2').progress.percent, 0);
+}
+
+// ---- without the release store a release filter is refused, never answered empty ----
+{
+  const {env, file} = await seeded();
+  await add(env, 'a');
+  exec(file, 'DROP TABLE film_release;');
+  const read = await readCollection(env, {id: 'collection:1'}, deps);
+  assert.deepEqual([read.sources.release, read.items[0].release, read.segments.unreadRelease], ['unavailable', null, 1]);
+  await assert.rejects(listCollections(env, {filters: {release: 'unreleased'}}, deps), code('collections_filter_unavailable'));
 }
 
 // ---- film merge ----

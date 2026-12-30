@@ -43,6 +43,7 @@ export const PREFIX_ROUTES={
  // AIR-648: the internal FilmAggregateV1 read (path-only route behind the Worker-side Access check; the generic audit asks it without a credential, so it must answer 403 and touch nothing; the credentialed GET/HEAD, every verdict and every storage world are audited by tests/film-aggregate-route-audit.mjs).
  '/api/internal/film-aggregate':['/api/internal/film-aggregate?id=tmdb_5','/api/internal/film-aggregate?id=l5'],
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
+ '/api/ui/collection-presets/':['/api/ui/collection-presets/abc'],
 };
 // Reads the dispatcher serves through a pattern, not a prefix: the typed Film read, and the operational Discovery status view (AIR-430), a query variant of two audited routes.
 export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/available?anticipated=1','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/countries','/api/catalog/search?sort=availability&limit=1','/api/catalog/search?soon=true&limit=1','/api/catalog/film-cards?id=film%3Aone','/api/guide/index','/api/guide/index?channel=ch001','/api/guide/cards?film=film%3Aone','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Списки · В эфире</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/filters.css">
+  <link rel="stylesheet" href="/notifications.css">
+  <link rel="stylesheet" href="/collections.css">
+</head>
+<body class="lists-page">
+  <!--site-header-->
+  <main>
+    <a class="return-home" data-return-home href="/">На главную</a>
+    <div class="workspace">
+      <button type="button" class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="lists-filter-summary">Все списки</span></button>
+      <aside class="filters" id="filters" aria-label="Фильтры списков">
+        <div class="filter-title f-head"><h2>Фильтры</h2><button type="button" class="reset" id="lists-reset">Сбросить</button></div>
+        <div class="lists-views" role="group" aria-label="Прогресс">
+          <button type="button" data-view="" aria-pressed="true">Все</button>
+          <button type="button" data-view="half" aria-pressed="false">Больше 50%</button>
+          <button type="button" data-view="near" aria-pressed="false">Почти завершены</button>
+          <button type="button" data-view="few" aria-pressed="false">Осталось мало</button>
+          <button type="button" data-view="done" aria-pressed="false">Завершены</button>
+        </div>
+        <div class="lists-limits">
+          <label>Почти завершены: остаток меньше, %<input id="near-percent" type="number" min="1" max="50" step="1" inputmode="numeric"></label>
+          <label>Осталось мало: остаток меньше, фильмов<input id="few-count" type="number" min="1" max="999" step="1" inputmode="numeric"></label>
+        </div>
+        <div class="lists-shows" role="group" aria-label="Показы"><span class="f-label">Показы</span><div class="f-seg"><button type="button" data-shows="" aria-pressed="true">Все</button><button type="button" data-shows="archive" aria-pressed="false">Есть в архиве</button><button type="button" data-shows="soon" aria-pressed="false">Скоро</button></div></div>
+        <div class="f-switches" role="group" aria-label="Фильмы списка">
+          <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-watchlist"><span>Только Watchlist</span><i aria-hidden="true"></i></button>
+          <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-future"><span>Будущие релизы</span><i aria-hidden="true"></i></button>
+        </div>
+        <p class="lists-note">Показы, Watchlist и будущие релизы отбирают списки, где всё это верно для одного непросмотренного фильма.</p>
+      </aside>
+      <section class="lists" aria-labelledby="lists-title">
+        <div class="lists-head">
+          <h1 id="lists-title">Списки</h1>
+          <button type="button" class="lists-button" id="lists-create">Новый список</button>
+          <label class="lists-sort"><span>Сортировка</span><select id="lists-sort">
+            <option value="name">По названию</option>
+            <option value="progress-desc">Прогресс: сначала больший</option>
+            <option value="progress">Прогресс: сначала меньший</option>
+            <option value="remaining">Остаток: сначала меньший</option>
+            <option value="remaining-desc">Остаток: сначала больший</option>
+          </select></label>
+        </div>
+        <p class="lists-status" id="lists-status" role="status">Загружаем…</p>
+        <ul class="lists-grid" id="lists-grid"></ul>
+      </section>
+    </div>
+    <dialog class="lists-dialog" id="lists-dialog" aria-labelledby="lists-dialog-title">
+      <form method="dialog" id="lists-form">
+        <h2 id="lists-dialog-title"></h2>
+        <p id="lists-dialog-text"></p>
+        <label id="lists-dialog-name">Название<input id="lists-name" maxlength="200" autocomplete="off"></label>
+        <p class="lists-dialog-error" id="lists-dialog-error" role="alert"></p>
+        <div class="lists-dialog-actions"><button type="button" class="lists-button" id="lists-cancel">Отмена</button><button type="submit" class="lists-button is-primary" id="lists-confirm"></button></div>
+      </form>
+    </dialog>
+  </main>
+  <script src="/return-home.js"></script>
+  <script src="/filters.js"></script>
+  <script src="/filter-memory.js"></script>
+  <script src="/notifications.js"></script>
+  <script src="/collections.js"></script>
+  <script src="/status-footer.js"></script>
+</body>
+</html>

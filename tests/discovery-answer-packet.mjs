@@ -82,12 +82,13 @@ const hashed=(items,seen)=>items.map((item,i)=>({...item,expectedDecisionHash:se
 const [a,b,c,d,e,f]=items.map(row=>row.key);
 
 // The preview writes nothing and names what would not run.
+assert.deepEqual((await preview([{key:items[9].key,effect:'reject',tmdbId:'700'},{key:'лента 2|2001',effect:'assign',tmdbId:'111',addFilm:true},{key:'лента 1|2001',effect:'assign',tmdbId:'111',addFilm:true,manualChoice:true}])).body.items.map(row=>row.reason??'ok'),['not_on_decision','year_conflict','ok']);
 const wanted=[
  {key:a,effect:'assign',tmdbId:'500',addFilm:true},
  {key:b,effect:'assign',tmdbId:'600',addFilm:true},
  {key:c,effect:'assign',tmdbId:'600',addFilm:true},
  {key:d,effect:'assign',tmdbId:'1'},
- {key:e,effect:'reject',tmdbId:'700'},
+ {key:e,effect:'assign',tmdbId:'1'},
  {key:f,effect:'not_film'},
 ];
 const intents=()=>count('SELECT COUNT(*) AS n FROM discovery_intent');
@@ -106,15 +107,16 @@ assert.equal(issued.error,false,issued.text);
 assert.deepEqual([intents(),films('500')],[0,0],'confirm writes no answer');
 assert.match((await run({...issued.body.confirmation,pin:'x'.repeat(64)})).text,/confirmation_mismatch|invalid_request/);
 env.DISCOVERY_PACKET_QUERY_BUDGET=900;
+const before=env.DB.calls.queries;
 const first=await run(issued.body.confirmation);
+// Query ceiling of one add and one existing Film: 798 before the run reused its gate, schema and TMDB answers, 502 after.
+assert.ok(env.DB.calls.queries-before<=600,'queries '+(env.DB.calls.queries-before));
 assert.equal(first.error,false,first.text);
 assert.deepEqual([first.body.state,first.body.stopped,first.body.totals.applied,first.body.totals.remaining],['partial','call_budget',2,4],first.text);
 delete env.DISCOVERY_PACKET_QUERY_BUDGET;
 const second=await run(issued.body.confirmation);
-assert.deepEqual([second.body.state,second.body.totals.applied,second.body.totals.filmsAdded,second.body.totals.markedNotFilm,second.body.totals.refused,second.body.totals.remaining],['finished',5,2,1,1,0],second.text);
+assert.deepEqual([second.body.state,second.body.totals.applied,second.body.totals.filmsAdded,second.body.totals.markedNotFilm,second.body.totals.refused,second.body.totals.remaining],['finished',6,2,1,0,0],second.text);
 assert.deepEqual([films('500'),films('600')],[1,1],'two keys of one new film add it once');
-// The id is not a candidate of that record: it is refused alone and the rest of the packet is applied.
-assert.deepEqual(second.body.items.map(row=>row.reason??row.outcome),['applied','applied','applied','applied','not_on_decision','applied'],second.text);
 for(const row of second.body.items.filter(row=>row.outcome==='applied'))assert.ok(row.readback.decisionHash,row.key);
 const answered=intents();
 const again=await run(issued.body.confirmation);

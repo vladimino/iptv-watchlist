@@ -2,7 +2,13 @@
 // Progress is computed before any filter; filters and sorting apply before paging.
 import {database,many} from './film-person-authority.js';
 import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
+import {listAnticipated} from './film-anticipation.js';
+import {genreKey,genresOf,startedFilmsStatement} from './film-search-reader.js';
+import {normalizeFilmSearchText} from './domain/film-search.js';
+import {readCountriesByFilm} from './film-tmdb-detail.js';
+import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
 import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
+import {readFilmReleaseStates,releaseReady} from './film-release.js';
 import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
 
@@ -16,25 +22,53 @@ export async function titlesOf(env,ids,read=displayTitles){
  for(const part of chunks(ids,CANONICAL_READ_MAX_IDS))for(const [id,entry] of (await read(env,part)).titles)out.set(id,entry);
  return out;
 }
-// The owners' facts of the given Films. `deps` replaces an owner's reader (tests); `readRelease(env,ids) -> Map(filmId -> state)` is the release facts reader, absent until one exists.
-// The overview shows no Film, so it loads no title or year.
-async function factsOf(env,ids,deps,{overview=false}={}){
+// The release facts of Catalog Enrichment (ADR 0321 decision 5), computed at read time. -> Map(filmId -> 'released'|'unreleased'|'unknown'), or null where the store does not exist: then release filters are refused.
+export async function readReleaseMarks(env,filmIds,{nowMs}={}){
+ if(!await releaseReady(env))return null;
+ const states=await readFilmReleaseStates(env,filmIds,nowMs===undefined?{}:{now:new Date(nowMs).toISOString()});
+ return new Map([...states].map(([id,facts])=>[id,facts.state]));
+}
+// «Начатые»: a mark in the D1 mark store, matched by the statement of /films. null when that store does not answer.
+async function startedSet(env,ids){
+ try{
+  if((await readStartedAuthority(env)).state!=='d1')return null;
+  const marks=await listStartedIds(env);
+  if(!marks.ok)return null;
+  if(!marks.ids.length||!ids.length)return new Set();
+  const statement=startedFilmsStatement(marks.ids);
+  return new Set((await many(database(env),'SELECT j.value AS film_id FROM json_each(?) j WHERE j.value IN ('+statement.sql+')',[JSON.stringify(ids),...statement.params])).map(row=>row.film_id));
+ }catch{return null;}
+}
+// «Особо жду»: the active subscriptions. null when the list cannot be read.
+const anticipatedSet=async env=>{try{return new Set((await listAnticipated(env)).map(item=>item.filmId));}catch{return null;}};
+// -> {ratings:Map,unknown:Set} of `deps.predictionRatings(env,ids)`, the reader of the Person page's «Прогноз» filter; null without it or at the legacy route.
+const forecastOf=async(env,ids,read)=>{if(!read)return null;try{return await read(env,ids);}catch{return null;}};
+
+// The owners' facts of the given Films. `deps` replaces an owner's reader (tests). The overview shows no Film, so it loads no title or year.
+// `wanted` names the facts only a filter needs (`started`, `anticipated`, `prediction`): they are read only then.
+async function factsOf(env,ids,deps,{overview=false,wanted={}}={}){
  const db=database(env),json=JSON.stringify(ids);
- const [rows,titles,personal,authorities,programme,release]=await Promise.all([
-  overview?ids.map(id=>({id,original_title:null,year:null})):ids.length?many(db,'SELECT f.id,f.original_title,m.year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[json]):[],
+ const [rows,titles,personal,authorities,programme,release,countries,started,anticipated,forecast]=await Promise.all([
+  overview?ids.map(id=>({id,original_title:null,year:null})):ids.length?many(db,'SELECT f.id,f.original_title,m.year,m.genres_json FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[json]):[],
   overview?new Map():titlesOf(env,ids,deps.readTitles??displayTitles),
   readPersonalMarks(env,ids),
   readFactAuthorities(env),
   ids.length?(deps.readProgramme??readProgrammeSet)(env,{nowMs:deps.nowMs??Date.now()}):{state:'complete',marks:new Map()},
-  deps.readRelease&&ids.length?deps.readRelease(env,ids):null,
+  (deps.readRelease??readReleaseMarks)(env,ids,{nowMs:deps.nowMs}),
+  overview?new Map():readCountriesByFilm(env,ids),
+  wanted.started?startedSet(env,ids):null,
+  wanted.anticipated?anticipatedSet(env):null,
+  wanted.prediction?forecastOf(env,ids,deps.predictionRatings):null,
  ]);
  const watchlist=await readWatchlistMarks(env,ids,authorities,{wholeSet:true});
  const films=new Map(rows.map(row=>{
   const title=titles.get(row.id)?.value??row.original_title??null,own=personal.get(row.id),readable=own.watched.coverage!=='unavailable';
-  return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:readable?own.watched.mark==='watched':null,rated:readable?own.rating.state==='rated':null,watchlist:watchlist.get(row.id)??null,
-   programme:programme.marks.get(row.id)??null,release:release?release.get(row.id)??'unknown':null}];
+  return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:readable?own.watched.mark==='watched':null,rated:readable?own.rating.state==='rated':null,rating:readable&&own.rating.state==='rated'?own.rating.value:null,watchlist:watchlist.get(row.id)??null,
+   programme:programme.marks.get(row.id)??null,release:release?release.get(row.id)??'unknown':null,genres:genresOf(row.genres_json).map(genreKey),countries:countries.get(row.id)??[],
+   started:started?started.has(row.id):null,anticipated:anticipated?anticipated.has(row.id):null,prediction:forecast?.ratings.get(row.id)??null}];
  }));
- return {films,sources:{watchlist:authorities.watchlist.ok===true,programme:programme.state,release:release?'read':'unavailable'}};
+ const prediction=forecast?(forecast.unknown.size?'incomplete':'read'):'unavailable';
+ return {films,sources:{watchlist:authorities.watchlist.ok===true&&[...watchlist.values()].every(mark=>mark!==null),programme:programme.state,release:release?'read':'unavailable',...(wanted.prediction?{prediction}:{}),...(wanted.started?{started:started?'read':'unavailable'}:{}),...(wanted.anticipated?{anticipated:anticipated?'read':'unavailable'}:{})}};
 }
 const membersOf=(list,films)=>list.filter(member=>films.has(member.filmId)).map(member=>({...films.get(member.filmId),sources:member.sources,manual:member.manual,addedAt:member.addedAt}));
 
@@ -43,6 +77,7 @@ function requireSources(filters,sources,personalRead){
  if(filters.watchlist!==undefined&&!sources.watchlist)throw fail('collections_filter_unavailable','watchlist');
  if(filters.programme!==undefined&&sources.programme==='unavailable')throw fail('collections_filter_unavailable','programme');
  if(filters.release!==undefined&&sources.release!=='read')throw fail('collections_filter_unavailable','release');
+ for(const key of ['prediction','started','anticipated'])if(filters[key]!==undefined&&sources[key]==='unavailable')throw fail('collections_filter_unavailable',key);
  if(!personalRead)throw fail('collections_filter_unavailable','personal');
 }
 function request(filters,allowed,sort,sorts,direction){
@@ -60,7 +95,7 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  const facts=await factsOf(env,[...new Set([...members.values()].flat().map(member=>member.filmId))],deps,{overview:true});
  const all=rows.map(row=>{
   const list=membersOf(members.get(row.id),facts.films);
-  return {...row,progress:progressOf(list),segments:segmentsOf(list),members:list};
+  return {...row,progress:progressOf(list),segments:segmentsOf(list),sourceCount:new Set(list.flatMap(member=>member.sources)).size,members:list};
  });
  const unread=all.some(item=>item.progress.state!=='known');
  if(Object.keys(filters).length)requireSources(filters,facts.sources,!unread);
@@ -76,12 +111,15 @@ export async function readCollection(env,{id,filters={},sort='title',direction='
  if(!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>PAGE_MAX)throw fail('collection_invalid','page');
  const collection=await getCollection(env,id);
  const members=(await readActiveMembers(env,[id])).get(id);
- const facts=await factsOf(env,members.map(member=>member.filmId),deps);
+ const facts=await factsOf(env,members.map(member=>member.filmId),deps,{wanted:Object.fromEntries(['started','anticipated','prediction'].map(key=>[key,filters[key]!==undefined]))});
  const all=membersOf(members,facts.films);
+ // The choices of the sidebar come from every active member, so a filter never removes its own options.
+ const facets={years:[...new Set(all.map(m=>m.year).filter(Number.isInteger))].sort((a,b)=>b-a),genres:[...new Set(all.flatMap(m=>m.genres))].sort(),countries:[...new Set(all.flatMap(m=>m.countries))].sort()};
  const progress=progressOf(all);
- const personal=progress.state==='known'||!['watched','rated'].some(key=>key in filters);
+ const personal=progress.state==='known'||!['watched','rated','rating'].some(key=>key in filters);
  if(Object.keys(filters).length)requireSources(filters,facts.sources,personal);
- const matching=all.filter(member=>Object.entries(filters).every(([key,value])=>MEMBER_FILTERS[key](member,value)));
+ const matched={...filters,...(filters.genre!==undefined?{genre:genreKey(normalizeFilmSearchText(filters.genre))}:{})};
+ const matching=all.filter(member=>Object.entries(matched).every(([key,value])=>MEMBER_FILTERS[key](member,value)));
  const items=sortMembers(matching,sort,direction).slice(offset,offset+limit);
- return {collection,progress,segments:segmentsOf(all),items,total:matching.length,next:offset+items.length<matching.length?offset+items.length:null,sources:facts.sources};
+ return {collection,progress,segments:segmentsOf(all),items,total:matching.length,members:all.length,facets,next:offset+items.length<matching.length?offset+items.length:null,sources:facts.sources};
 }
