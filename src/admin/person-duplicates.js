@@ -3,11 +3,15 @@
 // (AIR-1119) stores the pair as a queue preference through `adminPost` here, so the answer is applied even when the card is gone; «Вернуть» takes it back. POST /api/admin/people/duplicates is the only write.
 // The pairs are computed over all programme People (about 26,000 rows), so they are read once per page visit, by themselves and beside the rest of the page (AIR-1196); a search hides the block and reads nothing again.
 // `adminEscape` comes from the page script and `adminCall` and the person reads from the modules bundled with it.
+// The first page is five pairs, as each line costs up to two Person reads on a visit; a press of «Показать ещё» adds twenty (at most forty reads, two at a time).
 const ADMIN_DUPLICATES_PAGE = 5;
+const ADMIN_DUPLICATES_MORE = 20;
 const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle', dismissed: [],
   // AIR-1310: the pairs that merge by themselves, listed only on request.
   auto: [], autoEnabled: false, autoListed: false, autoShown: ADMIN_DUPLICATES_PAGE,
   // The pair just removed {pair, name}, whether all removed pairs are on screen, and a refused «Вернуть».
+  // The line whose card was opened {key, id}, and whether a further page is being read.
+  selected: null, reading: false,
   said: null, listed: false, failed: null, restoring: false, loading: null, deps: {}};
 // The two ids of a pair in either order.
 const adminDuplicatesKey = pair => [...pair].sort().join(' ');
@@ -16,18 +20,21 @@ async function adminDuplicatesPerson(id) {
   const person = adminPersonDetailView(await adminCall(adminPersonPath(id), {}, adminListOptions(adminDuplicates.deps.fetch))).person;
   if (!person) return null;
   const name = (person.name && person.name.value) || adminPersonLatinName(person.originalName, person.aliases) || person.originalName || 'без имени';
-  return {name, roles: person.roles || [], gender: person.gender};
+  return {name, roles: person.roles || [], gender: person.gender, films: person.counters ? person.counters.films : null};
 }
 // The two names (one when they are the same) and the roles of both; null while a Person is not read.
 function adminDuplicatesLabel(pair) {
   const sides = pair.map(id => adminDuplicates.people.get(id));
   if (sides.some(side => !side)) return null;
-  return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))], gender: sides.every(side => side.gender === 'female') ? 'female' : undefined};
+  return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))],
+    // Both counts in the order of the pair, or neither.
+    films: sides.every(side => Number.isInteger(side.films)) ? sides.map(side => adminPersonFilmCount(side.films)).join(' · ') : '', gender: sides.every(side => side.gender === 'female') ? 'female' : undefined};
 }
 function adminDuplicatesRow(pair) {
   const label = adminDuplicatesLabel(pair);
   if (!label) return '';
-  return `<li><button type="button" class="pl-row" data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(label.name)}</span><span class="pl-role">${adminPersonRoles(label.roles, label.gender)}</span></button></li>`;
+  const current = adminDuplicates.selected && adminDuplicates.selected.key === adminDuplicatesKey(pair) ? ' aria-current="true"' : '';
+  return `<li><button type="button" class="pl-row"${current} data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(label.name)}</span><span class="pl-role">${[adminPersonRoles(label.roles, label.gender), label.films].filter(Boolean).join(' · ')}</span></button></li>`;
 }
 // «Вернуть»: for the pair just removed and in the list of all removed pairs.
 function adminDuplicatesBack(pair, text) {
@@ -66,7 +73,8 @@ function adminDuplicatesMarkup(model) {
     : '<p class="pl-note" role="status">Среди людей из программы возможных дублей нет.</p>';
   const list = !rows ? empty
     : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
-  return head + list + adminDuplicatesAuto(model) + adminDuplicatesRemoved(model);
+  // What merges by itself stands above the manual lines, so a long list does not bury it.
+  return head + adminDuplicatesAuto(model) + list + adminDuplicatesRemoved(model);
 }
 function adminDuplicatesPaint() {
   const host = adminDuplicates.host;
@@ -84,6 +92,27 @@ async function adminDuplicatesNames(seq) {
   if (seq !== adminDuplicates.seq) return false;
   wanted.forEach((id, at) => { if (read[at]) adminDuplicates.people.set(id, read[at]); });
   return true;
+}
+// The line of the opened card is marked in place, so the pressed button stays in the document.
+function adminDuplicatesMark() {
+  const host = adminDuplicates.host;
+  if (!host || !host.querySelectorAll) return;
+  for (const row of host.querySelectorAll('[data-duplicate]')) {
+    if (adminDuplicates.selected && adminDuplicatesKey([row.getAttribute('data-duplicate'), row.getAttribute('data-duplicate-partner')]) === adminDuplicates.selected.key) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+  }
+}
+// One further page at a time: presses while its names are read add nothing.
+async function adminDuplicatesFurther(count) {
+  if (adminDuplicates.reading) return null;
+  adminDuplicates.reading = true;
+  adminDuplicates[count] += ADMIN_DUPLICATES_MORE;
+  try {
+    if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
+  } finally {
+    adminDuplicates.reading = false;
+  }
+  return null;
 }
 function adminDuplicatesLoad() {
   adminDuplicates.loading = adminDuplicatesFetch();
@@ -155,17 +184,13 @@ async function adminDuplicatesClick(event) {
   const target = event.target;
   if (!target || !target.closest) return null;
   if (target.closest('[data-duplicates-restart]')) return adminDuplicatesLoad();
-  if (target.closest('[data-duplicates-more]')) {
-    adminDuplicates.shown += ADMIN_DUPLICATES_PAGE;
-    if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
-    return null;
-  }
+  if (target.closest('[data-duplicates-more]')) return adminDuplicatesFurther('shown');
   const back = target.closest('[data-different-restore]');
   if (back) return adminDuplicatesRestore(back.getAttribute('data-different-restore'));
   const unfold = target.closest('[data-auto-list]'), further = target.closest('[data-auto-more]');
-  if (unfold || further) {
-    if (unfold) adminDuplicates.autoListed = !adminDuplicates.autoListed;
-    else adminDuplicates.autoShown += ADMIN_DUPLICATES_PAGE;
+  if (further) return adminDuplicatesFurther('autoShown');
+  if (unfold) {
+    adminDuplicates.autoListed = !adminDuplicates.autoListed;
     if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
     return null;
   }
@@ -175,8 +200,11 @@ async function adminDuplicatesClick(event) {
     return null;
   }
   const row = target.closest('[data-duplicate]');
-  if (row) return adminDuplicates.deps.open(row.getAttribute('data-duplicate'), row.getAttribute('data-duplicate-partner'));
-  return null;
+  if (!row) return null;
+  const id = row.getAttribute('data-duplicate'), partner = row.getAttribute('data-duplicate-partner');
+  adminDuplicates.selected = {key: adminDuplicatesKey([id, partner]), id};
+  adminDuplicatesMark();
+  return adminDuplicates.deps.open(id, partner);
 }
 function adminDuplicatesBind(host, open, deps) {
   if (!host) return;
@@ -196,6 +224,11 @@ function adminDuplicatesRefresh() {
 function adminDuplicatesSync(state) {
   if (!adminDuplicates.host) return;
   adminDuplicates.visible = state.view === 'people' && !state.q;
+  // The card was closed or another one opened.
+  if (adminDuplicates.selected && (!adminDuplicates.visible || state.id !== adminDuplicates.selected.id)) {
+    adminDuplicates.selected = null;
+    adminDuplicatesMark();
+  }
   // Not awaited: the page and the search do not wait for it.
   if (adminDuplicates.visible && adminDuplicates.status === 'idle') adminDuplicatesLoad();
   else adminDuplicatesPaint();

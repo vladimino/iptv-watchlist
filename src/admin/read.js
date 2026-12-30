@@ -198,7 +198,15 @@ async function adminCanonicalDetail(env,segment){
 async function adminPersonSearch(env,url){
  if(typeof PersonSearchReader==='undefined'||typeof PersonSearchReader.personSearchResponse!=='function')return json({contract:'person-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
  const answered=await PersonSearchReader.personSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{requireCanonical:true});
- return json(answered.body,answered.http);
+ // AIR-1310: the film count beside each name, so that namesakes can be told apart. A count that cannot be read is left out; the search is answered without it.
+ let body=answered.body;
+ if(answered.http===200&&typeof PersonPageRoute!=='undefined'&&Array.isArray(body.items)){
+  const idOf=item=>item.personId??item.person?.personId;
+  const films=await PersonPageRoute.readPersonFilmCounts(env,body.items.map(idOf).filter(Boolean)).catch(()=>new Map());
+  const counted=item=>films.has(idOf(item))?(item.personId?{...item,films:films.get(item.personId)}:{...item,person:{...item.person,films:films.get(item.person.personId)}}):item;
+  body={...body,items:body.items.map(counted)};
+ }
+ return json(body,answered.http);
 }
 async function adminPersonDetail(env,segment,url,filmography){
  if(typeof PersonDetailRoute==='undefined')return json({contract:filmography?'admin-person-filmography/1':'admin-person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);

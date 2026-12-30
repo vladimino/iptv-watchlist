@@ -131,6 +131,8 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Accepted risk.** Two different people of one name in one Film, in different sources or without a source key, are merged wrongly; the card's «Отменить» restores both. The row limit exception of [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-8-the-duplicate-candidates-may-exceed-the-row-limit) covers the candidate read; its larger cost is not measured on production.
 - **Rejected.** A new ledger basis (needs a migration for no behaviour); recording an owner `same` decision for each pair (it would attribute to the owner a decision they did not make); role-bound matching (the owner's direction).
 
+**Correction (2026-12-30, AIR-1310).** «The two original names differ» compares only originals that are not Cyrillic: TMDB often stores a Cyrillic string as `original_name` (see Context), and comparing it with a Latin original refused one human who holds both spellings. Originals in different non-Cyrillic scripts are still different names and stay with the owner. This is a fix of the implementation of the accepted rule, not a new decision.
+
 ## Amendment 5 (Accepted, AIR-1312): the name check is withdrawn
 
 **Accepted** 2026-12-30 by the Product Owner, [approval source](https://github.com/vladimino/iptv-watchlist/pull/2631#issuecomment-8237110534). The owner was asked whether to cancel «Сомнительные имена», move AIR-1118/1120 to rejected and remove the AIR-1117 code in a separate small task, and answered: «да, отменяем, переноси обе в «Отклонено» и создавай очистку. это был бы расход ИИ ресурсов без должной ценности». Where the text above differs, this section applies.

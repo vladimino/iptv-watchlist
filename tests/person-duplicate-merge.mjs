@@ -69,6 +69,7 @@ assert.equal(access.seen.written, 0);
   await ctx.api.adminDuplicatesClick({target: {closest: selector => (selector === '[data-auto-list]' ? {} : null)}});
   assert.match(host.innerHTML, /data-duplicate="person:actor\/jet-li"/);
   assert.match(host.innerHTML, />Скрыть объединяемые</);
+  assert.match(host.innerHTML, /2 фильма · 2 фильма<\/span>/, 'both counts of a pair, on the role line');
 }
 
 // ---- off and held: nothing is read or written ----
@@ -218,6 +219,40 @@ assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
   assert.doesNotMatch(query.sql, /ON a\.holders<=\?/);
   const db = d1Standin(file);
   assert.deepEqual((await db.prepare(query.sql).bind(...query.params).all()).results.map(row => row.other_id), [null]);
+}
+
+// ---- production shape (Jet Li): a TMDB record whose «original» is the Cyrillic localization ----
+{
+  const L = 'person:actor/jet-li', T = 'person:tmdb_actor/1336';
+  const file = await duplicatesWorld({films: [['film:hero', 'Hero'], ['film:kingdom', 'Kingdom']], published: ['hero'],
+    people: [[L, 'Jet Li', 'actor', 'film:hero'], [T, 'Джет Ли', 'actor', 'film:kingdom']], credits: [[L, 'film:kingdom', 'actor', 3], [T, 'film:hero', 'actor', 3]]});
+  ownerName(file, L, 'Джет Ли');
+  await reindex(file, [L]);
+  exec(file, `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','jet li','${T}',9,8);`);
+  const masks = id => Object.fromEntries(rows(file, `SELECT term,src_mask FROM person_search_term WHERE kind='name' AND person_id='${id}'`).map(row => [row.term, row.src_mask]));
+  assert.ok(masks(L)['jet li'] & 4, 'the Latin record has a Latin original');
+  assert.ok(masks(T)['джет ли'] & 4, 'the TMDB record has a Cyrillic one');
+  const view = await (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
+  assert.deepEqual(sorted(view.auto).filter(pair => pair.includes('jet-li')), [L + ' | ' + T]);
+  const film = ['film:x'], person = (pid, originals) => ({id: pid, names: ['n'], originals, films: film, keys: [], rejected: [], split: false});
+  const verdict = (a, b) => judgeSameFilmName({persons: [person('person:a', a), person('person:b', b)]})[0].refused;
+  assert.equal(verdict(['jet li'], ['джет ли']), null);
+  assert.equal(verdict(['李连杰'], ['jet li']), 'originals_differ', 'two scripts are two names: the owner decides');
+}
+
+// ---- the film count beside a name: in the pair lines and in the Person search rows ----
+{
+  const source = ['client', 'person-name-client', 'person-client', 'person-owner-client', 'person-view', 'person-merge-view', 'person-merge-client', 'person-duplicates'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
+  const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
+  const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, Intl, Date, encodeURIComponent, setTimeout, clearTimeout, AbortController});
+  vm.runInContext(escapeSource + '\n' + source + '\nglobalThis.api={adminPersonFilmCount,adminPersonSearchView,adminPersonRowLink};', ctx);
+  assert.deepEqual([1, 2, 5, 11, 21, 25].map(ctx.api.adminPersonFilmCount), ['1 фильм', '2 фильма', '5 фильмов', '11 фильмов', '21 фильм', '25 фильмов']);
+  const file = await world();
+  const {fetch: admin} = adminHarness(file);
+  const answer = await admin('/api/admin/person-search?q=' + encodeURIComponent('Jet Li'));
+  const view = ctx.api.adminPersonSearchView({ok: answer.ok, body: await answer.json()});
+  assert.deepEqual(view.items.map(item => [item.id, item.films]).sort(), [[JET_L, 2], [JET_T, 2]].sort());
+  assert.match(ctx.api.adminPersonRowLink(JET_L, '#', '', 'Jet Li', ['actor'], '', undefined, 2), /<span class="pl-role">актёр · 2 фильма<\/span>/);
 }
 
 console.log('person duplicate merge OK');

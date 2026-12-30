@@ -88,6 +88,13 @@ export async function readPersonCounters(env,personId){
  if(watched)watched=sameFactAuthorities({personal:before.personal},{personal:(await readFactAuthorities(env)).personal});
  return {films:Number(row.films),watched:watched?Number(row.watched??0):null};
 }
+// The same film count for a page of People (AIR-1310, the Admin search rows): one indexed statement over their credits. -> Map(personId -> films); a count a retired Film makes unknown, or unread, is absent.
+export async function readPersonFilmCounts(env,ids){
+ if(!ids.length)return new Map();
+ const db=database(env),sql='SELECT j.value AS id,COUNT(DISTINCT c.film_id) AS films,SUM(EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id)) AS retired FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value WHERE '+notRemoved('c.film_id')+' GROUP BY j.value';
+ const rows=await removalAware(text=>many(db,text(sql),[JSON.stringify(ids)]));
+ return new Map(rows.filter(row=>!Number(row.retired)).map(row=>[row.id,Number(row.films)]));
+}
 const UNREAD_PORTRAIT=Object.freeze({status:'unavailable',reference:null,source:null,license:null,attribution:null,licenseUrl:null});
 function portraitOf(portrait){
  if(!portrait)return {...UNREAD_PORTRAIT};
