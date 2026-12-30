@@ -1,9 +1,9 @@
 # ADR 0324: Fingerprint schema 2 adds three plot mechanics and makes every schema 1 fingerprint stale
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-30  
 **Recorded at:** 2026-12-30  
-**Approval source:** not documented (the owner chose the direction on 2026-12-30, recorded in the [dated evidence](../evidence/predictions-vnext-shadow-runs-2026-12-30.md); the decision on this record is pending)  
+**Approval source:** [owner decision, 2026-12-30](https://github.com/vladimino/iptv-watchlist/pull/2544#issuecomment-8210531054)  
 **Related work:** [AIR-1283](https://trello.com/c/EsFSIJ11)  
 **Supersedes:** None  
 **Superseded by:** None
