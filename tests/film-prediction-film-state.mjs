@@ -510,7 +510,7 @@ const env={};
  // the traced callers of the reader (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md). AIR-892 retired the legacy submit and recovery preview: the per-film diagnostic read is left, and
  // nothing consumes `predictions.history` of a state any more
  const enrichment=fs.readFileSync('src/enrichment.js','utf8').split('\n');
- assert.equal(enrichment.filter(line=>/\bwithFilmStates\(env,/.test(line)&&!/^async function (withFilmStates)\b/.test(line)).length,3,'the bulk callers read under one route pin (P11a W5)');
+ assert.equal(enrichment.filter(line=>/\bwithFilmStates\(env,/.test(line)&&!/^async function (withFilmStates)\b/.test(line)).length,2,'the bulk callers read under one route pin (P11a W5)');
  assert.match(fs.readFileSync('src/prediction-diagnostics.js','utf8'),/readFilmState\(env,id\)/);
  assert.doesNotMatch(enrichment.join('\n'),/state\??\.predictions\??\.history(?![A-Za-z])/);
 }

@@ -679,10 +679,10 @@ const W=await world();
  const recovery=audit('src/prediction-recovery-intent.js',/journalHead\(|eventStatements\(/);
  assert.deepEqual(recovery.map(h=>h.name).sort(),['cancelCohort','confirmCohort']);
  assert.ok(recovery.every(h=>h.journaled),'every recovery writer carries guard+head+events: '+JSON.stringify(recovery));
- // The composed-statement builders journal through their main-batch compositions in enrichment (COMMIT_EXTRA.journal).
- const enrichment=fs.readFileSync('src/enrichment.js','utf8');
- assert.ok((enrichment.match(/journal:/g)||[]).length>=1,'the remaining COMMIT_EXTRA composition site (the stop outbox row) names its journal events');
- for(const token of ['family:\'outbox_event\''])assert.ok(enrichment.includes(token),'enrichment names '+token);
+ // The composed-statement builders journal through their main-batch compositions in the film runner (COMMIT_EXTRA.journal).
+ const runner=fs.readFileSync('src/film-prediction-runner.js','utf8');
+ assert.ok((runner.match(/journal:/g)||[]).length>=1,'the COMMIT_EXTRA composition site (the stop outbox row) names its journal events');
+ for(const token of ['family:\'outbox_event\''])assert.ok(runner.includes(token),'film-prediction-runner names '+token);
  // No other module writes the prediction stream counters or the aux/recovery tables at runtime.
  const offenders=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(entry.name.endsWith('.js')&&/prediction_(domain|aux)_authority SET generation|prediction_recovery_revision SET revision/.test(fs.readFileSync(full,'utf8')))offenders.push(full);}};
