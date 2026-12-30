@@ -2,7 +2,7 @@
 // row in `active` every call answers `not_active` before any request. It never creates, merges or redirects a Film and never writes a claim, an alias or `canonical_identity`.
 //   anchors -> applicable sources -> (one request round per applicable source, in parallel) -> decideCore / localization / credits (pure planner) -> receipted units (fill-only, add-only, every guard inside the batch) -> state.
 // Every state write asserts the lease and the control generation; the units additionally assert the anchor set, the plan epoch and the metadata lock. A stale plan therefore writes nothing and is replanned.
-import {writeFilmTmdbDetail,missingSchema} from './film-tmdb-detail.js';
+import {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema} from './film-tmdb-detail.js';
 import {ensureReleaseRow,releaseAnchor,releaseReady,writeFilmRelease} from './film-release.js';
 import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
@@ -156,7 +156,7 @@ async function readContext(env,filmId){
  const film=await one(handle,'SELECT id,contract_version FROM film WHERE id=?',[filmId]);
  if(!film)return null;
  if(await one(handle,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[filmId]))return {redirected:true};
- const anchorRows=await many(handle,`SELECT e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id=? AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1`,[filmId]);
+ const anchorRows=await many(handle,`SELECT e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id=? AND e.scheme IN ('tmdb','tmdb_tv','letterboxd') AND e.trusted=1`,[filmId]);
  const anchors=Plan.computeAnchors(anchorRows.map(row=>({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!row.other_owner,retired:!!row.retired})));
  const metadata=await one(handle,'SELECT year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id=?',[filmId]);
  const stored={year:metadata?.year??null,runtime:metadata?.runtime??null,synopsis:metadata?.synopsis??null,poster:metadata?.poster??null,url:metadata?.url??null,genres:parse(metadata?.genres_json)||[]};
@@ -266,6 +266,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const parts=source==='wikidata'?['localization']:['core','credits','localization'];
   for(const part of parts){
    const row=byKey.get([part,source,0].join('|'));
+   // ADR 0327: Letterboxd is the only credit source of a series; its TMDB credits row records that as a typed outcome
+   if(isApplicable&&source==='tmdb'&&part==='credits'&&context.anchors.tv){
+    const typed={filmId,part,source,slot:0,planEpoch:0,refreshEpoch:0,cohort,dueSince:now,...row,status:'not_applicable',reason:'tv_credits_from_letterboxd',retryAt:null,expected:null};
+    if(!row)need.push(typed);
+    else if(row.status!=='not_applicable'||row.reason!==typed.reason){await putRow(env,ctx,typed,{expectEpoch:row.refreshEpoch});byKey.set(key(typed),typed);}
+    continue;
+   }
    if(isApplicable&&!row)need.push({filmId,part,source,slot:0,status:'due',planEpoch:0,refreshEpoch:0,anchor:source==='letterboxd'?context.anchors.letterboxd.value:context.anchors.tmdb.value,dueSince:now,cohort});
    else if(!isApplicable&&row&&row.status!=='not_applicable')await putRow(env,ctx,{...row,status:'not_applicable',reason:'source_not_applicable'},{expectEpoch:row.refreshEpoch});
    // a source that is applicable NOW but was recorded `not_applicable` (source level) under older anchors is reopened (due, one more refresh epoch); a genuinely inapplicable source stays a typed outcome
@@ -316,7 +323,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbSettled=row=>(lbStored&&['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace')||(row.status==='due'&&row.reason==='name_link_pending');
  const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention'&&!Plan.notFoundStopped(row))&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
  const tmdbEmpty=[...byKey.values()].some(row=>row.part==='credits'&&row.source==='tmdb'&&row.status==='complete_with_gaps'&&row.reason==='tmdb_no_credits');
- const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource,letterboxdKept,tmdbEmpty});
+ const creditChoice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource,letterboxdKept,tmdbEmpty});
+ const choice=context.anchors.tv?{...creditChoice,source:applicable.includes('letterboxd')?'letterboxd':null}:creditChoice;
  let gapSettled=0;
  if(choice.source&&(!onlyParts||onlyParts.includes('credits'))){
   // A row the earlier preference typed `other_credit_source` reopens when its source is now the chosen one. No scan finds it: the Film is picked through its own due rows (for the earlier choice, the Letterboxd credits row).
@@ -355,7 +363,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  let linking=false;
  // The link state of the Film, `{key, failures, transportStreak, pendingSince}` under `nameLink` of the Film row while the link is pending: one owner, so no other path that rewrites a credits row can reset or hide it.
  // what the TMDB list of the link answers for: the movie anchor, else the lone trusted TV id (never an enrichment source)
- let linkTarget=context.anchors.tmdb?{scheme:'tmdb',id:context.anchors.tmdb.value}:null;
+ let linkTarget=context.anchors.tmdb&&!context.anchors.tv?{scheme:'tmdb',id:context.anchors.tmdb.value}:null;
  const linkKey=digestOfPlan=>digestOfPlan+'|'+(linkTarget?.scheme==='tmdb_tv'?'tv:':'')+linkTarget?.id;
  if((choice.source==='letterboxd'||(choice.source==='tmdb'&&(lbStored||!!known.nameLink)&&applicable.includes('letterboxd')))&&dueRows.some(row=>row.part==='credits'&&row.source===choice.source)){
   if(!linkTarget){const tv=await readTvLinkAnchor(db(env),filmId);if(tv)linkTarget={scheme:'tmdb_tv',id:tv};}
@@ -391,13 +399,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  progress.stage='fetch';
  report.fetched=[...toFetch];
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
+ // the movie-only paths (the dead-id successor, the replaced ids, the movie detail queue) never see a TV token
+ const movieAnchor=context.anchors.tv?null:tmdbAnchor;
  const answers={};
  // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
  const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
    if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,
-    replaced:tmdbAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
+    replaced:movieAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
    else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
    else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
   }catch(error){
@@ -464,7 +474,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
  }
  // ADR 0305: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
- if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),priorFailure:priorTmdbFailure,anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
+ if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),priorFailure:priorTmdbFailure,anchor:movieAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
   const stop=await mayWrite();if(stop)return partial(report,stop);
   deadIds.left--;
   const found=await followDeadTmdbId(env,{filmId,tmdbId:tmdbAnchor.value,contractVersion:context.film.contractVersion,now,coordinator,fetchImpl,tools,
@@ -482,10 +492,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // ADR 0244 amendment: countries and characters of the answer already in hand. A failure or a held write leaves the Film queued for the background fill and never stops the step.
  if(answers.tmdb?.status==='ok'&&answers.tmdb.detail&&!await mayWrite()){
-  try{await writeFilmTmdbDetail(env,{filmId,tmdbId:tmdbAnchor.value,detail:answers.tmdb.detail,now});}
+  try{
+   if(context.anchors.tv)await writeFilmTvCountries(env,{filmId,tvToken:tmdbAnchor.value,countries:answers.tmdb.detail.countries,now});
+   else await writeFilmTmdbDetail(env,{filmId,tmdbId:tmdbAnchor.value,detail:answers.tmdb.detail,now});
+  }
   catch(error){if(!missingSchema(error))logFilmFailure(filmId,filmFailure(error,'core'),{part:'tmdb_detail'});}
  }
- if(answers.tmdb?.status==='ok'&&releaseId?.scheme==='tmdb'){const stop=await captureRelease(releaseId,answers.tmdb.release);if(stop)return partial(report,stop);}
+ if(answers.tmdb?.status==='ok'&&releaseId?.scheme===(context.anchors.tv?'tmdb_tv':'tmdb')){const stop=await captureRelease(releaseId,answers.tmdb.release);if(stop)return partial(report,stop);}
  progress.stage='core';
  const letterboxdAnswer=answers.letterboxd;
  let agreed=known.agreedAnchorDigest===digest;
@@ -879,7 +892,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
         if(!['applied','noop','settled'].includes(unit.state))namesLeft=true;
        }
       }
-      let answer=tv?null:answers.tmdb;
+      // a series detail already in hand carries the aggregate credits of ADR 0283
+      let answer=tv&&answers.tmdb?.tvCredits?{...answers.tmdb,credits:answers.tmdb.tvCredits}:answers.tmdb;
       if(!answer){
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}

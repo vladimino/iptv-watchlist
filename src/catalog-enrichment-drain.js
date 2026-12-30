@@ -8,7 +8,7 @@
 import {addD1Failure,addD1Meta,newD1Cost,withD1Cost} from './d1-cost.js';
 import {createPacer,PACE_STEP_WAIT_MS} from './d1-pacing.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
-import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
+import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead,dueTvFilms,markTvFilms} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
@@ -117,7 +117,7 @@ async function addObservationCoreStates(handle,filmIds){
  try{
   const json=JSON.stringify(filmIds);
   const [claims,coreRows,metadata]=await Promise.all([
-   many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[json]),
+   many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[json]),
    many(handle,"SELECT film_id,status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
    many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
   ]);
@@ -281,10 +281,10 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
   try{
    const json=JSON.stringify(candidates);
    const [claims,coreRows,metadata,anchorRows]=await Promise.all([
-    many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[json]),
+    many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[json]),
     many(handle,"SELECT film_id,source,status,json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest,json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
     many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
-    many(handle,"SELECT e.film_id,e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1",[json]),
+    many(handle,"SELECT e.film_id,e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','tmdb_tv','letterboxd') AND e.trusted=1",[json]),
    ]);
    const aliased=new Set(claims.map(row=>row.film_id)),metaOf=new Map(metadata.map(row=>[row.film_id,row]));
    const coreOf=new Map();
@@ -600,6 +600,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
  if((await dueReleaseRows(env,{now,limit:1})).length)return true;
  if((await dueRussianFilms(env,{now,limit:1})).length)return true;
+ if((await dueTvFilms(env,{limit:1})).length)return true;
  if(universal){
   if(await mootPending(env)>0)return true;
   const catchup=await readCatchup(env);
@@ -724,6 +725,12 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   return films.length;
  }
 
+ // ADR 0327: settled series that were never planned for TMDB are marked in small batches, when nothing else is runnable
+ async function tvLane(){
+  if(counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt)return 0;
+  return markTvFilms(env,{now:clock(),leaseId,generation});
+ }
+
  async function loop(){
   for(;;){
    // a step starts only when the remaining budget covers its own work plus the reserve (no whole-Film-fit rule: a Film spans as many steps and runs as it needs)
@@ -806,6 +813,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     if(releases.held)return finish('yield',{wakeAt:new Date(Math.max(releases.held.until??0,Date.parse(clock())+1000)).toISOString(),reason:releases.held.evidence??'epg_publication'});
     if(releases.done)continue;
     if(await russianLane())continue;
+    if(await tvLane())continue;
     const wakeAt=await earliestWake(env,{now:clock(),universal,reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }

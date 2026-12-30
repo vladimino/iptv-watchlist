@@ -8,7 +8,8 @@
 // - the page tools (`parseFilm`, `attr`, `extractYear`) are injected: they live in the Worker's scoped source module and cannot be imported.
 import {allowedHop,isFilmPage,isChallenge,pageEvidence} from './letterboxd-identity.js';
 import {UpstreamCooldownSkip} from './upstream-cooldown.js';
-import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle} from './catalog-enrichment-plan.js';
+import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,mapTvGenres,readYear,readRuntime,readOriginalTitle,isTvAnchor,tvIdOf} from './catalog-enrichment-plan.js';
+import {pageTmdbObservation} from './domain/letterboxd-rated-admission.js';
 import {tmdbDetailOf} from './film-tmdb-detail.js';
 
 export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000,imdb:10000});
@@ -102,17 +103,44 @@ export function parseTmdb(json,id){
   release:releaseOf(json,'release_date'),
  };
 }
+// ADR 0327: the TV detail in the observation shape of a movie. TMDB gives no runtime of a series (an episode's is not a Film's), and its credits are evidence of the name link only, never a credit source.
+export function parseTmdbTv(json,id){
+ if(!plainObject(json)||String(json.id)!==String(id))return null;
+ // TV translations carry `name` where a movie carries `title`; the selectors are the movie ones
+ const list=json.translations?.translations;
+ const translations=Array.isArray(list)?{translations:list.map(entry=>plainObject(entry)&&plainObject(entry.data)?{...entry,data:{...entry.data,title:entry.data.name}}:entry)}:json.translations;
+ const observation={
+  year:readYear(json.first_air_date),runtime:{value:null,language:null,languageBasis:null,coverage:'absent'},url:{value:'https://www.themoviedb.org/tv/'+id,language:null,languageBasis:null,coverage:'verified'},
+  synopsis:selectSynopsis(translations),poster:selectPoster(json.images,json.poster_path),genres:mapTvGenres(json.genres),
+  originalTitle:readOriginalTitle(json.original_name),
+ };
+ const posterUrl=observation.poster.value?POSTER_BASE+observation.poster.value:null;
+ const countries=json.production_countries;
+ return {
+  fields:{year:observation.year.value,runtime:null,synopsis:observation.synopsis.value,poster:posterUrl,url:observation.url.value,genres:observation.genres.value},
+  observation:{...observation,poster:{...observation.poster,value:posterUrl}},
+  credits:{status:'not_requested',items:[]},
+  tvCredits:readTvCredits(json.aggregate_credits),
+  title:selectRussianTitle(translations),
+  alternatives:alternativesOf((Array.isArray(json.alternative_titles?.results)?json.alternative_titles.results:[]).filter(item=>ALTERNATIVE_COUNTRIES.has(item?.iso_3166_1)).map(item=>item.title)),
+  detail:Array.isArray(countries)?{countries:[...new Set(countries.map(item=>item?.iso_3166_1).filter(code=>typeof code==='string'&&/^[A-Z]{2}$/.test(code)))],characters:[]}:null,
+  release:releaseOf(json,'first_air_date'),
+ };
+}
+export const TMDB_TV_DETAIL_QUERY='language=ru-RU&append_to_response=aggregate_credits,translations,images,alternative_titles&include_image_language=ru,en,null';
 export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
- if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ // the anchor token chooses the endpoint: `tv:<id>` is a series, bare digits a movie
+ const tv=isTvAnchor(id),number=tv?tvIdOf(id):String(id);
+ if(!/^[1-9]\d{0,11}$/.test(number))return failedAnswer('invalid_anchor');
  const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
- const url='https://api.themoviedb.org/3/movie/'+id+'?'+TMDB_DETAIL_QUERY;
+ const url='https://api.themoviedb.org/3/'+(tv?'tv/':'movie/')+number+'?'+(tv?TMDB_TV_DETAIL_QUERY:TMDB_DETAIL_QUERY);
  const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
  if(sent.answer)return sent.answer;
  const {response}=sent;
  if(!response.ok)return failureOf(response.status);
  let json;
  try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
- const parsed=parseTmdb(json,id);
+ const parsed=(tv?parseTmdbTv:parseTmdb)(json,number);
  if(!parsed)return failedAnswer('unexpected_document',{httpStatus:response.status});
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
@@ -260,8 +288,10 @@ export async function fetchTmdbRelease(env,{id,tv=false,coordinator=null,fetchIm
 
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
 export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
- if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
- const query='SELECT DISTINCT ?label ?alt WHERE { ?film wdt:P4947 "'+tmdbId+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") OPTIONAL { ?film skos:altLabel ?alt. FILTER(LANG(?alt)="ru") } } LIMIT 50';
+ // the TMDB TV series id is P4983, the movie id P4947: never the other property for the same number
+ const tv=isTvAnchor(tmdbId),number=tv?tvIdOf(tmdbId):String(tmdbId);
+ if(!/^[1-9]\d{0,11}$/.test(number))return failedAnswer('invalid_anchor');
+ const query='SELECT DISTINCT ?label ?alt WHERE { ?film wdt:'+(tv?'P4983':'P4947')+' "'+number+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") OPTIONAL { ?film skos:altLabel ?alt. FILTER(LANG(?alt)="ru") } } LIMIT 50';
  const url='https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(query);
  // AIR-696: Wikimedia's User-Agent policy requires an identifying User-Agent; a Worker fetch sends none by default. Same client name the other Wikidata readers (src/sources.js) already send.
  const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/sparql-results+json','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
@@ -281,12 +311,16 @@ export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch
 // 1. request boxd.it/<lid>, at most one redirect to a letterboxd.com/film/<slug>/ page; 2. the page's shortlink code equals the anchor lid, or (no shortlink) the redirect from boxd.it/<lid> is the link;
 // 3. the canonical path equals the landing path and the page parses as a film; 4. only when the Film holds a TMDB anchor: exactly one data-tmdb-id, of type movie, equal to that anchor.
 // A Letterboxd-only Film's page TMDB id is an identity HINT, never a claim. -> {agreed, reasons:[...]}
-export function agreement({lid,evidence,tmdbAnchor,replaced=[]}){
+export function agreement({lid,evidence,tmdbAnchor,replaced=[],tvPage=null}){
  const reasons=[];
  if(evidence.kind!=='page')return {agreed:false,reasons:[evidence.kind]};
  if(evidence.shortlinkPresent){if(evidence.shortCode!==lid)reasons.push('shortlink_mismatch');}
  if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)reasons.push('canonical_mismatch');
- if(tmdbAnchor){
+ if(isTvAnchor(tmdbAnchor)){
+  // ADR 0327: the page proves the same TV id by the page rule of the TV admission (ADR 0262); a movie or another TV id is a disagreement
+  if(tvPage?.state!=='page_tv')reasons.push(tvPage?.state==='page_movie'?'tmdb_not_tv':'tmdb_missing');
+  else if(tvPage.tmdbId!==tvIdOf(tmdbAnchor))reasons.push('tmdb_differs');
+ }else if(tmdbAnchor){
   if(evidence.tmdbIds.length!==1)reasons.push(evidence.tmdbIds.length?'tmdb_multiple':'tmdb_missing');
   // ADR 0305: a page still naming an id this Film has left (`tmdb_dead`) is the same work, not a disagreement
   else if(evidence.tmdbIds[0]!==String(tmdbAnchor)&&!replaced.includes(evidence.tmdbIds[0]))reasons.push('tmdb_differs');
@@ -332,7 +366,10 @@ export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,replaced=[],coord
  if(!isFilmPage(landing))return failedAnswer('not_a_film_page',{httpStatus:response.status});
  const evidence=pageEvidence(html,landing,tools);
  if(evidence.kind==='page')evidence.redirectCode=redirectCode;
- const verdict=agreement({lid,evidence,tmdbAnchor,replaced});
+ const tvPage=isTvAnchor(tmdbAnchor)&&evidence.kind==='page'?pageTmdbObservation({html},evidence):null;
+ // a page whose TMDB part cannot be read (cut off, doubled values) is an unreadable page, repairable, never a disagreement
+ if(tvPage?.state==='tmdb_unreadable')return failedAnswer('unparsable_page',{httpStatus:response.status});
+ const verdict=agreement({lid,evidence,tmdbAnchor,replaced,tvPage});
  // A page that does not parse as a film is an invalid page: repairable availability, no fallback; a page that parses but breaks a rule is a verified disagreement.
  if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
  const hints=[];

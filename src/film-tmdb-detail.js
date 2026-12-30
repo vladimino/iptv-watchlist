@@ -53,6 +53,22 @@ export async function writeFilmTmdbDetail(env,{filmId,tmdbId,detail,now}){
  return 'written';
 }
 
+// ADR 0327: the countries of a series. Its queue row is written as already observed under the token `tv:<id>`, so the movie background fill never asks it and a later movie claim replaces it (the anchor triggers). No characters.
+export async function writeFilmTvCountries(env,{filmId,tvToken,countries,now}){
+ const db=database(env),id=String(tvToken);
+ const stored=(await many(db,'SELECT country_code FROM film_production_country WHERE film_id=? ORDER BY position',[filmId])).map(item=>item.country_code);
+ const row=await one(db,'SELECT tmdb_id,observed_at FROM film_tmdb_detail WHERE film_id=?',[filmId]);
+ if(row?.tmdb_id===id&&row.observed_at&&JSON.stringify(stored)===JSON.stringify(countries))return 'unchanged';
+ const still="EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb_tv' AND value=? AND trusted=1 AND conflicting=0)",params=[filmId,id.slice(3)];
+ await db.batch([
+  db.prepare('DELETE FROM film_production_country WHERE film_id=? AND '+still).bind(filmId,...params),
+  db.prepare('INSERT INTO film_production_country (film_id,country_code,position) SELECT ?,value,key FROM json_each(?) WHERE '+still).bind(filmId,JSON.stringify(countries),...params),
+  db.prepare('DELETE FROM film_character WHERE film_id=? AND '+still).bind(filmId,...params),
+  db.prepare("INSERT INTO film_tmdb_detail (film_id,tmdb_id,observed_at) SELECT ?,?,? WHERE "+still+" ON CONFLICT(film_id) DO UPDATE SET tmdb_id=excluded.tmdb_id,observed_at=excluded.observed_at,failures=0,retry_at=''").bind(filmId,id,now,...params),
+ ]);
+ return 'written';
+}
+
 // The Film page reads (ADR 0244 amendment). A character row is keyed by the TMDB actor record; its canonical Person is the holder of that record's `tmdb_person` key, the same rule that
 // claims a key (ADR 0242): the Person holding the native actor or director record, else the one Person with trusted evidence of it. It follows merge and split, and no name is compared.
 export const FILM_PAGE_CHARACTER_LIMIT=2000;

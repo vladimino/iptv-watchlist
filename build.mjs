@@ -166,7 +166,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/event-reference-d1.js','EventReferenceD1','const {requireD1Route}=EventAuthority;\n'+
   'const {PROBE_SQL,eventRecordSchemaVerdict,eventOccurredAt,legacyKeyOf,publishEvent,readEvent}=EventRecordStore;'),
  scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\n'+
-  'const {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n'),
+  'const {controlGuard,leaseGuard,tvAnchorSql}=CatalogEnrichmentPlan;\n'),
  scoped('src/canonical-producer-fence.js','ProducerFence'),
  scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\n'+
   'const {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;'),
@@ -591,7 +591,8 @@ writeAtomic('dist/server/index.js',[
  scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),
  scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\n'+
   'const {UpstreamCooldownSkip}=UpstreamCooldown;\n'+
-  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'+
+  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,mapTvGenres,readYear,readRuntime,readOriginalTitle,isTvAnchor,tvIdOf}=CatalogEnrichmentPlan;\n'+
+  'const pageTmdbObservation=(...args)=>LetterboxdRatedAdmission.pageTmdbObservation(...args);\n'+
   'const {tmdbDetailOf}=FilmTmdbDetail;\n'),
  scopedImports('src/film-release.js','FilmRelease','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
@@ -626,7 +627,7 @@ writeAtomic('dist/server/index.js',[
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
   'const {staleTmdbCredits}=CatalogEnrichmentCreditRemoval;\n'+
-  'const {writeFilmTmdbDetail,missingSchema}=FilmTmdbDetail;\n'+
+  'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
   'const {ensureReleaseRow,releaseAnchor,releaseReady,writeFilmRelease}=FilmRelease;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
@@ -755,7 +756,7 @@ writeAtomic('dist/server/index.js',[
   'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
-  'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
+  'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead,dueTvFilms,markTvFilms}=CatalogEnrichmentStore;\n'+
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+

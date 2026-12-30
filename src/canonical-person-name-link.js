@@ -16,7 +16,7 @@ export const NAME_LINK_RULE='film_original_name';
 
 const FILM_ANCHOR="EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.film_id=? AND r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
 // ADR 0283: a Film admitted as TMDB TV (ADR 0262). Exactly ONE trusted TMDB row of either kind exists on the Film and it is this `tmdb_tv` id, not conflicting and held by no other Film; an untrusted movie id changes
-// nothing. The id is an anchor of this link only: it is not an enrichment source (`computeAnchors`, `applicableSources`).
+// nothing. The same rule makes the id the TV anchor of enrichment (`computeAnchors`, ADR 0327).
 const TV_ANCHOR="EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb_tv' AND value=? AND trusted=1 AND conflicting=0) AND (SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv') AND trusted=1)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_tv' AND value=? AND trusted=1 AND film_id<>?)";
 const anchorGuard=(filmId,tmdbId,scheme)=>scheme==='tmdb_tv'?{sql:TV_ANCHOR,params:[filmId,tmdbId,filmId,tmdbId,filmId]}:{sql:FILM_ANCHOR,params:[filmId,tmdbId,tmdbId,filmId,filmId,tmdbId]};
 // -> the TV id the link of this Film may use, or null. One indexed read.

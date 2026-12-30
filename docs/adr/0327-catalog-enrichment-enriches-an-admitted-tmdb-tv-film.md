@@ -1,11 +1,11 @@
 # ADR 0327: Catalog Enrichment enriches a Film admitted as TMDB TV from its typed TV id
 
-**Status:** Proposed  
-**Original decision date:** unknown (not yet decided)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-30 (Europe/Madrid). Selected options: **credits A** (Letterboxd stays the only credit source) and the existing TV Films are enriched by the running producer itself  
 **Recorded at:** 2026-12-30  
-**Approval source:** not documented  
+**Approval source:** [Product Owner decision recorded on the card](https://trello.com/c/6AaszetE#comment-6b34f3d1e43d10a9a6f27eb5)  
 **Related work:** [AIR-1299](https://trello.com/c/6AaszetE)  
-**Supersedes:** None. On Acceptance it amends [ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) ("link only": TMDB TV becomes a source of fields and titles) and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 (the TMDB and Wikidata sources also hold a TV anchor)  
+**Supersedes:** None. Amends [ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) ("link only": TMDB TV becomes a source of fields and titles) and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 (the TMDB and Wikidata sources also hold a TV anchor)  
 **Superseded by:** None
 
 ## Context
@@ -42,9 +42,9 @@ One request `tv/<id>` (`ru-RU`, with translations, images, alternative titles an
 
 Precedence, language upgrade, fill-only and owner protection are those of movies. Movie-only paths (dead-id successor of ADR 0305, Discovery observation) do not take a TV token.
 
-### 3. Credits (owner choice, recommended A)
+### 3. Credits
 
-**A.** Letterboxd stays the only credit source of a TV Film. TMDB aggregate credits remain name-link evidence exactly as in ADR 0283: no TMDB credit and no TV character is written, and nothing is removed under [ADR 0323](0323-tmdb-film-credits-follow-the-source.md).
+Letterboxd stays the only credit source of a TV Film. TMDB aggregate credits remain name-link evidence exactly as in ADR 0283: no TMDB credit and no TV character is written, and nothing is removed under [ADR 0323](0323-tmdb-film-credits-follow-the-source.md).
 
 ### 4. Letterboxd agreement
 
@@ -64,7 +64,7 @@ In its idle lane the drainer selects a bounded batch of Films that hold the TV a
 ## Consequences
 
 - Russian titles, synopses and posters appear where the sources have them; a Russian TMDB synopsis or poster replaces the English Letterboxd one by the ordinary language rule.
-- A TV Film with no Letterboxd anchor would have no credits under A (none exists today).
+- A TV Film with no Letterboxd anchor would have no credits (none exists today).
 - Wikidata may hold no series under P4983: an ordinary typed gap, asked again by the recheck.
 
 ## Recovery and migration boundary
@@ -75,7 +75,7 @@ Acceptance authorizes implementation and, with its ordinary deployment, the natu
 
 ## Evidence
 
-- **Original decision:** not recorded.
+- **Original decision:** [card comment](https://trello.com/c/6AaszetE#comment-6b34f3d1e43d10a9a6f27eb5).
 - **Implementation:** not started. Current code: [`catalog-enrichment-plan.js`](../../src/catalog-enrichment-plan.js), [`catalog-enrichment-sources.js`](../../src/catalog-enrichment-sources.js), [`catalog-enrichment-producer.js`](../../src/catalog-enrichment-producer.js).
 - **Dated verification:** the counts in Context, 2026-12-30.
 - **Uncertainty:** TMDB TV response shapes need recorded fixtures; Wikidata P4983 coverage of the 14 Films is not measured.

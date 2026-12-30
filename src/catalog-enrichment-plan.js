@@ -39,15 +39,25 @@ export const blank=value=>value===undefined||value===null||(typeof value==='stri
 // ---- anchors (decision 2) ----
 // rows: every `film_external_id` row of the Film in the schemes tmdb and letterboxd, each {scheme, value, trusted, conflicting, otherOwner, retired}. `otherOwner`: another Film holds that (scheme, value) as a trusted claim.
 // `retired`: an owner retirement of that TMDB movie id for this Film stands. A source has an anchor only when exactly ONE trusted, non-conflicting row of its scheme exists and it still holds its whole rule.
+// ADR 0327: a Film with no trusted TMDB movie claim and one trusted TMDB TV id has that id as its `tmdb` anchor, written as the token `tv:<id>` (a movie anchor stays bare digits, so the two can never share a request, a row or a proof).
+export const TV_PREFIX='tv:';
+export const isTvAnchor=value=>String(value??'').startsWith(TV_PREFIX);
+export const tvIdOf=value=>String(value).slice(TV_PREFIX.length);
+// The same token in SQL: the value of the TV anchor of the Film named by `film` (a column or a parameter), else NULL.
+export const tvAnchorSql=film=>`(SELECT '${TV_PREFIX}'||t.value FROM film_external_id t WHERE t.film_id=${film} AND t.scheme='tmdb_tv' AND t.trusted=1 AND t.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_external_id m WHERE m.film_id=t.film_id AND m.scheme='tmdb' AND m.trusted=1) LIMIT 1)`;
 export function computeAnchors(rows){
- const list=(rows||[]).filter(row=>row&&(row.scheme==='tmdb'||row.scheme==='letterboxd')&&Number(row.trusted)===1);
+ const trusted=(rows||[]).filter(row=>row&&Number(row.trusted)===1);
+ // the TV rows take part only for a Film with no trusted movie claim: the anchor set and digest of a movie Film do not change
+ const tv=trusted.some(row=>row.scheme==='tmdb')?[]:trusted.filter(row=>row.scheme==='tmdb_tv');
+ const list=[...trusted.filter(row=>row.scheme==='tmdb'||row.scheme==='letterboxd'),...tv];
  const holds=row=>Number(row.conflicting)===0&&!row.otherOwner&&!row.retired;
  const anchorOf=scheme=>{
   const candidates=list.filter(row=>row.scheme===scheme&&Number(row.conflicting)===0);
   return candidates.length===1&&holds(candidates[0])?{scheme,value:String(candidates[0].value)}:null;
  };
  const digestRows=list.map(row=>[row.scheme,String(row.value),1,Number(row.conflicting),row.retired?1:0,holds(row)?1:0]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1);
- return {letterboxd:anchorOf('letterboxd'),tmdb:anchorOf('tmdb'),digestRows,plannedCount:list.filter(row=>Number(row.conflicting)===0).length};
+ const tvOnly=tv.length===1&&holds(tv[0]);
+ return {letterboxd:anchorOf('letterboxd'),tmdb:tvOnly?{scheme:'tmdb',value:TV_PREFIX+tv[0].value}:anchorOf('tmdb'),...(tv.length?{tv:true}:{}),digestRows,plannedCount:list.filter(row=>Number(row.conflicting)===0).length};
 }
 // SHA-256 of the sorted anchors (scheme, value, trusted, conflicting, retired, holds): the `anchor_digest` of decision 3b.
 export async function anchorDigest(anchors){return digestOf({anchors:anchors.digestRows});}
@@ -62,9 +72,11 @@ export function applicableSources(anchors){
 // not retired; and NO other trusted non-conflicting letterboxd or tmdb row of the Film exists beyond the planned ones. -> {sql, params}.
 export function anchorSetGuard(filmId,anchors){
  const planned=['letterboxd','tmdb'].map(scheme=>anchors[scheme]).filter(Boolean);
- const parts=[`(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme IN ('letterboxd','tmdb') AND trusted=1 AND conflicting=0)=?`];
+ const parts=[`(SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme IN ('letterboxd','tmdb'${anchors.tv?",'tmdb_tv'":''}) AND trusted=1 AND conflicting=0)=?`];
  const params=[filmId,anchors.plannedCount];
- for(const anchor of planned){
+ for(const planAnchor of planned){
+  // a TV token is the Film's `tmdb_tv` claim
+  const anchor=planAnchor.scheme==='tmdb'&&isTvAnchor(planAnchor.value)?{scheme:'tmdb_tv',value:tvIdOf(planAnchor.value)}:planAnchor;
   parts.push(`EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0)`,
    `NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND film_id<>?)`);
   params.push(filmId,anchor.scheme,anchor.value,anchor.scheme,anchor.value,filmId);
@@ -302,6 +314,13 @@ export function readRuntime(runtime){
  if(runtime===null||runtime===0)return field(null,'absent');
  return Number.isInteger(runtime)&&runtime>0?field(runtime,'verified'):unreadable();
 }
+// ADR 0327: the TV genre ids. The compound ids carry both labels; an id with no entry is a coverage gap, as for a movie.
+export const TMDB_TV_GENRES=Object.freeze({10759:['Боевик','Приключения'],16:['Мультфильм'],35:['Комедия'],80:['Криминал'],99:['Документальный'],18:['Драма'],10751:['Семейный'],9648:['Детектив'],10765:['Фантастика','Фэнтези'],10768:['Военный'],37:['Вестерн']});
+export function mapTvGenres(genres){
+ const out=mapGenres(genres);
+ if(out.coverage!=='verified')return out;
+ return {...out,value:[...new Set(out.ids.flatMap(id=>TMDB_TV_GENRES[id]||[]))],unmapped:out.ids.filter(id=>!TMDB_TV_GENRES[id])};
+}
 // -> {coverage, value:[labels], ids:[sorted numeric strings], unmapped:[ids]}. A missing or malformed list is unreadable; a present empty list is a valid empty set.
 export function mapGenres(genres){
  if(!Array.isArray(genres)||!genres.every(item=>plain(item)&&isId(item.id)))return {coverage:'unreadable',value:[],ids:[],unmapped:[]};
@@ -480,4 +499,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped,resumableChunk});
+export const Plan=Object.freeze({TV_PREFIX,isTvAnchor,tvIdOf,tvAnchorSql,universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped,resumableChunk});

@@ -54,7 +54,8 @@ const canonical=w=>sqlite(w.file,"UPDATE canonical_person_authority SET mode='ca
 const recorded=id=>JSON.parse(fs.readFileSync(new URL('./fixtures/tmdb-recorded/tv-'+id+'.json',import.meta.url),'utf8'));
 const slug=name=>name.toLowerCase().replace(/[^a-z]+/g,'-');
 const person=(role,name)=>({name,url:'/'+role+'/'+slug(name)+'/'});
-const page=(directors,actors)=>lbPage({actors:actors.map(name=>person('actor',name)),tmdb:[]}).replace(JSON.stringify([{name:'Lana',url:'/director/lana/'}]),JSON.stringify(directors.map(name=>person('director',name))));
+// the page names its series, as a Letterboxd TV page does (ADR 0327: agreement needs the same TV id)
+const page=(directors,actors,tv='8042')=>lbPage({actors:actors.map(name=>person('actor',name)),tmdb:[]}).replace('<body>',`<body><div data-tmdb-id="${tv}" data-tmdb-type="tv"></div>`).replace(JSON.stringify([{name:'Lana',url:'/director/lana/'}]),JSON.stringify(directors.map(name=>person('director',name))));
 // TMDB answers by path: `tv/<id>` from `tv` (a body, a status or 'challenge'); every other host is the shared fixture
 function net({lb,tv=recorded('8042'),onTv=null}){
  const base=upstream({lb});
@@ -62,7 +63,8 @@ function net({lb,tv=recorded('8042'),onTv=null}){
   url=String(url);
   if(!url.startsWith('https://api.themoviedb.org/'))return base(url,init);
   impl.tmdb.push(url);
-  assert.match(url,/\/3\/tv\/\d+\?append_to_response=aggregate_credits$/,'a TV Film asks TMDB for the TV credits only');
+  // one request per step: the series detail (ADR 0327) carries the aggregate credits; a credits-only pass asks for the credits alone
+  assert.match(url,/\/3\/tv\/\d+\?(language=ru-RU&)?append_to_response=aggregate_credits/,'a TV Film is never asked by the movie endpoint');
   if(onTv)onTv();
   return typeof tv==='number'?res(tv):tv==='challenge'?res(403,'<title>Just a moment...</title>'):res(200,typeof tv==='string'?tv:JSON.stringify(tv));
  };
@@ -79,7 +81,7 @@ const idOf=(body,name)=>String([...body.aggregate_credits.cast,...body.aggregate
 
 // ---- recorded responses: Tess (tv 8042) and War and Peace (tv 64099), each with an UNtrusted movie id as in production ----
 for(const [tv,director,actors] of [['8042','David Blair',['Gemma Arterton','Eddie Redmayne','Hans Matheson']],['64099','Tom Harper',['Paul Dano','Lily James','James Norton']]]){
- const body=recorded(tv),lb=page([director],actors);
+ const body=recorded(tv),lb=page([director],actors,tv);
  const w=await prepared({tv,movie:{id:'999',trusted:0}},lb);
  const existing=idOf(body,actors[0]);
  await mutatePerson(w.env,{id:'person:tmdb_actor/'+existing,expectedRevision:0,at:T,person:{roleId:'tmdb_actor/'+existing,contractVersion:1,aliases:[{kind:'name',value:actors[0]}]}});
@@ -95,7 +97,7 @@ for(const [tv,director,actors] of [['8042','David Blair',['Gemma Arterton','Eddi
  assert.ok(films(w.file).every(row=>!row.person_id.includes('tmdb_')),'no TMDB credit is written');
  assert.equal(films(w.file).length,4);
  assert.equal(liveRow(w.file).status,'complete');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE source IN ('tmdb','wikidata') AND part<>'release'")[0].n,0,'TMDB TV is not an enrichment source');
+ assert.deepEqual(rows(w.file,"SELECT status,reason FROM catalog_enrichment_state WHERE source='tmdb' AND part='credits'"),[{status:'not_applicable',reason:'tv_credits_from_letterboxd'}],'TMDB TV is never a credit source');
 }
 
 // ---- namesakes: a guest of one episode with the same original name, or a second director, keeps the pair unlinked ----
@@ -130,8 +132,9 @@ for(const [label,tv,reason] of [['no aggregate_credits',{id:8042},'name_link_no_
  const w=await prepared({},lb);
  await quiet(()=>step(w,net({lb,onTv:()=>swap(w,'7')}),at(11)));
  assert.equal(claims(w.file).length,0);
- assert.deepEqual([liveRow(w.file).status,liveRow(w.file).reason],['due','name_link_pending']);
- const probe=net({lb,tv:404});
+ // the TV id is in the anchor set (ADR 0327), so the step is fenced as a whole and the next pass reads the new anchor
+ assert.deepEqual([liveRow(w.file).status,liveRow(w.file).reason],['due',null]);
+ const probe=net({lb:page(['David Blair'],['Gemma Arterton'],'7'),tv:404});
  await quiet(()=>step(w,probe,at(12)));
  await quiet(()=>step(w,probe,at(13)));
  assert.ok(probe.tmdb[0].includes('/tv/7?'),probe.tmdb[0]);

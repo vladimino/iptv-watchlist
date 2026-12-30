@@ -28,6 +28,11 @@ import {personalTouchStatements} from './personal-updated.js';
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
 export {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier};
+// The Film's trusted TMDB movie ids, and the token `tv:<id>` of a series with no movie id (ADR 0327): only a title proof may name the latter.
+const titleAnchors=rows=>{
+ const movies=rows.filter(row=>row.scheme==='tmdb').map(row=>String(row.value)),series=rows.filter(row=>row.scheme==='tmdb_tv');
+ return {trustedTmdb:movies,trustedTvToken:!movies.length&&series.length===1?'tv:'+series[0].value:null};
+};
 const TMDB_IDENTITY=/^tmdb:[1-9]\d{0,11}$/;
 const SOURCE=/^[a-z][a-z0-9_]{0,39}$/;
 const RESERVED=new Set(['owner','dictionary','reviewed']);
@@ -125,12 +130,12 @@ export async function readFilmSnapshot(env,id){
    one(db,'SELECT schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at FROM film_metadata WHERE film_id=?',[filmId]),
    one(db,'SELECT metadata_at,synopsis_fetched_at,people_names_version,people_localized_at FROM film_sync_state WHERE film_id=?',[filmId]),
    one(db,'SELECT 1 AS present FROM watchlist_film WHERE film_id=?',[filmId]),
-   many(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[filmId]),
+   many(db,"SELECT scheme,value FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv') AND trusted=1 AND conflicting=0",[filmId]),
    many(db,"SELECT source,value,source_version,provenance_json,request_id,observed_at FROM film_localization_source WHERE film_id=?",[filmId]).catch(error=>{if(/no such table/i.test(String(error?.message||error)))return [];throw error;}),
    // ADR 0214 (AIR-631): null while migration 0049 is absent (today's behaviour); a present control row at `off` reads only the mode; an unreadable control or field table fails the write closed.
    readProvenance(db,filmId),
   ]);
-  return {provenance,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),metadata,sync,member:!!member,trustedTmdb:tmdb.map(row=>String(row.value)),sources};
+  return {provenance,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),metadata,sync,member:!!member,...titleAnchors(tmdb),sources};
  }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
 }
 
@@ -231,8 +236,8 @@ export function planFilmFacts(snapshot,input){
   const wanted=String(filmIn.originalTitle).trim();
   const currentCarrier=readTitleSource(identityDim);
   const currentSource=currentCarrier?.source||titleSourceOf(identityDim);
-  const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:snapshot.trustedTmdb||[]}):null;
-  const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??null;
+  const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:[...(snapshot.trustedTmdb||[]),...(snapshot.trustedTvToken?[snapshot.trustedTvToken]:[])]}):null;
+  const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??snapshot.trustedTvToken??null;
   // Named title refusals (protected / untrusted / lower rank) share one classifier so same-value and replace paths cannot silently diverge.
   // Strong reviewed/owner identity refuses ANY automatic same-value or replace write (including higher-rank adoption / same-rank attestation); blank fill stays separate below.
   const titleSkipReason=()=>{
