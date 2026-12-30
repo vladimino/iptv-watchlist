@@ -19,8 +19,8 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 const measure=async loader=>{catalogReads=0;statements=0;const snapshot=await loader(world.env);return {snapshot,catalogReads,statements};};
 const NOW=Date.now();
 
-// A real stored queue exists (written by the legacy `queue/reconcile`). The pending page no longer reads it (AIR-892): no statement, no catalog read, an absent queue.
-assert.equal((await world.api('queue/reconcile',{})).status,200);
+// A stored queue document of the retired runner still exists. The pending page no longer reads it (AIR-892): no statement, no catalog read, an absent queue.
+await world.env.BUCKET.put('enrichment/prediction-queue.json',JSON.stringify({hotPending:['tmdb_1'],coldPending:[],pending:['tmdb_1']}));
 const after=await measure(queueOnly);
 assert.equal(after.statements,0);assert.equal(after.catalogReads,0);
 assert.equal(after.snapshot.queueStatus,'not_recorded');assert.equal(after.snapshot.queue,null);

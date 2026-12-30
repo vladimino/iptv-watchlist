@@ -129,12 +129,12 @@ The Admin `pin` and its content digest were removed with the snapshot. The consu
 | `PublishedEpg.memberTmdbOwners` and its cache | Retired (AIR-858); `tests/film-search-s10-retirement.mjs` fails if it returns | Its trust rule stays in `memberSourceRefs`, which the publisher uses for typed source references |
 | Admin snapshot decoding of shows | Retired (E5e) | |
 | `PublishedEpg.isMember` | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if it returns | It had no caller |
-| `completedShowsByTmdb` | Live | Only the Prediction queue still uses it (AIR-1154). Finds and coverage moved to the `film.id` read in AIR-1155; `tests/availability-reader.mjs` fails if they return. `withCompletedShows` stays as the record overlay, fed by that read |
-| Show decoding in the Prediction queue (`src/enrichment.js`) | Live | The `film.id` relations (E5b) are dormant; the decoding goes in AIR-1154, after the cutover (AIR-891) |
+| `completedShowsByTmdb` | Retired (AIR-892, AIR-1154); `tests/legacy-prediction-runner-retired.mjs` fails if it returns | Finds and coverage read the showings by `film.id` (AIR-1155) |
+| Show decoding in the Prediction queue (`src/enrichment.js`) | Retired (AIR-892, AIR-1154); the same test fails if `buildPredictionQueue`, `predictionPriority` or `queueFilmProjection` return | The legacy runner and its queue were removed; Prediction selects by `film.id` |
 | Show reads of Discovery's Hot rows (`nextHotRows`) | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if they return | `hot` in `nextHotPredictions` is now the Prediction queue's hot lane, so it is `true` on every row. Before, it was recomputed from the admission payload's shows and could be `false`, or `null` for a Film that could not be composed |
 | `sealedMemberTmdb` as a binding input | Retired (AIR-861); `tests/availability-source-refs.mjs` fails if it returns | A Film is assignable only by the shared resolver over its typed references; the sealed programme document and the admission record are no longer a Film test |
 | `scripts/availability-parity.mjs` and its test | Kept | It compares the live legacy answers with the `film.id` read; it goes with the last of them |
-| `discovery_admission` show fields | Live | Under the D1 published run Finds and the film page already take showings from the completed programme only, but the in-process R2 form and the Prediction queue's non-authoritative path still read a record's own `shows`, and no typed `film.id` replacement has switched those readers (AIR-1154) |
+| `discovery_admission` show fields | Live | Under the D1 published run Finds and the film page already take showings from the completed programme only, but the in-process R2 form still reads a record's own `shows` |
 | v1 tables `film_show`, `film_generation`, `film_epg_last_airing` and view `published_film_show` | Retired (AIR-860; migration 0121 applied 30 Dec 2026) | Code, tables and rows are gone ([evidence](../../evidence/d1-migration/air-860-0121-apply-2026-12-30.md)) |
 
 ## Finds and coverage by `film.id` (AIR-1155)

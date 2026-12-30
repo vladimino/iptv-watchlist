@@ -30,7 +30,7 @@ const examples=[
  {n:23,title:'Mirror reconciliation',files:['tests/published-epg-completed.mjs']},
  {n:24,title:'Revert after an assignment',files:['tests/published-epg-completed.mjs']},
  {n:25,title:'Catalog reader unavailable',files:['tests/programme-catalog-route.mjs']},
- {n:26,title:'One source of availability',files:['tests/prediction-queue-hotenteredat.mjs','tests/catalog-completed-d1.mjs','tests/film-person-reader.mjs']},
+ {n:26,title:'One source of availability',files:['tests/catalog-completed-d1.mjs','tests/film-person-reader.mjs']},
  {n:27,title:'Aliases stay with the identity',files:['tests/catalog-availability-writes.mjs']},
  {n:28,title:'Revalidation reconfirms',files:['tests/discovery-revalidation.mjs']},
  {n:29,title:'A verified duration is not chaining',files:['tests/discovery-revalidation.mjs','tests/discovery-slot-assignment.mjs']},

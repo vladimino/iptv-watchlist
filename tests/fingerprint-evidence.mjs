@@ -158,90 +158,6 @@ assert.deepEqual(kept.issues,[{path:'fingerprint.evidence.execution.payoff',code
 
 {
 const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Heist'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
-// The submit path on batch runner v2 (ADR 0167), D1 mode: D1 holds the pointers, R2 the immutable bodies and the mutable mirrors read below.
-const w=await flowWorld({films:3,extra:()=>({title:'Heat',year:1995,genres:['Crime'],synopsis:'A crew plans a robbery.',directors:['Michael Mann'],actors:['Al Pacino'],runtime:170})});
-const records=w.records,call=code=>vm.runInContext(code,w.ctx);
-const api=async(path,body,method='POST')=>{const response=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/'+path,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),w.env);return {status:response.status,data:await response.json()};};
-const {start:started}=await w.reconcileAndStart();assert.equal(started.status,200,JSON.stringify(started.data).slice(0,200));const start=started.data;
-const ids=start.films.map(film=>film.filmId);assert.equal(ids.length,3);
-const submit=body=>api('batch/submit',{runId:start.runId,epoch:start.lease.epoch,items:[body]});
-let result=(await submit({filmId:ids[0],fingerprint:legacy,prediction})).data;
-assert.equal(result.results[0].status,'created');
-const legacyBody=records.get('enrichment/films/'+ids[0]+'/fingerprints/'+records.get('enrichment/films/'+ids[0]+'/fingerprint.json').fingerprintHash+'.json');
-assert.equal(Object.hasOwn(legacyBody,'evidence'),false);
-assert.equal(await call('contentHash')({...legacy,filmId:ids[0]}),legacyBody.fingerprintHash);
-result=(await submit({filmId:ids[1],fingerprint:heistOnly,prediction:{...prediction,confidenceAssessment:{assessmentVersion:1,level:'high',status:'evidenced',reasonCodes:[],coverage:{},fingerprintHash:'ff'.repeat(32)}}})).data;
-assert.equal(result.results[0].status,'created',JSON.stringify(result.results[0]));
-const storedPointer=records.get('enrichment/films/'+ids[1]+'/fingerprint.json');
-const storedBody=records.get('enrichment/films/'+ids[1]+'/fingerprints/'+storedPointer.fingerprintHash+'.json');
-assert.deepEqual(storedBody.evidence,heistOnly.evidence);
-assert.equal(storedBody.fingerprintHash,await call('contentHash')({...heistOnly,filmId:ids[1]}));
-const predictionBundle=records.get('enrichment/films/'+ids[1]+'/predictions.json').current;
-assert.equal(predictionBundle.confidence,prediction.confidence);
-assert.equal(predictionBundle.confidenceAssessment.fingerprintHash,storedPointer.fingerprintHash);
-assert.notEqual(predictionBundle.confidenceAssessment.fingerprintHash,'ff'.repeat(32));
-const legacyPrediction=records.get('enrichment/films/'+ids[0]+'/predictions.json').current;
-assert.equal(legacyPrediction.confidence,prediction.confidence);
-assert.equal(legacyPrediction.confidenceAssessment.status,'legacy');
-assert.equal(legacyPrediction.confidenceAssessment.level,'low');
-assert.equal(legacyPrediction.confidenceAssessment.fingerprintHash,records.get('enrichment/films/'+ids[0]+'/fingerprint.json').fingerprintHash);
-async function versionOf(filmId){
- const current=records.get('enrichment/films/'+filmId+'/predictions.json').current;
- const body=records.get(current.r2Key);
- const versionBody=plain(call('predictionVersionBody')(current));
- assert.equal(current.contentSha256,await call('contentHash')(versionBody));
- assert.deepEqual(plain(body),versionBody);
- assert.equal(Object.hasOwn(body,'r2Key'),false);
- assert.equal(Object.hasOwn(body,'contentSha256'),false);
- assert.equal(Object.hasOwn(body,'replacedAt'),false);
- return {current,body};
-}
-const evidencedVersion=await versionOf(ids[1]);
-assert.equal(evidencedVersion.body.confidenceAssessment.fingerprintHash,storedPointer.fingerprintHash);
-assert.notEqual(evidencedVersion.body.confidenceAssessment.fingerprintHash,'ff'.repeat(32));
-const legacyVersion=await versionOf(ids[0]);
-assert.equal(legacyVersion.body.confidenceAssessment.status,'legacy');
-assert.equal(legacyVersion.body.confidenceAssessment.level,'low');
-assert.equal(legacyVersion.body.confidenceAssessment.fingerprintHash,records.get('enrichment/films/'+ids[0]+'/fingerprint.json').fingerprintHash);
-const legacyPointerKey='enrichment/films/'+ids[0]+'/fingerprint.json';
-const legacyPointer=structuredClone(records.get(legacyPointerKey));
-const legacyBodyKey='enrichment/films/'+ids[0]+'/fingerprints/'+legacyPointer.fingerprintHash+'.json';
-const legacyImmutable=structuredClone(records.get(legacyBodyKey));
-result=(await submit({filmId:ids[2],fingerprint:payoffOnly,prediction})).data;
-assert.equal(result.results[0].status,'validation_failure');
-assert.equal(result.results[0].validation.stage,'fingerprint_schema');
-assert.ok(result.results[0].validation.issues.some(issue=>issue.path==='fingerprint.evidence.execution.payoff'&&issue.code==='invalid_ref'));
-assert.equal(records.has('enrichment/films/'+ids[2]+'/fingerprint.json'),false);
-const closed=await api('complete',{runId:start.runId,reason:'external_termination'});
-assert.equal(closed.status,200,JSON.stringify(closed.data));
-assert.equal(closed.data.status,'partial');
-const profile2={version:2,profileHash:'p2',profile:{ratingScale:'Half stars'}};records.set('enrichment/profile/versions/2.json',profile2);await PredictionD1.saveMutable(w.env,'enrichment/profile/current.json',profile2);
-assert.equal((await api('queue/reconcile',{})).status,200);
-const restarted=await api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'manual'});assert.equal(restarted.status,200,JSON.stringify(restarted.data).slice(0,300));const again=restarted.data;
-const reusedItem=again.films.find(item=>item.filmId===ids[0]);
-assert.equal(reusedItem.plan,'prediction_only');
-assert.equal(reusedItem.fingerprint.fingerprintHash,legacyPointer.fingerprintHash);
-const reused=(await api('batch/submit',{runId:again.runId,epoch:again.lease.epoch,items:[{filmId:ids[0],prediction:{...prediction,confidence:'high',confidenceAssessment:{assessmentVersion:1,level:'high',status:'evidenced',reasonCodes:[],coverage:{},fingerprintHash:'ff'.repeat(32)}}}]} )).data;
-assert.equal(reused.results[0].status,'recalculated',JSON.stringify(reused.results[0]));
-assert.deepEqual(records.get(legacyPointerKey),legacyPointer);
-assert.deepEqual(records.get(legacyBodyKey),legacyImmutable);
-const reusedBundle=records.get('enrichment/films/'+ids[0]+'/predictions.json').current;
-assert.equal(reusedBundle.confidence,'high');
-assert.equal(reusedBundle.confidenceAssessment.status,'legacy');
-assert.equal(reusedBundle.confidenceAssessment.level,'low');
-assert.equal(reusedBundle.confidenceAssessment.fingerprintHash,legacyPointer.fingerprintHash);
-assert.notEqual(reusedBundle.confidenceAssessment.fingerprintHash,'ff'.repeat(32));
-const reusedVersion=await versionOf(ids[0]);
-assert.equal(reusedVersion.body.confidenceAssessment.fingerprintHash,legacyPointer.fingerprintHash);
-assert.equal(reusedVersion.body.fingerprintHash,legacyPointer.fingerprintHash);
-// AIR-558: a submit no longer writes the view index (it is derived from D1); the fixture entry stands in for that derivation of the stored film.
-records.set('enrichment/view-index.json',{[ids[1]]:{prediction:records.get('enrichment/films/'+ids[1]+'/predictions.json').current,fingerprintHash:storedPointer.fingerprintHash,impactFeatures:call('fingerprintImpactFacet')(storedBody)}});
-const viewed=(await api('view',undefined,'GET')).data.films[ids[1]].prediction;
-assert.equal(viewed.confidenceAssessment.fingerprintHash,storedPointer.fingerprintHash);
-assert.equal(viewed.fingerprintHash,storedPointer.fingerprintHash);
-assert.equal(Object.hasOwn(records.get('enrichment/view-index.json')[ids[1]].impactFeatures,'evidence'),false);
-assert.equal(call('fingerprintCurrent')(storedPointer),true);
-
 }
 const proposal=fs.readFileSync('docs/reference/scheduled-tasks.md','utf8');
 assert.match(proposal,/### Fingerprint evidence instruction in the live hourly task \(AIR-335, 2026-11-03\)/);
@@ -284,4 +200,4 @@ assert.equal(globalVerdict.reason,'transition_global');
 assert.equal(globalVerdict.migration,'global');
 assert.equal(call('fingerprintTransitionIssue')({transitionSchemaVersion:1,axis:'fingerprint_prompt',from:1,to:2,scope:'identity',changes:[{kind:'prompt_revised'}],selectors:[]},null,vocabulary,()=>'unused'),'identity_change_not_compatible');
 
-console.log('fingerprint evidence: optional map, aggregate, metadata facts, legacy hash and submit passed');
+console.log('fingerprint evidence: optional map, aggregate, metadata facts, legacy hash and compatibility passed');
