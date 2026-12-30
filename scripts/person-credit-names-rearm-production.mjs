@@ -3,14 +3,17 @@
 // deployed Worker fetches the TMDB movie itself and names the Persons that were stored before names were kept (PR #1934).
 // It fetches nothing and writes no Person. Its only write is the producer's own inbox signal row `source_changed` / tmdb /
 // credits (emitStatement), consumed by the drain under its usual guards: core, localization and Letterboxd rows are not
-// reopened. No priority is changed. DORMANT: merging this file authorizes no run.
+// reopened. No priority is changed.
+// AIR-1287 (--cause air_1287_stale_credits, --films only): the same signal under its own cause arms a listed Film once more, with or without a nameless Person, so that the fresh TMDB list removes the credits it no
+// longer names (ADR 0323). DORMANT: merging this file authorizes no run.
 //
 //   --dry-run   writes NOTHING; reports the Films that would be armed and why the others are not.
 //   --apply     needs --confirm apply, --at, --operator-sha256 (of this exact file) and --limit (up to MAX_LIMIT). It never
 //               holds more than MAX_OUTSTANDING armed and unfinished Films; run it again as they settle.
 //   --withdraw  needs --confirm withdraw and --operator-sha256; closes the signals the drain has not consumed.
 //   Selection: every Film by id (--after <filmId> resumes), or exactly --films id,id.
-// Idempotent: a Film that already carries this operator's digest is never armed again. See docs/runbooks/person-credit-names-rearm.md.
+//   --cause     air_1194_credit_names (default) or air_1287_stale_credits; the digest, outstanding count and --withdraw are per cause.
+// Idempotent: a Film that already carries the digest of this cause is never armed again (the default cause also skips one that carries the AIR-1287 digest). See docs/runbooks/person-credit-names-rearm.md.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,12 +29,14 @@ const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/person-credit-names-rearm-production.mjs');
 export const operatorSha256=()=>createHash('sha256').update(fs.readFileSync(OPERATOR_PATH)).digest('hex');
 export const CAUSE='air_1194_credit_names';
+export const STALE_CAUSE='air_1287_stale_credits';
+const CAUSES=[CAUSE,STALE_CAUSE];
 export const MAX_LIMIT=1000;
 // Armed rows keep their original due time, so the drain serves them before newer work of their class: the ceiling bounds that wait.
 export const MAX_OUTSTANDING=1000;
 export const PAGE=200;
 export const WRITE_BATCH=50;
-export const causeDigest=filmId=>createHash('sha256').update(CAUSE+':'+filmId).digest('hex');
+export const causeDigest=(filmId,cause=CAUSE)=>createHash('sha256').update(cause+':'+filmId).digest('hex');
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const TERMINAL="('complete','complete_with_gaps')";
 const OURS="s.kind='source_changed' AND s.source='tmdb' AND s.part='credits'";
@@ -61,10 +66,12 @@ const refuse=()=>{throw stop('dry_run_write');};
 const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=statement=>({first:()=>statement.first(),all:()=>statement.all(),run:refuse});return {...guard(inner),bind:(...params)=>guard(inner.bind(...params))};},batch:refuse});
 
 // -> {reason} (not armed) or the facts of an eligible Film
-export function classify(facts,{universal}){
- if(!Number(facts.nameless))return {reason:'no_nameless_person'};
+export function classify(facts,{universal,cause=CAUSE}){
+ // AIR-1287 re-reads a listed Film for the credits TMDB dropped, whether or not a Person lacks a name
+ if(cause===CAUSE&&!Number(facts.nameless))return {reason:'no_nameless_person'};
  if(Number(facts.redirected))return {reason:'redirected'};
- if(facts.signal_digest===causeDigest(facts.film_id))return {reason:'already_armed'};
+ // the two causes share one inbox row, so an AIR-1287 digest also answers for AIR-1194: that re-read named the Persons
+ if([cause,STALE_CAUSE].some(known=>facts.signal_digest===causeDigest(facts.film_id,known)))return {reason:'already_armed'};
  if(facts.signal_state==='pending')return {reason:'signal_pending'};
  if(Number(facts.tmdb)!==1)return {reason:'no_tmdb_anchor'};
  if(Number(facts.disagreement))return {reason:'identity_disagreement'};
@@ -91,16 +98,17 @@ async function* pages(db,{films,after}){
 }
 
 // Armed and not finished: the signal waits, or a credits/tmdb row is due (a transport retry included). A stopped row does not count.
-export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.source='tmdb' AND r.status IN ('due','deferred_repair')))`,[CAUSE]))[0]?.n);
+export const outstanding=async(db,cause=CAUSE)=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.source='tmdb' AND r.status IN ('due','deferred_repair')))`,[cause]))[0]?.n);
 
-export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}){
+export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null,cause=CAUSE}){
+ if(!CAUSES.includes(cause)||(cause===STALE_CAUSE&&!films))throw stop('usage');
  const control=await readControl({DB:db});
  if(control?.state!=='active')throw stop('catalog_enrichment_not_active',{state:control?.state??null});
  const capability=await readUniversal({DB:db});
  if(capability.schema==='malformed'||capability.schema==='unavailable')throw stop('universal_'+capability.schema);
  const cooling=await createCoordinator({DB:db},{caller:'air-1194-credit-names-rearm',traffic:false}).peek('tmdb');
  const cooldown=!!(cooling.skip||cooling.wouldSkip);
- const before=await outstanding(db);
+ const before=await outstanding(db,cause);
  // `nameless` counts Film-Person pairs: a Person of two Films is counted twice
  const totals={examined:0,eligible:0,armed:0,nameless:0,linkFilms:0},skipped={},list=[];
  const room=apply?Math.max(0,MAX_OUTSTANDING-before):Infinity;
@@ -114,7 +122,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
   for(const filmId of ids){
    if(totals.eligible>=bound){done=false;break;}
    const row=facts.get(filmId);
-   const found=row?classify(row,{universal:capability.enabled}):{reason:'no_film'};
+   const found=row?classify(row,{universal:capability.enabled,cause}):{reason:'no_film'};
    totals.examined++;cursor=filmId;
    if(found.reason){skipped[found.reason]=(skipped[found.reason]||0)+1;if(films)list.push({filmId,reason:found.reason});continue;}
    totals.eligible++;totals.nameless+=found.nameless;if(found.link)totals.linkFilms++;
@@ -123,9 +131,9 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
   if(apply)for(let i=0;i<chosen.length&&!stopped;i+=WRITE_BATCH){
    const part=chosen.slice(i,i+WRITE_BATCH);
    try{
-    await writeDb.batch(part.map(filmId=>{const [sql,params]=emitStatement({kind:'source_changed',subject:filmId,source:'tmdb',part:'credits',digest:causeDigest(filmId),cause:CAUSE,at});return writeDb.prepare(sql).bind(...params);}));
+    await writeDb.batch(part.map(filmId=>{const [sql,params]=emitStatement({kind:'source_changed',subject:filmId,source:'tmdb',part:'credits',digest:causeDigest(filmId,cause),cause,at});return writeDb.prepare(sql).bind(...params);}));
     const back=new Map((await rowsOf(db,`SELECT s.subject AS film_id,s.cause_digest AS digest FROM enrichment_signal s WHERE ${OURS} AND s.subject IN (SELECT value FROM json_each(?))`,[JSON.stringify(part)])).map(row=>[row.film_id,row.digest]));
-    const wrong=part.find(filmId=>back.get(filmId)!==causeDigest(filmId));
+    const wrong=part.find(filmId=>back.get(filmId)!==causeDigest(filmId,cause));
     if(wrong)stopped={reason:'readback_mismatch',filmId:wrong};
     else{totals.armed+=part.length;armedThrough=part.at(-1);}
    }catch(error){stopped={reason:normalize(error).reason,filmId:part[0]};}
@@ -133,20 +141,20 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
   if(!stopped)armedThrough=cursor;
   if(stopped||!done)break;
  }
- return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{}:{next:apply?armedThrough:cursor}),universal:capability.enabled,cooldown,outstandingBefore:before,totals,skipped,films:list};
+ return {operation:apply?'apply':'dry-run',cause,complete:done&&!stopped,stopped,...(films?{}:{next:apply?armedThrough:cursor}),universal:capability.enabled,cooldown,outstandingBefore:before,totals,skipped,films:list};
 }
 
 // Closes the signals the drain has not consumed and frees their digest, so a later apply may arm them again. A consumed signal
 // has already reopened its rows, which then settle by itself in the ordinary order.
-export async function withdraw({db,writeDb}){
+export async function withdraw({db,writeDb,cause=CAUSE}){
  const where="kind='source_changed' AND source='tmdb' AND part='credits' AND cause_ref=? AND state='pending'";
- const films=(await rowsOf(db,`SELECT subject FROM enrichment_signal WHERE ${where} ORDER BY subject`,[CAUSE])).map(row=>row.subject);
- await writeDb.prepare(`UPDATE enrichment_signal SET state='consumed',acked_version=version,cause_digest=NULL,retry_at=NULL WHERE ${where}`).bind(CAUSE).run();
- const left=Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal WHERE ${where}`,[CAUSE]))[0].n);
- return {operation:'withdraw',complete:left===0,stopped:left===0?null:{reason:'readback_mismatch'},withdrawn:films.length,outstanding:await outstanding(db)};
+ const films=(await rowsOf(db,`SELECT subject FROM enrichment_signal WHERE ${where} ORDER BY subject`,[cause])).map(row=>row.subject);
+ await writeDb.prepare(`UPDATE enrichment_signal SET state='consumed',acked_version=version,cause_digest=NULL,retry_at=NULL WHERE ${where}`).bind(cause).run();
+ const left=Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal WHERE ${where}`,[cause]))[0].n);
+ return {operation:'withdraw',cause,complete:left===0,stopped:left===0?null:{reason:'readback_mismatch'},withdrawn:films.length,outstanding:await outstanding(db,cause)};
 }
 
-const OPTIONS={'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--at':'at','--after':'after','--limit':'limit','--films':'films'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--at':'at','--after':'after','--limit':'limit','--films':'films','--cause':'cause'};
 export function parseArgs(argv){
  const usage=(reason='usage')=>{throw new OperatorStop(reason,2);};
  const args=argv.slice(2),parsed={},commands=[];
@@ -164,7 +172,10 @@ export function parseArgs(argv){
  if(parsed.films!==undefined&&parsed.after!==undefined)usage();
  const films=parsed.films===undefined?null:[...new Set(parsed.films.split(','))];
  if(films&&films.some(id=>!id.startsWith('film:')))usage();
- const params={after:parsed.after??'',films,limit:parsed.limit===undefined?null:Number(parsed.limit)};
+ const cause=parsed.cause??CAUSE;
+ if(!CAUSES.includes(cause))usage();
+ if(cause===STALE_CAUSE&&command!=='withdraw'&&!films)usage('films_required');
+ const params={cause,after:parsed.after??'',films,limit:parsed.limit===undefined?null:Number(parsed.limit)};
  if(command==='dry-run'){
   if(parsed.confirm!==undefined||parsed.at!==undefined||parsed.operatorSha256!==undefined)usage();
   return {command,params};
@@ -198,7 +209,7 @@ export async function runRearmProduction({argv=process.argv,env=process.env,fetc
    if(writes)ctx.bookmark=await readBookmark(target,paced);
   }
   const db=readOnly(unbound(binding)),writeDb=writes?unbound(binding):null;
-  const result=command==='withdraw'?await withdraw({db,writeDb}):await rearm({db,writeDb,apply:writes,...params,at:params.at??null});
+  const result=command==='withdraw'?await withdraw({db,writeDb,cause:params.cause}):await rearm({db,writeDb,apply:writes,...params,at:params.at??null});
   return {exit:result.stopped?3:0,result:{...result,writeState:ctx.writeState,operatorSha256:operatorSha256(),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{})}};
  }catch(error){
   const stopError=normalize(error);
