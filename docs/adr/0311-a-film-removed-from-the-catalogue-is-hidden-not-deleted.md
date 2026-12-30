@@ -229,7 +229,7 @@ The documentaries and concert recordings retired by [ADR 0172](0172-retired-film
 
 ## Amendment 2 (2026-12-30): «Лимб» does not ask about a removed Film
 
-**Status:** Accepted (owner). **Approval source:** owner decision of 30 December 2026, to be recorded on the pull request that adds this amendment. The owner chose «Не спрашивать вовсе»: «Если название, год и длина совпали с убранным фильмом, в разбор она не попадает; вернёшь фильм, и она снова появится».
+**Status:** Accepted (owner). **Approval source:** [owner decision of 30 December 2026](https://github.com/vladimino/iptv-watchlist/pull/2537#issuecomment-8207857758). The owner chose «Не спрашивать вовсе»: «Если название, год и длина совпали с убранным фильмом, в разбор она не попадает; вернёшь фильм, и она снова появится».
 
 - **Queue.** A «Лимб» record whose title, year and length agree with a removed Film is not in the unresolved list. It is derived at each read; no decision is written, so a restore brings the record back.
 - **Elsewhere in «Лимб».** A removed movie that still comes up (the owner's own search, a record that does not agree in all three) is named as removed, never as missing from the catalogue.
