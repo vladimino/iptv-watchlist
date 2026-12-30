@@ -1,0 +1,83 @@
+// ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
+import {database,one} from './film-person-authority.js';
+import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
+import {listCollections,readCollection} from './collections-read.js';
+import {importReport,runImportStep,startImport} from './collections-import.js';
+import {MEMBER_FILTERS,PROGRESS_FILTERS} from './domain/collections.js';
+
+const STATUS={collection_invalid:400,collection_unknown:404,collection_film_unknown:404,collection_source_unknown:404,collection_import_unknown:404,collection_import_item_unknown:404,
+ collection_conflict:409,collection_import_conflict:409,collection_import_closed:409,collection_import_pending:409,collection_write_conflict:409,collections_filter_unavailable:409,collections_too_large:413,collections_unavailable:503};
+// -> {status,body}. A failure that is not a typed Collections refusal is unavailable storage, never an empty answer.
+export async function collectionAnswer(work){
+ try{return {status:200,body:await work()};}
+ catch(error){
+  const code=error instanceof CollectionsError?error.code:'collections_unavailable';
+  if(!(error instanceof CollectionsError))console.error(JSON.stringify({event:'collections_failed',code:String(error?.code||error?.name||'error').slice(0,60)}));
+  return {status:STATUS[code]??503,body:{error:code,...(error instanceof CollectionsError?{message:error.message}:{})}};
+ }
+}
+
+// The filters of a query or of tool arguments, typed by their name. An unknown value is passed on and refused by the read model.
+const BOOLEAN=new Set(['completed','overHalf','watched','rated','watchlist']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
+export function collectionFilters(source,names){
+ const out={};
+ for(const name of names){
+  const value=source[name];
+  if(value===undefined||value===null)continue;
+  if(BOOLEAN.has(name)){if(![true,false,'true','false'].includes(value))throw new CollectionsError('collection_invalid','filter '+name);out[name]=value===true||value==='true';}
+  else if(NUMBER.has(name)){if(!/^\d{1,9}$/.test(String(value)))throw new CollectionsError('collection_invalid','filter '+name);out[name]=Number(value);}
+  else out[name]=String(value);
+ }
+ return out;
+}
+export const OVERVIEW_FILTERS=[...Object.keys(PROGRESS_FILTERS),'programme','watchlist','release'];
+export const PAGE_FILTERS=Object.keys(MEMBER_FILTERS);
+const numberOr=(value,fallback)=>value===undefined||value===null?fallback:/^\d{1,9}$/.test(String(value))?Number(value):NaN;
+const sortOf=source=>({...(source.sort?{sort:String(source.sort)}:{}),...(source.direction?{direction:String(source.direction)}:{})});
+
+export const readOverview=(env,source={},deps={})=>listCollections(env,{filters:collectionFilters(source,OVERVIEW_FILTERS),...sortOf(source)},deps);
+export async function readOne(env,source,deps={}){
+ const page=await readCollection(env,{id:source.id,filters:collectionFilters(source,PAGE_FILTERS),...sortOf(source),offset:numberOr(source.offset,0),limit:numberOr(source.limit,50)},deps);
+ const imports=await readImportList(env,{collectionId:source.id});
+ return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
+}
+export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
+export const readImportReport=(env,{importKey,outcome,after,limit}={})=>importReport(env,{importKey,outcome:outcome||undefined,after:after||'',limit:numberOr(limit,100)});
+
+// The owner's commands. `ctx` is {origin:'site'|'mcp', readMovie}. Every command is a set-state or keyed by an id, so a repeated call repeats nothing.
+const COMMANDS={
+ create:{keys:['id','name'],run:(env,{id,name})=>createCollection(env,{id,name})},
+ rename:{keys:['collectionId','name'],run:(env,{collectionId,name})=>renameCollection(env,{id:collectionId,name})},
+ delete:{keys:['collectionId'],run:(env,{collectionId})=>deleteCollection(env,{id:collectionId})},
+ add:{keys:['collectionId','filmId'],run:(env,{collectionId,filmId},{origin})=>addManual(env,{collectionId,filmId,origin})},
+ exclude:{keys:['collectionId','filmId'],run:(env,{collectionId,filmId},{origin})=>excludeLocal(env,{collectionId,filmId,origin})},
+ restore:{keys:['collectionId','filmId'],run:(env,{collectionId,filmId})=>restoreLocal(env,{collectionId,filmId})},
+ exclude_global:{keys:['filmId'],run:(env,{filmId},{origin})=>excludeGlobal(env,{filmId,origin})},
+ restore_global:{keys:['filmId'],run:(env,{filmId})=>restoreGlobal(env,{filmId})},
+ import:{keys:['importKey','collectionId','source','items'],async run(env,{importKey,collectionId,source,items},{readMovie}){
+  const opened=await startImport(env,{importKey,collectionId,source,items});
+  const step=await runImportStep(env,{importKey},{readMovie});
+  return {changed:opened.changed||step.settled>0,step,...await importReport(env,{importKey,limit:200})};
+ }},
+ import_close:{keys:['importKey'],async run(env,{importKey}){
+  const out=await finishImport(env,{importKey,state:'closed'});
+  return {...out,...await importReport(env,{importKey,limit:200})};
+ }},
+};
+export async function runCollectionCommand(env,command,ctx){
+ const spec=command&&typeof command==='object'&&Object.hasOwn(COMMANDS,command.action)?COMMANDS[command.action]:null;
+ if(!spec||Object.keys(command).some(key=>key!=='action'&&!spec.keys.includes(key)))throw new CollectionsError('collection_invalid','command');
+ return spec.run(env,command,ctx);
+}
+// The state an MCP confirmation is bound to: the stored facts the chosen command would change.
+export async function collectionState(env,{collectionId,filmId,importKey}){
+ const db=database(env);
+ if(!db)throw new CollectionsError('collections_unavailable');
+ const collection=collectionId?await one(db,'SELECT id,name,updated_at FROM collection WHERE id=?',[collectionId]):null;
+ const film=filmId?(await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[filmId]))?.to_film_id??filmId:null;
+ const local=film&&collectionId?await one(db,'SELECT 1 AS hit FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]):null;
+ const manual=film&&collectionId?await one(db,'SELECT 1 AS hit FROM collection_manual_addition WHERE collection_id=? AND film_id=?',[collectionId,film]):null;
+ const global=film?await one(db,'SELECT 1 AS hit FROM collection_global_exclusion WHERE film_id=?',[film]):null;
+ const listed=importKey?await one(db,'SELECT state,collection_id,source_key FROM collection_import WHERE import_key=?',[importKey]):null;
+ return {collection:collection?{name:collection.name,updatedAt:collection.updated_at}:null,filmId:film,excluded:!!local,manual:!!manual,excludedGlobal:!!global,import:listed?{state:listed.state,collectionId:listed.collection_id,sourceKey:listed.source_key}:null};
+}
