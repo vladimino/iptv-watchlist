@@ -1783,7 +1783,7 @@ function eventFilmRefs(events){
  const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(['started','unstarted','anticipated','unanticipated'].includes(event.type))take(event,event.film,'id');
+  if(['started','unstarted','anticipated','unanticipated','collection'].includes(event.type))take(event,event.film,'id');
   else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
   else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
   else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
@@ -1900,7 +1900,7 @@ async function presentRemovedEventFilms(env,events){
  const refs=eventFilmRefs(events).map(ref=>({...ref,extra:ref.id}));
  for(const event of events||[]){
   if(Array.isArray(event?.stuckItems))for(const item of event.stuckItems)if(item?.kind==='film')refs.push({film:item,extra:item.id});
-  if(event?.type==='anticipated'||event?.type==='unanticipated')refs.push({film:event.film||(event.film={}),extra:event.filmId,event});
+  if(event?.type==='anticipated'||event?.type==='unanticipated'||event?.type==='collection'&&event.filmId)refs.push({film:event.film||(event.film={}),extra:event.filmId,event});
  }
  if(!refs.length)return;
  let removed;try{removed=await FilmRemoval.removedReferences(env);}catch{return;}
@@ -4053,7 +4053,9 @@ await Promise.allSettled([...work,census,typeof Monitor==='undefined'?Promise.re
 const counted=hourly.catch(()=>{}).then(()=>typeof refreshDisplayCounts==='function'?refreshDisplayCounts(env,{now:Date.now()}):undefined).catch(()=>{});execution.waitUntil(counted);
 // AIR-594 / ADR 0208 (amendment of 2026-12-26): the retry of undelivered Producer outcome Events. It asks no pause: the Producer reconcile may be skipped, a recorded fact is still published.
 execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.deliverProducerOutcomes==='function'?CanonicalProducerWorkflow.deliverProducerOutcomes(env):undefined).catch(()=>{}));
-execution.waitUntil(counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof AiringRarityMaintenance!=='undefined'?AiringRarityMaintenance.maintainAiringRarity(env,{now:Date.now()}):undefined)).catch(()=>{}));},
+const notified=counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof AiringRarityMaintenance!=='undefined'?AiringRarityMaintenance.maintainAiringRarity(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(notified);
+// ADR 0321 decision 8: the hourly milestone evaluation of all collections, after the Notification Center chain and not beside it (AIR-993). Held only by «stop all» ('collections' has no pause row of its own).
+execution.waitUntil(notified.then(()=>unlessHeld('collections',()=>typeof CollectionEvaluator!=='undefined'?CollectionEvaluator.sweepCollections(env,{now:Date.now()}):undefined)).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserReadCost(request,env,execution);}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran

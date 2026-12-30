@@ -40,7 +40,6 @@ const filmKey=id=>ENRICHMENT_KEY+'films/'+encodeURIComponent(String(id))+'/';
 const profileKey=ENRICHMENT_KEY+'profile/current.json';
 const diagnosticSnapshotKey=ENRICHMENT_KEY+'diagnostics/baseline.json';
 const ratingObservationsKey=ENRICHMENT_KEY+'diagnostics/rating-observations.json';
-const predictionQueueKey=ENRICHMENT_KEY+'prediction-queue.json';
 const isObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const isText=(x,max=500)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
 const isTextList=(x,max=30)=>Array.isArray(x)&&x.length<=max&&x.every(v=>isText(v));
@@ -1320,7 +1319,7 @@ function stepKeyClass(key){
  if(k.startsWith(ENRICHMENT_KEY+'batch-manifest/'))return 'batch_manifest';
  if(k.startsWith(ENRICHMENT_KEY+'batch-hold/'))return 'batch_stage';
  if(k.startsWith(ENRICHMENT_KEY+'films/'))return /\/(?:fingerprint|predictions)\.json$/.test(k)?'film_state':'film_other';
- if(k===predictionQueueKey)return 'queue';if(k.startsWith(ENRICHMENT_KEY+'diagnostics/')||k.includes('/diagnostic'))return 'diagnostics';
+ if(k.startsWith(ENRICHMENT_KEY+'diagnostics/')||k.includes('/diagnostic'))return 'diagnostics';
  if(k==='programme.json'||k.endsWith('/programme.json'))return 'programme';
  return 'other';
 }

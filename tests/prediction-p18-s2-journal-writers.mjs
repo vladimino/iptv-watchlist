@@ -2,7 +2,7 @@
 // path (prediction-d1 main, prediction-aux-d1 aux, prediction-recovery-intent recovery) over the REAL schema of
 // migration 0068. Proves: inactive mode writes no journal and serves unchanged; active mode journals reconstructible
 // evidence in the same atomic batch (guard first, commit head before the mutation, events last) for fingerprint,
-// pointer, lineage (incl. removals), retry_or_hold (queue diff), profile, run_record, lease (zero-event head), stage,
+// pointer, lineage (incl. removals), profile, run_record, lease (zero-event head), stage,
 // source_revision, manifest, outbox (admit/settle/fail/compact) and recovery_intent; replay is classified, a
 // conflicting commit head rolls the source write back, a fenced closure refuses the writers, coverage over the three
 // streams is exact, and a source audit enumerates every batch-writing function in the three writer modules.
@@ -62,17 +62,15 @@ const auxAuth=async(w)=>PredictionAux.readAuxAuthority(w.db,w.env);
  const w=await world();
  await PredictionD1.saveMutable(w.env,'enrichment/profile/current.json',{version:2,profileHash:'ph2',updatedAt:'2026-12-01T00:00:00.000Z',lineage:null});
  await PredictionD1.saveMutable(w.env,'enrichment/films/tmdb_7/fingerprint.json',w.fingerprint);
- const head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:2,retryAt:5,kind:'parse_error'}}});
  const aux=await auxAuth(w);
  await PredictionAux.mergeStage(w.db,aux,cur=>({items:[{filmId:'tmdb_7',itemDigest:'digest-0',origin:{runId:'r0'},body:'x'}],updatedAt:cur.updatedAt}),{measure:item=>10,guard:GUARD});
  const c=w.counts();
  assert.equal(c.commits,0,'inactive: no commit head is written');assert.equal(c.journal,0,'inactive: no journal row is written');
- assert.equal(c.aux,2,'inactive: the aux generation is unchanged');assert.ok(c.main>=3,'inactive: main writes still bump the domain generation as before');
+ assert.equal(c.aux,2,'inactive: the aux generation is unchanged');assert.ok(c.main>=2,'inactive: main writes still bump the domain generation as before');
  assert.equal((await PredictionD1.routeRead(w.env,'enrichment/films/tmdb_7/fingerprint.json')).value.fingerprintHash,'h1','inactive: serving reads are unchanged');
 }
 
-// ---- 2. Active main stream: fingerprint (same-content new generation), pointer/lineage (+removals), queue diff,
+// ---- 2. Active main stream: fingerprint (same-content new generation), pointer/lineage (+removals),
 // profile, run, lease head; replay classification; exact three-stream coverage after aux + recovery below. ----
 const W=await world();
 {
@@ -104,15 +102,6 @@ const W=await world();
  assert.ok(pointers.some(e=>e.kind==='removed'),'dropping the pointer is journaled as removed');
  // Restore a pointer for the recovery section (its token names this version).
  await PredictionD1.saveMutable(W.env,'enrichment/films/tmdb_7/predictions.json',{current:cur,history:[]});
- // Queue retry diff: add, change, remove.
- let head=await PredictionD1.openQueue(W.env);
- await PredictionD1.writeQueue(W.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:2,retryAt:100,kind:'parse_error'},tmdb_8:{attempts:10,retryAt:200,kind:'validation_error'}}});
- head=await PredictionD1.openQueue(W.env);
- await PredictionD1.writeQueue(W.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:3,retryAt:300,kind:'parse_error'}}});
- const retries=await W.eventsOf('retry_or_hold');
- assert.deepEqual(retries.map(e=>[e.evidence.filmId,e.kind,e.evidence.state,e.evidence.until]),[
-  ['tmdb_7','added','retry',100],['tmdb_8','added','held',200],['tmdb_7','changed','retry',300],['tmdb_8','removed','removed',null],
- ],'every retry record change is journaled (add/change/remove, held at the budget)');
  // Profile, run, lease.
  await PredictionD1.saveMutable(W.env,'enrichment/profile/current.json',{version:2,profileHash:'ph2',updatedAt:'2026-12-01T00:00:00.000Z',lineage:null});
  const profiles=await W.eventsOf('profile');assert.equal(profiles.length,1);assert.equal(profiles[0].evidence.row.profile_hash,'ph2');
@@ -299,91 +288,40 @@ const W=await world();
  assert.equal(Number(sql(w.file,"SELECT count(*) AS n FROM prediction_fingerprint WHERE film_id='tmdb_7'")[0].n),0,'the source row was not written');
 }
 
-// ---- 7b. AIR-925 producer repair: a retry or hold change journals the EXACT committed ADR 0152 record, atomically, chunked source-legally, inert while the activation bit is off. ----
+ // atomicity: a colliding commit head aborts the write before it, with no journal row and no fingerprint
 {
- const w=await world();
- w.activate();
- const exact={attempts:3,retryAt:300,failedAt:'2026-12-01T00:00:00.000Z',kind:'submit_failure',lastRunId:'run-9',validationSummary:{reason:'schema',fields:['a','b'],nested:{z:1,a:2}}};
- let head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:exact}});
- let rows=await w.eventsOf('retry_or_hold');
- assert.equal(rows.length,1);
- assert.deepEqual([rows[0].kind,rows[0].evidence.filmId,rows[0].evidence.state,rows[0].evidence.until],['added','tmdb_7','retry',300],'the descriptor identity is unchanged');
- assert.equal(rows[0].evidence.row.film_id,'tmdb_7');
- assert.deepEqual(JSON.parse(rows[0].evidence.row.record_json),canonical(exact),'the committed record travels exactly: attempts, retryAt, failedAt, kind, lastRunId and the validation summary');
- assert.equal(rows[0].digest,MC.digestOf(rows[0].evidence.row),'the evidence digest is the digest of the committed content, not of a descriptor');
- // a changed record is journaled as changed with the new exact record; an unchanged record writes no event
- head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:exact}});
- assert.equal((await w.eventsOf('retry_or_hold')).length,1,'an unchanged record journals nothing');
- const next={...exact,attempts:10,retryAt:400,lastRunId:'run-10'};
- head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:next}});
- rows=await w.eventsOf('retry_or_hold');
- assert.deepEqual([rows[1].kind,rows[1].evidence.state,JSON.parse(rows[1].evidence.row.record_json).attempts],['changed','held',10]);
- // a removal carries the identity only (there is no committed content to preserve)
- head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{}});
- rows=await w.eventsOf('retry_or_hold');
- assert.deepEqual([rows[2].kind,rows[2].evidence.state,rows[2].evidence.row],['removed','removed',undefined]);
- assert.equal(rows[2].digest,MC.digestOf(null));
- // a record longer than the evidence chunk is split by the same source-legal chunking and reassembles exactly
- const big={...exact,validationSummary:{pad:'x'.repeat(70000)}};
- head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_8:big}});
- const pieces=(await w.eventsOf('retry_or_hold')).filter(r=>r.evidence.filmId==='tmdb_8');
- assert.ok(pieces.length>=3,'a 70 KB record is split into pieces');
- assert.deepEqual(pieces.map(r=>r.evidence.row.record_json_piece),pieces.map((_,i)=>i));
- assert.ok(pieces.every(r=>r.evidence.row.record_json_pieces===pieces.length&&r.commitId===pieces[0].commitId),'every piece belongs to the same atomic commit');
- assert.deepEqual(JSON.parse(pieces.map(r=>r.evidence.row.record_json).join('')),canonical(big),'the pieces reassemble to the exact record');
- assert.ok(pieces.every(r=>new TextEncoder().encode(r.evidenceJson??JSON.stringify(r.evidence)).length<=60000),'each piece is within the source-legal evidence size');
-}
-{
- // atomicity: a colliding commit head aborts the queue write before it, with no journal row and the queue unchanged
  const w=await world();
  w.activate();
  const before=w.counts();
  sql(w.file,`INSERT INTO prediction_change_commit VALUES ('p18:main:${before.main+1}','main',${before.main+1},'deadbeef',0,'conflicting-writer','2026-12-02T00:00:00.000Z')`);
- const head=await PredictionD1.openQueue(w.env);
- const refused=await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:1,retryAt:1,kind:'parse_error'}}}).then(r=>r,e=>({threw:e}));
- assert.ok(refused===null||refused?.threw,'the colliding write is refused (CAS null or typed throw), never committed');
+ const refused=await PredictionD1.saveMutable(w.env,'enrichment/films/tmdb_7/fingerprint.json',w.fingerprint).then(()=>null,e=>e);
+ assert.ok(refused,'the colliding write is refused, never committed');
  assert.equal(w.counts().journal,before.journal,'no journal row of the refused write');
- assert.equal((await PredictionD1.openQueue(w.env)).queue?.retries?.tmdb_7??null,null,'the queue document is unchanged');
- // inert while the activation bit is off: the same write constructs no retry event and the document is written as before
- const wi=await world();
- const h=await PredictionD1.openQueue(wi.env);
- await PredictionD1.writeQueue(wi.env,h,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:1,retryAt:1,kind:'parse_error'}}});
- assert.equal(wi.counts().journal,0);
+ assert.equal(Number(sql(w.file,'SELECT count(*) AS n FROM prediction_fingerprint')[0].n),0,'no fingerprint row');
 }
 
-// ---- 8. Review P1.4: inactive writers construct no journal payloads — a near-budget run payload and a large
-// queue retry diff that were legal before stay legal and write no journal rows. ----
+// ---- 8. Review P1.4: inactive writers construct no journal payloads — a near-budget run payload that was legal
+// before stays legal and writes no journal rows. ----
 {
  const w=await world();
  const bigRun={runId:'big-run',status:'running',createdAt:'2026-12-02T03:00:00.000Z',pad:'x'.repeat(92000)};
  await PredictionD1.saveMutable(w.env,'enrichment/runs/big-run.json',bigRun);
  assert.equal(w.counts().journal,0,'inactive near-budget run: no journal rows (and no budget refusal)');
- const retriesOf=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['tmdb_'+(i+1),{attempts:1,retryAt:i,kind:'parse_error'}]));
- let head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:retriesOf(600)});
- head=await PredictionD1.openQueue(w.env);
- const changed=retriesOf(600);for(const k of Object.keys(changed))changed[k]={...changed[k],attempts:2,retryAt:999};
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:changed});
- assert.equal(w.counts().commits,0,'inactive large queue diff: no commit heads constructed');
- assert.equal(w.counts().journal,0);
 }
 
-// ---- 9. Review P1.3: a legal >500-row commit group (600-record queue prune) is written atomically and can be
+// ---- 9. Review P1.3: a legal >500-row commit group of 600 rows is written atomically and can be
 // fully consumed in bounded pages; acknowledgement stays boundary-only. ----
 {
  const w=await world();
  w.activate();
  const cp=MC.startPass(await MC.readControl(w.db));
- const retriesOf=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['tmdb_'+(i+1),{attempts:1,retryAt:1,kind:'parse_error'}]));
- let head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:retriesOf(600)});
- head=await PredictionD1.openQueue(w.env);
- await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{}});
+ // No Worker writer produces a group of this size since AIR-892 removed the queue document, so the two 600-row groups are composed from the control module's own statements.
+ for(let group=0;group<2;group++){
+  const generation=w.counts().main+1,commitId='p18:main:'+generation;
+  const events=Array.from({length:600},(_,n)=>({family:'retry_or_hold',kind:'removed',evidence:{filmId:'tmdb_'+(n+1),state:'removed',reason:'queue_write',until:null}}));
+  await w.db.batch([MC.commitHeadStatement({commitId,stream:'main',generation,writer:'test:large-group',committedAt:'2026-12-02T06:00:00.000Z',events}),
+   ['UPDATE prediction_domain_authority SET generation=? WHERE id=1',[generation]],...MC.eventStatements({commitId,events})].map(([text,params])=>w.db.prepare(text).bind(...params)));
+ }
  const c=w.counts();assert.equal(c.journal,1202,'two 601-row groups journalled atomically');
  // Accumulate bounded pages to the first boundary; a mid-group ack is refused.
  const p1=await MC.readJournalPage(w.db,{afterSeq:cp.afterSeq,limit:500});
@@ -670,7 +608,7 @@ const W=await world();
   return hits;
  };
  const main=audit('src/prediction-d1.js',/journalHead\(|journalTail\(/);
- assert.deepEqual(main.map(h=>h.name).sort(),['commitProfileStore','saveFingerprint','saveLease','savePredictions','saveProfile','saveQueueDocument','saveRun']);
+ assert.deepEqual(main.map(h=>h.name).sort(),['commitProfileStore','saveFingerprint','saveLease','savePredictions','saveProfile','saveRun']);
  assert.ok(main.every(h=>h.journaled),'every main fenced writer carries guard+head+events: '+JSON.stringify(main));
  // AIR-786: `settleOutbox` composes the journal producer through the ONE settle plan (`planSettleOutbox` builds the group and its tail), so the plan call counts as the producer.
  const aux=audit('src/prediction-aux-d1.js',/journalGroup\(|journalTail\(|planSettleOutbox\(/);

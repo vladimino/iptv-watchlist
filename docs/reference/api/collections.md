@@ -1,6 +1,6 @@
 # Collections API and MCP
 
-The owner's interface to the [Collections domain](../domain/collections.md) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decisions 6 and 7). The browser API and `/mcp/site` share one command layer ([`src/collections-api.js`](../../../src/collections-api.js)) and one writer. A delivered route is not permission for a bulk import: see the [import runbook](../../runbooks/collections-import.md). No Collections Event is published yet.
+The owner's interface to the [Collections domain](../domain/collections.md) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decisions 6 and 7). The browser API and `/mcp/site` share one command layer ([`src/collections-api.js`](../../../src/collections-api.js)) and one writer. A delivered route is not permission for a bulk import: see the [import runbook](../../runbooks/collections-import.md). Owner actions and imports publish [`collection` Events](../domain/events.md#collection-events-списки-air-1265); after a command the [milestone evaluator](../domain/collections.md#events-and-milestones) runs best-effort. The overview items and the collection answer carry `completedAt`: the date of the completion Event while the collection is complete, else `null` (also after a silent fill).
 
 ## Browser API
 

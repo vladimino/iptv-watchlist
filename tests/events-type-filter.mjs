@@ -27,9 +27,9 @@ const app = fs.readFileSync('public/app.js', 'utf8');
   const buttons = [...panel.matchAll(/<button type="button" data-event-type="([a-z_]+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)].map(match => match.slice(1, 4));
   assert.deepEqual(buttons, [
     ['all', 'true', 'Все события'], ['watchlist', 'false', 'Watchlist'], ['started', 'false', 'Просмотр'], ['anticipated', 'false', 'Подписка'], ['epg', 'false', 'Программа'], ['discovery', 'false', 'Находки'],
-    ['ratings', 'false', 'Оценки'], ['enrichment', 'false', 'Прогнозы'], ['taste_profile', 'false', 'Модель вкуса'],
+    ['ratings', 'false', 'Оценки'], ['enrichment', 'false', 'Прогнозы'], ['collection', 'false', 'Списки'], ['taste_profile', 'false', 'Модель вкуса'],
     ['canonical_producer', 'false', 'Каталог'], ['catalog_enrichment', 'false', 'Метаданные'],
-  ], 'eleven buttons, one per card type label (AIR-1108), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
+  ], 'twelve buttons, one per card type label (AIR-1108), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
   assert.doesNotMatch(html, /data-event-type="skipped"|Пропущенные/, 'AIR-584: the skipped presentation has no type button anywhere in the markup');
 }
 
@@ -54,9 +54,9 @@ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFil
 const pureRun = code => vm.runInContext(code, pure);
 {
   const mapping = {
-    all: ['watchlist', 'started', 'unstarted', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile', 'catalog_posters', 'canonical_producer', 'catalog_enrichment', 'diary_viewing', 'some_future_type', undefined, ''],
+    all: ['watchlist', 'started', 'unstarted', 'epg', 'discovery', 'ratings', 'enrichment', 'collection', 'taste_profile', 'catalog_posters', 'canonical_producer', 'catalog_enrichment', 'diary_viewing', 'some_future_type', undefined, ''],
     canonical_producer: ['canonical_producer'], catalog_enrichment: ['catalog_enrichment'],
-    watchlist: ['watchlist'], started: ['started', 'unstarted'], anticipated: [], epg: ['epg'], discovery: ['discovery'], ratings: ['ratings'], enrichment: ['enrichment'], taste_profile: ['taste_profile'],
+    watchlist: ['watchlist'], started: ['started', 'unstarted'], anticipated: [], epg: ['epg'], discovery: ['discovery'], ratings: ['ratings'], enrichment: ['enrichment'], collection: ['collection'], taste_profile: ['taste_profile'],
   };
   const everything = mapping.all;
   for (const [id, expected] of Object.entries(mapping)) {
@@ -72,7 +72,7 @@ const pureRun = code => vm.runInContext(code, pure);
     assert.equal(matches(event, 'all'), true, event.reason + ': «Все события» shows it');
     for (const other of ['watchlist', 'epg', 'discovery', 'ratings', 'taste_profile', 'canonical_producer']) assert.equal(matches(event, other), false, event.reason + ' is not ' + other);
   }
-  assert.equal(pureRun("EVENT_TYPE_FILTERS.map(item=>item.id).join()"), 'all,watchlist,started,anticipated,epg,discovery,ratings,enrichment,taste_profile,canonical_producer,catalog_enrichment', 'one filter per card type label (AIR-1108)');
+  assert.equal(pureRun("EVENT_TYPE_FILTERS.map(item=>item.id).join()"), 'all,watchlist,started,anticipated,epg,discovery,ratings,enrichment,collection,taste_profile,canonical_producer,catalog_enrichment', 'one filter per card type label (AIR-1108)');
   assert.equal(pureRun("EVENT_TYPE_FILTERS.some(item=>item.id==='skipped'||'presentation' in item)"), false, 'no filter is a presentation');
   assert.equal(pureRun("eventTypeFrom('?type=skipped')"), 'all', 'the legacy `?type=skipped` falls back to «Все события»');
   assert.equal(pureRun("eventTypeFrom('?type=skipped&type=epg')"), 'epg', 'and does not hide a valid type after it');
