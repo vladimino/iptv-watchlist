@@ -189,7 +189,7 @@ async function started(options){
  assert.deepEqual(w.reasons(),['film:a:person:'+ANNA,'film:b:person:'+ANNA],'what is in the programme now');
 }
 
-// ---- a new episode notifies again; person and find in one notification of one pass ----
+// ---- `person` is once per Film: a new episode does not repeat it, also after a later subscription to another Person of the Film ----
 {
  const w=await started();
  await w.subscribe(ANNA,'2027-01-01T11:00:00Z');await w.pass('2027-01-01T11:00:00Z');
@@ -197,11 +197,13 @@ async function started(options){
  w.run(insert('prediction_pointer',{film_id:'tmdb_10',predicted_rating:5,r2_key:'k',content_sha256:'s',updated_at:T,display_json:JSON.stringify({confidence:'high'})}));
  w.publish('2027-01-21T09:00:00Z',[['film:a','2027-01-22T10:00:00Z']]);
  await w.pass('2027-01-21T10:00:00Z');
- assert.deepEqual(w.reasons().filter(key=>key.startsWith('film:a')),['film:a:find:','film:a:person:'+ANNA,'film:a:person:'+ANNA]);
+ assert.deepEqual(w.reasons().filter(key=>key.startsWith('film:a')),['film:a:find:','film:a:person:'+ANNA]);
+
+ // Two episodes: the first notification has the Person, the second only the find.
  assert.equal(w.sql("SELECT COUNT(*) n FROM notification WHERE film_id='film:a'")[0].n,2);
 }
 
-// ---- AIR-1153: a short gap of a subscribed Film is a new episode, so `person` repeats once; the POST step opens it and the next pass adds `anticipated` ----
+// ---- AIR-1153: a short gap of a subscribed Film is a new episode, the POST step opens it and the next pass adds `anticipated`; `person` is not repeated ----
 {
  const w=await started();
  w.run(insert('film_anticipation',{film_id:'film:a',subscribed_at:'2027-01-01T10:30:00.000Z',subscribed_on:'2027-01-01'}));
@@ -209,9 +211,9 @@ async function started(options){
  for(const day of ['2027-01-04','2027-01-05','2027-01-06']){w.publish(day+'T09:00:00Z',[['film:z',iso(at(day+'T09:00:00Z')+3*D)]]);await w.pass(day+'T10:00:00Z');}
  w.publish('2027-01-07T09:00:00Z',[['film:a','2027-01-07T20:00:00Z']]);
  await w.step(ANNA,'2027-01-07T09:30:00Z');
- assert.equal(w.reasons().filter(key=>key.startsWith('film:a')).length,2,'the step repeats `person` for the new episode');
+ assert.equal(w.reasons().filter(key=>key.startsWith('film:a')).length,1,'the step does not repeat `person` for the new episode');
  await w.pass('2027-01-07T10:00:00Z');await w.pass('2027-01-07T11:00:00Z');
- assert.deepEqual(w.reasons().filter(key=>key.startsWith('film:a')),['film:a:anticipated:','film:a:person:'+ANNA,'film:a:person:'+ANNA]);
+ assert.deepEqual(w.reasons().filter(key=>key.startsWith('film:a')),['film:a:anticipated:','film:a:person:'+ANNA]);
 }
 
 // ---- merged Films: no repeat for either id's current episode ----
