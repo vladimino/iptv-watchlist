@@ -238,7 +238,7 @@ async function filmRecords(env,gate,members,reviews,health=false){
  const claims=groupBy(await read(db,'SELECT c.film_id AS film_id,c.scheme AS scheme,c.value AS value,c.trusted AS trusted,c.conflicting AS conflicting FROM json_each(?) j CROSS JOIN film_external_id c ON c.film_id=j.value ORDER BY c.film_id,c.scheme,c.value',live),'film_id');
  const aliases=groupBy(await read(db,'SELECT a.film_id AS film_id,a.value AS value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value ORDER BY a.film_id,a.kind,a.value',live),'film_id');
  let states=null,stored=new Map(),titles=null;
- try{states=groupBy(await read(db,'SELECT s.film_id AS film_id,s.part AS part,s.status AS status FROM json_each(?) j CROSS JOIN catalog_enrichment_state s ON s.film_id=j.value',live),'film_id');}
+ try{states=groupBy(await read(db,'SELECT s.film_id AS film_id,s.part AS part,s.status AS status FROM json_each(?) j CROSS JOIN catalog_enrichment_state s ON s.film_id=j.value WHERE s.part<>\'release\'',live),'film_id');}
  catch(error){unavailable['metadata-failed']=error.code;}
  try{
   stored=groupBy(await read(db,"SELECT c.entity_id AS film_id,c.value AS value,c.source AS source,c.reason AS reason,c.authority AS authority FROM localization_conflict c WHERE c.entity_kind='film' AND c.entity_id IN (SELECT value FROM json_each(?)) ORDER BY c.entity_id,c.id",live),'film_id');

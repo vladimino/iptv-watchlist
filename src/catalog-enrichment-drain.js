@@ -18,6 +18,7 @@ import {DEAD_IDS_PER_RUN} from './catalog-enrichment-dead-tmdb.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 import {notRemoved} from './film-removal-sql.js';
+import {deferRelease,dueReleaseRows,recheckRelease} from './film-release.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
@@ -578,6 +579,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
  if(state.schema==='malformed'||state.schema==='unavailable')return false;
  const universal=state.enabled;
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
+ if((await dueReleaseRows(env,{now,limit:1})).length)return true;
  if(universal){
   if(await mootPending(env)>0)return true;
   const catchup=await readCatchup(env);
@@ -625,7 +627,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -676,6 +678,22 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   const hold=shouldYield?await shouldYield():await epgPublicationWindow(env,nowMs);
   holdCache.at=nowMs;holdCache.value=hold||null;
   return holdCache.value;
+ }
+
+ async function releaseLane(){
+  const rows=await dueReleaseRows(env,{now:clock()});
+  if(!rows.length)return {done:0};
+  const held=await publicationHold();
+  if(held){counts.yields++;return {held,done:0};}
+  let done=0;
+  for(const row of rows){
+   if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))break;
+   done++;counts.releaseChecks++;
+   try{if(await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator})==='transport')break;}
+   catch(error){logFilmFailure(row.film_id,filmFailure(error,'fetch'),{part:'release'});await deferRelease(env,{row,leaseId,generation,now:clock()});}
+  }
+  // a batch the budget cut to nothing is handed over by the loop head
+  return {done:done||1};
  }
 
  async function loop(){
@@ -755,6 +773,10 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
+    // ADR 0321 decision 5: release rechecks have the lowest priority: a small batch only when no other work is runnable.
+    const releases=await releaseLane();
+    if(releases.held)return finish('yield',{wakeAt:new Date(Math.max(releases.held.until??0,Date.parse(clock())+1000)).toISOString(),reason:releases.held.evidence??'epg_publication'});
+    if(releases.done)continue;
     const wakeAt=await earliestWake(env,{now:clock(),universal,reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }

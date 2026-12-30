@@ -184,7 +184,7 @@ async function catalogEnrichmentRetry(env,input,by,at){
  if(!selected.length)return {status:409,body:{error:'stale_rows',outcome:'rejected'}};
  for(const row of selected){
   const current=byKey.get(keyOf(row));
-  if(!current||current.status!==row.status||current.updated_at!==row.updatedAt)return {status:409,body:{error:'stale_rows',outcome:'rejected',filmId:input.filmId,current:stored.map(item=>({part:item.part,source:item.source,slot:Number(item.slot),status:item.status,updatedAt:item.updated_at}))}};
+  if(!current||current.status!==row.status||current.updated_at!==row.updatedAt)return {status:409,body:{error:'stale_rows',outcome:'rejected',filmId:input.filmId,current:stored.filter(item=>item.part!=='release').map(item=>({part:item.part,source:item.source,slot:Number(item.slot),status:item.status,updatedAt:item.updated_at}))}};
  }
  const retryable=['needs_attention','deferred_repair','identity_disagreement'];
  const targets=selected.filter(row=>retryable.includes(row.status));
@@ -210,7 +210,7 @@ async function catalogEnrichmentRetry(env,input,by,at){
  // same transaction as the effects); nothing else is evidence, and the absence of the token proves nothing (an ambiguous write can still settle later, and a later writer can overwrite the marker), so the outcome is then unknown.
  const commitEvidence=list=>{const film=list.find(item=>item.part==='film');return !!film&&film.owner_retry===attempt;};
  const readState=async()=>(await db.prepare('SELECT part,source,slot,status,updated_at,refresh_epoch,plan_epoch,json_extract(film_json,\'$.ownerRetry\') AS owner_retry FROM catalog_enrichment_state WHERE film_id=?').bind(input.filmId).all()).results||[];
- const view=list=>list.map(item=>({part:item.part,source:item.source,slot:Number(item.slot),status:item.status,updatedAt:item.updated_at}));
+ const view=list=>list.filter(item=>item.part!=='release').map(item=>({part:item.part,source:item.source,slot:Number(item.slot),status:item.status,updatedAt:item.updated_at}));
  let batchError=null;
  try{await db.batch(statements);}catch(error){batchError=error;}
  if(batchError){
