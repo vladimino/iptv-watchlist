@@ -586,8 +586,9 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
  scopedImports('src/admin-live-reader.js','AdminLiveReader','const readSameFilmFacts=(...args)=>PersonSameFilmFacts.readSameFilmFacts(...args);\n'+
+  'const readFilmPeople=(...args)=>PersonSameFilmFacts.readFilmPeople(...args);\n'+
+  'const readNamesakes=(...args)=>PersonSameFilmFacts.readNamesakes(...args);\n'+
   'const judgeSameFilmName=(...args)=>DomainPersonMembership.judgeSameFilmName(...args);\n'+
-  'const PERSON_NAMESAKE_CAP=50,NAMESAKE_PAGE=2000;\n'+
   'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;\n'+
@@ -688,14 +689,15 @@ writeAtomic('dist/server/index.js',[
   'const {stableJson}=PersonKeys;'),
  scopedImports('src/person-same-film-facts.js','PersonSameFilmFacts','const {many}=FilmPersonAuthority;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
-  'const {PersonSearchIndex}=PersonSearchIndexAccess;'),
+  'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
+  'const {AUTO_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
   'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
-  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readSameFilmFacts}=PersonSameFilmFacts;\n'+
-  'const {MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
+  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {AUTO_NAME_MASK,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-evidence-writer.js','CanonicalPersonEvidenceWriter','const {assertWritable,database,failed,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -710,10 +712,10 @@ writeAtomic('dist/server/index.js',[
   'const {matchCreditNames}=DomainPersonNameLink;'),
  scopedImports('src/person-duplicate-sweep.js','PersonDuplicateSweep','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
-  'const {PersonSearchIndex,readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
+  'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
-  'const {readSameFilmFacts}=PersonSameFilmFacts;\n'+
-  'const {evidenceDigest,judgeSameFilmName,PERSON_NAMESAKE_CAP,NAMESAKE_PAGE}=DomainPersonMembership;\n'+
+  'const {readFilmPeople,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {evidenceDigest,judgeSameFilmName}=DomainPersonMembership;\n'+
   'const {backgroundHeld}=BackgroundPause;\n'+
   'const adminLiveFilmIds=(...args)=>AdminLiveReader.adminLiveFilmIds(...args);'),
  scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\n'+

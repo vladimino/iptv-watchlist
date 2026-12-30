@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {duplicatesWorld, adminHarness, LB, TMDB, OTHER} from './support/person-duplicates-fixture.mjs';
-import {exec, rows, rev, AT} from './support/person-search-fixture.mjs';
+import {exec, rows, rev, ownerName, reindex, AT} from './support/person-search-fixture.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {mergeDuplicatePeople, PERSON_DUPLICATE_PROJECTION} from '../src/person-duplicate-sweep.js';
 import {mergePersons} from '../src/canonical-person-membership.js';
+import {readNamesakes} from '../src/person-same-film-facts.js';
+import {PersonSearchIndex} from '../src/person-search-index-access.js';
 import {previewOwnerCommand} from '../src/canonical-person-owner-preview.js';
 import {confirmOwnerCommand} from '../src/canonical-person-owner-preview.js';
 
@@ -61,7 +63,7 @@ assert.equal(access.seen.written, 0);
   ctx.api.adminDuplicatesBind(host, () => {}, {fetch});
   ctx.api.adminDuplicatesSync({view: 'people', q: ''});
   await wait(() => /pl-row/.test(host.innerHTML));
-  assert.match(host.innerHTML, /Объединятся сами после включения: 1</);
+  assert.match(host.innerHTML, /Объединятся сами после включения, пар: 1</);
   assert.doesNotMatch(host.innerHTML, /data-duplicate="person:actor\/jet-li"/);
   await ctx.api.adminDuplicatesClick({target: {closest: selector => (selector === '[data-auto-list]' ? {} : null)}});
   assert.match(host.innerHTML, /data-duplicate="person:actor\/jet-li"/);
@@ -120,5 +122,70 @@ for (; calls < 20; calls += 1) {
 }
 assert.equal(merged, 1);
 assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
+
+// ---- review of PR 2620: who is offered, on which names, the whole chain, and a cursor that never sticks ----
+{
+  const id = n => 'person:tmdb_actor/' + n;
+  const F = 'person:actor/low-bill', G = id(2001), H = 'person:actor/hal-roy', I = id(2002), D = 'person:actor/dee-real', E = id(2003), A = 'person:actor/aaa-link', B = id(2004), C = id(2005), J = 'person:actor/jo-kim', K = id(2006);
+  const fillers = Array.from({length: 10}, (_, n) => [id(3000 + n), 'Filler ' + n, 'actor', 'film:hero']);
+  const extra = {
+    films: [['film:hero', 'Hero'], ['film:kingdom', 'Kingdom']],
+    published: ['hero'],
+    people: [...fillers, [F, 'Low Bill', 'actor', 'film:hero'], [G, 'Low Bill', 'actor', 'film:hero'], [H, 'Hal Roy', 'actor', 'film:hero'], [I, 'Hal Roy', 'actor', 'film:hero'],
+      [J, 'Jo Kim', 'actor', 'film:hero'], [K, 'Jo Kim', 'actor', 'film:hero'], [D, 'Dee Real', 'actor', 'film:hero'], [E, ['Aaa Alias', 'Dee Real'], 'actor', 'film:hero'], [A, 'Aaa Link', 'actor', 'film:hero'], [B, 'Aaa Link', 'actor', 'film:hero'], [C, 'Ccc Other', 'actor', 'film:kingdom']],
+    credits: [[B, 'film:kingdom', 'actor', 2]],
+  };
+  const make = async () => {
+    const file = await duplicatesWorld(extra);
+    exec(file, fs.readFileSync('migrations/0110_background_pause.sql', 'utf8').match(/CREATE TABLE background_pause[\s\S]*?;\n/)[0]);
+    // B and C also share the name the owner gave them, so C is reached only through B
+    ownerName(file, B, 'Бета Имя');
+    ownerName(file, C, 'Бета Имя');
+    await reindex(file, [B, C]);
+    return file;
+  };
+  const file = await make();
+  const view = await (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
+  const has = (list, a, b) => sorted(list).includes([a, b].sort().join(' | '));
+  assert.ok(has(view.auto, F, G), 'billed past the tenth place: every credit counts, for the preview as for the merge');
+  assert.ok(has(view.auto, H, I));
+  assert.ok(has(view.pairs, D, E) && !has(view.auto, D, E), 'a stored alias alone never merges');
+  assert.ok(has(view.pairs, A, B) && !has(view.auto, A, B), 'the chain A-B-C is judged whole: A and C share no name');
+  const refused = async pair => assert.rejects(mergePersons(env(file), {mergeId: 'x:' + pair.join(), personIds: pair, expectedRevisions: Object.fromEntries(pair.map(p => [p, rev(file, p)])), basis: 'co_credit', sameFilmName: true, at: AT}), {code: 'person_merge_unproven'});
+  await refused([D, E]);
+  await refused([A, B]);
+  assert.equal(merges(file).length, 0);
+  const run = await mergeDuplicatePeople(env(file), {now: Date.parse(AT)});
+  assert.equal(run.merged, 3, 'exactly what the preview listed');
+  for (const [left, right] of [[F, G], [H, I], [J, K]]) assert.equal(holder(file, left), holder(file, right));
+  for (const [left, right] of [[D, E], [A, B], [B, C]]) assert.notEqual(holder(file, left), holder(file, right));
+
+  // Groups that keep failing are remembered for the page, so the cursor moves on.
+  const stuck = await make();
+  const db = d1Standin(stuck);
+  const failing = {...env(stuck), DB: new Proxy(db, {get: (target, key) => (key === 'batch' ? async () => { throw new Error('write refused'); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
+  const state = () => JSON.parse(rows(stuck, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
+  // one attempt pair per call with limit 1: two fail, the rest are left over and reached by the next call
+  exec(stuck, `INSERT INTO person_duplicate_dismissal VALUES ('${[D, E].sort()[0]}','${[D, E].sort()[1]}','${AT}');`);
+  const first = await mergeDuplicatePeople(failing, {now: Date.parse(AT), limit: 1});
+  assert.deepEqual([first.failed, first.deferred], [2, 1]);
+  assert.deepEqual([state().skip.length, state().doneRun], [2, null]);
+  const second = await mergeDuplicatePeople(failing, {now: Date.parse(AT), limit: 1});
+  assert.deepEqual([second.failed, second.deferred, second.refused >= 2], [1, 0, true]);
+  assert.deepEqual([state().after, state().run, state().doneRun], ['', 'run1', 'run1'], 'every group was tried once: the lap ends');
+
+  // The run is the one the lap started on, stored with the cursor.
+  const lap = await make();
+  await mergeDuplicatePeople(env(lap), {now: Date.parse(AT), films: 1});
+  const cursor = JSON.parse(rows(lap, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
+  assert.equal(cursor.run, 'run1');
+  assert.equal(cursor.doneRun, null);
+
+  // A name of more than the cap identifies nobody elsewhere, but the People already in hand are still paired.
+  const crowded = await readNamesakes(null, [F, G], async () => [{term: 'x', person_id: F, src_mask: 4, other_id: null}, {term: 'x', person_id: G, src_mask: 8, other_id: null}]);
+  assert.deepEqual(crowded, [{term: 'x', ids: [F, G], auto: false}]);
+  const query = PersonSearchIndex.namesakesOf(JSON.stringify([F]), 1);
+  assert.deepEqual((await db.prepare(query.sql).bind(...query.params).all()).results.map(row => [row.person_id, row.other_id]), [[F, null]], 'the real statement answers a crowded name with no other holder');
+}
 
 console.log('person duplicate merge OK');

@@ -6,10 +6,10 @@ import {database,many,one} from './film-person-authority.js';
 import {backgroundHeld} from './background-pause.js';
 import {adminLiveFilmIds} from './admin-live-reader.js';
 import {readPersonSchema} from './canonical-person-key.js';
-import {PersonSearchIndex,readyVerdict,READY_SQL} from './person-search-index-access.js';
+import {readyVerdict,READY_SQL} from './person-search-index-access.js';
 import {mergePersons} from './canonical-person-membership.js';
-import {readSameFilmFacts} from './person-same-film-facts.js';
-import {evidenceDigest,judgeSameFilmName,PERSON_NAMESAKE_CAP,NAMESAKE_PAGE} from './domain/canonical-person-membership.js';
+import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
+import {evidenceDigest,judgeSameFilmName} from './domain/canonical-person-membership.js';
 
 export const PERSON_DUPLICATE_PROJECTION='person_duplicate_merge';
 export const PERSON_DUPLICATE_FILMS=150;
@@ -20,15 +20,16 @@ export const personAutoMergeOn=env=>env?.PERSON_AUTO_MERGE==='on';
 const RUN_SQL="SELECT programme_run_id AS id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'";
 // the programme members, as the Admin queue reads them; one index range of published_epg_member_film, never the whole run
 const FILM_SQL="SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id>? ORDER BY film_id LIMIT ?";
-const HOLDER_SQL='SELECT DISTINCT c.person_id AS person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value';
 
 async function readState(db){
  const row=await one(db,'SELECT summary_json FROM projection_run WHERE projection=?',[PERSON_DUPLICATE_PROJECTION]);
  try{const value=JSON.parse(row?.summary_json??'null');if(value&&typeof value.after==='string')return value;}catch{/* an unreadable state starts again */}
- return {after:'',doneRun:null};
+ return {after:'',run:null,doneRun:null};
 }
 const writeState=(db,state)=>db.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json').bind(PERSON_DUPLICATE_PROJECTION,JSON.stringify(state)).run();
 
+// The cursor is {after, run (the programme run the lap started on), doneRun, skip (groups of this page the writer refused or failed on)}. A finished lap rests until the published run differs from the one
+// it started on: a namesake or credit written meanwhile is met after the next publication, and so is a skipped group.
 // -> {state: 'off'|'held'|'inactive'|'rested'|'done', films, merged, refused, failed, deferred}
 export async function mergeDuplicatePeople(env,{now=Date.now(),films=PERSON_DUPLICATE_FILMS,limit=PERSON_DUPLICATE_MERGES}={}){
  const out={state:'done',films:0,merged:0,refused:0,failed:0,deferred:0};
@@ -43,16 +44,15 @@ export async function mergeDuplicatePeople(env,{now=Date.now(),films=PERSON_DUPL
  const keys=(await many(db,FILM_SQL,[runId,state.after,films+1])).map(row=>row.film_id),page=keys.slice(0,films);
  out.films=page.length;
  const filmIds=page.length?await adminLiveFilmIds(env,page):[];
- const holders=filmIds.length?(await many(db,HOLDER_SQL,[JSON.stringify(filmIds)])).map(row=>row.person_id):[];
- const involved=new Set();
- for(let at=0;at<holders.length;at+=NAMESAKE_PAGE){
-  const query=PersonSearchIndex.namesakesOf(JSON.stringify(holders.slice(at,at+NAMESAKE_PAGE)),PERSON_NAMESAKE_CAP);
-  for(const row of await many(db,query.sql,query.params))involved.add(row.person_id).add(row.other_id);
- }
+ const names=await readNamesakes(db,await readFilmPeople(db,filmIds));
+ const involved=new Set(names.filter(row=>row.auto).flatMap(row=>row.ids));
  const groups=involved.size?judgeSameFilmName(await readSameFilmFacts(db,[...involved].sort())):[];
+ // a group met and not merged is remembered while the cursor stays on its page, so it never keeps the later groups from being reached
+ const skip=new Set(state.skip||[]);
  let attempts=0;
  for(const group of groups){
-  if(group.refused){out.refused+=1;continue;}
+  const key=group.personIds.join(' ');
+  if(group.refused||skip.has(key)){out.refused+=1;continue;}
   if(out.merged>=limit||attempts>=limit*2||await backgroundHeld(env,'people')){out.deferred+=1;continue;}
   attempts+=1;
   try{
@@ -62,15 +62,18 @@ export async function mergeDuplicatePeople(env,{now=Date.now(),films=PERSON_DUPL
     expectedRevisions:Object.fromEntries(group.personIds.map(id=>[id,revisions.get(id)??0])),basis:'co_credit',sameFilmName:true,at:new Date(now).toISOString()});
    out.merged+=1;
   }catch(error){
-   // a refusal that a retry cannot change does not count as an attempt, so it never keeps later groups from being reached
-   if(['person_merge_unproven','film_person_bounded'].includes(error?.code)){out.refused+=1;attempts-=1;}
-   else{out.failed+=1;console.warn(JSON.stringify({event:'person_auto_merge_failed',code:String(error?.code||error?.name||'error').slice(0,60)}));}
+   out.failed+=1;
+   skip.add(key);
+   console.warn(JSON.stringify({event:'person_auto_merge_failed',code:String(error?.code||error?.name||'error').slice(0,60),persons:group.personIds.length}));
   }
  }
- // groups left over keep the cursor on this page; a failed one is met again on the next lap
- if(!out.deferred){
+ // the run is the one the lap STARTED on: a publication during the lap starts another one
+ const run=state.after===''?runId:state.run??runId;
+ if(out.deferred){
+  await writeState(db,{after:state.after,run,doneRun:state.doneRun,skip:[...skip]});
+ }else{
   const next=keys.length>films?page.at(-1):'';
-  await writeState(db,{after:next,doneRun:next?state.doneRun:runId});
+  await writeState(db,{after:next,run,doneRun:next?state.doneRun:run});
  }
  if(out.merged||out.failed||out.deferred)console.log(JSON.stringify({event:'person_auto_merge',...out}));
  return out;

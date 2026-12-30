@@ -31,11 +31,11 @@
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
-import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readSameFilmFacts} from './person-same-film-facts.js';
+import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readNamesakes, readSameFilmFacts} from './person-same-film-facts.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
-import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, judgeSameFilmName, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
+import {AUTO_NAME_MASK, MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, judgeSameFilmName, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
 
 export const MERGE_BASES = Object.freeze(['same_key', 'external_bridge', 'co_credit']);
 // `owner` is not a basis a caller can claim on its own word: it is accepted only when the owner-review authority STORED an owner `same` between the decided records (src/canonical-person-owner.js).
@@ -399,17 +399,19 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
 // ---- AIR-1310: one full name and one shared Film ----
 // The writer's proof of a same-name, same-Film merge: the judgment over exactly the listed People, and the facts it stands on asserted again inside the batch.
 async function sameFilmNameProof(db, ids) {
-  const facts = await readSameFilmFacts(db, ids);
-  const [group, ...others] = judgeSameFilmName(facts);
-  if (!group || others.length || group.refused || group.personIds.length !== ids.length) throw failed('person_merge_unproven');
-  const current = JSON.stringify([...facts.currentIds]);
+  // Judged over the whole chain of namesakes, not the listed People alone: a part of a group is never merged.
+  const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids)]);
+  const facts = await readSameFilmFacts(db, involved);
+  const group = judgeSameFilmName(facts).find(item => item.personIds.includes(ids[0]));
+  if (!group || group.refused || group.personIds.join('\n') !== ids.join('\n')) throw failed('person_merge_unproven');
+  const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
   const statements = [
     assertion('NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', [JSON.stringify(ids)]),
     assertion("NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", [current, current]),
   ];
   const named = group.edges.flatMap(edge => edge.personIds.map(id => [edge.name, id]));
   const credited = group.edges.flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
-  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]')))=?", [boundedJson(named), named.length]));
+  statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0))=?", [boundedJson(named), named.length]));
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
   return {human: {links: group.edges}, statements};
 }

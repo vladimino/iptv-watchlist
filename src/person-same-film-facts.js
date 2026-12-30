@@ -3,6 +3,7 @@
 import {many} from './film-person-authority.js';
 import {isNativeRow, nativeKeyOf} from './canonical-person-key.js';
 import {PersonSearchIndex} from './person-search-index-access.js';
+import {AUTO_NAME_MASK, MERGE_PERSON_CAP, NAMESAKE_PAGE, PERSON_NAMESAKE_CAP} from './domain/canonical-person-membership.js';
 
 export const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
 
@@ -47,7 +48,7 @@ export async function readSameFilmFacts(db, ids) {
     if (Number(row.conflicting) === 1) persons.get(row.person_id).rejected.push(key);
     else if (Number(row.trusted) === 1) { persons.get(row.person_id).keys.push(key); if (!isNativeRow(row.record_id, row.scheme, row.value)) bridges.set(row.scheme + '\n' + row.value, [row.scheme, row.value]); }
   }
-  for (const row of names) persons.get(row.person_id).names.push(row.term);
+  for (const row of names) if (Number(row.src_mask) & AUTO_NAME_MASK) persons.get(row.person_id).names.push(row.term);
   for (const row of films) persons.get(row.person_id).films.push(row.film_id);
   // Who else holds a bridge key of these People: by a trusted row of that key or by a native record of it.
   const holders = new Map();
@@ -60,3 +61,36 @@ export async function readSameFilmFacts(db, ids) {
   const heldElsewhere = (set, keys) => keys.some(key => [...(holders.get(key.scheme + '\n' + key.value) || [])].some(id => !set.includes(id)));
   return {persons: [...persons.values()], dismissed: different.pairs, currentIds: different.ids, natives, heldElsewhere};
 }
+
+// Every Person credited on these Films, any role and any billing place: the ONE holder rule of the duplicate candidates, for the Admin read and the hourly merge alike.
+const FILM_PEOPLE_SQL = 'SELECT DISTINCT c.person_id AS person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value';
+export const readFilmPeople = async (db, filmIds, run = many) => (filmIds.length ? (await run(db, FILM_PEOPLE_SQL, [JSON.stringify(filmIds)])).map(row => row.person_id) : []);
+// The namesakes of the anchor People, followed to a fixed point: whoever is found by a preferred or original name is asked for theirs too, so a chain A-B-C is judged whole. MERGE_PERSON_CAP rounds
+// are enough: a longer chain already holds more People than one merge takes. A name of more than PERSON_NAMESAKE_CAP People pairs only the anchors that hold it.
+// -> [{term, ids: [a, b], auto}]; `auto` says both sides hold the name as preferred or original. Rows that are not `auto` are candidates for the owner and are never followed.
+export async function readNamesakes(db, anchors, run = many) {
+  const seen = new Set(anchors), found = [], crowded = new Map();
+  const auto = mask => (Number(mask) & AUTO_NAME_MASK) !== 0;
+  let frontier = [...seen];
+  for (let round = 0; frontier.length && round < MERGE_PERSON_CAP; round += 1) {
+    const next = [];
+    for (const page of chunks(frontier, NAMESAKE_PAGE)) {
+      const query = PersonSearchIndex.namesakesOf(JSON.stringify(page), PERSON_NAMESAKE_CAP);
+      for (const row of await run(db, query.sql, query.params)) {
+        if (row.other_id === null) {
+          if (!round) crowded.set(row.term, [...(crowded.get(row.term) || []), [row.person_id, auto(row.src_mask)]]);
+          continue;
+        }
+        const both = auto(row.src_mask) && auto(row.other_mask);
+        if (!round || both) found.push({term: row.term, ids: [row.person_id, row.other_id], auto: both});
+        if (both && !seen.has(row.other_id)) { seen.add(row.other_id); next.push(row.other_id); }
+      }
+    }
+    frontier = next;
+  }
+  for (const [term, held] of crowded) {
+    for (let a = 0; a < held.length; a += 1) for (let b = a + 1; b < held.length; b += 1) found.push({term, ids: [held[a][0], held[b][0]], auto: held[a][1] && held[b][1]});
+  }
+  return found;
+}
+

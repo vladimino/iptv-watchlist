@@ -40,7 +40,7 @@ function adminDuplicatesSaid(model) {
 // AIR-1310: what merges by itself stays out of the list; before the merge is switched on the owner looks through it here.
 function adminDuplicatesAuto(model) {
   if (!model.auto || !model.auto.length) return '';
-  const label = (model.autoEnabled ? 'Объединятся сами: ' : 'Объединятся сами после включения: ') + model.auto.length;
+  const label = (model.autoEnabled ? 'Объединятся сами, пар: ' : 'Объединятся сами после включения, пар: ') + model.auto.length;
   const toggle = `<button type="button" class="pc-link pl-more" data-auto-list aria-expanded="${model.autoListed}">${model.autoListed ? 'Скрыть объединяемые' : label}</button>`;
   if (!model.autoListed) return toggle;
   const more = model.auto.length > model.autoShown ? '<button type="button" class="pc-link pl-more" data-auto-more>Показать ещё из объединяемых</button>' : '';

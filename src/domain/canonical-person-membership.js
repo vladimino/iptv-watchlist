@@ -15,6 +15,9 @@ export const SPLIT_GROUP_CAP = 6;
 // AIR-1310: a full name held by more People than this identifies nobody; People are asked for their namesakes this many at a time.
 export const PERSON_NAMESAKE_CAP = 50;
 export const NAMESAKE_PAGE = 2000;
+// The `src_mask` bits of the term index a merge may stand on: the current preferred name (1) and the original-alphabet name (4). A stored alias (8), and a name fact that is not the
+// preferred one (2: unaccepted, or replaced by the owner), only offers a pair to the owner.
+export const AUTO_NAME_MASK = 5;
 export const SCOPED_FACT_KINDS = ['owner_name', 'owner_preferred', 'ai_localization', 'person_decision'];
 const SCHEME_RANK = ['tmdb_person', 'letterboxd_person'];
 
@@ -170,7 +173,7 @@ export function connectedStep({links = [], personOfRecord = {}, personIds = [], 
   return basisJoin && new Set(personIds.map(find)).size === 1;
 }
 
-// AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
+// AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK), films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
 export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false} = {}) {

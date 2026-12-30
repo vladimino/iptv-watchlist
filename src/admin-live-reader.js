@@ -5,8 +5,8 @@
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
 // plain scripts of the Worker scope, not modules: the bundle provides the names, and an offline caller loads them first (scripts/admin-live-domain.mjs). A missing one is a ReferenceError, never a skipped rule.
 // What could not be read is typed, never zero: the field is left off the record and the queue code is named in `unavailable` with the reason. A held or moved authority throws (the caller answers 503).
-import {readSameFilmFacts} from './person-same-film-facts.js';
-import {judgeSameFilmName,PERSON_NAMESAKE_CAP,NAMESAKE_PAGE} from './domain/canonical-person-membership.js';
+import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
+import {judgeSameFilmName} from './domain/canonical-person-membership.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
@@ -559,7 +559,7 @@ function nativeKeysDiffer(left,right){
  }
  return false;
 }
-// Computed on every read, stored nowhere: every programme Person against the whole catalogue by a full normalized name of the term index. A shared name alone is a candidate only, never identity proof.
+// Computed on every read, stored nowhere: every Person credited on a programme Film (any role and billing place) against the whole catalogue by a full normalized name of the term index. A shared name alone is a candidate only, never identity proof.
 // AIR-1119: a pair the owner declared different (`person_duplicate_dismissal`, a queue preference, not identity evidence) is listed in `dismissed` instead of `pairs`, so it can be taken back.
 // AIR-1310: `auto` holds the pairs that merge by themselves (one name and one shared Film, judged by `judgeSameFilmName`); `pairs` is what is left to the owner.
 // -> {runId, readAt, pairs, dismissed, auto, autoEnabled} (pairs of ids in the order of the shared name), or empty lists and `unavailable` while the term index is not open (never "no duplicates").
@@ -574,15 +574,10 @@ export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISO
  }
  if(ready.state!=='open')return {runId:null,readAt,pairs:[],dismissed:[],auto:[],autoEnabled,unavailable:'person_search_index_unbuilt'};
  const {runId,keys}=await programmeKeys(env);
- const holders=await holdersOf(db,mappedFilms(await mapKeys(db,keys)));
- const rows=[];
- for(let at=0;at<holders.length;at+=NAMESAKE_PAGE){
-  const query=PersonSearchIndex.namesakesOf(json(holders.slice(at,at+NAMESAKE_PAGE)),PERSON_NAMESAKE_CAP);
-  rows.push(...await read(db,query.sql,query.params));
- }
+ const rows=await readNamesakes(db,await readFilmPeople(db,mappedFilms(await mapKeys(db,keys)),read),read);
  const found=new Map();
- for(const row of rows.sort((a,b)=>byText(a.term,b.term)||byText(a.person_id,b.person_id)||byText(a.other_id,b.other_id))){
-  const pair=[row.person_id,row.other_id].sort(byText);
+ for(const row of rows.sort((a,b)=>byText(a.term,b.term)||byText(a.ids[0],b.ids[0])||byText(a.ids[1],b.ids[1]))){
+  const pair=[...row.ids].sort(byText);
   if(!found.has(pair.join('\u0000')))found.set(pair.join('\u0000'),pair);
  }
  const involved=[...new Set([...found.values()].flat())];

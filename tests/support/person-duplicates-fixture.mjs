@@ -16,7 +16,7 @@ const PEOPLE = [[LB, 'John Doe', 'actor', 'film:one'], [TMDB, 'John Doe', 'actor
   [KEY_A, 'Sam Poe', 'actor', 'film:one'], [KEY_B, 'Sam Poe', 'actor', 'film:two'], [OTHER, 'Only One', 'actor', 'film:one'], [OUTSIDE, 'John Doe', 'actor', 'film:out']];
 const FILMS = [['film:one', 'First Film'], ['film:two', 'Second Film'], ['film:three', 'Third Film'], ['film:out', 'Outside Film']];
 
-// `extra`: more People [[id, name, role, film]], films [[id, title]] (published when `published`) and co-credits [[personId, film, role, ordinal]].
+// `extra`: more People [[id, name or [names] (one is the original, the rest are stored aliases), role, film]], films [[id, title]] (published when `published`) and co-credits [[personId, film, role, ordinal]].
 export async function duplicatesWorld(extra = {}) {
   const people = [...PEOPLE, ...(extra.people || [])], films = [...FILMS, ...(extra.films || [])];
   const file = world();
@@ -24,7 +24,7 @@ export async function duplicatesWorld(extra = {}) {
   // AIR-1119: the owner's «different people» pairs, the table of migration 0108 as written.
   exec(file, fs.readFileSync('migrations/0108_person_name_check.sql', 'utf8').match(/CREATE TABLE person_duplicate_dismissal[\s\S]*?;\n/)[0]);
   exec(file, BASELINE);
-  for (const [id, name] of people) await seedPerson(file, id, [name]);
+  for (const [id, name] of people) await seedPerson(file, id, [].concat(name));
   ownerName(file, LB2, 'Джейн Роу');
   exec(file, [
     ...films.map(([id, title]) => `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${q(id)},1,${q(title)},${q(AT)});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},'letterboxd',${q(id.slice(5))},1,0);`),
