@@ -1466,7 +1466,8 @@ function anticipatedState(){return typeof anticipatedStatus==='function'?anticip
 function isRare(film){return film?.rarity?.status==='rare';}
 function rarityAvailable(){return (films||[]).some(film=>!!film.rarity)||(findsSource.films||[]).some(film=>!!film.rarity);}
 // With the filter on and no answer at all the page says so; it never reads that as «no rare films».
-function rarityGap(){return state.rareOnly&&!!report&&!rarityAvailable();}
+// The grid is cut from the programme films alone: rarity in the Finds answer says nothing about them.
+function rarityGap(){return state.rareOnly&&!!report&&!(films||[]).some(film=>!!film.rarity);}
 // The one comet of every surface. It is not the sign of an exceptional find.
 function rareMark(film){return isRare(film)?`<span class="rare-badge" role="img" aria-label="Редкий гость" title="Редкий гость">${rareCometSVG()}</span>`:'';}
 // Genres, mechanics and moods are AND: the film has every selected value (ADR 0065 amendment).

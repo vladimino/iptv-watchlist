@@ -42,6 +42,12 @@ assert.equal(node('#empty h2').textContent,'Фильтр «Редкие гост
 run("findsSource={films:[],ready:false,error:true};renderFinds()");
 assert.doesNotMatch(node('#finds-cards').innerHTML,/Каталог сейчас недоступен/);
 run('findsSource={films:[],ready:false,error:false};state.rareOnly=false');
+// Rarity only in the Finds answer: the programme grid is still unknown, never zero.
+install([film('tmdb_1'),film('tmdb_2')]);run(`findsSource={films:[{...films[0],rarity:{status:'rare'}}],ready:true,error:false};state.rareOnly=true;render()`);
+assert.equal(node('#count-all').textContent,'—');
+assert.equal(node('#result-count').textContent,'Фильтр «Редкие гости» недоступен');
+assert.equal(node('#rare-only').hidden,false);
+run('findsSource={films:[],ready:false,error:false};state.rareOnly=false');
 
 // Projection answers: rare only is marked; unknown and not_rare are not; the filter, URL, state key, summary and reset.
 install([film('tmdb_1','rare'),film('tmdb_2','not_rare'),film('tmdb_3','unknown')]);run('render()');
