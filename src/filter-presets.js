@@ -30,7 +30,7 @@ function presetSearchScope(value){
  return !ordered.length||(ordered.length===1&&ordered[0]==='titles')?'':ordered.join(',');
 }
 // AIR-1106: `page` inside the stored query names the page a preset belongs to. No marker is the main page; «Программа» is `page=guide`, the
-// «Фильмы» catalog is `page=films`, «Люди» is `page=people`. The limit of 30 presets is shared by all pages.
+// «Фильмы» catalog is `page=films`, «Люди» is `page=people`, a collection page is `page=collection`. The limit of 30 presets is shared by all pages.
 // The keys and values of `guide` are those of public/guide-page.js (channel is a channel id, the same pattern as `CHANNEL_ID` in src/guide-route.js).
 function normalizeGuideQuery(params){
  const out=new URLSearchParams({page:'guide'});
@@ -62,12 +62,28 @@ function normalizePeopleQuery(params){
  const shows=['archive','soon','programme'].find(key=>params.get(key)==='1');if(shows)out.append(shows,'1');
  return out.toString();
 }
+// «Коллекция» (AIR-1262): one set of saved filters for every collection. The keys and values are those of public/collection-page.js; the source of a
+// collection belongs to one collection and the order is not a filter, so neither is kept.
+function normalizeCollectionQuery(params){
+ const out=new URLSearchParams({page:'collection'});
+ const keep=(key,valid)=>{const value=params.get(key);if(value!==null&&valid(value))out.append(key,value);};
+ keep('watched',value=>['yes','no'].includes(value));
+ keep('programme',value=>['archive','soon'].includes(value));
+ for(const key of ['watchlist','started','anticipated'])keep(key,value=>value==='1');
+ keep('release',value=>['released','unreleased'].includes(value));
+ keep('rating',value=>['4','3','low','none'].includes(value));
+ keep('prediction',value=>['3.5','4','4.5'].includes(value));
+ keep('genre',value=>PRESET_CATALOG_GENRES.includes(value));
+ keep('year',value=>/^(18|19|20)\d\d$/.test(value));
+ keep('country',value=>/^[A-Z]{2}$/.test(value));
+ return out.toString();
+}
 function normalizePresetQuery(input){
  const source=String(input??'');
  if(source.length>MAX_PRESET_QUERY)return null;
  const params=new URLSearchParams(source.replace(/^\?/,''));
  // An unknown page is refused rather than read as the main page, which would drop its keys and show it there.
- if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):params.get('page')==='people'?normalizePeopleQuery(params):null;
+ if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):params.get('page')==='people'?normalizePeopleQuery(params):params.get('page')==='collection'?normalizeCollectionQuery(params):null;
  const url=new URL('https://iptv.example/');
  const add=(key,value)=>url.searchParams.append(key,String(value));
  // The page writes `soon`; `today` and `future` are the old names it still reads (AIR-434).

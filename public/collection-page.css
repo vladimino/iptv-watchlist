@@ -1,0 +1,47 @@
+/* AIR-1262: the page of one collection. The layout, the sidebar and the card are those of «Программа» (guide-page.css). */
+html.collection-screen main>:not(#collection-screen):not(.status-footer){display:none!important}
+html.collection-screen main{padding-top:0}
+html.collection-screen .status-footer{margin-top:28px}
+#collection-screen[hidden],#collection-screen [hidden]{display:none}
+.collection-group{margin:0 0 12px}
+.collection-note{font-size:12px;color:var(--muted);margin:5px 0 0}
+.collection-select{display:flex;flex-direction:column;margin:0 0 10px}
+.collection-select select,.collection-order select,.collection-add input{min-height:36px;min-width:0;background:var(--surface);color:var(--text);border:1px solid var(--f-edge);border-radius:6px;padding:6px 10px;font:inherit;font-size:14px}
+.collection-count,.collection-unknown{margin:0;font-size:14px}
+.collection-bar{display:flex;height:8px;margin:6px 0;border-radius:4px;overflow:hidden;background:var(--line)}
+.collection-legend{display:flex;flex-wrap:wrap;gap:2px 14px;list-style:none;margin:0;padding:0;font-size:12px;color:var(--muted)}
+.collection-legend li:before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:2px;background:var(--c)}
+.collection-bar .is-watched,.collection-legend .is-watched{--c:var(--lime)}
+.collection-bar .is-released,.collection-legend .is-released{--c:var(--blue)}
+.collection-bar .is-unreleased,.collection-legend .is-unreleased{--c:#8a6fae}
+.collection-bar .is-unknown,.collection-legend .is-unknown,.collection-bar .is-unreadRelease,.collection-legend .is-unreadRelease{--c:#66705f}
+.collection-bar i{background:var(--c)}
+.collection-tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}
+.collection-order{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.collection-add{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.collection-add input{width:100%}
+.collection-add p{margin:6px 0 0;font-size:13px;color:var(--muted)}
+.collection-add ul{list-style:none;margin:0;padding:0;max-height:50dvh;overflow-y:auto}
+.collection-add li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 10px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.collection-add li>span{min-width:0;overflow-wrap:anywhere}
+.collection-status{margin:0;font-size:13px;color:var(--muted)}
+.collection-notice{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border:1px solid #35412f;border-radius:8px;padding:8px 13px;font-size:13px}
+.collection-tag{display:inline-block;font-size:11px;font-weight:700;border:1px solid var(--f-edge);border-radius:999px;padding:0 6px;margin-bottom:3px}
+.collection-tag.is-archive{color:var(--blue)}
+.collection-tag.is-soon{color:var(--lime)}
+.collection-when{margin:2px 0 0;font-size:11px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
+.collection-from{display:flex;flex-wrap:wrap;gap:2px 10px;margin:4px 0 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.collection-from a{color:var(--text)}
+.collection-manual{color:var(--lime)}
+.collection-remove{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:0;min-height:28px;cursor:pointer;text-decoration:underline}
+.collection-remove:hover{color:var(--text)}
+.collection-dialog{max-width:min(420px,calc(100vw - 32px));background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px}
+.collection-dialog::backdrop{background:rgba(0,0,0,.6)}
+.collection-dialog label{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:10px 0 14px}
+.collection-dialog .catalog-actions{display:flex;gap:8px;justify-content:flex-end}
+.collection-danger{border-color:#88665b;color:#ffcfbd}
+@media(max-width:760px){.collection-select select,.collection-order select,.collection-add input{min-height:44px;font-size:16px}
+.collection-remove{min-height:44px}
+.collection-dialog input[type=checkbox]{width:22px;height:22px;flex:none}
+.guide-when .collection-tag{margin:0}
+.guide-when .collection-when{margin:0}}
