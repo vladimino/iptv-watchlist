@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {DatabaseSync} from 'node:sqlite';
+import {execFileSync} from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 
 const context=vm.createContext({Intl,Date,Number,String,JSON,Object,URL});
 context.adminEscape=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;');
@@ -55,22 +57,25 @@ assert.match(fs.readFileSync('public/admin.html','utf8'),/id="admin-stuck"/);
 
 // Compare-and-set: the row moves between the SELECT and the DELETE. Real SQLite, the real statements.
 {
- const sqlite=new DatabaseSync(':memory:');
- sqlite.exec('CREATE TABLE film_prediction_retry (film_id TEXT PRIMARY KEY,attempts INTEGER,retry_at TEXT,failed_at TEXT,kind TEXT,validation_summary_json TEXT,updated_at TEXT); CREATE TABLE film_prediction_pointer (film_id TEXT PRIMARY KEY)');
- const insert=version=>sqlite.prepare("INSERT OR REPLACE INTO film_prediction_retry VALUES ('film:1',10,NULL,'f','parse_error',NULL,?)").run(version);
+ // the sqlite3 CLI: CI shards run Node 20, which has no node:sqlite
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-requeue-')),file=path.join(directory,'db');
+ const sql=(text,binds=[])=>{let at=0;const out=execFileSync('sqlite3',['-json',file],{input:text.replace(/\?/g,()=>{const value=binds[at++];return typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";})+';',encoding:'utf8'});return out.trim()?JSON.parse(out):[];};
+ sql('CREATE TABLE film_prediction_retry (film_id TEXT PRIMARY KEY,attempts INTEGER,retry_at TEXT,failed_at TEXT,kind TEXT,validation_summary_json TEXT,updated_at TEXT); CREATE TABLE film_prediction_pointer (film_id TEXT PRIMARY KEY)');
+ const insert=version=>sql("INSERT OR REPLACE INTO film_prediction_retry VALUES ('film:1',10,NULL,'f','parse_error',NULL,?)",[version]);
  let beforeDelete=null,afterDelete=null;
  const statement=(text,binds=[])=>({bind:(...next)=>statement(text,next),all:async()=>{
-  if(!text.startsWith('DELETE'))return {results:sqlite.prepare(text).all(...binds)};
-  beforeDelete?.();const results=sqlite.prepare(text).all(...binds);afterDelete?.();return {results};
+  if(!text.startsWith('DELETE'))return {results:sql(text,binds)};
+  beforeDelete?.();const results=sql(text,binds);afterDelete?.();return {results};
  }});
  context.FilmPersonAuthority={database:()=>({prepare:statement}),one:async(db,text,binds)=>(await db.prepare(text).bind(...binds).all()).results[0]??null};
  context.FilmPredictionSelection={RETRY_BUDGET:10};
  const requeue=()=>context.filmPredictionRequeue({},'film:1',{attempts:10,version:'v1'});
  insert('v1');beforeDelete=()=>insert('v2');
  assert.equal((await requeue()).result,'changed','the row the owner did not see is not removed');
- assert.equal(sqlite.prepare('SELECT updated_at FROM film_prediction_retry').get().updated_at,'v2');
+ assert.equal(sql('SELECT updated_at FROM film_prediction_retry')[0].updated_at,'v2');
  insert('v1');beforeDelete=null;afterDelete=()=>insert('v3');
  assert.deepEqual({...await requeue()},{result:'requeued',queued:false},'removed, then recorded anew: never «nothing was touched»');
+ fs.rmSync(directory,{recursive:true,force:true});
 }
 
 // The click: a press that did not answer «requeued» is worded from a fresh read, and the list keeps a Film not proven unstuck.
