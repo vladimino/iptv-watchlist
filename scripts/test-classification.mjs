@@ -49,6 +49,10 @@ export const FILES={
  "display-counts.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-credit-removal-read-cost.mjs": {
+  "suite": "core",
+  "note": "AIR-1287 read cost: the stale-credit read equals its first form and reads rows by the Film's credits and list, not by the claim table, on local D1."
+ },
  "cast-facts-statement.mjs": {
   "suite": "core",
   "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
