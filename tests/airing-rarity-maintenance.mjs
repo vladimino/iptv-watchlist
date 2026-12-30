@@ -285,6 +285,20 @@ assert.equal(RARITY_REDIRECT_HOPS,IDENTITY_MAX_REDIRECT_HOPS);
  assert.equal((await w.maintain()).outcome,'needs_refill');
 }
 
+// ---- a long source backlog does not hold back a new episode's snapshot: the first, partial pass already writes it ----
+{
+ const w=world({started:false});
+ w.fill({maintained:iso(NOW-10*D),completed:true});
+ w.publish(NOW-H,[]);
+ const films=Array.from({length:12},(_,n)=>'film:q'+String(n).padStart(2,'0'));
+ films.forEach((id,n)=>w.film(id,String(2000+n)));
+ w.history(films.map((id,n)=>[id,day(1+n%8,n),'q'+n]));
+ w.episode('film:q00',NOW-H);   // the newest slot: the last history page
+ const out=await w.maintain(NOW,{pageSize:3,maxPages:2});
+ assert.equal(out.outcome,'partial');
+ assert.equal(w.row('film:q00')?.held_episode_at,iso(NOW-H));
+}
+
 // ---- races: a repair that starts mid-pass, and a writer that moves a row between the read and the write ----
 {
  const w=world();

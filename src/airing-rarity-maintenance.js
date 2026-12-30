@@ -258,7 +258,22 @@ async function step(env,{nowMs,pageSize,maxPages,maxStatements}){
   if(lost>before){complete=false;break;}
  }
 
- // 2. The paged candidate sources, from the stored cursor.
+ // 2. Episodes owed a snapshot, before the candidate sources: a new episode's notification waits for this row, and a long backlog of the
+ // sources takes several passes under the write cap. The set is self-draining, so a later pass reaches the sources.
+ let after='';
+ while(complete){
+  const due=(await many(db,EPISODE_DUE_SQL,[nowMs-RARITY_ARCHIVE_MS,after,pageSize])).map(row=>row.film_id);
+  if(!due.length)break;
+  if(pages++>=maxPages||spent()){complete=false;break;}
+  candidates+=due.length;
+  const before=lost;
+  await apply(due);
+  if(lost>before){complete=false;break;}
+  after=due[due.length-1];
+  if(due.length<pageSize)break;
+ }
+
+ // 3. The paged candidate sources, from the stored cursor.
  let phase=state.detect_phase??PHASES[0],cursor=state.detect_cursor?JSON.parse(state.detect_cursor):null;
  const target=state.detect_phase?state.target_published_at:iso(publishedMs);
  let at=PHASES.indexOf(phase);
@@ -275,20 +290,6 @@ async function step(env,{nowMs,pageSize,maxPages,maxStatements}){
   if(lost>before){complete=false;break;}
   if(rows.length<pageSize){at++;cursor=null;if(at<PHASES.length&&!(await saveState(db,state,{detect_phase:PHASES[at],detect_cursor:null,target_published_at:target})))complete=false;}
   else{cursor=keyOf[phase](rows[rows.length-1]);if(!(await saveState(db,state,{detect_phase:phase,detect_cursor:list(cursor),target_published_at:target})))complete=false;}
- }
-
- // 3. Episodes owed a snapshot.
- let after='';
- while(complete){
-  const due=(await many(db,EPISODE_DUE_SQL,[nowMs-RARITY_ARCHIVE_MS,after,pageSize])).map(row=>row.film_id);
-  if(!due.length)break;
-  if(pages++>=maxPages||spent()){complete=false;break;}
-  candidates+=due.length;
-  const before=lost;
-  await apply(due);
-  if(lost>before){complete=false;break;}
-  after=due[due.length-1];
-  if(due.length<pageSize)break;
  }
 
  if(complete&&!(await saveState(db,state,{maintained_published_at:target,last_success_at:iso(nowMs),detect_phase:null,detect_cursor:null,target_published_at:null})))complete=false;
