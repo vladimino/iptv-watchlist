@@ -84,7 +84,7 @@ assert.ok(same.metrics.new.all.tmdbRequests>0);
 assert.throws(()=>compareResults(e0,e0,{...labels,observationsSha256:'0'}),/other observations/);
 assert.throws(()=>compareResults(e0,e0,{...labels,labels:{'видеодром|':{verdict:'film',tmdbId:'900001',basis:'scorer'}}}),/label basis/);
 const first=dataset.observations[0],bad=change=>()=>validateDataset({...dataset,...change});
-for(const field of ['title','description','seenInLatestSnapshot','lastSeenAt','lastAiring','storedDecision','confirmedTmdbId','categories','shows'])
+for(const field of ['title','rawTitles','description','seenInLatestSnapshot','lastSeenAt','lastAiring','storedDecision','confirmedTmdbId','categories','shows'])
  assert.throws(bad({observations:[{...first,[field]:undefined}]}),new RegExp(field+' was not captured'),field);
 assert.throws(bad({observations:[{...first,shows:[{channel_id:'c',start_ms:1,end_ms:2}]}]}),/shows has the wrong shape/);
 assert.throws(bad({catalogue:[{film_id:'tmdb_1',tmdb_id:'1',canonical_identity:'tmdb:1',title:'x'}]}),/id was not captured/);
@@ -95,7 +95,7 @@ const text=value=>value==null?null:JSON.stringify(value);
 const queried={
  authority:{programme_run_id:dataset.programmeRunId,generation:1,published_programme_run_id:dataset.programmeRunId},
  observations:dataset.observations.map(({key,shows,storedDecision,seenInLatestSnapshot,programmeRunId,tags,...payload})=>({observation_key:key,seen_in_latest:seenInLatestSnapshot?1:0,programme_run_id:programmeRunId??dataset.programmeRunId,payload_json:JSON.stringify({...payload,key}),decision_json:text(storedDecision)})),
- shows:dataset.observations.flatMap(item=>item.shows.map(show=>({observation_key:item.key,channel_id:show.channelId,start_ms:show.start,end_ms:show.end}))),
+ shows:dataset.observations.flatMap(item=>item.shows.map(show=>({observation_key:item.key,channel_id:show.channelId,channel:show.channelId,start_ms:show.start,end_ms:show.end}))),
  admissions:dataset.catalogue.map(film=>({film_id:film.id,tmdb_id:film.tmdbId,canonical_identity:film.canonicalIdentity,title:film.title,original:film.original,aliases:text(film.aliases),movie_titles:null,year:film.year,runtime:film.runtime,external_ids:null,conflicting_tmdb_ids:null})),
  report:[{ordinal:1,payload_json:'ms":[]}'},{ordinal:0,payload_json:'{"fil'}],
  tmdb:dataset.tmdb
@@ -103,10 +103,24 @@ const queried={
 const built=buildDataset(queried,{id:'built',now:dataset.now});
 const outcomes=results=>results.items.map(row=>[row.key,row.outcome,row.slots,row.anchor]);
 assert.deepEqual(outcomes(await runReplay(built)),outcomes(e0));
-for(const [table,column] of [['observations','decision_json'],['observations','seen_in_latest'],['shows','start_ms'],['admissions','film_id']]){
+for(const [table,column] of [['observations','decision_json'],['observations','seen_in_latest'],['shows','start_ms'],['shows','channel'],['admissions','film_id']]){
  const broken=structuredClone(queried);delete broken[table][0][column];
  assert.throws(()=>buildDataset(broken,{id:'built',now:dataset.now}),new RegExp('column '+column+' is missing'),column);
 }
+
+// The observation is the stored payload whole, as production reads it. «Ночь #2» carries its year only in a raw title: series screening keeps the row,
+// and a build that drops `rawTitles` would exclude it.
+const night=rawTitles=>{
+ const payload={key:'ночь 2|',title:'Ночь #2',rawTitles,normalizedTitle:'ночь 2',year:null,duration:95,durations:[95],seenInLatestSnapshot:true,airings:1};
+ const start=Date.parse(dataset.now)+3600000;
+ return buildDataset({...queried,observations:[{observation_key:payload.key,seen_in_latest:1,programme_run_id:dataset.programmeRunId,payload_json:JSON.stringify(payload),decision_json:null}],
+  shows:[{observation_key:payload.key,channel_id:'c1',channel:'Канал 1',start_ms:start,end_ms:start+95*60000}]},{id:'night',now:dataset.now});
+};
+const [kept]=night(['Ночь #2 2019']).observations;
+assert.deepEqual([kept.rawTitles,kept.airings,kept.shows[0].channel],[['Ночь #2 2019'],1,'Канал 1']);
+const screening=async rawTitles=>(await runReplay(night(rawTitles))).items[0].outcome;
+assert.notEqual((await screening(['Ночь #2 2019'])).class,'excluded');
+assert.deepEqual([(await screening(['Ночь #2'])).class,(await screening(['Ночь #2'])).reason],['excluded','hash_number']);
 
 // Changed versions of the resolver, compared with E0. Neither is a proposed rule.
 const covered={...dataset,observations:dataset.observations.filter(item=>item.key!=='фильм без записанного поиска|')};
