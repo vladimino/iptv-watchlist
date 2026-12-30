@@ -210,6 +210,8 @@ function originTarget(){return guideScreen&&guideRequested()?guideTarget():homeT
 function fromStartScreen(){return onHomeScreen()||guideScreen&&guideRequested();}
 function saveGuide(){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.save();}
 function applyGuideScreen(on,navigation){
+ // Every navigation passes here, so the collection screen closes with it (AIR-1262).
+ if(typeof applyCollectionScreen==='function')applyCollectionScreen(null);
  if(!on&&!guideScreen)return;
  if(on&&!guideScreen&&!filmScreen&&!eventsScreen&&!personScreen)movieScrollY=window.scrollY||0;
  guideScreen=!!on;
@@ -221,6 +223,26 @@ function applyGuideScreen(on,navigation){
  if(typeof GuidePage!=='undefined'&&root)GuidePage.show(root,{navigation,url:new URL(window.location.href),hooks:GUIDE_HOOKS});
  // After show: the guide sidebar exists only once GuidePage has mounted it.
  placeActivity();
+}
+// AIR-1262: `/collections/<collectionId>` is its own module, CollectionPage (collection-page.js).
+let collectionScreen=null;
+function collectionRouteFromLocation(){
+ const match=currentPathname().match(/^\/collections\/([^/]+)$/);
+ if(!match)return null;
+ try{return decodeURIComponent(match[1]);}catch{return match[1];}
+}
+function applyCollectionScreen(id,navigation){
+ if(!id&&!collectionScreen)return;
+ if(collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.hide();
+ else movieScrollY=window.scrollY||0;
+ collectionScreen=id||null;
+ document.documentElement?.classList?.toggle('collection-screen',!!collectionScreen);
+ const root=$('#collection-screen');if(root)root.hidden=!collectionScreen;
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
+ if(typeof markNav==='function')markNav();
+ if(!collectionScreen)return;
+ if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
+  replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
 }
 // Opens the guide on a channel (null: the last chosen one) as a new history entry that keeps the home target.
 function openGuide(channel){
@@ -352,8 +374,8 @@ function applyPersonScreen(route,navigation){
 // The main navigation: «page» on the section's own address, «true» on a Person page inside «Люди», nothing on a Film page.
 function markNav(){
  const path=new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';
- const current=personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
- for(const name of ['home','films','people','events','guide']){
+ const current=typeof collectionScreen!=='undefined'&&collectionScreen?['lists','true']:personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/guide'?['guide','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
+ for(const name of ['home','films','people','lists','events','guide']){
   const link=$('#nav-'+name);if(!link)continue;
   if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
  }
@@ -362,7 +384,7 @@ function markNav(){
 }
 // AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
 function syncPageTitle(path){
- if(filmScreen||personScreen)return;
+ if(filmScreen||personScreen||typeof collectionScreen!=='undefined'&&collectionScreen)return;
  PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(path)));
 }
 // «Фильмы»: the full-catalog browse on its own address. The programme filters stay in the `return` target.
@@ -737,6 +759,8 @@ function onHistoryNavigation(){
  redirectCatalogLink();
  if(guideRequested()){const leftEvents=eventsScreen;applyPersonScreen(null);if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyGuideScreen(true,'pop');if(leftEvents)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});return;}
  applyGuideScreen(false);
+ const collection=typeof collectionRouteFromLocation==='function'?collectionRouteFromLocation():null;
+ if(collection){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(null);applyCollectionScreen(collection,'pop');syncReturnLink();return;}
  const person=personRouteFromLocation();
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
  applyPersonScreen(null);
@@ -768,7 +792,7 @@ function syncUrl(){
  if(!urlReady||urlRestoring||!Number.isInteger(state.from)||!Number.isInteger(state.to)||state.from<1900||state.to>MAX_YEAR||state.from>state.to||state.maxRuntime!==null&&(!Number.isInteger(state.maxRuntime)||state.maxRuntime<1))return;
  if(filmIdFromLocation()){syncFilmReturn();return;}
  // /films keeps its own address: the programme filters wait in its `return` target.
- if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films'||guideRequested())return;
+ if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films'||guideRequested()||(typeof collectionRouteFromLocation==='function'&&collectionRouteFromLocation()))return;
  const next=urlForState(window.location.href);
  const target=next.pathname+next.search+next.hash,current=window.location.pathname+window.location.search+window.location.hash;
  if(target!==current)window.history.replaceState(window.history.state,'',target);
@@ -1569,9 +1593,9 @@ function startedButton(film,extra=''){
 const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticipatedFilmIds(film)];
 function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
 function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;}
-async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set([...data.ids,...(Array.isArray(data.aliases)?data.aliases:[])].map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
+async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set([...data.ids,...(Array.isArray(data.aliases)?data.aliases:[])].map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
 function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}${typeof FilmLists!=='undefined'?FilmLists.button(filmPermalinkId(film)):''}`;}
-function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
+function refreshFilmStarted(id){if(typeof collectionScreen!=='undefined'&&collectionScreen&&typeof CollectionPage!=='undefined')CollectionPage.paint();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
 // A failed press on a Film page icon: a floating hint beside that icon, read out politely, gone by itself. It moves nothing.
 const ACTION_HINT_MS=5000;
 let actionHintTimer=null;
@@ -2275,14 +2299,15 @@ function guideTimeColumn(show,runtime,now){
 }
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
-function guideCard(data,show,now){
- const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
+// AIR-1262: the collection page draws the same card. `options` there: {when (the time column), kind, tail, title, filmId}; `show` may be null.
+function guideCard(data,show,now,options=null){
+ const column=options?{kind:options.kind,soon:'',html:options.when}:guideTimeColumn(show,data?.runtime??show.runtime,now);
  const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}>${column.soon}<div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
- if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
- if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
+ if(!data)return article(' guide-skeleton','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'')}</h3></div>${options.tail}`:''}</div>`);
+ if(data.state==='unavailable'||!data.filmId)return article('','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div>`:''}<p class="guide-missing">Данные о фильме сейчас недоступны</p>${options?.tail||''}</div>`);
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
- const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
+ const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show?.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,rarity:data.rarity,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
@@ -2297,14 +2322,14 @@ function guideCard(data,show,now){
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,cardCountries(film),film.genres.join(', ')].filter(Boolean).join(' · ');
- const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
+ const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
   .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
  const body=`<div class="guide-body">${corner?`<div class="guide-mine">${corner}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}${isRare(film)?`<span class="guide-rare">${rareMark(film)}</span>`:''}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>`
   +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
-  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
+  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}${options?.tail||''}</div>`;
  return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }
 function onGuideClick(event){
@@ -3425,7 +3450,7 @@ async function finishProgrammeUi(){
  // AIR-1204: the address of «Программа» is the guide's own (its `channel` and `anticipated` are also programme keys), so the programme filters come from
  // the home it returns to.
  else if(guideRequested())restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
- else if(!personRouteFromLocation())restoreUrl();
+ else if(!personRouteFromLocation()&&!(typeof collectionRouteFromLocation==='function'&&collectionRouteFromLocation()))restoreUrl();
  urlReady=true;
  programmeReady=true;
  await registerModelTool();
@@ -3647,7 +3672,7 @@ async function init(){
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');
  else if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
- else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation();if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');}
+ else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation(),collection=typeof collectionRouteFromLocation==='function'?collectionRouteFromLocation():null;if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');else if(collection)applyCollectionScreen(collection,'load');}
  setYearBounds(true);
  let coldFailure=false;
  try{await loadProgramme();}
@@ -3655,7 +3680,7 @@ async function init(){
  loadStarted();
  // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
  // Events), so passing through several pages does not start all the large reads for each of them.
- if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
+ if(filmScreen||personScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
  else loadPageBackground();
  startLiveRefresh();
  // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
@@ -3666,7 +3691,7 @@ const DEEP_PAGE_DWELL_MS=3000;
 let deferredLoads=null,deferredTimer=null;
 // A film or person page that has not stayed open yet also leaves the programme's names for later.
 let deepPageReleased=false;
-function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen||guideScreen);}
+function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen);}
 function loadPageBackground(){
  deepPageReleased=true;
  if(castWaiting){castWaiting=false;loadProgrammeCast();}
@@ -3676,7 +3701,7 @@ function loadPageBackground(){
  loadEnrichment();loadCatalog();loadFooterTurn();
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
-function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen)runDeferredLoads();});}
+function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen&&!(typeof collectionScreen!=='undefined'&&collectionScreen))runDeferredLoads();});}
 // The dwell counts only while the tab can be seen: pages opened into background tabs read nothing more until they are looked at.
 function armDeferredLoads(){
  if(!deferredLoads||deferredTimer!==null)return;

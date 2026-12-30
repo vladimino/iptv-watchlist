@@ -33,9 +33,15 @@ for(const name of ['person-card','person-catalog','person-page']){assets['/'+nam
 // AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
 assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8')+'\n'+rareComet,type:'text/javascript'};
+// AIR-1261: «Списки», the Collections overview. The page reads and commands /api/collections.
+assets['/collections']={body:fs.readFileSync('public/collections.html','utf8'),type:'text/html'};
+assets['/collections.js']={body:fs.readFileSync('public/collections.js','utf8'),type:'text/javascript'};
+assets['/collections.css']={body:fs.readFileSync('public/collections.css','utf8'),type:'text/css'};
 // AIR-1251: the events feed beside the notifications. The event lines are public/app.js's own renderer, taken by name with what it uses, not a second copy.
 assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventHTML','validEventRecord','KNOWN_EVENT_TYPES','watchlistPartialLines','enrichmentSourceNotes'])+'\n'+fs.readFileSync('public/events-feed.js','utf8')+'})();\n',type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
+assets['/collection-page.js']={body:fs.readFileSync('public/collection-page.js','utf8'),type:'text/javascript'};
+assets['/collection-page.css']={body:fs.readFileSync('public/collection-page.css','utf8'),type:'text/css'};
 assets['/guide-page.js']={body:fs.readFileSync('public/guide-page.js','utf8'),type:'text/javascript'};
 assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),type:'text/css'};
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
@@ -805,7 +811,10 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scoped('src/domain/collections.js','CollectionsDomain'),
  scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+  'const {readFilmReleaseStates,releaseReady}=FilmRelease;\n'+
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
+  'const {listAnticipated}=FilmAnticipation;\nconst {genreKey,genresOf,startedFilmsStatement}=FilmSearchReader;\nconst {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {readCountriesByFilm}=FilmTmdbDetail;\nconst {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
@@ -816,7 +825,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
   'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
+  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

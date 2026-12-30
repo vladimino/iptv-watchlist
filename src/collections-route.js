@@ -3,6 +3,8 @@
 const COLLECTIONS_ACTION='collections';
 const COLLECTIONS_BODY_MAX=1048576;
 const collectionsDeps=()=>({origin:'site',readMovie:collectionsReadMovie});
+// The facts of the read model that need the Worker's own readers: the «Прогноз» filter uses the reader of the Person page.
+const collectionsReadDeps=()=>({predictionRatings:(env,filmIds)=>personPageRatings(env,filmIds)});
 const collectionsReadMovie=(env,tmdb)=>tmdbRequest(env,'movie/'+tmdb+'?language=ru-RU&append_to_response=translations,keywords');
 async function collectionsRoute(request,env,url){
  const refuse=(error,status)=>json({error},status);
@@ -22,11 +24,11 @@ async function collectionsRoute(request,env,url){
   let parts;try{parts=rest.map(decodeURIComponent);}catch{return refuse('not_found',404);}
   const work=parts.length===1&&parts[0]==='selection'?()=>CollectionsApi.readSelected(env,{collectionIds:url.searchParams.getAll('collection')})
    :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)
-   :!parts.length?()=>CollectionsApi.readOverview(env,query)
+   :!parts.length?()=>CollectionsApi.readOverview(env,query,collectionsReadDeps())
    :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env):CollectionsApi.readExcluded(env,query)
    :parts.length===1&&parts[0]==='history'?()=>CollectionsApi.readImportHistory(env,query)
    :parts.length===1&&parts[0]==='unsettled'?()=>CollectionsApi.readOpenItems(env,query)
-   :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]})
+   :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]},collectionsReadDeps())
    :parts.length===2&&parts[0]==='imports'?()=>CollectionsApi.readImportReport(env,{...query,importKey:parts[1]})
    :null;
   if(!work)return refuse('not_found',404);

@@ -8,8 +8,8 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 
 | Request | Answer |
 | --- | --- |
-| `GET /api/collections` | every collection with progress; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
-| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
+| `GET /api/collections` | every collection with progress, `segments` and `sourceCount`; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
+| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/exclusions?detail=1` | one entry per excluded Film: title, year, `removed`, `global`, `local[]` and `memberOf[]` (every collection with a recommendation or manual addition, so what a restore brings back) |
 | `GET /api/collections/history?collectionId=` | `sources[]` (per collection, with the number of Films) and the newest 200 `imports[]` with source name, URL and counts by outcome; `more` |
@@ -19,7 +19,21 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections/film?filmId=<film.id>` | `filmId`, `globallyExcluded`, `removed` and every collection with `state` `active`, `excluded_local` or `not_member` (under a global exclusion the state is the one that returns when it is lifted) |
 | `POST /api/collections` | one command |
 
-`release` is `unavailable` until a release reader is connected, so a release filter is refused.
+Release state is read from Film metadata (`film_release`) and computed at read time: `released`, `unreleased` or `unknown`. A Film with no stored facts is `unknown`, which matches `release=unknown` only. `sources.release` is `read`; only where the release store does not exist is it `unavailable`, members carry `release: null` and a release filter is refused.
+
+The collection answer also carries `members` (active members before filters) and `facets` (`years`, `genres`, `countries` of all active members). Each item carries `rating`, `prediction`, `genres`, `countries`, `started` and `anticipated`. `started`, `anticipated` and `prediction` are read only when their filter is asked for (otherwise `null`); `sources` then names how the read went: `read`, `unavailable` (the filter is refused) or, for `prediction`, `incomplete` (only Films with a proven forecast are returned).
+
+| Query | Values |
+| --- | --- |
+| `rating` | `4` (4 and more), `3` (3 to 3.5), `low` (2.5 and less), `none` (watched, not rated) |
+| `prediction` | `3.5`, `4`, `4.5`: forecast at least this, read independently of the owner's rating |
+| `genre` | a genre name |
+| `country` | two-letter code |
+| `started`, `anticipated` | `true` |
+
+## Collection page
+
+`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API, the [programme cards](catalog.md) and the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
 
@@ -35,13 +49,26 @@ A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `C
 
 Every command is a set-state or keyed by an id, so a repeated call repeats nothing. Errors are `{error, message?}`: `collection_invalid` 400; `collection_unknown`, `collection_film_unknown`, `collection_source_unknown`, `collection_import_unknown` 404; `collection_conflict`, `collection_import_conflict`, `collection_import_closed`, `collection_write_conflict`, `collections_filter_unavailable` 409; `collections_too_large` 413; `collections_unavailable` 503.
 
+## Overview page «Списки»
+
+`/collections` ([`public/collections.js`](../../../public/collections.js)) is the only browser client of the overview. A card links to `/collections/<collectionId>`, the address of the collection page.
+
+- Ring: gray at 0, red below 25%, yellow from 25%, blue when the remainder is below the «почти завершены» limit (default 5%, 1 to 50), green only when every member is watched. The colour compares exact counts; the number is the floored percent. Unreadable Personal facts show «—».
+- Bar: watched, released and unwatched, future, unknown release date. Unknown is its own part, never counted as released or future.
+- Sidebar: «Все», «Больше 50%», «Почти завершены», «Осталось мало» (fewer than N films left, default 5), «Завершены»; «Показы» (all, archive, soon), «Только Watchlist», «Будущие релизы». The last three must hold for one unwatched Film. Both remainder views include completed collections and never an empty one.
+- Sorting: name, progress and remainder, each progress and remainder direction.
+- The limits, filters and sorting are in the address and remembered in the browser (`iptv.filters.lists`).
+- Create, rename and delete; delete asks first. A repeated submit of one «Новый список» dialog sends the same id.
+- A filter that cannot be answered is shown as unavailable with a retry, never as an empty list. Under «Показы», a partly read programme (`sources.programme` `incomplete`) is said to make the result possibly incomplete, empty or not.
+- Closing a dialog while its command is on the way still reads the list again.
+
 ## Admin section «Списки»
 
 `/admin/collections` reads the three routes above and the import report, and writes only the commands of this page: `restore`, `restore_global`, `add` (manual, from the catalogue search), `import` (one more step of an open import, sent with its stored items) and `import_close`, each after a confirmation in place. It has no identity resolution of its own: a manual addition leaves the import item as it was and records no source. Exclusions are created elsewhere. Sources and recommendations cannot be removed.
 
 ## Film page and main page
 
-The programme page (`public/film-lists.js`) is a client of these routes. The Film page has the section «Входит в списки» and a popup of checkboxes that saves each change at once: checking restores a local exclusion and, if nothing else puts the Film there, records the owner's `add`; unchecking is `exclude` (local); «Исключить из всех списков…» is `exclude_global` after a confirmation, and under it the boxes are locked until `restore_global`. «Сохранено» is shown only after a successful answer; a failed or lost write shows the stored state and «Повторить». The popup shows only a state it has read: when the newest read fails it says «Не удалось прочитать списки» with a retry instead of checkboxes. A collection name links to `/collections/<encodeURIComponent(collectionId)>`, the collection page of AIR-1262; until that page is delivered the address answers 404. The main page filter is in [programme filters](../domain/programme-filters.md#списки-main-page-only).
+The programme page (`public/film-lists.js`) is a client of these routes. The Film page has the section «Входит в списки» and a popup of checkboxes that saves each change at once: checking restores a local exclusion and, if nothing else puts the Film there, records the owner's `add`; unchecking is `exclude` (local); «Исключить из всех списков…» is `exclude_global` after a confirmation, and under it the boxes are locked until `restore_global`. «Сохранено» is shown only after a successful answer; a failed or lost write shows the stored state and «Повторить». The popup shows only a state it has read: when the newest read fails it says «Не удалось прочитать списки» with a retry instead of checkboxes. A collection name links to `/collections/<encodeURIComponent(collectionId)>`, the [collection page](#collection-page). The main page filter is in [programme filters](../domain/programme-filters.md#списки-main-page-only).
 
 ## Import
 
