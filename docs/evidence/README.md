@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-985: shard, runner and capacity options for the core CI](ci/air-985-shard-runner-capacity-2026-12-30.md) | 30 Dec 2026, read-only: 130 pull request runs (mean max shard 548 s, sum 1403 s), growth since 21 Dec explained by added tests and stale weights, options modelled with the real shard plan. Recommends four shards with refitted weights (model about 390 s); owner decision needed, nothing changed. |
 | [AIR-620: movie-typed Films that are TV works](film-person/air-620-movie-tv-type-cohort-2026-12-30.md) | 30 Dec 2026, read-only: no uncorrected same-work case by stored signals (a lower bound); one Film undetermined. |
 | [AIR-1271 / AIR-1275: Airing Rarity filled, rare notifications activated](air-1271-1275-airing-rarity-fill-activation-2026-12-30.md) | 30 Dec 2026, owner-approved operator runs; counts only | **Filled and activated.** 16,460 Films verified with no difference; a natural hourly notification pass is not yet accepted. |
 | [Predictions vNext: executor shadow runs and Taste Profile v4](predictions-vnext-shadow-runs-2026-12-30.md) | 30 Dec 2026, shadow runs on 40 rated films: no accuracy gain from the v4 profile is shown; field probe results; v4 published as a cleanup on the owner's decision. |
