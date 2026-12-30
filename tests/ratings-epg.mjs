@@ -31,7 +31,7 @@ async function lifecycle({root='.',extra={},prepare=null}={}){
  const replies=[];
  const start=await post('/api/sync/start',{});replies.push(start);
  const runId=start.body.runId;
- for(let i=0;i<4;i++){const step=await post(start.body.stage==='metadata'&&i===0?'/api/sync/metadata':'/api/sync/epg',{runId});replies.push(step);if(step.body.stage==='complete'&&i>0)break;}
+ for(let i=0;i<4;i++){const step=await post(start.body.stage==='metadata'&&i===0?'/api/sync/metadata':'/api/sync/epg',{runId});replies.push(step);if(step.body.stage==='complete')break;}
  return {bucket,net,ctx,env,replies,snapshot:bucket.snapshot(),post,runId};
 }
 
