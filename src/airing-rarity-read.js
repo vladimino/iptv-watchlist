@@ -71,6 +71,16 @@ export async function attachRarity(env,cards,{nowMs=Date.now()}={}){
   for(const key of keys)key.card.rarity=answers.get(key.filmId)??{status:'unknown'};
  }catch{refusedLog('rarity_read_unavailable');}
 }
+// Which of the given Films are `rare`, by one set statement (a whole «Программа» window). null when the projection gives no answer.
+export async function rareFilmsOf(env,filmIds,{nowMs=Date.now()}={}){
+ const db=database(env),reliability=await reliabilityOf(db,nowMs);
+ if(!reliability.reliable)return null;
+ try{
+  const where=rareFilterSql('j.value',reliability);
+  const rows=(await db.prepare('SELECT j.value AS film_id FROM json_each(?) j WHERE '+where.sql).bind(JSON.stringify(filmIds),...where.params).all()).results;
+  return new Set(rows.map(row=>row.film_id));
+ }catch{refusedLog('rarity_read_unavailable');return null;}
+}
 // The filter of a page statement. {available:false,reason} when the projection cannot answer (the caller refuses, never an empty list), else {available:true,predicate:{sql,params},where(column)}.
 export async function rarityFilter(env,{nowMs=Date.now()}={}){
  const reliability=await reliabilityOf(database(env),nowMs);

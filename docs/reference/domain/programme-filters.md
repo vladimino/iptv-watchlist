@@ -50,8 +50,8 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 ## Shared sidebar behaviour (AIR-1106)
 
 - **«Просмотрено?»** reads «Все / Да / Нет» (AIR-1203) on the main page, `/films`, a Person page and `/guide`; each page keeps its logic and address values (`viewing=rewatch|new`, `cseen=yes|no`, `status=watched|unmarked`, the guide's `watched` filter).
-- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду», «Редкие гости» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
-- **«Сбросить»** is on all three sidebars and carries the number of selected filters, «Сбросить (N)». The search text, period and order are not counted; the two ends of a year range are one filter. On `/films` and `/guide` it is disabled with nothing selected; on the main page it stays enabled while the address still carries any filter, search, period or order. On `/guide` it clears the three filters and keeps the channel. The collapsed sidebar on a phone says «выбрано: N».
+- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду», «Редкие гости» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду», «Начатые» and «Редкие гости» on `/films`; «Особо жду» and «Редкие гости» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
+- **«Сбросить»** is on all three sidebars and carries the number of selected filters, «Сбросить (N)». The search text, period and order are not counted; the two ends of a year range are one filter. On `/films` and `/guide` it is disabled with nothing selected; on the main page it stays enabled while the address still carries any filter, search, period or order. On `/guide` it clears the four filters and keeps the channel. The collapsed sidebar on a phone says «выбрано: N».
 
 ## «Моя оценка» (own rating range)
 
@@ -78,7 +78,10 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 
 `rare=1` of `GET /api/catalog/available` and `GET /api/catalog/search` keeps Films whose [airing rarity](../api/catalog.md#airing-rarity-air-1272) is `rare`, in the statement that selects the page, before its limit, and combines with every other filter by AND. It changes no availability, prediction floor, Watchlist membership or watched exclusion. It is refused, never empty, while the projection is not reliable.
 
-On the main page it is the switch «Редкие гости» after «Особо жду» (AIR-1273), URL `rare=1`, kept by «Сценарии», cleared by «Сбросить», combined with every other filter by AND. The browser narrows programme cards, the shortlist and the counters by `rarity.status`; the Finds are also cut on the server. The switch is hidden while no answer carries `rarity`, unless it is already on; then the page says the filter is unavailable, with no counters, and does not read it as an empty result. «Программа» and «Фильмы» have no rarity filter.
+On the main page it is the switch «Редкие гости» after «Особо жду» (AIR-1273), URL `rare=1`, kept by «Сценарии», cleared by «Сбросить», combined with every other filter by AND. The browser narrows programme cards, the shortlist and the counters by `rarity.status`; the Finds are also cut on the server. The switch is hidden while no answer carries `rarity`, unless it is already on; then the page says the filter is unavailable, with no counters, and does not read it as an empty result. 
+On `/films` it is the switch «Редкие гости» after «Начатые», URL `crare=1`, request `rare=true&showing=true`: exactly the Films that carry the tag there, rare and with a current or upcoming show, selected by the search read before its limit. It is offered once a card answer carries `rarity`; a refusal reads as the filter being unavailable, never as an empty list. A partly read programme shows the usual partial-programme line.
+
+On «Программа» it is the same switch after «Особо жду», URL `rare=1`, remembered like it, and selects the shows of `rare` Films. The index carries the answer for every Film of the window, so counts, channels and paging see the narrowed list. The switch is offered while the index answers rarity; with the filter on and no answer the page says it is unavailable.
 
 ## «Сценарии» on the pages (AIR-1106)
 
@@ -100,10 +103,10 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 | `page` | Kept keys and values |
 | --- | --- |
 | absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
-| `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `channel` (one channel id, at most 100 characters, no control characters) |
+| `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `rare=1`, `channel` (one channel id, at most 100 characters, no control characters) |
 | `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
 | `collection` (a [collection page](../api/collections.md#collection-page), one set for all collections) | `watched=no\|yes`, `programme=archive\|soon`, `watchlist=1`, `started=1`, `anticipated=1`, `release=released\|unreleased`, `rating=4\|3\|low\|none`, `prediction=3.5\|4\|4.5`, `genre`, `year`, `country`. The source and the order are not kept |
-| `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
+| `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon`, `crare` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
 
 Code older than AIR-1262 likewise refuses `page=collection`, with the same rollback condition. Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
 

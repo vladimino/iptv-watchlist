@@ -1,6 +1,7 @@
 // AIR-1043 (ADR 0284 decisions 1, 3, 4 and 6): the two read-only routes of «Программа», GET /api/guide/index and GET /api/guide/cards.
 // The index is the window read of src/availability-reader.js joined to the channel snapshot by channelId; the cards are guideFilmCards of src/person-page-route.js.
 // It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
+import {rareFilmsOf} from './airing-rarity-read.js';
 import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
 import {guideFilmCards} from './person-page-route.js';
 import {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities} from './person-film-facts.js';
@@ -54,6 +55,9 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
 
  const facts=await windowFacts(env,films.map(([filmId])=>filmId));
  for(const film of films)film.push(facts.watchlist.of(film[0]),facts.watched.of(film[0]));
+ // ADR 0322: the fifth element and `facts.rare` exist only while the rarity projection answers.
+ const rare=await rareFilmsOf(env,films.map(([filmId])=>filmId),{nowMs});
+ if(rare)for(const film of films)film.push(rare.has(film[0])?1:0);
 
  const used=new Set();
  const listed=[...channels].sort((a,b)=>text(a[0],b[0])).map(([channelId,{rowName,shows}])=>{
@@ -72,7 +76,7 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   // Without the catalog nothing proves a channel unknown.
   selected={channelId,name:known?.name||inIndex?.rowName||null,known:!catalog||!!known||!!inIndex};
  }
- return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'complete',reasons,window:read.window,categories,channels:listed,films,facts:{watchlist:facts.watchlist.state,watched:facts.watched.state},selected}};
+ return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'complete',reasons,window:read.window,categories,channels:listed,films,facts:{watchlist:facts.watchlist.state,watched:facts.watched.state,...(rare?{rare:'ok'}:{})},selected}};
 }
 
 // The card of the wire: guideFilmCards' sections flattened to the Film card the page draws, each section keeping its state (ADR 0284 decision 3).

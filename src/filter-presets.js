@@ -36,6 +36,7 @@ function normalizeGuideQuery(params){
  const out=new URLSearchParams({page:'guide'});
  for(const key of ['watchlist','watched'])if(['yes','no'].includes(params.get(key)))out.append(key,params.get(key));
  if(params.get('anticipated')==='1')out.append('anticipated','1');
+ if(params.get('rare')==='1')out.append('rare','1');
  const channel=params.get('channel');if(channel&&/^[^\p{Cc}]{1,100}$/u.test(channel))out.append('channel',channel);
  return out.toString();
 }
@@ -45,7 +46,7 @@ const PRESET_CATALOG_GENRES=['Боевик','Вестерн','Военный','�
 function normalizeFilmsQuery(params){
  const out=new URLSearchParams({page:'films'});
  const keep=(key,valid)=>{const value=params.get(key);if(value!==null&&valid(value))out.append(key,value);};
- for(const key of ['cwatch','canticipated','cstarted','carchive','csoon'])keep(key,value=>value==='1');
+ for(const key of ['cwatch','canticipated','cstarted','carchive','csoon','crare'])keep(key,value=>value==='1');
  keep('cgenre',value=>PRESET_CATALOG_GENRES.includes(value));
  keep('ccountry',value=>value.length<=150&&/^[A-Z]{2}(,[A-Z]{2})*$/.test(value));
  for(const key of ['cyfrom','cyto'])keep(key,value=>/^(19|20)\d\d$/.test(value));

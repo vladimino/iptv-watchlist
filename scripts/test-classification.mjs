@@ -155,6 +155,9 @@ export const FILES={
  "airing-rarity-ui.mjs": {
   "suite": "core"
  },
+ "airing-rarity-surfaces.mjs": {
+  "suite": "core"
+ },
  "anticipated-filter.mjs": {
   "suite": "core"
  },
@@ -414,6 +417,9 @@ export const FILES={
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-discovery-admission-producer.mjs": {
+  "suite": "core"
+ },
+ "discovery-answer-packet.mjs": {
   "suite": "core"
  },
  "discovery-lease-fences.mjs": {

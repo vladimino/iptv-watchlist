@@ -231,6 +231,7 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 | `discovery_reconsider` | `key`, `pin?` | `key`, `pin` | decision digest ([contract](#discovery-reconsideration-discovery_reconsider1)) |
 | `discovery_identity_correct` | `key`, `pin?` | `key`, `pin`, `effect`, `tmdbId`, `basis`, `supersedes?`, `manualChoice?`, `addFilm?` ([ADR 0320](../../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md)) | decision digest |
 | `discovery_not_film` | `key` | `key`, `notFilm`, `expectedDecisionHash` | decision hash |
+| `discovery_answer_packet` | `items` | `items` (each with `expectedDecisionHash`; [ADR 0326](../../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [contract](mcp.md)) | digest of the list; the framework issues it, one hour |
 | `discovery_added_film_remove` | `key`, `requestId` | `key`, `requestId` | the assign is revoked and the Film's removal conditions |
 | `discovery_identity_revoke` | `key`, `requestId` | `key`, `pin`, `requestId`, `basis` | decision digest and revoke provenance |
 | `discovery_identity_group_assign` | `tmdbId` | `tmdbId`, `pin`, `keys`, `basis` | per-key digest and the group barrier |
