@@ -210,6 +210,10 @@ Contract of the dormant executor ([ADR 0186](../adr/0186-letterboxd-sync-and-ind
 
 Health values of the read model: `external`, `switching`, `waiting`, `healthy`, `late`, `stalled`, `failed`, `degraded`, `missed`, `quarantined`, `unreadable`. `healthy` means the current slot closed and at least one source recorded a real success (`finished`/`noop` or `committed`/`no_change`). `degraded` means the slot closed while both sources failed to update; it is not a scheduler stall. A Diary `blocked`, `rate_limited` or `error`, including a cooldown skip and a read of zero pages, is not a Ratings success and does not move that source's `lastSuccessAt`. A Watchlist or Ratings outcome never rewrites the other's `lastSuccessAt`. Under an open D1 Watchlist marker the footer uses `watchlist_current.last_success_at` and `last_attempt_*`, not the EPG sync clock.
 
+## The hourly tick handoff ([ADR 0331](../adr/0331-hourly-tick-runs-beside-the-database.md), Accepted)
+
+The `8 * * * *` cron hands its firing to the same Worker through the `SELF` service binding: a `POST` to `https://hourly-tick.internal/scheduled` carrying the cron expression and the scheduled time. No route carries that host. The answer is `204` after all work of the tick has finished, `404` for anything else; the cron never repeats a failed handoff.
+
 ## Time rules
 
 - A daily domain is due when the Europe/Madrid local time is at or after its scheduled time and that Madrid date has no successful run. Conversion uses the IANA zone.
