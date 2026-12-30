@@ -41,9 +41,11 @@ flowchart TB
     cron15["Cloudflare cron trigger: 11-59/15 * * * *"] -.->|reconcile when no live lease| persons
     cron15 -.->|start a missed daily EPG run| epgwf["EPG Workflow"]
     persons -->|"guarded Person writes, own lease"| d1
-    cron -.->|reconcileDiscoveryWorkflow when admission passes| workflow
+    placed["Same Worker, fetch handler placed next to D1 (ADR 0331)"]
+    cron -->|"SELF service binding"| placed
+    placed -.->|reconcileDiscoveryWorkflow when admission passes| workflow
     fastCron -.->|reconcileDiscoveryRecovery: recover a stopped or dead Workflow, or a missed EPG handoff| workflow
-    cron -.->|hourly tick| monitor
+    placed -.->|hourly tick| monitor
     fastCron -.->|"minutes 11, 23, 35: repeat a failed hourly run"| monitor
     monitor <-->|control state| d1
     sync -.->|"published EPG/watchlist (v8), d1; metadata cache frozen (AIR-820)"| d1
@@ -67,6 +69,10 @@ Canonical Film/Person writes are the fenced adapters. Sync clocks from schema ve
 Runtime mode and configured Cloudflare Access policies must be rechecked for live-state claims.
 
 See [one-chunk ADR](../adr/0006-one-chunk-discovery.md), [MCP security contract](../reference/api/mcp.md) and [D1 schema boundary](../reference/data/d1-schema.md).
+
+## Hourly tick beside the database (ADR 0331)
+
+Cloudflare starts a cron in any data centre and never places a `scheduled` handler. The `8 * * * *` cron therefore only calls this same Worker through the `SELF` service binding; `placement.region` in `wrangler.jsonc` runs that request next to the D1 primary, and the tick runs there. The call is recognised by the host `hourly-tick.internal`, which no route carries, so it cannot be started from outside; see [ADR 0331](../adr/0331-hourly-tick-runs-beside-the-database.md). Placement also applies to page and MCP requests. The other crons and the Workflows run where they start.
 
 ## EPG diagnostic canary (retired)
 

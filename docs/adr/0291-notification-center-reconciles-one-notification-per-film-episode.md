@@ -10,6 +10,8 @@
 **Amendment 4:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2289#issuecomment-8070045184): a shorter episode gap for a Film with an active «Особо жду» subscription  
 **Amendment 6:** Accepted 2026-12-28, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2495#issuecomment-8160682411): a read notification is shown for 24 hours  
 **Amendment 7:** Accepted 2026-12-30, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2517#issuecomment-8203794056): rare guest, ADR 0322 (not implemented)  
+**Amendment 8:** Accepted 2026-12-30, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2601#issuecomment-8229229807)
+**Amendment 9:** Accepted 2026-12-30, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2605#issuecomment-8230206696)
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -332,3 +334,23 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 **Status:** Accepted, 2026-12-30; not implemented. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2517#issuecomment-8203794056)
 
 [ADR 0322](0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8) sets the data source and rule of section 8 and replaces the `rare` row of section 4: a `rare` reason for Watchlist Films (rewatch included) and a `rare_find` reason for unwatched Films outside the Watchlist that pass the `find` thresholds. `find` itself is unchanged.
+
+## Amendment 8 (2026-12-30, AIR-1153): the short gap is an absence from the programme
+
+**Status:** Accepted, 2026-12-30. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2601#issuecomment-8229229807)
+
+Amendment 4 measured the short gap between two consecutive show dates. A daily publication that added a show far ahead of the last known one then opened a new episode although the Film had never left the programme, and the owner was notified again on consecutive days.
+
+1. For a subscribed Film the short rule requires an absence: the last known show is at least the configured number of covered Madrid days (3) before the reappearance, which is the publication that lists the Film again, or the new show if that is earlier. While the last known show is ahead, no episode opens under this rule.
+2. It replaces points 2 and, for the short length, 5 of amendment 4. The long rule of section 3 is unchanged and applies to a subscribed Film too.
+3. No migration and no cleanup: episodes and notifications already written stay.
+
+## Amendment 9 (2026-12-30, AIR-1153): `person` is once per Film
+
+- **Status:** Accepted
+- **Date:** 2026-12-30
+- **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2605#issuecomment-8230206696)
+
+1. A Film gets a `person` reason only in one episode of its life. A notification of an earlier episode with any Person, under the Film or a merged id, stops `person` for later episodes, also after a subscription to another Person of the Film.
+2. Inside that one episode each matching Person is still listed once.
+3. This replaces the sentence of amendment 4 point 4 that `person` may repeat once per new episode. Other reasons are unchanged. No migration and no cleanup: stored reasons count, so what the owner already processed does not return.

@@ -260,3 +260,7 @@ The status footer row «Обогащение каталога» (AIR-593) shows 
 ## Cost of the prediction queue census (AIR-946)
 
 Every census writes one Workers Logs line `prediction_census` with `caller` (`status`, `footerFacts`, `counts`), `statements`, `rowsRead` and `ms` (`rowsRead` is null when D1 omits it for any statement). It covers the planner statements of the census, not the context, retry and held reads around it; a failed census logs nothing. The counting statement runs over `film_id` ranges of 2,000 Films, one after another, and the sums are added (AIR-1295), so `statements` grows with the catalog; the Hot Films of the publication are read once, in a statement of their own. The ranges are not one snapshot: a Film that changes during the census is counted as its own range saw it. Sum `rowsRead` by `caller` for the daily cost: D1 query analytics only samples this query.
+
+## The hourly tick handoff (ADR 0331)
+
+The `8 * * * *` cron writes one `hourly_tick_handoff` line: `outcome` `done` or `failed`, `status` and `ms`. The lines of the tick itself (`footer_stages`, `prediction_census`, `d1_cost` and the others) are then logged by a `fetch` invocation, so filter them by the request URL `https://hourly-tick.internal/scheduled`, not by the cron expression. `failed` means the tick may have run only in part or not at all; the cron does not repeat it.
