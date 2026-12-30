@@ -1,6 +1,6 @@
 # Apply migration 0123 (Person source gender)
 
-**Status: not applied.** The Product Owner assigned number 0123 on 30 December 2026. Number assignment, merge and deploy are not an apply: the apply needs its own operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 30 December 2026** ([evidence](../evidence/catalog-enrichment/migration-0123-apply-2026-12-30.md)). The Product Owner assigned number 0123 on 30 December 2026. Number assignment, merge and deploy are not an apply: the apply needs its own operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
@@ -34,7 +34,7 @@ SELECT id, version, note FROM schema_contract;
 SELECT type, name, sql FROM sqlite_master WHERE name = 'person_gender_source';
 ```
 
-Expected: `version` 123 and the table with the SQL of the file. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#person-source-gender-migration-0123-not-applied) and add dated evidence. Rows appear later with ordinary Person rechecks; `SELECT source, gender, COUNT(*) FROM person_gender_source GROUP BY source, gender` shows the fill.
+Expected: `version` 123 and the table with the SQL of the file. Record the bookmark, the reported rows read and written and the times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#person-source-gender-migration-0123) and add dated evidence. Rows appear later with ordinary Person rechecks; `SELECT source, gender, COUNT(*) FROM person_gender_source GROUP BY source, gender` shows the fill.
 
 ## Recovery
 

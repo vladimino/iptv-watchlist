@@ -4,6 +4,7 @@ import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlob
 import {listCollections,readCollection} from './collections-read.js';
 import {importReport,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
+import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
 import {MEMBER_FILTERS,PROGRESS_FILTERS} from './domain/collections.js';
 
 const STATUS={collection_invalid:400,collection_unknown:404,collection_film_unknown:404,collection_source_unknown:404,collection_import_unknown:404,collection_import_item_unknown:404,
@@ -43,6 +44,10 @@ export async function readOne(env,source,deps={}){
  return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
 }
 export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
+// The Admin section «Списки» (AIR-1264).
+export const readBoard=env=>readExclusionBoard(env);
+export const readImportHistory=(env,{collectionId}={})=>readHistory(env,{collectionId});
+export const readOpenItems=(env,{collectionId,afterImport,afterItem}={})=>readUnsettled(env,{collectionId,afterImport,afterItem});
 export const readImportReport=(env,{importKey,outcome,after,limit}={})=>importReport(env,{importKey,outcome:outcome||undefined,after:after||'',limit:numberOr(limit,100)});
 
 // The owner's commands. `ctx` is {origin:'site'|'mcp', readMovie}. Every command is a set-state or keyed by an id, so a repeated call repeats nothing.

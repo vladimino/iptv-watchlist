@@ -38,7 +38,6 @@ const PREDICTION_FINGERPRINT_MODE='selective';
 const ENRICHMENT_KEY='enrichment/';
 const filmKey=id=>ENRICHMENT_KEY+'films/'+encodeURIComponent(String(id))+'/';
 const profileKey=ENRICHMENT_KEY+'profile/current.json';
-const runKey=id=>ENRICHMENT_KEY+'runs/'+id+'.json';
 const diagnosticSnapshotKey=ENRICHMENT_KEY+'diagnostics/baseline.json';
 const ratingObservationsKey=ENRICHMENT_KEY+'diagnostics/rating-observations.json';
 const predictionQueueKey=ENRICHMENT_KEY+'prediction-queue.json';
@@ -1087,13 +1086,6 @@ function leaseAgeMs(holder,at=Date.now()){
 // ADR 0188: a keyed real start claims the runner lease before its heavy preflights. The claim is short and renewed at every stage boundary; it becomes the run's lease (same epoch) before the first persist side effect.
 const START_CLAIM_TTL_MS=180000;
 const INVOCATION_KEY_PATTERN=/^[A-Za-z0-9._:-]{16,128}$/;
-// AIR-835 legacy boundary (exit condition: remove after one claim TTL plus the 4 minute Workflow timeout have passed since the first deploy of this code and the lease read shows no `prep` or `deferred` lease). A deferred
-// preparation started by the previous version may still hold a short lease while this version deploys. Nothing creates such a lease any more and the Workflow entry is a tombstone, so it can only expire; until it does, the
-// fields it carries survive a renewal, its short TTL is kept and a readback of it stays pending instead of serving a half-prepared run.
-const READY_LEASE_TTL_MS=180000;
-const leaseTtlOf=old=>old?.prep&&!old?.clientAckAt?READY_LEASE_TTL_MS:RUNNER_LEASE_TTL;
-// A live legacy preparation is read-only until it expires: no renewal, heartbeat, hold, submit gate or complete may extend its expiry, clear `prep` or write for it, and no same-key join may serve it.
-const legacyPreparationRefusal=(old,runId)=>({status:'busy',reason:'preparation_pending',code:'manifest_pending',runId,retryAfterMs:START_POLL_MS});
 const START_POLL_MS=5000;
 // ADR 0195 / AIR-573. The four standing Scheduled Tasks carry a fixed, non-secret `taskId` in their installed prompt (`task00`, `task15`, `task30`, `task45`). It is a logical owner label stored beside the run id
 // and epoch of a run and its lease, never a security identity (Cloudflare Access and the JWT are unchanged) and never a replacement for the run id, the epoch or the compare-and-swap fencing.
@@ -1110,7 +1102,7 @@ const taskOwnerRefusal=(owner,caller,runId)=>{
  return json({error:'wrong_owner',code:'wrong_owner',reason:'wrong_owner',runId:isText(runId,100)?runId:null,...scheduledRunFields()},409);
 };
 // The correlation fields of a lease: they survive every renewal, heartbeat, gate write and conversion, and only a release drops them (ADR 0188 section 3).
-const leaseCorrelation=old=>{const out={};if(old?.phase)out.phase=old.phase;if(old?.keyHash)out.keyHash=old.keyHash;if(old?.taskId)out.taskId=old.taskId;if(old?.argsHash)out.argsHash=old.argsHash;if(old?.clientSubmitAt)out.clientSubmitAt=old.clientSubmitAt;if(old?.deferred)out.deferred=true;if(old?.prep)out.prep=true;if(old?.clientAckAt)out.clientAckAt=old.clientAckAt;return out;};
+const leaseCorrelation=old=>{const out={};if(old?.phase)out.phase=old.phase;if(old?.keyHash)out.keyHash=old.keyHash;if(old?.taskId)out.taskId=old.taskId;if(old?.argsHash)out.argsHash=old.argsHash;if(old?.clientSubmitAt)out.clientSubmitAt=old.clientSubmitAt;if(old?.deferred)out.deferred=true;if(old?.clientAckAt)out.clientAckAt=old.clientAckAt;return out;};
 // The lease value carries `epoch`, the ownership epoch of batch runner v2 (ADR 0122): set once when a run acquires or takes over the lease and kept by every
 // renewal, heartbeat, checkpoint and release, so the next acquire increments it. It is never the CAS revision (the D1 row token or the object etag), which
 // changes on every write and stays inside the Worker. A renewal that loses the compare-and-swap to another write of the same lease is read again and retried a
@@ -1124,7 +1116,6 @@ async function runnerLease(env,runId,operation='renew',claim=null,expectEpoch=nu
   // `heartbeatAt` (the holder's last write) is carried for the refusal's own age note only (leaseAgeMs) and stripped from every answer (leaseRefusalAnswer).
   if(operation==='acquire'&&old?.expiresAt>now)return {status:'already_running',runId:old.runId,expiresAt:old.expiresAt,...(typeof old.heartbeatAt==='string'?{heartbeatAt:old.heartbeatAt}:{})};
   if(operation!=='acquire'&&(!old||old.runId!==runId||old.expiresAt<=now))return {status:'lease_lost',runId:old?.runId||null};
-  if(operation==='renew'&&old.prep)return legacyPreparationRefusal(old,runId);
   // A release that names its epoch never touches the lease of another epoch of the same run id.
   if(operation==='release'&&expectEpoch!==null&&previousEpochOf(old)!==expectEpoch)return {status:'lease_lost',runId:old?.runId||null,reason:'epoch'};
   const previousEpoch=previousEpochOf(old),epoch=operation==='acquire'?(previousEpoch??0)+1:previousEpoch;epochSeen=previousEpoch;
@@ -1213,26 +1204,15 @@ async function auxFlushRow(env,aux,row){
  }
  return false;
 }
-async function auxPark(env,aux,kind,identity,event,runId){
- const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind,identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId,...auxFence(env)});
- return out.row;
-}
-// The legacy record shape of a stop row (`{event, delivered, superseded}`): a settled row whose payload was compacted never rebuilds an Event, the run keeps its own.
-const auxStopRecord=(row,run)=>row?{event:row.event||run?.event||null,delivered:row.state==='delivered'||row.state==='superseded',superseded:row.state==='superseded',row}:null;
-// `outboxOnly` (the `film_id` route): every run record and its outbox row commit in one batch there, so a pending row is only published as it is stored. The legacy parking of the latest run's Event and
-// the legacy stop recorder (which settles into the retired queue and rewrites the run record) are never run for it.
-async function auxDeliverPending(env,aux,now=Date.now(),{outboxOnly=false,limit=PredictionAux.AUX_LIMITS.drainLimit}={}){
+// Every run record and its outbox row commit in one batch, so a pending row is only published as it is stored.
+async function auxDeliverPending(env,aux,now=Date.now(),{limit=PredictionAux.AUX_LIMITS.drainLimit}={}){
  const report={checked:0,delivered:0,failed:0,quarantined:0};
  try{
-  const latest=outboxOnly?null:await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');
-  // A batch_v2 stop whose record was never parked (the process ended between the run record and the park) is admitted from the run's own event; an existing identity is a no-op.
-  if(isBatchV2Run(latest)&&isText(latest?.runId,100)&&latest.event&&['complete','partial'].includes(latest.status)&&!runHasNoNews(latest))await auxPark(env,aux,'stop',latest.runId,latest.event,latest.runId);
-  const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:isText(latest?.runId,100)?latest.runId:null,limit});
+  const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:null,limit});
   for(const row of snapshot.pending){
    report.checked++;let result='failed';
    try{
-    if(!outboxOnly&&row.kind==='stop'&&row.event&&row.event.keyScheme!=='film_id'&&!(row.event.presentation===BATCH_V2_SKIPPED||row.event.stage==='complete')){const stop=await recordRunStop(env,row.event.runId,row.event.reason,{outbox:true});result=stop.status==='superseded'||stop.eventPending===false?'delivered':'failed';}
-    else result=await auxFlushRow(env,aux,row)?'delivered':'failed';
+    result=await auxFlushRow(env,aux,row)?'delivered':'failed';
    }catch{}
    if(result==='delivered')report.delivered++;
    else{report.failed++;try{if(await PredictionAux.failOutbox(auxDb(env),aux,row,auxFence(env))==='quarantined')report.quarantined++;}catch{/* the next start counts it */}}
@@ -1273,45 +1253,6 @@ async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
 function systemicReason(reason){
  const text=String(reason||'');if(['quota','model_unavailable','api_error','storage_error','lease_lost','format_error_storm','profile_changed','lease_expired','external_termination','model_error','runner_aborted','time_budget','priority_changed','client_state_lost','manifest_unusable'].includes(text))return text;
  if(/quota|usage|limit/i.test(text))return 'quota';if(/lease/i.test(text))return 'lease_lost';if(/profile|model/i.test(text))return 'model_unavailable';return 'storage_error';
-}
-// AIR-1108: a completed run that added, updated and failed nothing is not news: no terminal Event and no outbox row. Unknown counts are news.
-function runHasNoNews(run){const c=run?.counts;return run?.status==='complete'&&!!c&&c.created===0&&c.recalculated===0&&c.failed===0;}
-async function recordRunStop(env,id,reason,fallback={}){
- const aux=await auxAuthority(env);
- let run=await checkedRun(env,id)||{runId:id,mode:'queued',trigger:fallback.trigger==='scheduled'?'scheduled':'manual',createdAt:new Date().toISOString(),selectedIds:[],results:{},failures:{}};
- if(fallback.protocol===BATCH_PROTOCOL&&run.protocol!==BATCH_PROTOCOL)run.protocol=BATCH_PROTOCOL;
- if(run.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:run.recoveredByRunId,mustComplete:false};}
- const stopRow=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id)),existing=auxStopRecord(stopRow,run);let record=existing,stopJournaled=false;
- if(!record){let queue=null;try{queue=await loadJSON(env,predictionQueueKey);}catch{}const summary=runSummary(run),at=run.event?.at||run.completedAt||new Date().toISOString();
- const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
- let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
- applyRetrySnapshot(run,queue);
- const states=isBatchV2Run(run)?await withFilmStates(env,read=>Promise.all((run.selectedIds||[]).map(fid=>read.state(fid)))):[];
- await recoverBatchEventFilms(env,run,sources||{},states);
- const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
- // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
- // the run was not recovered by a successor meanwhile), so a run is never terminal without its durable outbox row. The journal delivery follows and is retried independently.
- // Review residual P1.1b: the admission branch is chosen from the identity row already read above for this stop
- // (no new read on the inactive path) bound to the MAIN activation choice (the composing writer's own guard
- // observation): observed absent while journaling →
- // expectInsert (exact-row postcondition + added event); observed present (replay, incl. settled/compacted) or
- // inactive → the original statements with no event, the preserved row staying the documented no-op.
- stopJournaled=(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true;
- record={event,admission:await PredictionAux.outboxAdmission(aux,{kind:'stop',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),runId:id,writer:env?.[WRITER_OWNER]||null},{expectInsert:stopJournaled&&!stopRow})};
- }
- run.status='partial';run.reason=record.event.reason;run.stopReason=record.event.reason;run.completedAt=record.event.at;run.event=record.event;run.counts={created:record.event.added,recalculated:record.event.updated,failed:record.event.failed,pending:(record.event.hotRemaining||0)+(record.event.coldRemaining||0)};
- if(fallback.callerFault&&!run.callerFault)run.callerFault=fallback.callerFault;
- {
-  try{await saveJSON({...env,[COMMIT_EXTRA_KEY]:{runId:id,pre:[PredictionAux.runNotSupersededGuard(id)],journalActive:record.admission?stopJournaled:undefined,statements:record.admission?.statements||[],journal:record.admission?.expectInsert?[{family:'outbox_event',kind:'added',evidence:{eventKey:record.admission.eventKey,state:'pending',row:{eventKey:record.admission.eventKey,kind:'stop',eventId:String(record.event.id),at:record.admission.at,journalKey:auxJournalKey(admitAuxEvent(env,record.event)),runId:id,state:'pending',attempts:0,since:record.admission.stamp,lastAttemptAt:null,settledAt:null,payloadDigest:record.admission.digest,compacted:false,event:admitAuxEvent(env,record.event)}}}]:[]}},runKey(id),run);}
-  catch(error){
-   // The CAS refused: a successor recovered this run meanwhile. The decision is made against the run's own row now, not against the earlier read.
-   if(error?.code==='prediction_aux_cas'||error?.code==='prediction_domain_cas'){const fresh=await checkedRun(env,id);if(fresh?.recoveredByRunId){const row=await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',id));if(row&&(row.state==='pending'||row.state==='quarantined'))await PredictionAux.settleOutbox(auxDb(env),aux,row.eventKey,'superseded',{...auxFence(env),supersededRun:id});return {status:'superseded',runId:id,continuedByRunId:fresh.recoveredByRunId,mustComplete:false};}}
-   throw error;
-  }
-  if(record.admission)record=auxStopRecord(await PredictionAux.readOutboxRow(auxDb(env),record.admission.eventKey),run);
- }
- await diagnosticCheckpoint(env,run);const latest=await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');if(!latest||latest.runId===id||fallback.start)await saveJSON(env,ENRICHMENT_KEY+'latest-run.json',run);
- const written=await auxFlushRow(env,aux,record.row);await runnerLease(env,id,'release');return {...record.event,status:'partial',mustComplete:true,eventPending:!written,counts:run.counts,...(settled?{}:{retryHeal:'pending'})};
 }
 // AIR-416 (ADR 0107) / AIR-591: delivery of a run's terminal Event to the Events Log belongs to the Predictions writer, never to a read. The durable record is the D1 outbox row (`prediction_event_outbox`; ADR 0194
 // decisions 6 and 7); the journal key is derived from the event's id and time, so a repeated delivery rewrites the same item and cannot duplicate it. `deliverPendingEvents` runs inside the writer lease of an authorized
@@ -1364,7 +1305,7 @@ function compactDiagnostics(row){
 }
 // AIR-417. Where a failed prediction boundary failed: the stage, the sanitized error code and guard, one log line per failure. Never a
 // message, a stack, a film id or a body. The 502 answer is unchanged. `stage` is set on the error by atStage at the first boundary it crosses.
-const SAFE_LOG_TOKEN=/^[a-z0-9_]{1,60}$/,SAFE_LOG_ID=/^[A-Za-z0-9_-]{1,100}$/;
+const SAFE_LOG_ID=/^[A-Za-z0-9_-]{1,100}$/;
 // AIR-438. Where the time of a `next` or `submit` goes: one sanitized log line `prediction_step_timing` per step. The Worker's environment is
 // replaced, for the length of the step, by one whose R2 bucket and D1 database time every call they receive and then forward it unchanged: no
 // call is added, reordered, retried or awaited differently, so the control flow, the CAS and lease protocols and the answer are the ones of before.
@@ -1515,12 +1456,6 @@ async function predictionWriter(env,work){
 // Ten saved per-film retryable failures exhaust automatic selection. Eligibility is this counter, not a Film status.
 const PREDICTION_RETRY_ATTEMPT_BUDGET=10;
 function retryBudgetExhausted(record){return Number.isInteger(record?.attempts)&&record.attempts>=PREDICTION_RETRY_ATTEMPT_BUDGET;}
-// A rebuild reads the whole catalog as one admission snapshot (ADR 0147). A continuation or status write that only
-// bumps the Discovery generation does not fence it. A held cutover, a non-seal load, or an EPG pin change still
-// throws `discovery_fence` / `discovery_incomplete`; those are retried a few times, then raised.
-// Why a persisted queue cannot be advanced as it is (null: it can). The same inputs a rebuild stamps into the queue.
-// ADR 0154. A completed programme authorizes hot/cold order only. An unfinished seal, a new programmeRunId or missing shows never block scoring.
-const PRIORITY_CARRY_MS=36*3600000;
 // ADR 0315. The stored `queue` row as the status readers see it. Null while there is no table or no row: the census on read answers then, as before.
 // A status answer is served only from a row that is not stale and proven to be of the current Taste Profile; the footer (`display`) serves any readable row with its marks.
 async function queueSummaryView(env){
@@ -1645,7 +1580,6 @@ function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.h
 // Collection facts (watched/rated) come from the view index and stay live when the published programme
 // or catalog cannot be read (AIR-903 owner decision 20 Dec 2026: one failed subsystem stubs only itself).
 function footerPlainObject(value){return !!value&&typeof value==='object'&&!Array.isArray(value);}
-function footerIdentitySources({index,watchlist,metadata}){return typeof catalogLidTmdb==='function'&&footerPlainObject(index)&&Array.isArray(watchlist?.films)&&footerPlainObject(metadata);}
 function footerIdentity(id,byLid){
  const key=String(id),own=/^tmdb_([1-9]\d*)$/.exec(key);
  if(own)return 'tmdb:'+own[1];
@@ -1727,7 +1661,6 @@ async function coverageShowings(env,now){
  return read.showsByTmdb;
 }
 function coveragePercent(current,total){if(!total)return 100;if(current===total)return 100;const tenths=Math.round(current/total*1000);return tenths>=1000?99.9:tenths/10;}
-function predictionBatchesProcessed(run){return Math.max(0,(run.batchCount||1)-1)+(run.selectedIds?.length&&run.selectedIds.every(id=>run.results?.[id])?1:0);}
 // Read-only slices of the stored queue: outstanding work, the part the runner would take now and the part a retry
 // timestamp defers. `nextRetryAt` is the earliest numeric retryAt of a deferred outstanding film, not a schedule time.
 function predictionQueueSlices(queue,now=Date.now()){
@@ -1737,21 +1670,6 @@ function predictionQueueSlices(queue,now=Date.now()){
  const retryExhausted=Object.values(queue.retries||{}).filter(retryBudgetExhausted).length;
  return {hotPending:queue.hotPending.length,coldPending:queue.coldPending.length,outstanding:outstanding.length,eligibleNow:queueReadyIds(queue,now).length,deferredByRetry:deferred.length,retryExhausted,nextRetryAt:Number.isFinite(nextMs)?new Date(nextMs).toISOString():null};
 }
-// `inputs` are the objects a queue rebuild of this request already read; with them nothing large is read again.
-async function predictionEventSnapshot(env,queue,batchSize=null,inputs=null){
- const unreadable=new Set();
- let pinned=env;
- try{pinned=await pinEpg(env);}catch{pinned=env;}
- const safe=async(key,options)=>{try{return await loadJSON(pinned,key,options);}catch{unreadable.add(key);return null;}},given=inputs?.report&&inputs.profile&&inputs.index!==undefined&&inputs.catalog!==undefined,[profile,index,report,catalog,persistedQueue]=await Promise.all([given?inputs.profile:safe(profileKey),given?inputs.index:safe(ENRICHMENT_KEY+'view-index.json'),given?inputs.report:safe('programme.json'),given?inputs.catalog:safe('epg/discovered-films.json',{project:film=>footerFilmProjection(film,pinned?.epgPin?.authority!=='d1')}),queue===undefined||queue===null?safe(predictionQueueKey):queue]);
- // AIR-431. A source that could not be read (a held or failing catalog) makes the coverage unknown: it is never computed from a missing catalog
- // and reported as a drop. The run, the queue slices and the delta (predictionGain null) do not depend on it.
- const completedOnly=pinned?.epgPin?.authority==='d1',now=Date.now();
- let showings=null;
- if(completedOnly){try{showings=await coverageShowings(pinned,now);}catch{unreadable.add('showings');}}
- const coverage=unreadable.has('showings')||unreadable.has('epg/discovered-films.json')||unreadable.has('programme.json')||unreadable.has(ENRICHMENT_KEY+'view-index.json')?null:canonicalCoverageSummary(report,catalog,index,profile,now,await predictionFreshness(env,profile),completedOnly,false,null,showings);
- return {coverage:coverage?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal)}:null,queue:predictionQueueSlices(persistedQueue),...(Number.isInteger(batchSize)&&batchSize>0?{currentBatchSize:batchSize}:{})};
-}
-function predictionEventDelta(run,summary,snapshot){const current=snapshot?.coverage?.currentPredictionsTotal,start=run.coverageStartCurrentPredictions;return {added:summary.added,updated:summary.updated,failed:summary.failed,predictionGain:Number.isInteger(current)&&Number.isInteger(start)?current-start:null};}
 const INTEGRATION_STALE_MS=48*3600000;
 function integrationTime(value){const ms=Date.parse(value);return Number.isFinite(ms)?new Date(ms).toISOString():null;}
 // Owner-facing “программа обновлена”: the successful end of the published run (`completedAt` / complete `sync.json`
@@ -2674,16 +2592,6 @@ function queueLaneIds(queue,exclude=new Set()){
 }
 function queueReadyIds(queue,now=Date.now(),exclude=new Set()){return queueLaneIds(queue,exclude).filter(id=>!(queue.retries?.[id]?.retryAt>now));}
 const RUN_DIAGNOSTICS_PREFIX=ENRICHMENT_KEY+'run-diagnostics/';
-function diagnosticKey(id,at){return RUN_DIAGNOSTICS_PREFIX+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+id+'.json';}
-// AIR-748: the diagnostics row takes two counters of the queue (`priorityCount`, `coldRemaining`). A caller that already holds the queue it is working on (the stage drain, which saves the run twice per held row) names it here, so
-// each save does not decode the whole stored queue again. Read nowhere else; absent, the row reads the stored queue as before.
-const QUEUE_COUNTS_HINT=Symbol.for('iptv.prediction.queueCountsHint');
-async function diagnosticCheckpoint(env,run,patch={}){
- if(run.runId.startsWith('blocked-'))return null; // Aggregate stop Events are not additional trigger attempts.
- const at=run.diagnosticStartedAt||run.createdAt,key=diagnosticKey(run.runId,at),old=await loadJSON(env,key),queue=env?.[QUEUE_COUNTS_HINT]||await loadJSON(env,predictionQueueKey),lease=await loadJSON(env,RUNNER_LEASE_KEY),summary=runSummary(run);
- const value={runId:run.runId,trigger:run.trigger==='scheduled'?'scheduled':'manual',startedAt:at,endedAt:run.completedAt||null,state:run.status==='complete'?'completed':run.status==='partial'?'blocked':run.status||'running',startResult:old?.startResult||run.startResult||'running',stopReason:run.stopReason||run.reason||null,leaseAcquiredAt:old?.leaseAcquiredAt||run.leaseAcquiredAt||null,leaseExpiredAt:lease?.runId===run.runId?new Date(lease.expiresAt||Date.parse(old?.leaseExpiredAt||at)).toISOString():old?.leaseExpiredAt||null,lastHeartbeatAt:run.lastHeartbeatAt||old?.lastHeartbeatAt||null,firstNextAt:run.firstNextAt||old?.firstNextAt||null,firstSubmitAt:run.firstSubmitAt||old?.firstSubmitAt||null,added:summary.added,updated:summary.updated,failed:summary.failed,hotRemaining:queue?.priorityCount??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??run.coldRemaining??null,batchesProcessed:Math.max(0,(run.batchCount||1)-1)+(run.selectedIds?.length&&run.selectedIds.every(id=>run.results?.[id])?1:0),...patch,steps:Array.isArray(old?.steps)?old.steps.slice(-8):[],lastAttemptedStep:old?.lastAttemptedStep||null,lastCompletedStep:old?.lastCompletedStep||null,serverFault:old?.serverFault||null,callerFault:run.callerFault||old?.callerFault||null,itemValidation:run.itemValidation||old?.itemValidation||null,delivery:'unconfirmed'};
- await saveJSON(env,key,value);return value;
-}
 function leaseExpiredDiagnostic(row,now=Date.now()){
  return !!(row&&row.state==='running'&&row.leaseExpiredAt&&Date.parse(row.leaseExpiredAt)<=now);
 }
@@ -2709,17 +2617,7 @@ const CATALOG_HELD_CODES=['discovery_fence','discovery_incomplete'];
 // ---- Batch runner v2: batch_start (ADR 0122 + ADR 0136). One request returns one self-sufficient manifest of at most the client-requested manifestSize (default and ceiling BATCH_RUNNER.maxManifestFilms). ----
 // It shares the queue, runner lease, retry records and persistence of the retired v5 runner (ADR 0167), whose stored runs it still recognizes. `batch_submit` is a separate delivery.
 const BATCH_PROTOCOL='batch_v2';
-const BATCH_V2_PRESENTATION='batch_v2_terminal';
 const BATCH_MANIFEST_FORMAT='compact-1';
-function isBatchV2Run(run){return run?.protocol===BATCH_PROTOCOL;}
-function batchV2EventFields(run){return isBatchV2Run(run)?{protocol:BATCH_PROTOCOL,presentation:BATCH_V2_PRESENTATION}:{};}
-// Compact named-film rows for the one terminal Event. Snapshotted on the run at submit of this version, never rebuilt from a later latest prediction.
-function eventFilmIdentity(meta,filmId){
- const title=typeof meta?.title==='string'&&meta.title.trim()?meta.title.trim().slice(0,200):(typeof meta?.original==='string'&&meta.original.trim()?meta.original.trim().slice(0,200):null);
- const year=Number.isInteger(meta?.year)?meta.year:null,out={filmId:String(filmId)};
- if(title)out.title=title;if(year!==null)out.year=year;return out;
-}
-function halfStarRating(value){return typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?value:null;}
 function compactEventSource(assessment){
  const listed=Array.isArray(assessment?.sources)?assessment.sources:(Array.isArray(assessment?.callerReported?.sources)?assessment.callerReported.sources:[]);
  const sources=listed.filter(s=>s&&typeof s==='object'),kinds=[],seen=new Set(),accesses=[],authors=[],authorSeen=new Set();
@@ -2741,74 +2639,6 @@ function compactEventSource(assessment){
   if(authors.length>=3)break;
  }
  const out={};if(kinds.length)out.kinds=kinds;if(accesses.length)out.accesses=accesses;if(authors.length)out.authors=authors;return out;
-}
-function rememberBatchEventFilm(run,id,source,extra){
- if(!isBatchV2Run(run))return;
- run.eventFilms||={success:{},failure:{}};
- const identity=eventFilmIdentity(source?.[id],id);
- if(extra.group==='success'){
-  const existing=run.eventFilms.success[id],hasBody=existing&&(existing.rating!=null||(existing.source&&(existing.source.kinds||existing.source.authors)));
-  if(hasBody)return;
-  const rating=halfStarRating(extra.rating),row={...identity,status:extra.status,source:extra.source&&typeof extra.source==='object'?extra.source:{}};
-  if(rating!==null)row.rating=rating;run.eventFilms.success[id]=row;
- }else if(extra.group==='failure'){
-  const row={...identity,kind:typeof extra.kind==='string'?extra.kind:null};
-  if(Number.isInteger(extra.attempts)&&extra.attempts>=1)row.attempts=extra.attempts;
-  run.eventFilms.failure[id]=row;
- }
-}
-function applyRetrySnapshot(run,queue){
- if(!isBatchV2Run(run))return;
- for(const [id,failure] of Object.entries(run.failures||{})){
-  const queued=queue?.retries?.[id];if(!queued)continue;
-  const attempts=Math.max(Number.isInteger(failure.attempts)?failure.attempts:0,Number.isInteger(queued.attempts)?queued.attempts:0);
-  if(attempts>=1)failure.attempts=attempts;
-  if(Number.isFinite(queued.retryAt))failure.retryAt=Math.max(failure.retryAt||0,queued.retryAt);
- }
-}
-async function recoverBatchEventFilms(env,run,source,states){
- if(!isBatchV2Run(run))return;
- for(let i=0;i<(run.selectedIds||[]).length;i++){
-  const id=run.selectedIds[i],status=run.results?.[id];
-  if(status!=='created'&&status!=='recalculated')continue;
-  const existing=run.eventFilms?.success?.[id];
-  if(existing&&existing.rating!=null&&existing.source&&(existing.source.kinds||existing.source.authors))continue;
-  const p=states[i]?.predictions?.current;if(!p||p.runId!==run.runId)continue;
-  let assessment=null;
-  if(typeof p.contentSha256==='string')try{assessment=await loadJSON(env,predictionAssessmentKey(id,p.contentSha256));}catch{assessment=null;}
-  if(assessment?.confirmed?.runId&&assessment.confirmed.runId!==run.runId)assessment=null;
-  rememberBatchEventFilm(run,id,source,{group:'success',status,rating:p.predictedRating,source:compactEventSource(assessment)});
- }
-}
-function batchProcessedCount(run){
- const ids=new Set();
- for(const [id,status] of Object.entries(run.results||{}))if(['created','recalculated','already_current','failed'].includes(status))ids.add(id);
- for(const id of Object.keys(run.failures||{}))ids.add(id);
- return ids.size;
-}
-function batchV2EventDetails(run,source){
- const success=[],failure=[],ids=Array.isArray(run.selectedIds)?run.selectedIds:[];
- for(const id of ids){
-  const outcome=run.results?.[id];
-  if(outcome==='created'||outcome==='recalculated'){
-   const snap=run.eventFilms?.success?.[id];
-   success.push(snap&&snap.filmId?snap:{...eventFilmIdentity(source?.[id],id),status:outcome,source:{}});
-  }else if(outcome==='failed'||run.failures?.[id]){
-   const rec=run.failures[id]||{},snap=run.eventFilms?.failure?.[id]||eventFilmIdentity(source?.[id],id);
-   const attempts=Number.isInteger(rec.attempts)?rec.attempts:(Number.isInteger(snap.attempts)?snap.attempts:undefined);
-   const row={filmId:snap.filmId||String(id),kind:typeof rec.kind==='string'?rec.kind:(typeof snap.kind==='string'?snap.kind:null)};
-   if(snap.title)row.title=snap.title;if(Number.isInteger(snap.year))row.year=snap.year;
-   if(Number.isInteger(attempts)&&attempts>=1)row.attempts=attempts;
-   if(retryBudgetExhausted({...rec,...(attempts!==undefined?{attempts}:{})}))row.exhausted=true;
-   const claimed=rec.validation?.claimed?.reason;if(typeof claimed==='string'&&CALLER_FAILURE_REASONS.includes(claimed))row.claimed=claimed;
-   failure.push(row);
-  }
- }
- return {processed:batchProcessedCount(run),success,failure};
-}
-function withBatchV2EventDetails(event,run,source){
- if(!isBatchV2Run(run)||!event)return event;
- return {...event,details:batchV2EventDetails(run,source||{})};
 }
 const BATCH_RUNNER={version:2,maxManifestFilms:100,maxManifestBytes:256*1024,generationSizeDefault:10,generationSizeRange:[1,10],submitMaxItems:10,submitMaxBodyBytes:56*1024,callBudgetMs:25000};
 const BATCH_STAGE_KEY=ENRICHMENT_KEY+'batch-stage.json';
@@ -2878,7 +2708,6 @@ async function runPredictionStartWorkflow(env,payload,step){
 // ---- Batch runner v2: batch_submit (ADR 0122). One call settles 1 to 10 films of a run's manifest; the validation is made once, here, per film. ----
 const BATCH_GATE_TTL_MS=60000;
 const BATCH_COMMIT_GUARD=Symbol.for('iptv.prediction.commitGuard');
-const COMMIT_EXTRA_KEY=Symbol.for('iptv.prediction.commitExtra');
 const BATCH_MODEL_FIELDS=['predictedRating','probability4Plus','confidence','matchSignals','mainRisk','moodLabels'];
 const BATCH_ITEM_KEYS=['filmId','fingerprint','prediction','failure','inputHash','assessment'];
 // AIR-472: the optional, caller-supplied account of why a film is reported as failed. Closed vocabulary, bounded, never free text. It is a client claim (reportedBy=caller), not Worker telemetry:
@@ -2951,17 +2780,16 @@ async function runnerLeaseEdit(env,runId,epoch,edit){
 // second acquisition succeeds, whatever its id or body; renew, clear and the D1 commit guard all compare the token, so a superseded handler can neither commit nor clear the
 // gate of its replacement.
 const batchGateSet=(env,runId,epoch,token,requestId,bodyHash,internal=false)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
- if(old.prep)return {refuse:legacyPreparationRefusal(old,runId)};
  const gate=old.submitGate;
  if(gate&&gate.expiresAt>now)return {refuse:{status:'in_flight',retryAfterMs:Math.max(1000,gate.expiresAt-now)}};
  const at=new Date(now).toISOString();
  // ADR 0188: the first genuine client submit closes the join window, once and for good. Heartbeat, renewals and the internal staged drain never set the marker.
- return {value:{...old,...(internal||old.clientSubmitAt?{}:{clientSubmitAt:at}),heartbeatAt:at,expiresAt:now+leaseTtlOf(old),submitGate:{token,requestId:String(requestId||'').slice(0,100),bodyHash,startedAt:at,expiresAt:now+BATCH_GATE_TTL_MS}}};
+ return {value:{...old,...(internal||old.clientSubmitAt?{}:{clientSubmitAt:at}),heartbeatAt:at,expiresAt:now+RUNNER_LEASE_TTL,submitGate:{token,requestId:String(requestId||'').slice(0,100),bodyHash,startedAt:at,expiresAt:now+BATCH_GATE_TTL_MS}}};
 });
 const batchGateClear=(env,runId,epoch,token)=>runnerLeaseEdit(env,runId,epoch,(old,now)=>{
  if(old.submitGate?.token!==token)return {refuse:{status:'owned'}};
  const {submitGate,...rest}=old;
- return {value:{...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:now+leaseTtlOf(old)}};
+ return {value:{...rest,heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL}};
 });
 // batch_start is observed like next and submit (one `prediction_step_timing` line) but runs without the per-request authority and object scope those two use: a start
 // writes a run, a lease and a queue, and the scope's reuse of identical reads assumes a step that already holds the lease.
@@ -3034,7 +2862,7 @@ async function filmGated(env,{runId,epoch,requestId},work){
 // At most FILM_START_DRAIN rows (and as many compactions) per start, oldest first: the start already spends most of its D1 statement budget on itself; a backlog drains over the next starts.
 const FILM_START_DRAIN=5;
 async function filmDeliverPending(env){
- try{await auxDeliverPending(env,await auxAuthority(env),Date.now(),{outboxOnly:true,limit:FILM_START_DRAIN});}catch{/* the rows stay pending for the next start */}
+ try{await auxDeliverPending(env,await auxAuthority(env),Date.now(),{limit:FILM_START_DRAIN});}catch{/* the rows stay pending for the next start */}
 }
 // The stored manifest of a run, only for the Task label that started it.
 async function filmManifest(env,runId,taskId){
@@ -3353,39 +3181,7 @@ function enrichmentSchemaDocument(){return {profile:{schemaVersion:1,required:['
 // v5 start/next/submit routes and tools are retired. pipelineVersion stays the stored run format of the shared run records, unchanged by the retirement.
 function predictionRunnerContract(){return {pipelineVersion:5,protocol:BATCH_PROTOCOL,retiredProtocols:['v5'],leaseTtlMs:RUNNER_LEASE_TTL,heartbeat:'/api/enrichment/heartbeat',complete:'/api/enrichment/complete',read:'/api/enrichment/runner',itemFailures:{reportVia:'batch submit items[].failure {kind, reason}',allowedKinds:['parse_error','validation_error'],retryable:true,retryBaseMs:3600000,validation:{preflight:'prediction_batch_validate (read-only) or GET /api/enrichment/schema contract',reportedVia:'batch submit results[].validation {stage, reportedBy, issues[{path, code}]}',issueCodes:ISSUE_CODES}},batchRunner:{version:BATCH_RUNNER.version,protocol:BATCH_PROTOCOL,start:'/api/enrichment/batch/start',submit:'/api/enrichment/batch/submit',hold:'/api/enrichment/batch/hold',manifestFormat:BATCH_MANIFEST_FORMAT,...batchLimits(),requires:{predictionAuthority:'d1'}},instructions:['Batch start returns already_running: exit immediately, do not adopt its runId.','One batch start returns the whole manifest with the profile, schema and metadata; generate, validate, hold and submit its films in groups of at most 10 with the runId and lease epoch.','Lease TTL is 12 minutes. Heartbeat before model calls and at least every 5 minutes during long calls; every start, hold and submit also renews it.','Malformed or invalid per-film output: submit {filmId,failure:{kind,reason}} and continue. Never complete for one item failure.','Complete with reason manifest_spent once every manifest film is settled while ready films remain in the queue; omit reason when the queue is empty; otherwise pass the real systemic stop reason.','A formed response does not prove the client received it. Send or read X-Request-Id. On an external or systemic stop, complete may include fault {origin, failedStep, providerErrorCode, httpStatus, receivedRequestId}. Omit fault when the cause is unknown. A fault on a normal completion is rejected.']};}
 function runSummary(r){return {runId:r.runId,processed:Object.values(r.results||{}).filter(x=>x!=='failed').length,batchCount:r.batchCount||1,lastHeartbeatAt:r.lastHeartbeatAt||null,hotRemaining:r.hotRemaining??null,coldRemaining:r.coldRemaining??null,stopReason:r.stopReason||null,sourceProgrammeRunId:r.sourceProgrammeRunId,tasteProfileVersion:r.tasteProfileVersion,tasteProfileHash:r.tasteProfileHash,fingerprintSchemaVersion:r.fingerprintSchemaVersion,predictionPromptVersion:r.predictionPromptVersion,eligibleCount:r.eligibleCount,selectedCount:r.selectedIds.length,batchSize:r.batchSize??r.selectedIds.length,adaptivePlan:r.adaptivePlan||null,deadlineAt:r.deadlineAt||null,status:r.status,trigger:r.trigger||'manual',startedAt:r.createdAt,finishedAt:r.completedAt||null,checked:Object.keys(r.results||{}).length,added:Object.values(r.results||{}).filter(x=>runOutcome(x)==='created').length,updated:Object.values(r.results||{}).filter(x=>runOutcome(x)==='recalculated').length,failed:Object.keys(r.failures||{}).length,hotProcessed:Object.entries(r.results||{}).filter(([id,status])=>['created','recalculated'].includes(status)&&r.selectionKind?.[id]==='hot').length,coldProcessed:Object.entries(r.results||{}).filter(([id,status])=>['created','recalculated'].includes(status)&&r.selectionKind?.[id]==='cold').length};}
-async function checkedRun(env,id){if(!isText(id,100))return null;return loadJSON(env,runKey(id));}
-function parseBatchStartToolText(text){
- if(typeof text!=='string'||!text)return {ok:false,code:'truncated_manifest'};
- try{
-  const value=JSON.parse(text);
-  return usableBatchManifest(value)?{ok:true,manifest:value}:{ok:false,code:'incomplete_manifest'};
- }catch{return {ok:false,code:'truncated_manifest'};}
-}
-function batchManifestPartBody(stored,part,filmId){
- if(part==='envelope')return batchManifestEnvelope(stored);
- if(part==='profile')return {kind:'profile',runId:stored.runId,manifestHash:stored.manifestHash,profile:stored.profile};
- if(part==='contract')return {kind:'contract',runId:stored.runId,manifestHash:stored.manifestHash,contract:stored.contract};
- if(part==='film'){
-  const film=(stored.films||[]).find(item=>item.filmId===filmId);
-  if(!film)return null;
-  return {kind:'film',runId:stored.runId,manifestHash:stored.manifestHash,film};
- }
- return undefined;
-}
 function heldItemBody(item){return batchPick(item,BATCH_ITEM_KEYS);}
-function assembleOwnedBatchManifest(envelope,profilePart,contractPart,filmParts){
- if(!isObject(envelope)||envelope.kind!=='envelope'||!Array.isArray(envelope.parts))return {ok:false,code:'incomplete_manifest'};
- if(!isObject(profilePart)||profilePart.kind!=='profile'||profilePart.manifestHash!==envelope.manifestHash)return {ok:false,code:'incomplete_manifest'};
- if(!isObject(contractPart)||contractPart.kind!=='contract'||contractPart.manifestHash!==envelope.manifestHash)return {ok:false,code:'incomplete_manifest'};
- const wanted=envelope.parts.filter(part=>part.kind==='film');
- if(!Array.isArray(filmParts)||filmParts.length!==wanted.length)return {ok:false,code:'incomplete_manifest'};
- const byId=new Map(filmParts.filter(part=>isObject(part)&&part.kind==='film'&&part.manifestHash===envelope.manifestHash&&isObject(part.film)).map(part=>[part.film.filmId,part.film]));
- const films=[];
- for(const part of wanted){const film=byId.get(part.filmId);if(!film)return {ok:false,code:'incomplete_manifest'};films.push(film);}
- const {kind,parts,...rest}=envelope;
- const manifest={...rest,profile:profilePart.profile,contract:contractPart.contract,films};
- return usableBatchManifest(manifest)?{ok:true,manifest}:{ok:false,code:'incomplete_manifest'};
-}
 // A part readback writes nothing, so it runs as a timed step with the per-request authority marker scope (the markers are read once for the request, not once per key) and its own `prediction_step_timing` line.
 // A refusal of the auxiliary D1 authority (closed, unavailable, a moved generation) is a typed answer, never a pending wait and never the raw error text: the durable store, not the run, is the cause.
 async function ownedBatchManifest(env,runId,opts={}){
@@ -3660,14 +3456,6 @@ async function predictionBenchmarkTrial(env,body){
 const RATINGS_STATUS_KEY=ENRICHMENT_KEY+'ratings/status.json';
 const RATINGS_POINTER_KEY=ENRICHMENT_KEY+'ratings/published.json';
 const RATINGS_PENDING_KEY=ENRICHMENT_KEY+'ratings/pending.json';
-const ratingsGenerationKey=id=>ENRICHMENT_KEY+'ratings/generations/'+encodeURIComponent(id)+'.json';
-// Writes the accepted content as the film's current fingerprint and returns the stored record. `produced` is 'generated',
-// 'partial' (with `fields`) or 'restored'; `previous` is the record being replaced.
-// `indexNow: false` (AIR-442) leaves the view-index entry to the caller, which must write it or flush `fingerprintIndexPatch(value)`; `submit` does, so one film costs one index read and write.
-const fingerprintIndexPatch=value=>({fingerprintHash:value.fingerprintHash,fingerprint:fingerprintFacet(value),impactFeatures:fingerprintImpactFacet(value)});
-// The stored generation records of a film with their bodies, newest first; empty for a film whose fingerprints predate the writer. The whole prefix is
-// read page by page up to FINGERPRINT_GENERATION_SCAN_LIMIT records; a longer history is a storage error, never "no candidate".
-const FINGERPRINT_GENERATION_SCAN_LIMIT=1000;
 function predictionAssessmentKey(filmId,predictionSha256){return 'enrichment/films/'+encodeURIComponent(String(filmId))+'/predictions/assessments/'+predictionSha256+'.json';}
 // The one-time materialization route of historical prediction versions is retired (ADR 0050); the plan rule stays in
 // src/domain/prediction-versions.js for the offline tools.

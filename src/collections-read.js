@@ -12,7 +12,7 @@ export const PAGE_MAX=200;
 const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,at)=>list.slice(at*size,(at+1)*size));
 const fail=(code,detail)=>new CollectionsError(code,detail);
 
-async function titlesOf(env,ids,read){
+export async function titlesOf(env,ids,read=displayTitles){
  const out=new Map();
  for(const part of chunks(ids,CANONICAL_READ_MAX_IDS))for(const [id,entry] of (await read(env,part)).titles)out.set(id,entry);
  return out;

@@ -474,6 +474,12 @@ flowchart LR
 
 Catalog Enrichment is the only writer. The part is never `due`, so it takes no place in the work queue; the lane runs inside the existing drain, under its lease, control, pause and publication hold.
 
+### Russian title and synopsis rechecks (AIR-1292)
+
+A Film with no Russian title anywhere (`no_russian_title` on its TMDB or Wikidata localization row, and no Cyrillic title in the source candidates or the effective title) or with no Russian synopsis (settled TMDB core row) is asked again. The settled row carries `recheck_at` on the same index as the release part: no new part, table, queue or cron. The time is set when the Film is served and, for rows settled earlier, by a catch-up page (Watchlist and programme at once, the others spread over 14 days). The next question is 21 days later for a Film of the current or previous year (or of unknown year) and 84 days later for an older one.
+
+The lane ranks below the release rechecks. With nothing else runnable it reopens the missing parts of up to five Films (Watchlist and programme first) as `due` work of the `history` cohort, and the ordinary producer serves them, so owner locks, provenance and the Russian-first rules apply unchanged. A row with nothing missing any more leaves the schedule. A catch-up pass that closed before this code was deployed has scheduled nothing: earlier rows then wait for the next pass, which only an owner reopens.
+
 ## One Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
 
 This section describes **current runtime** for the delivered LID-first, TMDB-first and Producer `requireExisting` paths. `writeFilmFacts` and default `applyEpgUnits` refuse a missing Film; an owed unit is recorded instead of minting on the live Producer path. Unified admission and `mutateFilm` remain the minting owners. Discovery admits a Film from a verified TMDB movie without a Letterboxd id; a verified lid is added only by a Letterboxd-first proof. Historical inferred import was repair, not a live mint, and its tooling is removed. Every other producer requires an existing Film. Natural acceptance of this runtime is recorded in evidence; an owed Producer sample of an unknown Film is not claimed here.

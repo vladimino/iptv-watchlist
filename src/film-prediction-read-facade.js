@@ -143,7 +143,7 @@ export function createPredictionReadFacade({repository=null,legacy=null,readRout
  // One route fence around the dependent reads of a history bundle: pointer outcome, bounded lineage facts and the named generation facts, under ONE byte allowance (`maxBytes`).
  // Every read is bounded in its own statement by what is left of the allowance, so nothing beyond it is materialized; a cut is reported as `over` (the caller answers over_cap, never a shorter history).
  // `bytes` / `scanned` are the octets and entries actually materialized: the pointer row, the lineage rows with the bounded probe entries, the generation rows.
- const octets=value=>value==null?0:typeof value==='string'?Buffer.byteLength(value,'utf8'):typeof value==='object'?Object.values(value).reduce((sum,item)=>sum+octets(item),0):8;
+ const octets=value=>value==null?0:typeof value==='string'?new TextEncoder().encode(value).length:typeof value==='object'?Object.values(value).reduce((sum,item)=>sum+octets(item),0):8;
  async function historyBundle(filmId,{tokensOnly=false,detailMaxBytes,generationIds,maxBytes=Infinity,window=80}={}){
   const [id]=idsOf([filmId]);
   const result=await routed([id],{

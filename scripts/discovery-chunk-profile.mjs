@@ -99,7 +99,7 @@ context.report = programme;
 const MB = bytes => Math.round(bytes / 1048576);
 const stages = [];
 const mark = name => {const before = since; global.gc(); const heap = sample(); stages.push({stage: name, peakSinceMB: MB(before), retainedMB: MB(heap)}); since = heap;};
-for (const name of ['saveDiscoveredFilms', 'releaseLedgerDetail', 'refreshPredictionQueue', 'saveScorePreview', 'saveObservationIndex']) {
+for (const name of ['saveDiscoveredFilms', 'releaseLedgerDetail', 'saveScorePreview', 'saveObservationIndex']) {
   const original = context[name];
   if (typeof original !== 'function') continue;
   context[name] = async function (...values) {mark('enter ' + name); const result = await original.apply(this, values); mark('leave ' + name); return result;};

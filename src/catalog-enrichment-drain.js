@@ -19,6 +19,7 @@ import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from '.
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 import {notRemoved} from './film-removal-sql.js';
 import {deferRelease,dueReleaseRows,recheckRelease} from './film-release.js';
+import {dueRussianFilms,reopenRussian,scheduleRussianRecheck} from './film-russian-recheck.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
@@ -598,6 +599,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
  const universal=state.enabled;
  if((await runnableSignals(env,{now,limit:1,universal})).length)return true;
  if((await dueReleaseRows(env,{now,limit:1})).length)return true;
+ if((await dueRussianFilms(env,{now,limit:1})).length)return true;
  if(universal){
   if(await mootPending(env)>0)return true;
   const catchup=await readCatchup(env);
@@ -645,7 +647,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,russianRechecks:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -712,6 +714,14 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   }
   // a batch the budget cut to nothing is handed over by the loop head
   return {done:done||1};
+ }
+
+ // AIR-1292: the Russian title and synopsis rechecks rank below the release rechecks: a small batch is reopened only when those are done too, and the ordinary pick serves it.
+ async function russianLane(){
+  if(counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt)return 0;
+  const films=await dueRussianFilms(env,{now:clock()});
+  for(const row of films){await reopenRussian(env,{filmId:row.film_id,leaseId,generation,now:clock()});counts.russianRechecks++;}
+  return films.length;
  }
 
  async function loop(){
@@ -795,6 +805,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     const releases=await releaseLane();
     if(releases.held)return finish('yield',{wakeAt:new Date(Math.max(releases.held.until??0,Date.parse(clock())+1000)).toISOString(),reason:releases.held.evidence??'epg_publication'});
     if(releases.done)continue;
+    if(await russianLane())continue;
     const wakeAt=await earliestWake(env,{now:clock(),universal,reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }
@@ -833,6 +844,8 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     continue;
    }
    counts.steps++;
+   // AIR-1292: a served Film that still misses Russian data gets its recheck time
+   if(step.report)await scheduleRussianRecheck(env,{filmId:pick.filmId,leaseId,generation,now:clock()});
    // AIR-814 observability (bounded: the producer's own step states, never a per-Film payload): how many steps ended in each state, how many credits rows were settled locally by the accepted credits outcome, and how many
    // steps made no unit at all, so a zero-unit slice is distinguishable from real work
    counts.stepStates[step.state]=(counts.stepStates[step.state]||0)+1;
