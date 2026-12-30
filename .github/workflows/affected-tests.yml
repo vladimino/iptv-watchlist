@@ -1,0 +1,74 @@
+# AIR-1309: the non-functional tests a pull request can affect, beside the core shards of ci.yml, so a regression shows before the merge and not in the
+# scheduled run on main. Not a required check, and no deploy needs it (tests/ci-shards.mjs). Same Node.js, order and isolation as nonfunctional-tests.yml.
+# A file of its own: a red job here does not turn CI/CD red, and an edited description (a trigger of ci.yml only) cannot cover a red result with a skipped one.
+name: Affected nightly tests
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: affected-nightly-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  affected:
+    name: Affected nightly tests (${{ matrix.share }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shares of scripts/test-impact.mjs: every affected file is in exactly one.
+        share: [performance-1, performance-2, mutation]
+
+    steps:
+      # On a pull request this is the merge commit; its first parent is main.
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Select affected tests
+        run: node scripts/test-impact.mjs --share ${{ matrix.share }} --out affected
+
+      # An empty list runs nothing and passes; the step above says so.
+      - name: Run affected tests
+        run: |
+          if [ "${{ matrix.share }}" = "mutation" ]; then
+            node scripts/run-tests.mjs --suite non-functional --files-from affected/files.txt --jobs 3 --continue-on-failure
+          else
+            node scripts/run-tests.mjs --suite non-functional --files-from affected/files.txt --jobs 1 --continue-on-failure --isolate-measurements
+          fi
+        env:
+          IPTV_TEST_REPORT: affected/report.json
+
+      # Shadow only, once: writes down what the same selection would skip in the core suite. Core runs in full in ci.yml, and nothing reads this result.
+      - name: Record the core selection (shadow)
+        if: ${{ !cancelled() && matrix.share == 'mutation' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: node scripts/test-impact.mjs --shadow core --out affected
+
+      - name: Upload the selection and the report
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: affected-nightly-tests-${{ matrix.share }}
+          path: affected/
+          retention-days: 14
+          if-no-files-found: warn

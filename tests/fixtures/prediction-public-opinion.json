@@ -1,5 +1,5 @@
 {
- "about": "AIR-1282: public-opinion filter of the research arms. `paragraphs`: article-like text; the patterns were then adjusted until it passed, so it guards regressions and measures nothing. `unseen`: written after the patterns and never used to widen them; it shows how far a pattern list generalises.",
+ "about": "AIR-1282: public-opinion filter of the research arms. `paragraphs`: article-like text; the patterns were then adjusted until it passed, so it guards regressions and measures nothing. A critic's sentence without a score or verdict word is `keep`. `unseen`: written after the patterns and never used to widen them; it shows how far a pattern list generalises.",
  "paragraphs": [
   [
    [
@@ -35,7 +35,7 @@
     "Marta shot the guard's radio before he could raise the alarm."
    ],
    [
-    "drop",
+    "keep",
     "Writing in The Guardian, Peter Bradshaw called it \"a gripping, grown-up entertainment.\""
    ],
    [

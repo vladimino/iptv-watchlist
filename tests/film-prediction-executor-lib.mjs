@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,cleanAspects,withoutPublicSections,executionQuery,generalQuery,hasPublicOpinion,missingQuery,originWords,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -19,14 +19,19 @@ const page=body=>new Response('<html><head><script>var x="<p>no</p>"</script></h
 
 // Arms A-D: the queries, the sharing of searches, the access types, and no public score in any final model input.
 async function armCases({env,run,prompts,predicted,count}){
- const saved={ai:env.AI,fetch:globalThis.fetch},queries=[],inputs=[],asked=[];
+ const saved={ai:env.AI,fetch:globalThis.fetch},limits=[],queries=[],inputs=[],asked=[];
  const aspects=observed=>Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,key==='humor'?['not_applicable','own']:observed||key!=='action'?['The crew opens the vault with a tide table. '+planted,1]:['Guessed scene','own']]));
- let complete=false;
+ let complete=false,found=true,film=null;
  env.AI={
-  websearch:async({query})=>{queries.push(query);const n=queries.length;return Response.json({items:[
-   {url:'https://review-one.example.org/'+n,title:'Review | IMDb',description:'The crew plans a heist. '+planted},
-   {url:'https://www.imdb.com/title/tt1/',title:'A',description:'Cast list of the film.'},
-   {url:'https://paywalled.example.net/a',title:'P',description:'An excerpt only.'}],metadata:{}});},
+  websearch:async({query,limit})=>{
+   queries.push(query);limits.push(limit);const n=queries.length,targeted=query.endsWith('фильм рецензия');
+   film??=/^(.*) (\d{4}) (?:film plot ending review|фильм рецензия)$/.exec(query);
+   const named=film?film[1]+' ('+film[2]+')':'Another film';
+   const about=targeted&&!found?'Another film (1950)':named;
+   return Response.json({items:[
+    {url:'https://review-one.example.org/'+n,title:about+' | IMDb',description:'The crew plans a heist. '+planted},
+    {url:'https://www.imdb.com/title/tt1/',title:about,description:'Cast list of the film.'},
+    {url:'https://paywalled.example.net/a',title:about,description:'An excerpt only.'}],metadata:{}});},
   run:async(model,input)=>{
    inputs.push(input.messages);
    const extraction=input.messages[0].content.startsWith('Извлеки');
@@ -50,9 +55,9 @@ async function armCases({env,run,prompts,predicted,count}){
   const {arms,queries:asked4,inputPrefix,systems}=out.results[0];
   assert.deepEqual(Object.keys(arms),['A','B','C','D']);
   assert.deepEqual(queries,asked4,'each query once, shared by the arms');
-  assert.equal(queries.length,3);
-  assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/English language.* film review character decisions/);assert.doesNotMatch(queries[0],/language/);
-  assert.match(queries[2],/English language.* film review .*action sequences/);assert.doesNotMatch(queries[2],/humor|villain/,'only what is missing, never what does not apply');
+  assert.deepEqual([queries.length,limits],[2,[5,10]],'two paid calls: arm A\'s serves as the addition of arm C');
+  assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/ \d{4} фильм рецензия$/);
+  assert.ok(arms.C.sources.some(source=>source.query===queries[0])&&!arms.B.sources.some(source=>source.query===queries[0]),'a missing aspect adds the general query to arm C only');
   assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
   assert.deepEqual(cleanAspects({competence:['seen',3]},true,3,2).competence.basis,'publication');
   assert.deepEqual(Object.values(arms).map(arm=>[arm.rating,arm.p4]),Array(4).fill([4,.6]));
@@ -86,6 +91,29 @@ async function armCases({env,run,prompts,predicted,count}){
   complete=true;queries.length=0;inputs.length=0;
   const full=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;
   assert.deepEqual([queries.length,inputs.length,full.C],[1,2,{sameAs:'B',rating:4,p4:.6}]);
+  // full execution claims give a higher confidence with review observations; with the article alone the code marks it low and tells the model
+  const answered=env.AI.run;
+  const observedFrom=source=>async(model,input)=>{
+   const out=await answered(model,input);
+   if(!input.messages[0].content.startsWith('Извлеки'))return out;
+   const facts=JSON.parse(out.response);
+   facts.execution=Object.fromEntries(Object.entries(GENERAL_DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
+   facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
+   return {...out,response:JSON.stringify(facts)};
+  };
+  // source 2 is the database title card: it is input, and its retelling is no review
+  for(const [name,source,low] of [['B',1,false],['B','wiki',true],['B',2,true],['A',1,false],['A',2,true]]){
+   env.AI.run=observedFrom(source);inputs.length=0;
+   const arm=(await run({filmIds:[predicted],arms:[name]})).results[0].arms[name];
+   assert.deepEqual([arm.prediction.confidence==='low',arm.fingerprint.confidence==='low',JSON.parse(arm.input.prediction).reviewObservations],[low,low,low?'нет':undefined],String(source));
+   assert.match(inputs.at(-1)[0].content,/reviewObservations «нет».*не повышает/s);
+  }
+  env.AI.run=answered;
+  // no relevant page: the general query follows the targeted one, and C has nothing left to add
+  complete=false;found=false;queries.length=0;
+  const fallback=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;
+  assert.deepEqual([queries.length,queries[1].endsWith('film plot ending review'),fallback.C.sameAs],[2,true,'B']);
+  assert.ok(fallback.B.sources.filter(source=>source.query).every(source=>source.query===queries[1]),'a foreign page reaches no model');
   for(const payload of [{filmIds:[predicted],arms:['E']},{filmIds:[predicted],arms:[]},{filmIds:[1,2,3,4].map(n=>'film:'+n),arms:'A'},{filmIds:[predicted],arms:'A',compareModels:[]}])assert.equal((await run(payload)).reason,'invalid_arm_run',JSON.stringify(payload));
   assert.deepEqual(writes(),before,'a research arm writes no prediction, run or research');
  }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
@@ -113,15 +141,46 @@ async function pageCases(){
  await readPublications(['https://1.org/','https://2.org/','https://3.org/','https://4.org/'],via(()=>new Response('',{status:403})));
  assert.equal(visited.length-before,3,'rejected pages count against the three requests');
  assert.deepEqual(rankCandidates(['https://a.com/','https://b.fr/','https://en.wikipedia.org/x'],{language:'fr',countries:['FR']}),['https://b.fr/','https://a.com/']);
- const film={original:'Amélie',year:2001},origin={language:'fr',countries:['FR','DE']};
- assert.deepEqual(originWords(film,origin),['French language','France','Germany','2000s']);
- for(const query of [executionQuery(film,origin),missingQuery(film,origin,['humor'])])assert.match(query,/^Amélie 2001 French language France Germany 2000s film review /);
+ const film={original:'Amélie',year:2001};
+ assert.equal(targetedQuery(film),'Amélie 2001 фильм рецензия');
+ assert.ok(targetedQuery({original:'word '.repeat(80),year:2001}).split(' ').length<=50);
  assert.equal(generalQuery(film),'Amélie 2001 film plot ending review','arm A is the current query');
- assert.deepEqual(originWords({},{language:'xx',countries:['XC']}),[],'an unknown fact adds no word');
+ relevanceCases();
  assert.deepEqual(withoutPublicOpinion({a:'He escapes. Metascore 80.',b:['Получил премию зрителей.','Они бегут.']}),{a:'He escapes.',b:['Они бегут.']});
 }
 
+function relevanceCases(){
+ const film={original:'Noah',title:'Ной',year:2014,directors:['Darren Aronofsky']};
+ const row=(url,name,text='')=>({url,name,text});
+ for(const one of [row('https://a.org/x','Noah (2014) review'),row('https://a.ru/x','«Ной» — рецензия','Фильм Aronofsky'),row('https://a.org/reviews/noah-2014','A review')])assert.ok(relevantPage(one,film),one.name);
+ for(const one of [row('https://a.org/x','Noahs Ark (2014)'),row('https://a.org/x','A review','Noah 2014'),row('https://a.org/noah','Noah review','no year, no director'),
+  row('https://a.org/x','Noah (1998) review','2014'),row('https://en.wikipedia.org/wiki/Noah','Noah 2014'),row('https://www.ozon.ru/noah','Noah 2014'),row('https://a.org/shop/noah','Noah 2014'),
+  row('https://a.org/x','Noah interview, 2014'),row('https://a.org/x','Интервью: «Ной» 2014')])assert.ok(!relevantPage(one,film),one.url+' '+one.name);
+ assert.ok(!relevantPage(row('https://x.com/noah','Noah (2014)'),film),'a social network is no page about the Film');
+ // Reddit is input; only an excerpt that speaks as a reviewer counts, whatever its address
+ const thread='https://www.reddit.com/r/reviews/comments/1/noah/';
+ assert.ok(relevantPage(row(thread,'Noah (2014)','Official discussion.'),film)&&!reviewPage(row(thread,'Noah (2014)','Official discussion.'),film));
+ assert.ok(reviewPage(row(thread,'Noah (2014)','I thought the ending was quiet.'),film));
+ // a database: a review page or visible review text counts, a title card or cast list is input only
+ for(const url of ['https://www.kinopoisk.ru/film/1/reviews/','https://www.kinopoisk.ru/review/2/','https://www.imdb.com/title/tt1/reviews','https://www.imdb.com/review/rw1/','https://www.rottentomatoes.com/m/noah/reviews','https://www.metacritic.com/movie/noah/critic-reviews/'])
+  assert.ok(reviewPage(row(url,'Noah (2014)','The ark.'),film),url);
+ for(const [url,text] of [['https://www.kinopoisk.ru/film/1/','Ной строит ковчег. Рецензии: 12.'],['https://www.imdb.com/title/tt1/fullcredits','Cast list.'],['https://www.themoviedb.org/movie/1','A man builds an ark.']]){
+  assert.ok(relevantPage(row(url,'Noah (2014)',text),film),url);assert.ok(!reviewPage(row(url,'Noah (2014)',text),film),url);
+ }
+ assert.ok(reviewPage(row('https://www.kinopoisk.ru/film/1/','Noah (2014)','Мне показалось, что финал сыгран тихо.'),film));
+ assert.ok(reviewPage(row('https://a.org/x','Noah (2014)','The ark.'),film),'a plot-only excerpt of a review site counts');
+ assert.ok(relevantPage(row('https://a.org/x','The Interview (2014) review'),{original:'The Interview',year:2014}));
+ assert.ok(relevantPage(row('https://a.org/x','Blade Runner 2049 review','Released in 2017'),{original:'Blade Runner 2049',year:2017}));
+}
+
+// A critic's description of how the Film is made stays; a bare verdict leaves.
+function verdictCases(){
+ for(const sentence of ['Critics noted that the villain has no clear motive.','Writing in The Guardian, the critic said the ending lets the daughter make the choice.','Reviewers praised the restrained performance of the lead.','The trader hides a loss in derivatives.','The weather is unpredictable.','Он ведёт себя непредсказуемо.'])assert.equal(withoutPublicOpinion(sentence),sentence);
+ for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Сюжет вторичен.','Картина грешит вторичностью.','Финал предсказуем.','The ending is predictable.','We have seen this before.','You have seen that before.','There is nothing we haven\'t seen.','Nothing we have not seen.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
+}
+
 function filterCases(){
+ verdictCases();
  const {paragraphs,unseen}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-public-opinion.json',import.meta.url),'utf8'));
  for(const paragraph of paragraphs){
   const out=withoutPublicOpinion(paragraph.map(([,sentence])=>sentence).join(' '));
@@ -131,9 +190,9 @@ function filterCases(){
  const removed=unseen.drop.filter(sentence=>!withoutPublicOpinion(sentence)).length,kept=unseen.keep.filter(sentence=>withoutPublicOpinion(sentence)).length;
  console.log('public-opinion filter, unseen sentences: removed '+removed+'/'+unseen.drop.length+', plot kept '+kept+'/'+unseen.keep.length);
  assert.equal(kept,unseen.keep.length);
- for(const [heading,sub] of [['Reception','Box office'],['Отзывы','Награды'],['Accueil','Box-office'],['評価','興行']])
+ for(const [heading,sub] of [['Accolades','Box office'],['Сборы','Награды'],['Distinctions','Box-office'],['受賞','興行']])
   assert.equal(withoutPublicSections('Lead.\n\n== Plot ==\nHe runs.\n== '+heading+' ==\nA.\n=== '+sub+' ===\nB.\n== Cast ==\nC.'),'Lead.\n\n== Plot ==\nHe runs.\n== Cast ==\nC.',heading);
- assert.equal(withoutPublicSections('== Production ==\nShot.\n=== Critical response ===\nA.\n=== Music ===\nB.'),'== Production ==\nShot.\n=== Music ===\nB.');
+ assert.equal(withoutPublicSections('== Production ==\nShot.\n=== Box office ===\nA.\n=== Critical response ===\nB.'),'== Production ==\nShot.\n=== Critical response ===\nB.');
 }
 
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.

@@ -5,7 +5,8 @@ import {many,database} from './film-person-authority.js';
 export const USER_AGENT='iptv-watchlist-bot/1.0 (https://github.com/vladimino/iptv-watchlist)';
 export const SEARCH_PROVIDER='ceramic';
 export const SEARCH_USD=0.002;          // the ADR 0318 estimate per query; the billed amount is in the AI Gateway
-const WIKI_MAX_CHARS=12000,WEB_MAX_CHARS=6000,TIMEOUT_MS=10000;
+export const WEB_MAX_CHARS=6000;
+const WIKI_MAX_CHARS=12000,TIMEOUT_MS=10000;
 const MAX_BODY_BYTES=2_000_000,SEARCH_TIMEOUT_MS=60000;
 
 // Both far below the 12-minute runner lease.
@@ -68,12 +69,12 @@ export async function readWikipedia({wikidataId,language},fetchImpl=fetch){
 }
 
 // One query (a named shadow arm passes its own). An empty credit balance or a rate limit pauses the run (SourceStop); it is never a Film failure.
-export async function searchWeb(ai,metadata,ownQuery=null){
+export async function searchWeb(ai,metadata,ownQuery=null,{limit=5,maxChars=WEB_MAX_CHARS}={}){
  if(typeof ai?.websearch!=='function')throw new SourceStop('api_error');
  const query=ownQuery??[metadata.original||metadata.title,metadata.year,'film plot ending review'].filter(Boolean).join(' ');
  let response,body;
  try{
-  response=await within(ai.websearch({gatewayId:'default',provider:SEARCH_PROVIDER,query,limit:5}),SEARCH_TIMEOUT_MS);
+  response=await within(ai.websearch({gatewayId:'default',provider:SEARCH_PROVIDER,query,limit}),SEARCH_TIMEOUT_MS);
   if(response.ok)body=await within(readCapped(response,500_000),SEARCH_TIMEOUT_MS);
  }catch(error){throw new SourceStop(/credit|balance|quota|402|429|limit/i.test(String(error?.message))?'quota':'api_error');}
  if(!response.ok)throw new SourceStop(response.status===402||response.status===429?'quota':'api_error');
@@ -84,7 +85,7 @@ export async function searchWeb(ai,metadata,ownQuery=null){
  const out=[];let chars=0;
  for(const row of rows){
   const url=String(row?.url||'').slice(0,600),text=String(row?.description||row?.snippet||row?.text||'').slice(0,2000);
-  if(!/^https:\/\/\S{1,480}$/.test(url)||!text||chars+text.length>WEB_MAX_CHARS)continue;
+  if(!/^https:\/\/\S{1,480}$/.test(url)||!text||chars+text.length>maxChars)continue;
   chars+=text.length;out.push({url,title:String(row.title||'').slice(0,200),text});
  }
  // a paid search that gave no text is allowed (the Film may have none), but it must be visible in the logs
