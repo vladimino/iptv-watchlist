@@ -2,13 +2,20 @@
 import {database,one} from './film-person-authority.js';
 import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection} from './collections-read.js';
-import {importReport,runImportStep,startImport} from './collections-import.js';
+import {importReport,runImportRun,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
 import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
 import {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS} from './domain/collections.js';
 
 const STATUS={collection_invalid:400,collection_unknown:404,collection_film_unknown:404,collection_source_unknown:404,collection_import_unknown:404,collection_import_item_unknown:404,
  collection_conflict:409,collection_import_conflict:409,collection_import_closed:409,collection_import_pending:409,collection_write_conflict:409,collections_filter_unavailable:409,collections_too_large:413,collections_unavailable:503};
+// What a run of several steps leaves: the pending count and, while the import is open, what to do next.
+const NEXT={call_budget:'Call admin_execute step "run" again with the same confirmation.',temporary_failures:'Temporary failures: call "run" again later.',
+ confirmation_expired:'Confirm again with the same importKey and items.'};
+function remainingOf(report,stoppedBy){
+ const remaining=report.counts.pending||0;
+ return {remaining,...(report.import.state==='open'?{next:NEXT[stoppedBy]??(stoppedBy?'Stopped by '+stoppedBy+': call "run" again when that has ended.':NEXT.call_budget)}:{})};
+}
 // -> {status,body}. A failure that is not a typed Collections refusal is unavailable storage, never an empty answer.
 export async function collectionAnswer(work){
  try{return {status:200,body:await work()};}
@@ -61,10 +68,13 @@ const COMMANDS={
  restore:{keys:['collectionId','filmId'],run:(env,{collectionId,filmId})=>restoreLocal(env,{collectionId,filmId})},
  exclude_global:{keys:['filmId'],run:(env,{filmId},{origin})=>excludeGlobal(env,{filmId,origin})},
  restore_global:{keys:['filmId'],run:(env,{filmId})=>restoreGlobal(env,{filmId})},
- import:{keys:['importKey','collectionId','source','items'],async run(env,{importKey,collectionId,source,items},{readMovie}){
+ import:{keys:['importKey','collectionId','source','items'],async run(env,{importKey,collectionId,source,items},{readMovie,runUntil}){
   const opened=await startImport(env,{importKey,collectionId,source,items});
-  const step=await runImportStep(env,{importKey},{readMovie});
-  return {changed:opened.changed||step.settled>0,step,...await importReport(env,{importKey,limit:200})};
+  // `runUntil` (server context, never a command key): the end of the owner's confirmation. With it one call takes several steps, without it one.
+  const step=runUntil===undefined?await runImportStep(env,{importKey},{readMovie}):await runImportRun(env,{importKey},{readMovie,expiresAt:runUntil});
+  delete step.seen;
+  const report=await importReport(env,{importKey,limit:200});
+  return {changed:opened.changed||step.settled>0,step,...report,...(runUntil===undefined?{}:remainingOf(report,step.stoppedBy))};
  }},
  import_close:{keys:['importKey'],async run(env,{importKey}){
   const out=await finishImport(env,{importKey,state:'closed'});

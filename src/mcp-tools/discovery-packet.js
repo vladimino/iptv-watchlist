@@ -192,16 +192,15 @@ async function packetRun(confirmation,rawEnv,stored){
   etag=saved.etag;results=next;return true;
  };
  const expired=!(started<=Date.parse(confirmation.expiresAt)),base=key.slice(0,40)+'-'+(await adminDigest(key+JSON.stringify(items))).replace(/[^A-Za-z0-9]/g,'').slice(0,24);
- let spent=0,stopped=null;
+ const budget=CallBudget.callBudget({queries:queryBudget,ms:timeBudget,started});
+ let stopped=null;
  const later={};
  for(const [index,item] of items.entries()){
   // A finished item is never run again. An unsettled one (begun, or unknown) is looked at again, from stored proof only.
   const before=results[index];
   if(before&&!before.started)continue;
   if(expired&&!before){stopped='confirmation_expired';break;}
-  const cost=packetCost(item);
-  if(spent&&(spent+cost>queryBudget||Date.now()-started>=timeBudget)){stopped='call_budget';break;}
-  spent+=cost;
+  if(!budget.take(packetCost(item))){stopped='call_budget';break;}
   // The item is marked before its writer is reached; a lost reply or a dead run is then never taken for «not started».
   if(!await save({...results,[index]:{outcome:'unknown',started:true}})){stopped='concurrent_run';break;}
   let done;
