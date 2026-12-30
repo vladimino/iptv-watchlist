@@ -1876,7 +1876,7 @@ export async function writeDecisionDelta(env,changes,context={}){
  }
  const units=[];
  for(const entry of entries){const unit=await unitOf(entry);if(unit)units.push(unit);}
- const unknown=[];let halted=null;
+ const unknown=[],errors=new Map();let halted=null;
  for(const chunk of packUnits(units)){
   try{
    // Planned again for the generation the earlier batches left.
@@ -1889,14 +1889,14 @@ export async function writeDecisionDelta(env,changes,context={}){
    for(const unit of current){
     if(current.length>1&&(halted=await askBeforeWrite(context.beforeWrite,[unit.key])))break;
     try{const planned=current.length>1?await unitOf(unit.entry):unit;if(planned)await writeOne(planned);}
-    catch{unknown.push(unit.key);try{gate=await readAuthority(env);assertOpen(gate);}catch{/* the next batch is refused by its own fence */}}
+    catch(error){unknown.push(unit.key);errors.set(unit.key,error);try{gate=await readAuthority(env);assertOpen(gate);}catch{/* the next batch is refused by its own fence */}}
    }
    if(halted)break;
-  }catch{
-   for(const {key} of chunk)if(!written.includes(key)&&!unknown.includes(key)&&!skipped.some(item=>item.key===key))unknown.push(key);
+  }catch(error){
+   for(const {key} of chunk)if(!written.includes(key)&&!unknown.includes(key)&&!skipped.some(item=>item.key===key)){unknown.push(key);errors.set(key,error);}
   }
  }
- return {written,skipped,unknown,halted};
+ return {written,skipped,unknown,errors,halted};
 }
 // The caller's condition before one write batch: null to write, else the reason not to. A failed check writes nothing.
 async function askBeforeWrite(beforeWrite,keys){

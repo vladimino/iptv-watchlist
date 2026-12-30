@@ -1355,10 +1355,10 @@ async function notFilmMany(env,bodies,{beforeWrite}={}){
    }
    marks.push({...item,previous,next});
   }
-  const unknown=new Set();let halted=null;
+  const unknown=new Map();let halted=null;
   const write=async list=>{
    const done=await DiscoveryAuthority.writeDecisionDelta(env,Object.fromEntries(list.map(mark=>[mark.key,{previous:mark.previous,next:mark.next}])),{lease,writer:'discovery_reconsider',together:true,beforeWrite});
-   for(const key of done.unknown)unknown.add(key);
+   for(const key of done.unknown)unknown.set(key,done.errors.get(key));
    halted??=done.halted;
    return new Set(done.written);
   };
@@ -1369,7 +1369,7 @@ async function notFilmMany(env,bodies,{beforeWrite}={}){
   if(again.length)for(const key of await write(again))written.add(key);
   for(const mark of marks){
    if(written.has(mark.key))answer(mark,await DiscoveryAuthority.decisionHash(mark.next),true);
-   else if(unknown.has(mark.key))out[mark.index]=Object.assign(new Error('the decision write could not be settled'),{code:'discovery_unavailable'});
+   else if(unknown.has(mark.key))out[mark.index]=unknown.get(mark.key);
    else out[mark.index]=drRefused(halted||'record_changed',409);
   }
   return out;
