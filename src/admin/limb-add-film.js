@@ -20,7 +20,8 @@ async function addFilmRemovedId(env,tmdbId){
 // Whether this Worker can add at all. -> null | reason. Before the Film schema there is nothing to add to.
 async function addFilmUnavailable(env){
  try{
-  FilmPersonAuthority.assertWritable(await FilmPersonAuthority.readWriterGate(env));
+  // A fresh marker read (`readRouteGate`): the admission-row batch that follows does not assert this marker.
+  FilmPersonAuthority.assertWritable(await FilmPersonAuthority.readRouteGate(env));
   // The canonical admission is open only with its own marker at `d1`: closed there, an add would stop after the admission row.
   if(LetterboxdAdmissionAuthority.admissionRoute(await LetterboxdAdmissionAuthority.readAdmissionAuthority(env))!=='d1')return 'writer_closed';
  }catch{return 'writer_closed';}
