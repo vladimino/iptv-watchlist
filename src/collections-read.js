@@ -8,6 +8,7 @@ import {normalizeFilmSearchText} from './domain/film-search.js';
 import {readCountriesByFilm} from './film-tmdb-detail.js';
 import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
 import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
+import {readCompletedAt} from './collection-events.js';
 import {readFilmReleaseStates,releaseReady} from './film-release.js';
 import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
@@ -103,7 +104,8 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  const conditions=Object.fromEntries(Object.entries(filters).filter(([key])=>SAME_FILM.includes(key)));
  const matching=all.filter(item=>Object.entries(filters).every(([key,value])=>SAME_FILM.includes(key)||PROGRESS_FILTERS[key](item.progress,value))
   &&(!Object.keys(conditions).length||hasUnwatchedMatch(item.members,conditions)));
- return {items:sortCollections(matching,sort,direction).map(({members:_,...item})=>item),total:matching.length,sources:facts.sources};
+ const done=await readCompletedAt(database(env),matching.filter(item=>item.progress.complete).map(item=>item.id));
+ return {items:sortCollections(matching,sort,direction).map(({members:_,...item})=>({...item,completedAt:done.get(item.id)??null})),total:matching.length,sources:facts.sources};
 }
 // One collection: progress over all active members, and one page of the filtered and sorted ones.
 export async function readCollection(env,{id,filters={},sort='title',direction='asc',offset=0,limit=PAGE_DEFAULT}={},deps={}){
@@ -121,5 +123,6 @@ export async function readCollection(env,{id,filters={},sort='title',direction='
  const matched={...filters,...(filters.genre!==undefined?{genre:genreKey(normalizeFilmSearchText(filters.genre))}:{})};
  const matching=all.filter(member=>Object.entries(matched).every(([key,value])=>MEMBER_FILTERS[key](member,value)));
  const items=sortMembers(matching,sort,direction).slice(offset,offset+limit);
- return {collection,progress,segments:segmentsOf(all),items,total:matching.length,members:all.length,facets,next:offset+items.length<matching.length?offset+items.length:null,sources:facts.sources};
+ const completedAt=progress.complete?(await readCompletedAt(database(env),[id])).get(id)??null:null;
+ return {collection,progress,completedAt,segments:segmentsOf(all),items,total:matching.length,members:all.length,facets,next:offset+items.length<matching.length?offset+items.length:null,sources:facts.sources};
 }
