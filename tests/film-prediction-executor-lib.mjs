@@ -136,6 +136,11 @@ export async function executorCase({file,profileHash}){
    const down=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3']})).results[0];
    env.AI.run=model1;
    assert.deepEqual([down.failed,down.rating,down.compared['@cf/zai-org/glm-5.3']],[null,4,{failed:'model_unavailable'}]);
+   // a draft profile is asked beside the published one, on the same facts, with the target scrubbed from it too
+   prompts.length=0;
+   const drafted=(await run({filmIds:[predicted],draftProfile:{calibration:'черновик-v4'}})).results[0].compared;
+   assert.deepEqual(Object.keys(drafted),['@cf/google/gemma-4-26b-a4b-it#draft']);
+   assert.deepEqual(prompts.filter(messages=>!messages[0].content.startsWith('Извлеки')).map(messages=>messages[1].content.includes('черновик-v4')),[false,true]);
    keywords=[];
 
    // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay
