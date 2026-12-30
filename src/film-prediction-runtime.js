@@ -118,11 +118,11 @@ export function plannerVerdicts(db,rule){
  };
 }
 
-export async function buildPlanner(db,{context,rule,now}){
+export async function buildPlanner(db,{context,rule,now,censusSlice}){
  const nowMs=context.now,priority=await readAvailabilityPriority(db,{nowMs});
  // an unavailable publication never reads as "nobody is Hot"
  if(priority.status==='unavailable')throw new FilmRuntimeError('availability_unavailable',priority.reason);
- return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),now:now??(()=>nowMs),providers:{
+ return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),censusSlice,now:now??(()=>nowMs),providers:{
   admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation()}),...(priority.providers||{}),
   membership:membershipProvider(),watched:watchedProvider(),recovery:recoveryProvider({nowMs}),basis:basisProvider(),need:needProvider({nowMs,context})}});
 }

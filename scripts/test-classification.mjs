@@ -3216,6 +3216,9 @@ export const FILES={
  "film-prediction-x1-ordered-provider.mjs": {
   "suite": "core"
  },
+ "film-prediction-census-slices.mjs": {
+  "suite": "core"
+ },
  "film-prediction-selection-rows-read.mjs": {
   "suite": "core"
  },
