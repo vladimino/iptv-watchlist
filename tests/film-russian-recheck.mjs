@@ -127,4 +127,12 @@ assert.ok(['complete','complete_with_gaps'].includes(state(w,3,'core')[0].status
  exec(w.file,"UPDATE catalog_enrichment_state SET recheck_at='2026-01-01T00:00:00.000Z' WHERE film_id='film:tmdb:4' AND recheck_at IS NOT NULL");
  assert.deepEqual((await L.dueRussianFilms(w.env,{now})).map(row=>row.film_id),['film:tmdb:5','film:tmdb:4'],'Watchlist first, whatever the due time');
 }
+
+// a Film whose original title is already Russian (a Russian Film) needs no Russian title
+{
+ const w=world(['901','902']);
+ exec(w.file,"UPDATE film SET original_title='Похожий человек' WHERE id='film:tmdb:902';"
+  +['901','902'].map(id=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('film:tmdb:${id}','localization','tmdb',0,'complete','no_russian_title','${T}','${T}');`).join(''));
+ assert.deepEqual(rows(w.file,`SELECT s.film_id FROM catalog_enrichment_state s WHERE s.part='localization' AND ${S.MISSING}`).map(row=>row.film_id),['film:tmdb:901']);
+}
 console.log('film-russian-recheck: ok');

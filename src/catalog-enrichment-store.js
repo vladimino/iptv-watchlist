@@ -536,7 +536,7 @@ export const SEED_SPREAD_HOURS=336;
 
 const CYRILLIC="GLOB '*[А-Яа-яЁё]*'";
 const SETTLED="s.status IN ('complete','complete_with_gaps')";
-const NO_TITLE=`s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.reason='no_russian_title' AND NOT EXISTS (SELECT 1 FROM film_localization_source l WHERE l.film_id=s.film_id AND l.value ${CYRILLIC}) AND NOT EXISTS (SELECT 1 FROM film_dimension t WHERE t.film_id=s.film_id AND t.dimension='localization' AND t.value ${CYRILLIC})`;
+const NO_TITLE=`s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.reason='no_russian_title' AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id=s.film_id AND f.original_title ${CYRILLIC}) AND NOT EXISTS (SELECT 1 FROM film_localization_source l WHERE l.film_id=s.film_id AND l.value ${CYRILLIC}) AND NOT EXISTS (SELECT 1 FROM film_dimension t WHERE t.film_id=s.film_id AND t.dimension='localization' AND t.value ${CYRILLIC})`;
 const NO_SYNOPSIS=`s.part='core' AND s.source='tmdb' AND NOT ${LOCKED_CORE} AND NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=s.film_id AND m.synopsis ${CYRILLIC})`;
 export const MISSING=`${SETTLED} AND ((${NO_TITLE}) OR (${NO_SYNOPSIS})) AND ${notRemoved('s.film_id')} AND NOT ${DISAGREES}`;
 // Watchlist first, then the pinned published programme.
