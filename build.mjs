@@ -361,7 +361,8 @@ writeAtomic('dist/server/index.js',[
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;\n'+
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
-  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);'),
+  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
+  'const reconcileDiscoveryMovies=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovies(...args);'),
  scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
@@ -794,8 +795,8 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
  scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
-  'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
-  'const {filmWitnessSpecs,ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\n'+
+  'const {RETRY_POLICY,digestOf,markFailedAttempt,reserveKeyedReceipts}=CanonicalReceipts;\n'+
+  'const {OPERATION_KEY_ROUNDS,filmWitnessSpecs,keyedRequestIdOf,ownedAttemptCondition,reconcileOperationKey,runOperationKey}=ReceiptOperationKey;\n'+
   'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\n'+
   'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
   'const {admissionOperationKey}=LetterboxdAdmissionD1;\n'+
@@ -805,7 +806,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {claimLedgerEligibleProofGuard,claimLedgerGuard,claimLedgerGuardStatement,readClaimLedgerDecision}=ClaimLedgerVeto;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/discovery-unified-admission.js','DiscoveryUnifiedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\n'+
-  'const {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
+  'const {TMDB_MOVIE_PROOF_KIND,admitTmdbMany,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/letterboxd-diary-feed.js','LetterboxdDiaryFeed','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;\n'+
@@ -825,7 +826,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
-  'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget}=CallBudget;\n'+
+  'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget,withOneWake}=CallBudget;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
   'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),

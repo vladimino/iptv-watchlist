@@ -105,7 +105,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 
 .runtime-input{display:flex;flex-direction:column;gap:6px}.runtime-input span{font-size:12px;color:var(--muted)}.runtime-input input{width:100%;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px 10px;font-size:14px}
 .rare-badge{display:flex;align-items:center;gap:5px;width:max-content;max-width:100%;margin-top:8px;padding:3px 7px;border:1px solid #7f74ad;border-radius:5px;background:#2b2640;color:#cfc4ff;font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap}.rare-badge svg{flex:none}.guide-rare{display:block;flex-basis:100%;width:100%;grid-column:1/-1}.guide-rare .rare-badge{margin-top:4px}
-.film-rarity{margin:0 0 12px;padding:10px 12px;border:1px solid #7f74ad;border-radius:8px;background:#2b2640}.film-rarity p{margin:0}.film-rarity .film-rarity-title{display:flex;align-items:center;gap:6px;margin-bottom:4px;color:#cfc4ff}
+.film-shows-title{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.film-shows-title .rare-badge{margin:0}.film-rarity-facts{display:flex;flex-wrap:wrap;gap:8px 36px;margin:0 0 14px}.film-rarity-facts dt{margin:0 0 3px;color:var(--muted);font-size:11px}.film-rarity-facts dd{margin:0;font-size:17px;font-weight:650}.film-rarity-facts small{color:var(--muted);font-size:12px;font-weight:400}
 .last-chance-badge{display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:100%;margin-top:8px;padding:3px 7px;border:1px solid #987548;border-radius:5px;background:#392e1f;color:#f3c981;font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap}.last-chance-badge svg{flex:none}
 
 

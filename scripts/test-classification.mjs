@@ -2690,6 +2690,9 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admission-many.mjs": {
+  "suite": "core"
+ },
  "film-admission-tmdb-first.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."

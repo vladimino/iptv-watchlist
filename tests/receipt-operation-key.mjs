@@ -680,7 +680,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const count=(file,re)=>(strip(file).match(re)||[]).length;
  const sites={
   'src/catalog-enrichment-units.js':{run:1,reconcile:0,nullWitness:0},
-  'src/film-admission-unified.js':{run:1,reconcile:0,nullWitness:0,underKey:5},
+  'src/film-admission-unified.js':{run:1,reconcile:1,nullWitness:0,underKey:4},
   'src/letterboxd-admission-d1.js':{run:2,reconcile:1,nullWitness:1},
   'src/letterboxd-lid-attach.js':{run:1,reconcile:0,nullWitness:1},
  };
