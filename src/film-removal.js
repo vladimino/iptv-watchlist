@@ -22,10 +22,12 @@ export async function removedFilmIds(env,ids){
 // ADR 0311 amendment 2: what the «Лимб» queue compares an unresolved record with. One statement driven by the removal view, so it grows with the removed Films only.
 export const REMOVED_MATCH_SQL="SELECT f.original_title AS originalTitle,m.year AS year,m.runtime AS runtime,"
  +"(SELECT d.value FROM film_dimension d WHERE d.film_id=rm.film_id AND d.dimension='localization') AS title,"
- +"(SELECT json_group_array(a.value) FROM film_alias a WHERE a.film_id=rm.film_id) AS aliases"
+ +"(SELECT json_group_array(a.value) FROM film_alias a WHERE a.film_id=rm.film_id AND a.kind IN ('title','alternative_ru','merged_title','owner_title')) AS aliases"
  +" FROM film_removed rm CROSS JOIN film f ON f.id=rm.film_id LEFT JOIN film_metadata m ON m.film_id=f.id";
 // TMDB movie ids held by a removed Film; `tmdb_dead` is the id a Film held before TMDB removed it.
 export const REMOVED_MOVIE_IDS_SQL="SELECT e.value AS tmdbId,rm.film_id AS filmId FROM film_removed rm CROSS JOIN film_external_id e ON e.film_id=rm.film_id AND e.scheme IN ('tmdb','tmdb_dead') WHERE e.value IN (SELECT value FROM json_each(?))";
+// TMDB movie ids held by a Film that is in the catalogue.
+export const LIVE_MOVIE_IDS_SQL="SELECT e.value AS tmdbId FROM film_external_id e WHERE e.scheme='tmdb' AND e.value IN (SELECT value FROM json_each(?)) AND e.trusted=1 AND e.conflicting=0 AND "+notRemoved('e.film_id');
 async function removalRows(env,sql,params){
  const db=database(env);
  if(!db)return [];
@@ -36,6 +38,7 @@ async function removalRows(env,sql,params){
  }
 }
 export const removedFilmFacts=async env=>(await removalRows(env,REMOVED_MATCH_SQL,[])).map(row=>({titles:[row.title,row.originalTitle,...JSON.parse(row.aliases||'[]')].filter(Boolean),year:row.year??null,runtime:row.runtime??null}));
+export const liveMovieIds=async(env,ids)=>new Set(ids.length?(await removalRows(env,LIVE_MOVIE_IDS_SQL,[JSON.stringify(ids)])).map(row=>String(row.tmdbId)):[]);
 // -> Map of TMDB movie id to the removed `film.id`, for those of `ids` that are removed.
 export async function removedMovieIds(env,ids){
  if(!ids.length)return new Map();

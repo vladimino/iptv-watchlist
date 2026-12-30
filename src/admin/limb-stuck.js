@@ -10,7 +10,7 @@ const LIMB_FORMAT=/(\s*[([](?:v\.?o\.?(?:s\.?(?:e\.?)?)?|hd|uhd|4k|sd|3d|dual)[)
 const limbFold=text=>String(text||'').replace(LIMB_FORMAT,'').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 // ADR 0311 amendment 2: a record whose title, year and length agree with a removed Film is not asked about. A fact either side does not state agrees with nothing.
 // Derived at each read and stored nowhere, so «Вернуть в каталог» brings the record back.
-async function limbWithoutRemoved(env,entries){
+async function limbWithoutRemoved(env,entries,known){
  if(typeof FilmRemoval==='undefined'||!entries.some(entry=>entry.row.year&&entry.row.minutes.length))return entries.map(entry=>entry.row);
  const films=new Map();
  for(const film of await FilmRemoval.removedFilmFacts(env)){
@@ -18,7 +18,10 @@ async function limbWithoutRemoved(env,entries){
   for(const title of new Set(film.titles.map(limbFold).filter(Boolean)))films.set(title,[...films.get(title)||[],film]);
  }
  const agrees=(row,film)=>Math.abs(row.year-film.year)<=1&&row.minutes.some(minutes=>Math.abs(minutes-film.runtime)<=Math.max(8,film.runtime*.08));
- return entries.filter(({row,titles})=>!(row.year&&titles.some(title=>films.get(limbFold(title))?.some(film=>agrees(row,film))))).map(entry=>entry.row);
+ const hidden=new Set(entries.filter(({row,titles})=>row.year&&titles.some(title=>films.get(limbFold(title))?.some(film=>agrees(row,film)))).map(entry=>entry.row));
+ // A record whose confirmed or held id is a film still in the catalogue is that film by its own data: it is asked about.
+ const live=await FilmRemoval.liveMovieIds(env,[...new Set([...hidden].flatMap(row=>known.get(row)||[]))]);
+ return entries.map(entry=>entry.row).filter(row=>!hidden.has(row)||known.get(row)?.some(id=>live.has(id)));
 }
 // «Мои ответы» is read whole, so the page searches and unfolds it without another request.
 const LIMB_ANSWERS_MAX=2000;
@@ -79,7 +82,7 @@ async function adminLimbStuck(env,url){
   if(ids.length)known.set(row,ids);
   entries.push({row,titles:[observation.title,...(Array.isArray(observation.rawTitles)?observation.rawTitles:[])].filter(Boolean)});
  }
- const rows=await limbWithoutRemoved(env,entries);
+ const rows=await limbWithoutRemoved(env,entries,known);
  await limbMarkReady(env,new Map(rows.filter(row=>known.has(row)).map(row=>[row,known.get(row)])));
  return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }

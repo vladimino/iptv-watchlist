@@ -317,6 +317,19 @@ assert.equal((await call('/api/admin/limb/answers')).body.answers.find(a=>a.key=
  sqlite(file,`INSERT INTO film_alias (film_id,kind,value) VALUES ('${film}','title','СТЕПЬ')`);
  assert.ok(!(await listed()).includes(steppe));
  assert.equal(writes(),before,'derived at read, nothing is written');
+ // Only title aliases are titles: a Letterboxd short code is an identifier.
+ sqlite(file,`UPDATE film_alias SET kind='letterboxd_short_code' WHERE film_id='${film}' AND value='СТЕПЬ'`);
+ assert.ok((await listed()).includes(steppe),'a short code is not a title');
+ sqlite(file,`UPDATE film_alias SET kind='title' WHERE film_id='${film}' AND value='СТЕПЬ'`);
+ // A record that holds the id of a film still in the catalogue is asked about.
+ assert.equal(removed('900'),0);
+ const held=rows(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${steppe}'`)[0].payload_json;
+ const scored=id=>sqlite(file,`UPDATE discovery_decision SET payload_json=json_set(payload_json,'$.scoring',json_object('acceptedTmdbId','${id}')) WHERE observation_key='${steppe}'`);
+ scored('900');
+ assert.ok((await listed()).includes(steppe),'a live id keeps the record');
+ scored('500');
+ assert.ok(!(await listed()).includes(steppe),'the removed id does not');
+ sqlite(file,`UPDATE discovery_decision SET payload_json='${held.replace(/'/g,"''")}' WHERE observation_key='${steppe}'`);
  // Any one of the three that disagrees keeps the record in the queue.
  for(const [column,other,own] of [['year',1990,2001],['runtime',140,95]]){
   sqlite(file,`UPDATE film_metadata SET ${column}=${other} WHERE film_id='${film}'`);

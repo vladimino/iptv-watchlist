@@ -262,7 +262,7 @@ const gardenTmdb = film => `<a href="https://www.themoviedb.org/movie/${gardenEs
 const gardenFacts = film => [film.original && film.original !== film.title ? film.original : null, film.year, film.runtime ? film.runtime + ' мин' : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · ');
 const gardenRefusal = film => film.refusal === 'already_current' ? 'Уже привязан' : film.refusal === 'film_removed' ? 'Убран из каталога' : 'Привязать нельзя';
 // A removed film cannot be chosen until it is back (ADR 0311); the way back stays beside it.
-const gardenBringBack = (film, style = 'pc-link') => film.removedFilmId ? `<button type="button" class="${style}" data-back-film="${gardenEscape(film.removedFilmId)}"${gd.busy ? ' disabled' : ''}>${gardenIs('act', 'unremove') && gd.card.removed === film.removedFilmId ? GARDEN_SPIN + gd.pending.label : 'Вернуть в каталог'}</button>` : '';
+const gardenBringBack = (film, style = 'pc-link') => film.removedFilmId ? `<button type="button" class="${style}" data-back-film="${gardenEscape(film.removedFilmId)}"${gd.busy ? ' disabled' : ''}>${gardenIs('act', 'unremove') && gd.card.returning === film.removedFilmId ? GARDEN_SPIN + gd.pending.label : 'Вернуть в каталог'}</button>` : '';
 // Where it airs helps to tell two films apart: the first three names, the rest unfold in place.
 function gardenChannels(names = []) {
   if (!names.length) return '';
@@ -804,17 +804,22 @@ async function gardenRemoveAdded(item) {
   const why = done.body.reasons?.map(reason => GARDEN_KEPT[reason]).filter(Boolean).join(', ') || (done.body.error === 'lease_held' ? 'запись занята' : 'убрать не получилось');
   return `${item.title}: связь снята, но фильм остался в каталоге: ${why}. Убрать его можно кнопкой «Убрать из каталога» на странице фильма.`;
 }
-async function gardenUnremove() {
-  const card = gd.card;
-  if (gd.busy || !card?.removed) return;
+// `filmId`: the button beside a removed film; without it, the one under a refusal.
+async function gardenUnremove(filmId) {
+  const card = gd.card, id = filmId || card?.removed;
+  if (gd.busy || !id) return;
+  card.returning = filmId || null;
   gardenBegin('act', 'unremove', 'Возвращаю…', 'Возвращаю фильм в каталог…');
   gardenRender();
-  const done = await gardenPost(`/films/${encodeURIComponent(card.removed)}/removal`, 'film_removal', {action: 'restore'});
+  const done = await gardenPost(`/films/${encodeURIComponent(id)}/removal`, 'film_removal', {action: 'restore'});
   gardenEnd();
   if (done.ok && done.body.result === 'restored') {
     card.removed = null;
     card.failure = null;
-    return gardenSearch('');
+    // The owner's own search stays. The card's first guesses are read again too when they still call this film removed.
+    const query = card.query;
+    if (query && card.candidates?.some(film => film.removedFilmId === id)) await gardenSearch('');
+    return gd.card === card ? gardenSearch(query) : undefined;
   }
   card.failure = done.lost ? GARDEN_UNKNOWN : 'Не получилось вернуть фильм.';
   if (done.lost) card.removed = null;
@@ -1138,8 +1143,8 @@ gardenEl().addEventListener('click', event => {
   if (target('data-choose')) return gardenChoose(target('data-choose'));
   if (target('data-back-film')) {
     if (gd.busy || !gd.card) return;
-    Object.assign(gd.card, {removed: target('data-back-film'), failure: null});
-    return gardenUnremove();
+    Object.assign(gd.card, {removed: null, failure: null});
+    return gardenUnremove(target('data-back-film'));
   }
   // Only unfolds the programme's description: a redraw would lose what is being typed.
   if (target('data-desc')) return event.target.closest('.wz-prog').classList.toggle('is-open');
