@@ -1,11 +1,11 @@
 # ADR 0325: The film.id runner keeps only the Taste Profile fence of the retired run checks
 
-**Status:** Proposed
-**Original decision date:** none; the Product Owner has not decided on this record
+**Status:** Accepted
+**Original decision date:** 2026-12-30 (selected: keep only the Taste Profile fence, refusing the whole hold or submit)
 **Recorded at:** 2026-12-30
-**Approval source:** none
+**Approval source:** [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2555#issuecomment-8215904776)
 **Related work:** AIR-892 (retirement of the legacy prediction runner); [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)
-**Supersedes:** in part, once accepted: [ADR 0016](0016-run-diagnostic-provenance.md) (caller fault and server step diagnostics of prediction runs), [ADR 0122](0122-prediction-batch-runner-v2-dual-protocol.md) (the profile verdict of decision 9, and run diagnostics of decisions 1 and 12), [ADR 0136](0136-prediction-batch-manifest-size-and-spent-complete.md) (decision 3)
+**Supersedes:** in part: [ADR 0016](0016-run-diagnostic-provenance.md) (caller fault and server step diagnostics of prediction runs), [ADR 0122](0122-prediction-batch-runner-v2-dual-protocol.md) (the profile verdict of decision 9, and run diagnostics of decisions 1 and 12), [ADR 0136](0136-prediction-batch-manifest-size-and-spent-complete.md) (decision 3)
 **Superseded by:** None
 
 ## Context

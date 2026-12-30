@@ -5,7 +5,7 @@
 **Recorded at:** 2026-10-24 (retrospective; [AIR-118](https://trello.com/c/5qf3Zn3p))  
 **Approval source:** [AIR-88](https://trello.com/c/xWA4evuk)  
 **Supersedes:** None documented  
-**Superseded by:** [ADR 0325](0325-the-film-id-runner-keeps-only-the-profile-fence.md) (Proposed, not in force until accepted) in part
+**Superseded by:** [ADR 0325](0325-the-film-id-runner-keeps-only-the-profile-fence.md) (Accepted 2026-12-30) in part
 
 ## Context
 
