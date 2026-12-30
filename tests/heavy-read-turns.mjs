@@ -91,6 +91,10 @@ assert.equal(heavy[0],'/api/programme');
 assert.ok(heavy.filter(path=>path==='/api/programme').length>=2,'the failed first read and the retry');
 assert.ok(heavy.indexOf('/api/catalog/available')>heavy.indexOf('/api/enrichment/view'),'Finds after the view of the first load');
 assert.equal(run('heavyActive'),0);
+// Neither the retry nor the refresh reads the footer before its pause.
+assert.equal(calls.includes('/api/enrichment/footer/status'),false,'the footer waits for its pause under a failed load too');
+timers.find(timer=>timer.ms===8000).fn();
+for(let i=0;i<200&&(pending.length||run('heavyActive')>0);i++)await step();
 
 // A large read that hangs: after HEAVY_TURN_MAX_MS its turn cancels it (the request is aborted, not abandoned), and the next large read starts only after
 // the cancelled one has settled. The page then goes on and recovers on the next refresh.
@@ -177,7 +181,11 @@ for(const leave of [false,true]){
  assert.deepEqual(calls.filter(path=>background.includes(path)),[],'moving between a film and a person does not start them');
  if(leave)vm.runInContext('applyFilmScreen(null)',page);else timers.find(timer=>timer.ms===3000).fn();
  await tick();
- for(const path of background)assert.ok(calls.includes(path),path+(leave?' on leaving':' after the dwell'));
+ for(const path of background.filter(path=>path!=='/api/enrichment/footer/status'))assert.ok(calls.includes(path),path+(leave?' on leaving':' after the dwell'));
+ // The footer numbers are asked only after the main blocks have loaded and a pause.
+ assert.equal(calls.includes('/api/enrichment/footer/status'),false,'the footer waits for its pause');
+ timers.find(timer=>timer.ms===8000).fn();await tick();
+ assert.ok(calls.includes('/api/enrichment/footer/status'),'the footer is read after the pause');
  assert.equal(castReads(),1);
  const again=vm.runInContext('loadProgramme({quiet:true})',page);await tickOver();await tick();await again;await tick();
  assert.equal(castReads(),1,'an unchanged list does not read the names again');
