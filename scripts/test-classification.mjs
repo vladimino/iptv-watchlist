@@ -151,6 +151,9 @@ export const FILES={
  "airing-rarity-ui.mjs": {
   "suite": "core"
  },
+ "airing-rarity-surfaces.mjs": {
+  "suite": "core"
+ },
  "anticipated-filter.mjs": {
   "suite": "core"
  },
