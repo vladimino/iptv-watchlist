@@ -4,7 +4,7 @@
 // The reads issue only SELECT statements (ADR 0107). The writes touch only `notification.read_at` and `notification_setting`; episodes, reasons and the pass row belong to the reconciling step.
 // Everything goes through `db.prepare(...).bind(...)`: the production binding is a raw D1 binding. A film or Person id stored before a merge is resolved through its redirects at read time.
 //
-// Grouping is computed at read time, nothing is stored: a notification belongs to exactly one group, chosen by the priority `anticipated` -> `person` -> `find`
+// Grouping is computed at read time, nothing is stored: a notification belongs to exactly one group, chosen by the priority `anticipated` -> `person` -> `find` -> `rare_find` -> `rare`
 // (between two Persons: the earlier reason, then the smaller stored id), so the group counts add up to the total. A group count covers every shown notification, so the
 // group list reads every notification of the view once (the unread view: only the unread ones) in ONE statement; a group page walks the feed index and stops at a full page.
 //
@@ -17,6 +17,7 @@ import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames} from './notification-reconciler.js';
 import {personSubscriptionsPresent} from './person-subscriptions.js';
+import {rarityActivatedAt} from './airing-rarity.js';
 import {readCountriesByFilm} from './film-tmdb-detail.js';
 import {showPhase,AVAILABILITY_SOON_MS} from './domain/film-availability.js';
 
@@ -31,19 +32,25 @@ export const NOTIFICATION_AVAILABILITY_CHUNK=10; // Films per by-film read: 10 x
 export const NOTIFICATION_LIFETIME_MS=14*24*3600000; // unread: 14 x 24 hours from created_at
 export const NOTIFICATION_READ_LIFETIME_MS=24*3600000; // read: 24 hours from read_at
 export const NOTIFICATION_KINDS=Object.freeze(['anticipated','find']);
+// ADR 0322: the two rare types exist only after the owner's activation of the rarity projection.
+export const RARE_NOTIFICATION_KINDS=Object.freeze(['rare','rare_find']);
+const rareActive=async env=>await rarityActivatedAt(database(env))!==null;
+// Before the activation a rare type or group is as unknown to the routes as before ADR 0322.
+export const inactiveRareFilter=async(env,...values)=>values.some(value=>RARE_NOTIFICATION_KINDS.includes(value))&&!await rareActive(env);
 // Stage 2: the type exists only once its storage does.
-export const notificationKinds=async env=>await personSubscriptionsPresent(env)?[...NOTIFICATION_KINDS,'person']:NOTIFICATION_KINDS;
+export const notificationKinds=async env=>[...NOTIFICATION_KINDS,...(await personSubscriptionsPresent(env)?['person']:[]),...(await rareActive(env)?RARE_NOTIFICATION_KINDS:[])];
 
 // The type filter (AIR-1251): a notification matches every type it holds a reason of. The values are the reason kinds, checked before they reach a statement.
 export const NOTIFICATION_TYPES=Object.freeze(['person','anticipated','find']);
-export const isNotificationType=value=>NOTIFICATION_TYPES.includes(value);
+export const isNotificationType=value=>NOTIFICATION_TYPES.includes(value)||RARE_NOTIFICATION_KINDS.includes(value);
+const OWN_GROUPS=Object.freeze(['anticipated','find',...RARE_NOTIFICATION_KINDS]); // the types that are one group each
 const typeOf=type=>{if(type!==null&&!isNotificationType(type))throw new Error('notification_type');return type;};
 const has=(alias,type)=>typeOf(type)===null?'':"EXISTS (SELECT 1 FROM notification_reason t WHERE t.notification_id="+alias+".id AND t.kind='"+type+"')";
 // The group of the notification row `alias`, before Person merges are resolved: 'anticipated', 'find' or the stored Person id of the deciding reason.
 // Under a type filter the reasons of that type decide, so a row is grouped by what was asked for.
-const rawGroup=(alias,type=null)=>typeOf(type)==='anticipated'||type==='find'?"'"+type+"'"
- :"COALESCE((SELECT CASE r.kind WHEN 'anticipated' THEN 'anticipated' WHEN 'person' THEN r.subject_id ELSE 'find' END FROM notification_reason r WHERE r.notification_id="+alias+'.id '+(type?"AND r.kind='person' ":'')
- +"ORDER BY CASE r.kind WHEN 'anticipated' THEN 0 WHEN 'person' THEN 1 ELSE 2 END,r.added_at,r.subject_id LIMIT 1),'find')";
+const rawGroup=(alias,type=null)=>OWN_GROUPS.includes(typeOf(type))?"'"+type+"'"
+ :"COALESCE((SELECT CASE r.kind WHEN 'anticipated' THEN 'anticipated' WHEN 'person' THEN r.subject_id WHEN 'rare' THEN 'rare' WHEN 'rare_find' THEN 'rare_find' ELSE 'find' END FROM notification_reason r WHERE r.notification_id="+alias+'.id '+(type?"AND r.kind='person' ":'')
+ +"ORDER BY CASE r.kind WHEN 'anticipated' THEN 0 WHEN 'person' THEN 1 WHEN 'rare_find' THEN 3 WHEN 'rare' THEN 4 ELSE 2 END,r.added_at,r.subject_id LIMIT 1),'find')";
 // The group key and every stored Person id merged into it (index person_redirect_by_target). For 'anticipated' and 'find' it is the key alone.
 const FAMILY='WITH RECURSIVE f(id,depth) AS (SELECT ?,0 UNION ALL SELECT r.from_id,f.depth+1 FROM f CROSS JOIN person_redirect r ON r.to_person_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') ';
 // ---- visibility (AIR-1150, AIR-1251) ----
@@ -85,7 +92,7 @@ export const groupsSql=(unreadOnly,after,bounded=false,type=null)=>'WITH RECURSI
 const PAGE_COLUMNS='SELECT n.id,n.film_id,n.episode_at,n.created_at,n.read_at FROM notification n INDEXED BY ';
 const PAGE_ORDER=' ORDER BY n.created_at DESC,n.id DESC LIMIT ?';
 // Rows older than the range are «Особо жду» ones. Without a type filter they are all in that group; under «Персоны» or «Находки» they are in the groups of that type.
-const hasOlder=(group,type)=>group==='anticipated'||type==='person'||type==='find';
+const hasOlder=(group,type)=>group==='anticipated'||type!==null&&type!=='anticipated';
 export function groupPageSql(group,unreadOnly,after,bounded=false,type=null){
  const upTo=bounded?'n.id<=?':'',cursor=after?'(n.created_at,n.id)<(?,?)':'';
  const state=unreadOnly?['n.read_at IS NULL',unreadShown('n'),live('n')]:[shown('n')];
@@ -103,7 +110,8 @@ export function groupPageBinds(group,{unreadOnly,after,upTo,cutoffs,limit,type=n
 // Both counts follow the same rule. Binds: the unread cutoff for unread; both cutoffs for the total.
 export const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification n INDEXED BY notification_unread WHERE n.read_at IS NULL AND '+unreadShown('n')+' AND '+live('n');
 // One statement counts the shown rows and, among them, each type: {total,unread} of «все» and of every type. Binds: both cutoffs.
-export const TOTAL_SQL='SELECT COUNT(*) AS n,SUM(n.read_at IS NULL) AS unread'+NOTIFICATION_TYPES.map(type=>',SUM('+has('n',type)+') AS '+type+'_n,SUM(n.read_at IS NULL AND '+has('n',type)+') AS '+type+'_unread').join('')+' FROM notification n WHERE '+shown('n');
+const totalSql=types=>'SELECT COUNT(*) AS n,SUM(n.read_at IS NULL) AS unread'+types.map(type=>',SUM('+has('n',type)+') AS '+type+'_n,SUM(n.read_at IS NULL AND '+has('n',type)+') AS '+type+'_unread').join('')+' FROM notification n WHERE '+shown('n');
+export const TOTAL_SQL=totalSql(NOTIFICATION_TYPES);
 const LATEST_SQL='SELECT MAX(id) AS id FROM notification';
 const REASONS_SQL='SELECT notification_id,kind,subject_id,added_at,details_json FROM notification_reason WHERE notification_id IN (SELECT value FROM json_each(?)) ORDER BY notification_id,added_at,subject_id,kind';
 const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
@@ -125,8 +133,8 @@ export function parseNotificationCursor(value){
  const found=CURSOR.exec(value);
  return found&&Number.isSafeInteger(Number(found[2]))?[found[1],Number(found[2])]:null;
 }
-export const isNotificationGroup=value=>value==='anticipated'||value==='find'||isPersonId(value);
-const kindOf=key=>key==='anticipated'||key==='find'?key:'person';
+export const isNotificationGroup=value=>OWN_GROUPS.includes(value)||isPersonId(value);
+const kindOf=key=>OWN_GROUPS.includes(key)?key:'person';
 
 // The same title states as the other Film lists: the current canonical display title, the original title only as a labelled fallback.
 function titleOf(entry,original){
@@ -216,16 +224,21 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
    seen.add(key);
    also.push({kind:reason.kind,...(reason.kind==='person'?{person:person(key)}:{})});
   }
+  // ADR 0322: present only on a notification with a rare reason. «Rare find» carries the prediction it was given for.
+  const rare=own.find(reason=>RARE_NOTIFICATION_KINDS.includes(reason.kind));
   return {...out,also,find:find?{predictedRating:find.details.predictedRating??null,confidence:find.details.confidence??null}:null,
+   ...(rare?{rare:{kind:rare.kind,startDay:rare.details.startDay??null,previousDay:rare.details.previousDay??null,coveredDays:rare.details.coveredDays??null,
+    ...(rare.kind==='rare_find'?{predictedRating:rare.details.predictedRating??null,confidence:rare.details.confidence??null}:{})}}:{}),
    addedLater:own.some(reason=>reason.added_at>row.created_at),showing:showings.get(filmId)??UNKNOWN};
  };
  return {item,person};
 }
 
 async function countsOf(db,pageSql,pageBinds,cutoffs){
- const [page,unread,total,latest]=await removalAware(sql=>db.batch([db.prepare(sql(pageSql)).bind(...pageBinds),db.prepare(sql(UNREAD_SQL)).bind(cutoffs.unread),db.prepare(sql(TOTAL_SQL)).bind(cutoffs.unread,cutoffs.read),db.prepare(LATEST_SQL).bind()]));
+ const names=await rarityActivatedAt(db)===null?NOTIFICATION_TYPES:[...NOTIFICATION_TYPES,...RARE_NOTIFICATION_KINDS];
+ const [page,unread,total,latest]=await removalAware(sql=>db.batch([db.prepare(sql(pageSql)).bind(...pageBinds),db.prepare(sql(UNREAD_SQL)).bind(cutoffs.unread),db.prepare(sql(totalSql(names))).bind(cutoffs.unread,cutoffs.read),db.prepare(LATEST_SQL).bind()]));
  const counted=total.results[0],of=(n,u)=>({total:Number(counted[n]??0),unread:Number(counted[u]??0)});
- const types=Object.fromEntries(NOTIFICATION_TYPES.map(type=>[type,of(type+'_n',type+'_unread')]));
+ const types=Object.fromEntries(names.map(type=>[type,of(type+'_n',type+'_unread')]));
  return {rows:page.results,head:{contract:NOTIFICATION_FEED_CONTRACT,unread:Number(unread.results[0].n),total:Number(counted.n),types,latestId:latest.results[0].id??null}};
 }
 

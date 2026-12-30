@@ -15,7 +15,7 @@ const nodes=new Map();
 const node=selector=>{if(!nodes.has(selector))nodes.set(selector,box());return nodes.get(selector);};
 const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,
  document:{querySelector:node,querySelectorAll:()=>[],documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''}}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
 const run=code=>vm.runInContext(code,ctx);
 const show=start=>({channelId:'c',channel:'Кино',start,end:start+2*hour});
 const film=(id,rarity)=>({id,tmdbId:id.replace('tmdb_',''),title:id,original:id,year:2020,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[show(t0-10*hour)],...(rarity?{rarity:{status:rarity}}:{})});
@@ -89,3 +89,8 @@ assert.match(note({status:'rare',window:{...span,airingDays:6,airingDaysExact:fa
 assert.match(note({status:'rare',window:{...span,airingDays:0,firstAiringDay:null},lastAiringDay:null,episode:{firstKnown:true}}),/известных дней показа нет\. Нынешнее появление в программе: первое известное\./);
 assert.match(source,/sections=watchlist,availability,personal,predictions,rarity'/);
 console.log('airing-rarity-ui: ok');
+
+// One comet definition: the notification script draws no icon of its own, and both served scripts carry the shared one.
+for(const file of ['public/app.js','public/notifications.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/function rareCometSVG|ICONS\.rare/,file);
+const build=fs.readFileSync('build.mjs','utf8');
+assert.match(build,/assets\['\/app\.js'\]\.body=rareComet\+/);assert.match(build,/assets\['\/notifications\.js'\]=\{body:rareComet\+/);

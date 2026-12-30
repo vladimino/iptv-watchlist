@@ -227,6 +227,22 @@ The documentaries and concert recordings retired by [ADR 0172](0172-retired-film
 - **Marking.** The decision's `request_id` is `bulk-policy:<uuid>:<film id>`. «Вернуть все» restores the active removals so marked, again one Film per request.
 - Authority (decision 11) is unchanged: only the owner removes or restores.
 
+## Amendment 2 (2026-12-30): «Лимб» does not ask about a removed Film
+
+**Status:** Accepted (owner). **Approval source:** [owner decision of 30 December 2026](https://github.com/vladimino/iptv-watchlist/pull/2537#issuecomment-8207857758). The owner chose «Не спрашивать вовсе»: «Если название, год и длина совпали с убранным фильмом, в разбор она не попадает; вернёшь фильм, и она снова появится».
+
+**Decided by the owner** (the linked comment):
+
+- **Queue.** A «Лимб» record whose title, year and length agree with a removed Film is not in the unresolved list, and restoring the Film brings it back.
+
+**Engineering choices, not confirmed by the owner:**
+
+- **Derived.** The rule is applied at each read; no decision is written.
+- **Elsewhere in «Лимб».** A removed movie that still comes up (the owner's own search, a record that is still asked about) is named as removed, never as missing from the catalogue, with «Вернуть в каталог» beside it.
+- **A live id.** A record whose confirmed or held TMDB id is a Film still in the catalogue is asked about, whatever agrees.
+- **Trade-off.** Decision 6 is unchanged: admissions and identity are still keyed by claims, never by title. This rule only decides what the owner is asked. A live Film with the same title, year and length as a removed one, on a record that holds no id of it, would not be asked about.
+- **What «agree» means.** The title equals the Film's original title, stored localization or a title alias after folding, a format suffix such as «(HD)» aside; the years differ by at most one; a programme length is within the larger of 8 minutes and 8%. An unstated year or length agrees with nothing. The card's title, year and length marks use the same year and length limits but compare only the TMDB title. The contract is in [the admin API](../reference/api/admin.md).
+
 ## Evidence
 
 - **Original decision:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2372#issuecomment-8099967293).

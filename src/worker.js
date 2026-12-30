@@ -753,6 +753,7 @@ async function notificationRoute(request,env,url){
   const type=feed?url.searchParams.get('type'):null;
   if(type!==null&&(!NotificationApi.isNotificationType(type)||brief!==null))return invalid('Invalid type filter');
   if(brief!==null&&(brief!=='1'||group!==null||cursor!==null||upTo!==null))return invalid('Invalid brief request');
+  try{if(await NotificationApi.inactiveRareFilter(env,group,type))return invalid(group!==null?'Invalid group':'Invalid type filter');}catch(error){return fault('feed',error);}
   let answer;
   const options={after,upTo:upTo===null?null:Number(upTo),unreadOnly:unread==='1',type,displayTitles:ids=>canonicalDisplayTitles(env,ids)};
   try{answer=!feed?await NotificationApi.readNotificationSettings(env):group?await NotificationApi.readNotificationGroup(env,group,options):await NotificationApi.readNotificationGroups(env,{...options,brief:brief==='1'});}
@@ -775,6 +776,7 @@ async function notificationRoute(request,env,url){
  }
  if(all){
   if(!['upTo','group,upTo','type,upTo','group,type,upTo'].includes(keys)||!Number.isSafeInteger(body.upTo)||body.upTo<1||'group' in body&&!NotificationApi.isNotificationGroup(body.group)||'type' in body&&!NotificationApi.isNotificationType(body.type))return invalid('Expected upTo (notification id) and optionally group and type');
+  try{if(await NotificationApi.inactiveRareFilter(env,body.group,body.type))return invalid('Expected upTo (notification id) and optionally group and type');}catch(error){return fault('read_all',error);}
   try{return json(await NotificationApi.readAllNotifications(env,body.upTo,{group:body.group??null,type:body.type??null}));}catch(error){return fault('read_all',error);}
  }
  let kinds;

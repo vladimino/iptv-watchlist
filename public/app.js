@@ -1468,7 +1468,6 @@ function rarityAvailable(){return (films||[]).some(film=>!!film.rarity)||(findsS
 // With the filter on and no answer at all the page says so; it never reads that as «no rare films».
 function rarityGap(){return state.rareOnly&&!!report&&!rarityAvailable();}
 // The one comet of every surface. It is not the sign of an exceptional find.
-function rareCometSVG(){return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="16" cy="8" r="4"/><path d="M12 9 4 20M11 6 5 10M17 12l-4 8"/></svg>';}
 function rareMark(film){return isRare(film)?`<span class="rare-badge" role="img" aria-label="Редкий гость" title="Редкий гость">${rareCometSVG()}</span>`:'';}
 // Genres, mechanics and moods are AND: the film has every selected value (ADR 0065 amendment).
 function hasAll(have,wanted){for(const value of wanted)if(!have.has(value))return false;return true;}

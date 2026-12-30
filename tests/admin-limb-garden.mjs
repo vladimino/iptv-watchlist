@@ -111,6 +111,33 @@ const cards = {
   assert.equal(page.count('/limb/stuck'), 1, 'the window is read once for the whole bed');
 }
 
+// A removed film is named as removed, never as absent from the catalogue; it is not chosen, and it can be brought back from the card.
+{
+  const removed = {...film('9', 'Дом', 2013, 89, 'film_removed'), removedFilmId: 'film:tmdb:9'};
+  const page = await boot({rows, cards: {...cards, 'a|2013': answer('Дом', 2013, [removed])}});
+  assert.match(page.html(), /Этот фильм убран из каталога/);
+  assert.doesNotMatch(page.html(), /ещё нет в каталоге|data-pick/);
+  await page.click('data-act', 'other');
+  assert.match(page.html(), /Убран из каталога[\s\S]*data-back-film="film:tmdb:9"/);
+  assert.doesNotMatch(page.html(), /добавится в каталог|data-choose/);
+  await page.click('data-back-film', 'film:tmdb:9');
+  assert.deepEqual(page.writes().map(call => [call.path, call.body.action]), [['/films/film%3Atmdb%3A9/removal', 'restore']]);
+}
+
+// Restoring from the owner's own search keeps that search, and only the button beside the film is drawn.
+{
+  const removed = {...film('9', 'Старый дом', 2013, 89, 'film_removed'), removedFilmId: 'film:tmdb:9'};
+  const page = await boot({rows, cards});
+  await page.click('data-act', 'other');
+  cards['a|2013'] = answer('Дом', 2013, [removed]);
+  await page.type('Старый дом');
+  assert.equal(page.html().match(/Вернуть в каталог/g).length, 1);
+  await page.click('data-back-film', 'film:tmdb:9');
+  assert.deepEqual(page.sent.filter(call => call.path === '/limb/candidates').map(call => call.params.get('q') || ''), ['', 'Старый дом', 'Старый дом']);
+  assert.match(page.html(), /Нашёл по твоему запросу[\s\S]*Старый дом/);
+  cards['a|2013'] = answer('Дом', 2013, [film('1', 'Дом 2', 2013, 89), film('2', 'Дом', 2003, 89)]);
+}
+
 // Postponed rows of an earlier visit are skipped; «Другой» and a pasted link stay reads; a series link sends nothing.
 {
   const page = await boot({rows, cards, later: ['b|']});
