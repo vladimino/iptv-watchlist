@@ -22,13 +22,17 @@ function filmPredictionReason(row){
  return row.kind==='parse_error'||stage.endsWith('_schema')?'bad_format':'unknown';
 }
 
-// Whether the planner would select this Film now. Anything it cannot prove is `false`: the card never says «в очереди» on an unknown.
-async function filmPredictionQueued(reader,filmId){
- try{return (await reader.filmFacts(filmId)).cause==='ready';}
- catch(error){console.error(JSON.stringify({event:'film_prediction_queue_unread',code:error?.code??null}));return false;}
+// Whether selection would take this Film, for which the caller has found no prediction and no retry that holds it back: admitted and eligible by the planner's own admission relation and not held by a run. Keyed reads of one
+// Film only, never the planner (AIR-1298: its cost grows with the catalogue). Anything not proven is `false`: the card never says «в очереди» on an unknown.
+async function filmPredictionQueued(db,filmId){
+ const {one}=FilmPersonAuthority;
+ try{
+  const row=await FilmRemoval.removalAware(sql=>one(db,sql(FilmPredictionAdmissionProvider.admissionByFilmSql()),[filmId,filmId]));
+  return row?.eligible===1&&!await one(db,'SELECT 1 AS x FROM prediction_batch_stage WHERE film_id=?',[filmId]);
+ }catch(error){console.error(JSON.stringify({event:'film_prediction_queue_unread',code:error?.code??null}));return false;}
 }
 
-async function filmPredictionRead(env,reader,filmId,nowMs){
+async function filmPredictionRead(env,filmId,nowMs){
  const db=FilmPersonAuthority.database(env);
  const {one}=FilmPersonAuthority;
  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[filmId])||!await one(db,'SELECT 1 AS x FROM film WHERE id=?',[filmId])||(await FilmRemoval.removedFilmIds(env,[filmId])).has(filmId))return {state:'absent'};
@@ -38,9 +42,9 @@ async function filmPredictionRead(env,reader,filmId,nowMs){
  const stuck=!!row&&row.attempts>=FilmPredictionSelection.RETRY_BUDGET;
  const prediction=pointer?{rating:pointer.rating,generatedAt:pointer.generatedAt}:null;
  const failure=row?{stuck,attempts:row.attempts,failedAt:row.failed_at,retryAt:row.retry_at,reason:filmPredictionReason(row),version:row.updated_at}:null;
- // The planner is asked only when the answer would say «в очереди»: nothing stored at all, or a retry whose time has come.
+ // «в очереди» is claimed only for a Film without a prediction: nothing stored at all, or a retry whose time has come.
  const due=!!row&&!stuck&&!(row.retry_at&&Date.parse(row.retry_at)>nowMs);
- const queued=(!row&&!prediction)||due?await filmPredictionQueued(reader,filmId):false;
+ const queued=!prediction&&(!row||due)?await filmPredictionQueued(db,filmId):false;
  return {state:'ready',prediction,failure,queued};
 }
 
@@ -57,16 +61,17 @@ async function filmPredictionStuck(env){
  return {state:'ready',total:found.length?found[0].total:0,items:found.map(row=>({filmId:row.filmId,title:titles.get(row.filmId)?.value||row.originalTitle||null,year:row.year??null,reason:filmPredictionReason(row)}))};
 }
 
-// -> {result:'requeued',queued} | {result:'not_stuck'} (nothing to remove: already returned, or a success meanwhile) | {result:'changed'} | {result:'unknown'}
-async function filmPredictionRequeue(env,reader,filmId,command){
+// -> {result:'requeued',queued} | {result:'not_stuck'} (nothing to remove: already returned, or a success meanwhile) | {result:'changed'}. `requeued` is decided by what the DELETE itself removed: a row the runner
+// records right after it is a new record, not a refusal.
+async function filmPredictionRequeue(env,filmId,command){
  const db=FilmPersonAuthority.database(env),{one}=FilmPersonAuthority,budget=FilmPredictionSelection.RETRY_BUDGET;
  const row=await one(db,FILM_PREDICTION_ROW_SQL,[filmId]);
  if(!row||row.attempts<budget)return {result:'not_stuck'};
  if(row.attempts!==command.attempts||row.updated_at!==command.version)return {result:'changed'};
- await db.prepare('DELETE FROM film_prediction_retry WHERE film_id=? AND attempts=? AND attempts>=? AND updated_at=?').bind(filmId,command.attempts,budget,command.version).run();
- const after=await one(db,FILM_PREDICTION_ROW_SQL,[filmId]);
- if(after)return {result:after.updated_at===command.version?'unknown':'changed'};
- return {result:'requeued',queued:await filmPredictionQueued(reader,filmId)};
+ const removed=await db.prepare('DELETE FROM film_prediction_retry WHERE film_id=? AND attempts=? AND attempts>=? AND updated_at=? RETURNING film_id').bind(filmId,command.attempts,budget,command.version).all();
+ if(!removed.results?.length)return {result:await one(db,FILM_PREDICTION_ROW_SQL,[filmId])?'changed':'not_stuck'};
+ const queued=!await one(db,FILM_PREDICTION_ROW_SQL,[filmId])&&!await one(db,'SELECT 1 AS x FROM film_prediction_pointer WHERE film_id=?',[filmId])&&await filmPredictionQueued(db,filmId);
+ return {result:'requeued',queued};
 }
 
 async function adminFilmPredictionRoute(request,env,url){
@@ -91,7 +96,7 @@ async function adminFilmPredictionRoute(request,env,url){
   const reader=typeof PredictionComputedDiagnostics==='undefined'?null:PredictionComputedDiagnostics.readerFor(env);
   const unavailable=async()=>({state:'unavailable'});
   if(!reader)return json(await unavailable());
-  const answer=await reader.operation({legacy:unavailable,filmId:async()=>command?filmPredictionRequeue(env,reader,filmId,command):list?filmPredictionStuck(env):filmPredictionRead(env,reader,filmId,Date.now())});
+  const answer=await reader.operation({legacy:unavailable,filmId:async()=>command?filmPredictionRequeue(env,filmId,command):list?filmPredictionStuck(env):filmPredictionRead(env,filmId,Date.now())});
   return json(command?{...answer,requestId}:answer);
  }catch(error){
   console.error(JSON.stringify({event:'film_prediction_failed',code:error?.code??null}));

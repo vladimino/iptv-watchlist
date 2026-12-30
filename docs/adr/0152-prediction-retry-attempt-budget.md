@@ -46,13 +46,15 @@ This ADR authorizes no production write, retry reset, flag change or Scheduled T
 
 ## Amendment 1 (2026-12-30): the owner returns one exhausted Film to the queue
 
-**Status:** Proposed. **Approval source:** _pending: the owner decision link recorded by the coordinator_. **Related work:** [AIR-1298](https://trello.com/c/qMdnVG5M).
+**Status:** Accepted (2026-12-30). **Related work:** [AIR-1298](https://trello.com/c/qMdnVG5M).
+
+**Approval source:** The owner was asked, with mockup 2 (verbatim): «AIR-1298, макет 2: добавил причину (в списке и на карточке) и «Вернуть в очередь». Причины: мало сведений о фильме; модель ответила не по форме; ответ не прошёл проверку; не удалось сохранить. Кнопка обнулит счётчик попыток этого фильма (запись в базу, без миграции). Существующий механизм повторного прогноза застрявшие не берёт, поэтому сделаю отдельное действие. Принимаешь?» Answer: «Да, делаем (Recommended)» ([record](https://github.com/vladimino/iptv-watchlist/pull/2585#issuecomment-8223674886)).
 
 This is the retry reset that the decision above left to a later card. It qualifies decision 3 (no retry-reset writer) and decision 6, and replaces [ADR 0165](0165-scoped-prediction-recovery-intent.md) decision 8.
 
 - **Action.** The configured owner may remove the retry record of one Film whose budget is exhausted. The Film then has no retry record and takes part in ordinary selection again with a fresh budget of ten.
 - **Guard.** One Film per request, compare-and-set on the record the owner saw, idempotent, with readback. No batch, background job, MCP action or migration. It starts no run and calls no model.
 - **Unchanged.** Nothing resets a budget automatically. The [ADR 0165](0165-scoped-prediction-recovery-intent.md) recovery intent still refuses an exhausted Film.
-- **Read.** The owner's per-Film assessment `GET /api/admin/prediction-recovery`, which loaded the programme document, is retired. A D1-only read of the pointer, the retry record and the planner's answer replaces it ([contract](../reference/api/admin.md#film-prediction-apiadminfilmsidprediction)).
+- **Read.** The owner's per-Film assessment `GET /api/admin/prediction-recovery`, which loaded the programme document, is retired. A D1-only read of the pointer, the retry record and that Film's eligibility replaces it ([contract](../reference/api/admin.md#film-prediction-apiadminfilmsidprediction)).
 - **Trade-off.** A Film returned without fixing its cause can spend ten more attempts.
 

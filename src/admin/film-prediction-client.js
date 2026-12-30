@@ -17,11 +17,12 @@ async function adminRequeueSend(filmId,failure){
   return response.ok?answer:{result:'error'};
  }catch{return {result:'error'};}
 }
-// `view` is the read of the card, or {done, queued} after a press; `note` says why a press changed nothing.
+// `view` is the read of the card, or {done, queued} after a press; `note` words what the card read after a press that did not answer «requeued».
 function adminPredictionMarkup(view,busy,note){
  const block=html=>`<b>Прогноз</b>${html}`;
  if(view.done)return block(`<p role="status">${view.queued?'Вернули в очередь.':'Счётчик попыток обнулён.'}</p>`);
- if(view.state==='unavailable')return block('<p>Сейчас недоступен.</p>');
+ const said=note?`<p${view.state==='ready'&&!view.failure?.stuck?' role="status"':' class="pc-error" role="alert"'}>${note}</p>`:'';
+ if(view.state==='unavailable')return block('<p>Сейчас недоступен.</p>'+said);
  if(view.state!=='ready')return '';
  const {prediction,failure,queued}=view,lines=[];
  if(prediction&&typeof prediction.rating==='number')lines.push(`<p>${String(prediction.rating).replace('.',',')} ★${prediction.generatedAt?' · посчитан '+adminPredictionDay(prediction.generatedAt):''}</p>`);
@@ -31,8 +32,7 @@ function adminPredictionMarkup(view,busy,note){
   lines.push(`<p${failure.stuck?' class="fc-stuck"':''}>${text}</p><p>Причина: ${adminPredictionReason(failure.reason)}.</p>`);
   if(failure.stuck)lines.push(`<button type="button" class="pc-link" data-prediction-requeue${busy?' disabled':''}>${busy?'Возвращаю…':'Вернуть в очередь'}</button>`);
  }else if(!prediction)lines.push(`<p>${queued?'Ещё не посчитан — фильм в очереди.':'Ещё не посчитан.'}</p>`);
- if(note)lines.push(`<p class="pc-error" role="alert">${note}</p>`);
- return block(lines.join(''));
+ return block(lines.join('')+said);
 }
 function adminBindPrediction(host){
  const slot=host.querySelector&&host.querySelector('[data-film-prediction]');
@@ -47,20 +47,23 @@ function adminBindPrediction(host){
  slot.addEventListener('click',async event=>{
   if(busy||!view?.failure||!event.target?.closest?.('[data-prediction-requeue]'))return;
   busy=true;note='';paint();
-  const answer=await adminRequeueSend(filmId,view.failure);
-  busy=false;
-  if(answer.result==='requeued'){view={done:true,queued:answer.queued};paint();return void adminStuckDrop(filmId);}
-  if(answer.result==='not_stuck'||answer.result==='changed'){
-   note=answer.result==='changed'?'Прогноз уже изменился. Ничего не трогали.':'';
-   await read();return void(view.failure?.stuck||adminStuckDrop(filmId));
+  const sent=view.failure,answer=await adminRequeueSend(filmId,sent);
+  if(answer.result==='requeued'){busy=false;view={done:true,queued:answer.queued};paint();return void adminStuckDrop(filmId);}
+  // Anything else, a lost response included, may or may not have removed the row: the words come from a fresh read.
+  await read();busy=false;
+  const ready=view.state==='ready',stuck=ready&&!!view.failure?.stuck;
+  if(view.state==='absent'||ready&&!stuck)adminStuckDrop(filmId);
+  if(answer.result==='changed')note='Прогноз уже изменился. Ничего не трогали.';
+  else if(answer.result!=='not_stuck'){
+   note=stuck?view.failure.version===sent.version?'Не получилось. Попробуй ещё раз.':'Прогноз уже изменился.':ready?'Фильм больше не застрял.':view.state==='absent'?'':'Неизвестно, получилось ли. Открой карточку ещё раз позже.';
   }
-  note='Не получилось. Попробуй ещё раз.';paint();
+  paint();
  });
  read();
 }
 
 // The list is on screen in «Фильмы» without a search and is read again each time it comes back. With nobody stuck it is not shown at all.
-const adminStuck={seq:0,host:null,visible:false,rows:[],total:0,status:'loading',current:''};
+const adminStuck={seq:0,host:null,visible:false,rows:[],total:0,status:'loading',current:'',loading:false};
 function adminStuckRow(row){
  const current=adminStuck.current===row.filmId?' aria-current="true"':'';
  return adminFilmLine(row.filmId,adminUrl({view:'films',kind:'film',id:row.filmId,q:'',sort:''}),current,row.title||'без названия',row.year,`<small>${adminPredictionReason(row.reason,true)}</small>`);
@@ -77,18 +80,23 @@ function adminStuckPaint(){
 }
 async function adminStuckLoad(){
  const seq=++adminStuck.seq;
+ adminStuck.loading=true;
  const answer=await adminCall('/films/prediction-stuck',{});
  if(seq!==adminStuck.seq)return;
+ adminStuck.loading=false;
  const ready=answer.ok&&answer.body?.state==='ready';
  Object.assign(adminStuck,{status:ready?'ready':'error',rows:ready?answer.body.items:[],total:ready?answer.body.total:0});
  adminStuckPaint();
 }
 function adminStuckDrop(filmId){
- if(!adminStuck.rows.some(row=>row.filmId===filmId))return;
- adminStuck.rows=adminStuck.rows.filter(row=>row.filmId!==filmId);
- adminStuck.total-=1;
- adminStuckPaint();
- if(!adminStuck.rows.length&&adminStuck.total>0)adminStuckLoad();
+ const had=adminStuck.rows.some(row=>row.filmId===filmId);
+ if(had){
+  adminStuck.rows=adminStuck.rows.filter(row=>row.filmId!==filmId);
+  adminStuck.total-=1;
+  adminStuckPaint();
+ }
+ // A load already in flight may have read the list before the change: a new one supersedes it.
+ if(adminStuck.loading||had&&!adminStuck.rows.length&&adminStuck.total>0)adminStuckLoad();
 }
 function adminStuckBind(host,openRecord){
  if(!host)return;

@@ -111,10 +111,29 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.equal((await card('film:8')).queued,false,'a Film selection leaves out is not claimed queued');
   sql(copy,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:7',1,'Film 7','2026-12-15T10:00:00.000Z')");
   assert.deepEqual([(await card('film:7')).prediction,(await card('film:7')).queued],[null,false]);
+  sql(copy,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:6',1,'Film 6','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:6','tmdb','6',1,0);INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:6',1,2020,'[\"Drama\"]','{}','2026-12-15T10:00:00.000Z')");
+  await cardReadIsKeyed({env,card});
  }});
  await duringLiveRun({file,profileHash});
  await fiftyFilms({file,profileHash});
  console.log('film prediction recovery at film_id: ok');
+}
+
+// AIR-1298: the card read costs one Film. Every statement it issues is planned again: it walks no table and builds no index or materialized copy, so nothing depends on a restriction being pushed into a subquery.
+// Allowed walks: the JSON values of one row, the one-row subqueries of the policy text (`a0`, `b`), and `s`, the retirement decisions, read only when this Film itself has one.
+async function cardReadIsKeyed({env,card}){
+ const db=env.DB,seen=[];
+ const spy=Object.create(db);spy.prepare=text=>{seen.push(text);return db.prepare(text);};
+ env.DB=spy;
+ let answer;
+ try{answer=await card('film:6');}finally{env.DB=db;}
+ assert.equal(answer.queued,true,'an eligible Film with nothing stored is «в очереди»');
+ for(const table of ['film_metadata a WHERE a.film_id=?','FROM prediction_batch_stage WHERE film_id=?'])assert.ok(seen.some(text=>text.includes(table)),table);
+ for(const text of seen){
+  const binds=Array(text.split('?').length-1).fill('film:6');
+  const plan=(await db.prepare('EXPLAIN QUERY PLAN '+text).bind(...binds).all()).results.map(row=>row.detail);
+  assert.deepEqual(plan.filter(line=>/AUTOMATIC|MATERIALIZE|^SCAN (?!j VIRTUAL|json_each VIRTUAL|a0$|b$|s$)/.test(line)),[],text.slice(0,120)+'\n'+plan.join('\n'));
+ }
 }
 
 // The Admin routes and the batch runner over one scenario world.

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {DatabaseSync} from 'node:sqlite';
 
 const context=vm.createContext({Intl,Date,Number,String,JSON,Object,URL});
 context.adminEscape=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;');
@@ -51,4 +52,63 @@ assert.match(list,/Сталкер<small>мало сведений о фильм�
 assert.match(context.adminStuckMarkup({status:'error',rows:[],total:0}),/Список не прочитан/);
 
 assert.match(fs.readFileSync('public/admin.html','utf8'),/id="admin-stuck"/);
+
+// Compare-and-set: the row moves between the SELECT and the DELETE. Real SQLite, the real statements.
+{
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec('CREATE TABLE film_prediction_retry (film_id TEXT PRIMARY KEY,attempts INTEGER,retry_at TEXT,failed_at TEXT,kind TEXT,validation_summary_json TEXT,updated_at TEXT); CREATE TABLE film_prediction_pointer (film_id TEXT PRIMARY KEY)');
+ const insert=version=>sqlite.prepare("INSERT OR REPLACE INTO film_prediction_retry VALUES ('film:1',10,NULL,'f','parse_error',NULL,?)").run(version);
+ let beforeDelete=null,afterDelete=null;
+ const statement=(text,binds=[])=>({bind:(...next)=>statement(text,next),all:async()=>{
+  if(!text.startsWith('DELETE'))return {results:sqlite.prepare(text).all(...binds)};
+  beforeDelete?.();const results=sqlite.prepare(text).all(...binds);afterDelete?.();return {results};
+ }});
+ context.FilmPersonAuthority={database:()=>({prepare:statement}),one:async(db,text,binds)=>(await db.prepare(text).bind(...binds).all()).results[0]??null};
+ context.FilmPredictionSelection={RETRY_BUDGET:10};
+ const requeue=()=>context.filmPredictionRequeue({},'film:1',{attempts:10,version:'v1'});
+ insert('v1');beforeDelete=()=>insert('v2');
+ assert.equal((await requeue()).result,'changed','the row the owner did not see is not removed');
+ assert.equal(sqlite.prepare('SELECT updated_at FROM film_prediction_retry').get().updated_at,'v2');
+ insert('v1');beforeDelete=null;afterDelete=()=>insert('v3');
+ assert.deepEqual({...await requeue()},{result:'requeued',queued:false},'removed, then recorded anew: never «nothing was touched»');
+}
+
+// The click: a press that did not answer «requeued» is worded from a fresh read, and the list keeps a Film not proven unstuck.
+{
+ const failure={stuck:true,attempts:10,failedAt:'2026-12-27T10:00:00.000Z',retryAt:null,reason:'thin_facts',version:'v1'};
+ const stuckRead={ok:true,body:{state:'ready',prediction:null,failure,queued:false}};
+ const freeRead={ok:true,body:{state:'ready',prediction:null,failure:null,queued:true}};
+ const lostRead={ok:false,error:'network'};
+ context.ADMIN_API='/api/admin';context.crypto={randomUUID:()=>'00000000-0000-0000-0000-000000000000'};
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+ const press=async(post,after)=>{
+  const reads=[stuckRead,after];
+  context.adminCall=async path=>path.endsWith('/prediction')?reads.shift():{ok:true,body:{state:'ready',total:0,items:[]}};
+  context.fetch=async()=>{if(post==='lost')throw new Error('network');return {ok:true,json:async()=>({result:post})};};
+  run("Object.assign(adminStuck,{status:'ready',loading:false,total:1,rows:[{filmId:'film:1',title:'x',reason:'unknown'}]})");
+  let click;const slot={innerHTML:'',hidden:true,getAttribute:()=>'film:1',addEventListener:(type,handler)=>{click=handler;}};
+  context.adminBindPrediction({querySelector:()=>slot});await settle();
+  await click({target:{closest:()=>({})}});
+  return {html:slot.innerHTML,listed:run('adminStuck.rows.length')};
+ };
+ let got=await press('lost',freeRead);
+ assert.match(got.html,/Фильм больше не застрял\./);assert.doesNotMatch(got.html,/Не получилось/);assert.equal(got.listed,0);
+ got=await press('lost',lostRead);
+ assert.match(got.html,/Неизвестно, получилось ли/);assert.doesNotMatch(got.html,/Не получилось/);assert.equal(got.listed,1);
+ got=await press('lost',stuckRead);
+ assert.match(got.html,/Не получилось\. Попробуй ещё раз\./);assert.equal(got.listed,1);
+ got=await press('changed',lostRead);
+ assert.match(got.html,/Ничего не трогали/);assert.equal(got.listed,1);
+ got=await press('requeued',freeRead);
+ assert.match(got.html,/Счётчик попыток обнулён\./);assert.equal(got.listed,0);
+
+ // A list load already in flight during a requeue must not bring the Film back.
+ const answers=[];context.adminCall=()=>new Promise(resolve=>answers.push(resolve));
+ run("Object.assign(adminStuck,{status:'ready',total:1,rows:[{filmId:'film:1',title:'x',reason:'unknown'}]})");
+ const stale=context.adminStuckLoad();context.adminStuckDrop('film:1');
+ answers[1]({ok:true,body:{state:'ready',total:0,items:[]}});
+ answers[0]({ok:true,body:{state:'ready',total:1,items:[{filmId:'film:1'}]}});
+ await stale;await settle();
+ assert.equal(run('adminStuck.rows.length'),0);
+}
 console.log('admin film prediction: ok');
