@@ -46,21 +46,22 @@ export const usableFacts=facts=>!!facts&&!!facts.execution&&typeof facts.executi
 
 // ADR 0318 decision 5: only these fields of the model's answer are kept, each clipped (the whole stays far below the 24000 characters of the column).
 // Where a claim comes from: an excerpt number, the Wikipedia article, the film's metadata, or else the model's own knowledge.
-const sourceOf=value=>{const n=Number(value);return Number.isInteger(n)&&n>0&&n<10?n:value==='wiki'||value==='meta'?value:'own';};
+// (AIR-1282: an arm of a named shadow run numbers more materials and raises the limit)
+const sourceOf=(value,limit=10)=>{const n=Number(value);return Number.isInteger(n)&&n>0&&n<limit?n:value==='wiki'||value==='meta'?value:'own';};
 // A mechanic is answered as a name or as [name, source]; the first answer of a name wins.
-function mechanicsOf(facts){
+function mechanicsOf(facts,limit){
  const out=new Map();
  for(const entry of Array.isArray(facts.plotMechanics)?facts.plotMechanics:[]){
   const [name,source]=Array.isArray(entry)?entry:[entry,facts.mechanicSources?.[entry]];
-  if(MECHANICS_VALUES.includes(name)&&!out.has(name)&&out.size<4)out.set(name,sourceOf(source));
+  if(MECHANICS_VALUES.includes(name)&&!out.has(name)&&out.size<4)out.set(name,sourceOf(source,limit));
  }
  return out;
 }
-export function cleanFacts(facts){
- const execution={},mechanics=mechanicsOf(facts);
+export function cleanFacts(facts,limit){
+ const execution={},mechanics=mechanicsOf(facts,limit);
  for(const key of Object.keys(DIMENSIONS)){
   const answer=Array.isArray(facts.execution?.[key])?facts.execution[key]:[facts.execution?.[key]];
-  if(typeof answer[0]==='string')execution[key]=[answer[0].slice(0,20),sourceOf(answer[1])];
+  if(typeof answer[0]==='string')execution[key]=[answer[0].slice(0,20),sourceOf(answer[1],limit)];
  }
  return {setup:clip(facts.setup,600),goals:clip(facts.goals,600),events:list(facts.events,6,300),scenes:list(facts.scenes,4,300),ending:clip(facts.ending,600),tone:clip(facts.tone,200),
   plotMechanics:[...mechanics.keys()],mechanicSources:Object.fromEntries(mechanics),execution,
@@ -143,19 +144,19 @@ const metadataRefOf=metadata=>typeof metadata?.synopsis==='string'&&metadata.syn
 // Room left below the validator's 12000 characters; the Worker adds sourceBasis and up to 8 sourceRefs from the evidence.
 const FINGERPRINT_BUDGET=11500;
 
-export function buildFingerprint(facts,sources,metadata){
+export function buildFingerprint(facts,sources,metadata,limit){
  const knowledge=()=>({basis:'model_knowledge',refs:['model_knowledge'],confidence:'low'});
  const item=source=>{
   const ref=source==='wiki'?sources.wiki:Number.isInteger(source)?sources.web[source-1]:null;
   if(ref)return {basis:'web_research',refs:[ref],confidence:'medium'};
   const fact=source==='meta'?metadataRefOf(metadata):null;
   return fact?{basis:'metadata',refs:[fact],confidence:'medium'}:knowledge();};
- const mechanics=mechanicsOf(facts);
+ const mechanics=mechanicsOf(facts,limit);
  const execution={},evidence={plotMechanics:{},execution:{}};
  for(const [mechanic,source] of mechanics)evidence.plotMechanics[mechanic]=[item(source)];
  for(const [key,values] of Object.entries(DIMENSIONS)){
   const answer=Array.isArray(facts.execution?.[key])?facts.execution[key]:[facts.execution?.[key]];
-  const named=SYNONYMS[key]?.[answer[0]]??answer[0],source=sourceOf(answer[1]);
+  const named=SYNONYMS[key]?.[answer[0]]??answer[0],source=sourceOf(answer[1],limit);
   // metadata alone never proves execution quality (the contract rejects such a claim), so it stays unknown
   const value=values.includes(named)&&source!=='meta'?named:'unknown';
   if(Object.hasOwn(GENRE_DIMENSIONS,key)&&value==='unknown')continue;

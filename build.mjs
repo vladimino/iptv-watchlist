@@ -933,14 +933,17 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/prediction-research-store.js','PredictionResearchStore','const {database,many,one}=FilmPersonAuthority;'),
  scoped('src/prediction-executor-prompt.js','PredictionExecutorPrompt'),
  scopedImports('src/prediction-executor-sources.js','PredictionExecutorSources','const {database,many}=FilmPersonAuthority;'),
- scopedImports('src/prediction-executor.js','PredictionExecutor','const {backgroundHeld}=BackgroundPause;\n'+
+ scopedImports('src/prediction-executor-research.js','PredictionExecutorResearch','const {USER_AGENT}=PredictionExecutorSources;\n'+
+  'const {FACTS_SYSTEM,PREDICT_SYSTEM}=PredictionExecutorPrompt;'),
+scopedImports('src/prediction-executor.js','PredictionExecutor','const {backgroundHeld}=BackgroundPause;\n'+
   'const {d1ErrorClass}=D1Cost;\n'+
   'const {costOf,readReply}=PersonEnrichmentAi;\n'+
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
   'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget}=PredictionExecutorPrompt;\n'+
-  'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
+  'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'+
+  'const {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,MAX_ARM_FILMS,cleanAspects,executionQuery,generalQuery,missingAspects,missingQuery,rankCandidates,readPublications,withoutPublicOpinion}=PredictionExecutorResearch;\n'),
  'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+

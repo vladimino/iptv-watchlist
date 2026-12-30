@@ -8,8 +8,104 @@ import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
+import {ASPECTS,hasPublicOpinion,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
+
+const PLANTED=['IMDb 7.9/10','92% on Rotten Tomatoes','grossed $300 million','critically acclaimed','won an Academy Award','Рейтинг Кинопоиска 8,1','4 out of 5 stars'];
+const planted=PLANTED.join('. ')+'.';
+const PAGE_MARK='The keeper rebuilds the lamp from a broken engine and hides it from the captain.';
+const page=body=>new Response('<html><head><script>var x="<p>no</p>"</script></head><body><nav><p>menu</p></nav><article><p>'+body+'</p></article></body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});
+
+// Arms A-D: the queries, the sharing of searches, the access types, and no public score in any final model input.
+async function armCases({env,run,prompts,predicted,count}){
+ const saved={ai:env.AI,fetch:globalThis.fetch},queries=[],inputs=[],asked=[];
+ const aspects=observed=>Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,key==='humor'?['not_applicable','own']:observed||key!=='action'?['The crew opens the vault with a tide table. '+planted,1]:['Guessed scene','own']]));
+ let complete=false;
+ env.AI={
+  websearch:async({query})=>{queries.push(query);const n=queries.length;return Response.json({items:[
+   {url:'https://review-one.example.org/'+n,title:'Review | IMDb',description:'The crew plans a heist. '+planted},
+   {url:'https://www.imdb.com/title/tt1/',title:'A',description:'Cast list of the film.'},
+   {url:'https://paywalled.example.net/a',title:'P',description:'An excerpt only.'}],metadata:{}});},
+  run:async(model,input)=>{
+   inputs.push(input.messages);
+   const extraction=input.messages[0].content.startsWith('Извлеки');
+   return {response:JSON.stringify(extraction?{setup:'A heist. '+planted,execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[planted],aspects:aspects(complete)}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};
+  },
+ };
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input?.url??input);
+  if(url.startsWith('https://en.wikipedia.org/'))return Response.json({query:{pages:[{extract:'Plot of the film. '+planted+' '+'The crew waits. '.repeat(300)}]}});
+  if(url.startsWith('https://api.themoviedb.org/')||url.startsWith('https://www.wikidata.org/'))return saved.fetch(input,init);
+  asked.push(url);
+  assert.equal(init.redirect,'manual');
+  if(url.startsWith('https://review-one.'))return page((PAGE_MARK+' '+planted+' ').repeat(30));
+  return new Response('',{status:403});
+ };
+ try{
+  const writes=()=>['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count),before=writes();
+  prompts.length=0;
+  const out=await run({filmIds:[predicted],arms:['A','B','C','D']});
+  assert.equal(out.status,'done',JSON.stringify(out));
+  const {arms,queries:asked4,inputPrefix,systems}=out.results[0];
+  assert.deepEqual(Object.keys(arms),['A','B','C','D']);
+  assert.deepEqual(queries,asked4,'each query once, shared by the arms');
+  assert.equal(queries.length,3);
+  assert.match(queries[0],/film plot ending review$/);assert.match(queries[1],/film review character decisions/);
+  assert.match(queries[2],/film review .*action sequences/);assert.doesNotMatch(queries[2],/humor|villain/,'only what is missing, never what does not apply');
+  assert.deepEqual([arms.B.missing,arms.B.aspects.action.status,arms.B.aspects.humor.status,arms.B.aspects.finale.status],[['action'],'unconfirmed','not_applicable','observed']);
+  assert.deepEqual(Object.values(arms).map(arm=>[arm.rating,arm.p4]),Array(4).fill([4,.6]));
+  const access=arm=>Object.fromEntries(arm.sources.map(source=>[source.url,source.access]));
+  assert.ok(Object.entries(access(arms.C)).every(([url,value])=>url.includes('wikipedia')?value!=='snippet':value==='snippet'),'before arm D only the article is read');
+  assert.equal(access(arms.D)['https://review-one.example.org/2'],'full');
+  assert.equal(access(arms.D)['https://paywalled.example.net/a'],'snippet');
+  assert.equal(arms.D.sources.filter(source=>source.kind==='publication').length,1,'one publication per site');
+  assert.ok(!asked.some(url=>url.includes('imdb')),'a database is never read');
+  assert.ok(arms.D.assessment.sources.some(source=>source.access==='full_text'&&source.ref.startsWith('https://review-one.')));
+  // the publication reaches the model and is not returned; the returned input is otherwise the one that was sent
+  const extractions=inputs.filter(messages=>messages[0].content.startsWith('Извлеки')),predictions=inputs.filter(messages=>!messages[0].content.startsWith('Извлеки'));
+  assert.deepEqual([extractions.length,predictions.length],[4,4]);
+  assert.ok(extractions[3][1].content.includes(PAGE_MARK));
+  assert.ok(!JSON.stringify(out).includes(PAGE_MARK),'no publication text is stored');
+  assert.deepEqual([systems.extraction,inputPrefix.extraction+arms.B.input.extraction],[extractions[1][0].content,extractions[1][1].content]);
+  assert.deepEqual([systems.prediction,inputPrefix.prediction+arms.D.input.prediction],[predictions[3][0].content,predictions[3][1].content]);
+  // the shared filter, over every final model input
+  for(const messages of inputs){
+   const body=messages[1].content.replace(/https:[^"\s\\]+/g,'').split('ФИЛЬМ:').slice(1).join(' ');
+   assert.ok(body.length>100);
+   for(const score of PLANTED)assert.ok(!messages[1].content.includes(score),score);
+   assert.ok(!hasPublicOpinion(body.replace(/"(letterboxdUri|tmdbUri)":"",?/g,'')),body);
+   assert.match(messages[0].content,/репутаци/);
+  }
+  // nothing missing: C and D's base repeat B without a second query
+  complete=true;queries.length=0;inputs.length=0;
+  const full=(await run({filmIds:[predicted],arms:['B','C']})).results[0].arms;
+  assert.deepEqual([queries.length,inputs.length,full.C],[1,2,{sameAs:'B',rating:4,p4:.6}]);
+  for(const payload of [{filmIds:[predicted],arms:['E']},{filmIds:[predicted],arms:[]},{filmIds:[1,2,3,4].map(n=>'film:'+n),arms:'A'},{filmIds:[predicted],arms:'A',compareModels:[]}])assert.equal((await run(payload)).reason,'invalid_arm_run',JSON.stringify(payload));
+  assert.deepEqual(writes(),before,'a research arm writes no prediction, run or research');
+ }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
+}
+
+// The reading of a publication: https public hosts only, on every hop; capped, typed by access, reprints not counted.
+async function pageCases(){
+ for(const url of ['http://a.example.org/','https://127.0.0.1/','https://2130706433/','https://0x7f.1/','https://[::1]/','https://localhost/','https://db.internal/','https://a.local/','https://user:pass@a.example.org/','https://a.example.org:8443/','file:///etc/passwd','nonsense'])assert.equal(safePageUrl(url),null,url);
+ assert.ok(safePageUrl('https://a.example.org/x'));
+ const text='Sentence about the plot of the film. '.repeat(60),visited=[];
+ const via=answers=>async url=>{visited.push(url);return answers(url);};
+ assert.deepEqual(await readPublication('https://a.example.org/',via(()=>new Response('',{status:302,headers:{location:'https://169.254.169.254/'}}))),{access:'snippet',text:''});
+ assert.equal(visited.length,1,'a redirect to an address is not followed');
+ assert.equal((await readPublication('https://a.example.org/',via(()=>page(text)))).access,'full');
+ assert.equal((await readPublication('https://a.example.org/',via(()=>page(text+' Subscribe to continue reading.')))).access,'partial');
+ const long=await readPublication('https://a.example.org/',via(()=>page(text.repeat(20))));
+ assert.deepEqual([long.access,long.text.length<=8000],['partial',true]);
+ assert.equal((await readPublication('https://a.example.org/',via(()=>new Response(text,{headers:{'content-type':'application/pdf'}})))).access,'snippet');
+ assert.equal((await readPublication('https://a.example.org/',via(()=>{throw new Error('down');}))).access,'snippet');
+ assert.equal(pageText('<p>a &amp; b<p>'+'<script'.repeat(3)),'a & b');
+ const same=await readPublications(['https://a.one.org/','https://b.one.org/','https://two.org/','https://three.org/'],via(url=>page(url.includes('three')?'Another reading of the same film entirely, with its own words and scenes. '.repeat(10):text)));
+ assert.deepEqual(same.map(one=>one.candidate),['https://a.one.org/','https://three.org/'],'one per site and a reprint is not independent');
+ assert.deepEqual(rankCandidates(['https://a.com/','https://b.fr/','https://en.wikipedia.org/x'],{language:'fr',countries:['FR']}),['https://b.fr/','https://a.com/']);
+ assert.deepEqual(withoutPublicOpinion({a:'He escapes. Metascore 80.',b:['Получил премию зрителей.','Они бегут.']}),{a:'He escapes.',b:['Они бегут.']});
+}
 
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
 async function searchCases(){
@@ -61,7 +157,7 @@ export async function executorCase({file,profileHash}){
  assert.deepEqual(withoutTarget(anchors,{title:'Крепкий орешек'},'film:2').map(a=>a.title),['Ёлки (2010)','ELKI','Other','Same id']);
  const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
  assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
- await searchCases();
+ await searchCases();await pageCases();
  provenanceCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env,tool})=>{
@@ -128,6 +224,8 @@ export async function executorCase({file,profileHash}){
    for(const result of named.results.slice(1)){assert.deepEqual(Object.keys(result),['filmId','title','failed','rating','p4','basis','webChars','color']);assert.deepEqual([result.failed,result.rating,result.p4,result.color],[null,4,1,'чёрно-белый'],JSON.stringify(result));assert.ok(result.webChars>0&&result.title);}
    assert.deepEqual(['film_prediction_version','prediction_run_manifest','film_prediction_research'].map(count),before);
    assert.equal((await run({filmIds:Array(21).fill('film:1')})).reason,'invalid_film_ids');
+   // AIR-1282: the research arms of a named shadow run. Public scores are planted in every external text and in the model's own facts.
+   await armCases({env,run,prompts,predicted,count});
    // compared models: listed ones only, each on the same prompt as the executor model
    prompts.length=0;
    const compared=(await run({filmIds:[predicted],compareModels:['@cf/zai-org/glm-5.3','@cf/unknown/model']})).results[0].compared;
