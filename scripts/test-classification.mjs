@@ -342,7 +342,7 @@ export const FILES={
  "admin-posters-api.mjs": {
   "suite": "core"
  },
- "admin-prediction-recovery-api.mjs": {
+ "admin-film-prediction.mjs": {
   "suite": "core"
  },
  "admin-programme-read-guard.mjs": {
@@ -3894,9 +3894,6 @@ export const FILES={
   "suite": "core"
  },
  "prediction-scoring-candidate.mjs": {
-  "suite": "core"
- },
- "prediction-recovery.mjs": {
   "suite": "core"
  },
  "prediction-recovery-intent.mjs": {

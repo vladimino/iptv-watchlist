@@ -108,3 +108,10 @@ export function canonicalPolicyRelation(){
   +"  END AS policy_class FROM film_metadata a";
  return {sql,binds:[]};
 }
+
+// AIR-1298: the SAME admission relation for ONE Film, for the owner's card. Both predicates are written where each table is read (`film` and the policy's `film_metadata`), so the cost does not depend on SQLite pushing a
+// restriction into a subquery and does not grow with the catalogue. Binds: filmId, filmId.
+export function admissionByFilmSql(){
+ const policy=canonicalPolicyRelation();
+ return admissionProvider({orderExpr:'0',policy:{sql:policy.sql+' WHERE a.film_id=?',binds:[]}}).sql+' WHERE f.id=?';
+}

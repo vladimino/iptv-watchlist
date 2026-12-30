@@ -168,25 +168,14 @@ An `already_running` from an overlap is a normal lost slot, not an incident, and
 
 ## One film without a current prediction
 
-Read `GET /api/admin/prediction-recovery?film=<storedId>` ([contract](../reference/api/admin.md#prediction-recovery-get-apiadminprediction-recovery)); `GET /api/admin/limbo` lists the films with a prediction or fingerprint cause. The read writes nothing and starts nothing. There is no targeted retry or requeue of one film ([why](../reference/api/admin-actions.md#prediction-recovery)); act on the verdict instead:
+Open the Film card in `/admin/films`: the «Прогноз» block shows the current rating, the retry record and a plain reason ([contract](../reference/api/admin.md#film-prediction-apiadminfilmsidprediction)). Stuck Films are also listed on «Фильмы». For the detail behind a reason use `prediction_film_diagnostics` on `/mcp/ops`.
 
-| Verdict | What to do |
+| Card says | What to do |
 | --- | --- |
-| `prediction_current`, `index_ahead_of_queue` | Nothing. The next queue refresh drops a film whose prediction is already current |
-| `queued_ready`, `in_flight`, `run_active`, `waiting_behind_hot` | Wait for the ordinary schedule. The time shown for the next run is the nominal trigger, an estimate |
-| `retry_backoff` | Wait for the shown retry time. Do not reset `retryAt` or restart the runner |
-| `queue_refresh_pending` | Legacy route only: a later prediction run start may rebuild the queue (when it is stale or a priority refresh is due); EPG commits and profile updates no longer write it. Since AIR-892 nothing rebuilds the legacy queue and `queue/reconcile` answers `404` |
-| `ready_no_runs` | Check the prediction Scheduled Task as in the section above: enabled, last execution, result. Do not start a run from the page |
-| `repeated_failures` | Follow the reason. Model output (`validation_error`, `parse_error`): read `prediction_film_diagnostics` for `retry.validation` and fix the caller's output against the submit contract (step 5 above). Infrastructure (storage, quota, time budget, model availability, lease): check that cause in run diagnostics, Cloudflare logs and the Task history; the model output is not at fault. Unrecognised kind: investigate the classification and the run history first. In every case do not reset `retryAt` or restart the runner |
-| `index_inconsistent` | The view index and the film objects disagree: investigate the index, not the queue |
-| `not_in_catalog` | The film is in neither the published programme nor the catalog: an identity question for the resolver, not a prediction one |
-| `snapshot_partial`, `profile_missing`, `queue_unavailable`, `film_unreadable`, `queue_state_unknown` | Press «Проверить заново» later. Persistent disagreement after the next refresh is a finding for the owner, not a reason to write |
-
-«состояние запуска неизвестно» means the lease or the latest run could not be read or is malformed; it is not evidence that no run is active, so do not clear a lease on its basis. «Состояние изменилось» after a recheck means one of the read objects (queue, profile, index, programme, film objects, lease or latest run) changed since the previous check; the panel shows the fresh verdict.
-
-Keep existing Cloudflare Access protections; don't embed auth tokens in links, logs or documentation. Do not trigger extra production sync or prediction runs just to test timestamps. The legacy Sites-specific prompt in [prediction-scheduled-prompt.md](../archive/legacy-sites/prediction-scheduled-prompt.md) is historical and must remain disabled.
-
-The Scheduled Task itself is outside this repository. Compare explicitly timezone-qualified iCalendar recurrence and `default_timezone` metadata separately: metadata disagreement is not by itself proof of an incorrect trigger. For scheduling accuracy use actual task execution history. Until that task sends `fault` and echoes `receivedRequestId`, caller-reported metadata on a production run stays unconfirmed. The Worker records the attempt and the response it formed either way. The caller change is specified in [AIR-88](../reference/api/run-diagnostics.md).
+| A rating | Nothing |
+| «Ещё не посчитан» | Wait for the ordinary schedule. If it does not move, check the prediction Scheduled Task as in the section above |
+| «Не получилось, повторим …» | Wait. Do not reset the retry record or restart the runner |
+| «Застрял после … попыток» | Fix the cause first: model output (`bad_format`, `rejected`): compare the caller's output with the submit contract (step 5 above); thin facts: enrich the Film; not saved: check storage in run diagnostics and Cloudflare logs. Then press «Вернуть в очередь» |
 
 ## Scoped recovery of films whose prediction is current (AIR-477, schema installed; owner confirmation gated)
 
