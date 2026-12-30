@@ -2,6 +2,7 @@
 
 **Status:** Accepted  
 **Amended by ADR 0327:** [ADR 0327](0327-the-owner-corrects-a-film-from-tmdb-movie-to-tmdb-tv.md) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2579#issuecomment-8221229841)): the owner may correct one Film to a TV id, stopped or not; decision 9 applies to that successor, and the dead-id lookup of decision 6 is not extended to it. The original text stays; not implemented.  
+**Amended by ADR 0275:** [amendment of 2026-12-30](0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md#amendment-2026-12-30-a-replaced-movie-id-names-the-successor-film) (Accepted 2026-12-30; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2622#issuecomment-8234236206)): the Diary feed follows a replaced movie id to record the owner's viewing and facts on the successor Film. It writes no claim, so the rule that a later page read of the old id writes no identity stands. The original text stays.  
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
 **Approval source:** [Product Owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2319#issuecomment-8078216484) (option: accept, including the IMDb redirect request)  

@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
-import {feedPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
+import {feedPage,stubDiaryFeed,tmdbOf} from './letterboxd-feed-fixture.mjs';
 
 const USER='fixture';
 const records=new Map(),etags=new Map(),writes=[],requests=[];let revision=0,failFactsFor=null;
@@ -289,6 +289,20 @@ fs.writeFileSync(process.env.DIARY_WORST_CASE_OUT||'/dev/null',JSON.stringify({f
  const Facts=vm.runInContext('LetterboxdFacts',ctx);
  await Facts.applyDiaryEvidence(env,[{lid:'Cycle',watchedDate:dayWatched,rating:4,sourceRef:'diary:viewing:501',readAt:new Date(oct20).toISOString()}]);
  assert.equal(record('Cycle').rating.value,4.5);assert.equal(history().length,before,'a late earlier read adds no history event');
+}
+
+// AIR-1302 (ADR 0275 amendment): a TV viewing of a Film with a Letterboxd id proves its watched and rating facts, and its page is not checked for a movie id.
+{
+ records.clear();etags.clear();requests.length=0;site.clear();
+ const checked=[];
+ ctx.LetterboxdDiaryIdentity={async resolve(_env,items){checked.push(...items.map(item=>item.lid));return {labels:new Map(),counts:{}};}};
+ site.set(feed,feedPage([{lid:'Show',tvId:tmdbOf('Show'),date:'2026-10-20',stars:4.5,viewing:'901'},{lid:'Movie',date:'2026-10-20',stars:3,viewing:'902'}],USER));
+ const result=await commit('tv-viewing');
+ assert.equal(result.stage,'complete');
+ assert.deepEqual([record('Show')?.watched?.value,record('Show')?.rating?.value,record('Movie')?.rating?.value],[true,4.5,3]);
+ assert.deepEqual([result.run.diary.counts.tv??0,result.run.diary.counts.added],[0,2]);
+ assert.deepEqual(checked,['Movie']);
+ delete ctx.LetterboxdDiaryIdentity;
 }
 
 console.log('Diary-first ratings (AIR-304): viewing-id rating order, one page of 50 as facts, no films list, replay without writes, newer observation wins either way, re-rating once, a rating revised days later on the same viewing replaces the stored one and a repeat is idempotent, a return to a previous rating is kept in history, owner precedence holds, unrated newer day and watched-only prove no rating, older day does not override, page 1 blocked then retried, failed facts write re-reads page 1, facts gate, edge rating kept with an inexact count, both viewing ids kept, stored rating never taken as diary proof, bounded R2 operations for 50 new films passed');

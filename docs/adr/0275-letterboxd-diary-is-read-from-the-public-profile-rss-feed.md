@@ -7,7 +7,7 @@
 **Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [ADR 0049](0049-letterboxd-diary-viewing-history.md); [ADR 0067](0067-diary-recent-window.md); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md)  
 **Supersedes:** When accepted and switched: [ADR 0067](0067-diary-recent-window.md) and [ADR 0049](0049-letterboxd-diary-viewing-history.md) in part (the HTML Diary page as the source; ADR 0067 decision 2, the first page row gives the rating); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) decision 1 in part (the URLs of the `letterboxd:diary` class)  
 **Superseded by:** None  
-**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): decision 3, so that a feed viewing takes one over from a `day:` entry of the same Film and date, once the delivering slice switches. Its [amendment of 2026-12-28](0292-letterboxd-archive-import-is-one-server-side-job.md#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks) (Accepted 2026-12-28, AIR-1224; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2466#issuecomment-8147614972)) also removes stored viewings of a Film the archive no longer holds.
+**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): decision 3, so that a feed viewing takes one over from a `day:` entry of the same Film and date, once the delivering slice switches. Its [amendment of 2026-12-28](0292-letterboxd-archive-import-is-one-server-side-job.md#amendment-2026-12-28-a-film-absent-from-the-archive-loses-its-marks) (Accepted 2026-12-28, AIR-1224; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2466#issuecomment-8147614972)) also removes stored viewings of a Film the archive no longer holds. The [amendment of 2026-12-30](#amendment-2026-12-30-a-tv-item-is-a-viewing-of-the-film-that-holds-its-tv-id) (**Accepted** 2026-12-30, AIR-1302; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2622#issuecomment-8234236206)) changes the TV sentence of decision 4. A second [amendment of 2026-12-30](#amendment-2026-12-30-a-replaced-movie-id-names-the-successor-film) (**Accepted**, same decision record) records a viewing under a replaced movie id.
 
 ## Context
 
@@ -61,3 +61,38 @@ No schema change is intended (`personal_viewing.identity_lid` already allows no 
 - **Implementation:** step 1 (probe) delivered; step 2 (switch) delivered; step 3 (retire the HTML Diary request and row parser) in the repository, not yet merged or deployed
 - **Dated verification:** the owner's requests of 22 December 2026, about 21:49 Europe/Madrid, as summarized in Context
 - **Uncertainty:** the Worker's access to the feed; `letterboxd-review-` and TV items; the size of the window over time
+
+## Amendment 2026-12-30: a TV item is a viewing of the Film that holds its TV id
+
+**Status of this amendment:** Accepted 2026-12-30 (option: the amendment as presented, including viewing only for a series Film without a Letterboxd id)  
+**Approval source:** [Product Owner decision of 30 December 2026, recorded on PR #2622](https://github.com/vladimino/iptv-watchlist/pull/2622#issuecomment-8234236206)  
+**Related work:** [AIR-1302](https://trello.com/c/Fx9hYrHE); [ADR 0057](0057-tmdb-tv-identity-and-retired-movie-ids.md), [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md), [ADR 0327](0327-the-owner-corrects-a-film-from-tmdb-movie-to-tmdb-tv.md)
+
+Decision 4 stores no TV item, although the catalogue already held Films known by a TMDB TV id when this record was accepted (ADR 0057, ADR 0262). The feed therefore never records a viewing of such a Film; only the owner's export brings it. On 30 December 2026 the Product Owner chose to save series viewings too.
+
+**Decision.** It replaces the TV part of the last sentence of decision 4.
+
+1. A TV item whose `tmdb:tvId` is held by a trusted, non-conflicting `tmdb_tv` claim is a viewing of that Film. The claim must be the only claim of that TV id, of any trust, and the Film must not be merged away. The entry has the same keys, merge rules and writer as a movie item. As for a movie, a stored entry of the item's viewing id names the Film first, and a removed Film receives the viewing like every personal fact that arrives after a removal (ADR 0311).
+2. A TV item admits nothing and asks TMDB nothing. One that names no Film this way is not stored: the run counts it as `tv`, and it is tried again while it stays in the feed.
+3. The watched and rating facts of a TV viewing are written through the Film's Letterboxd id. **A Film without one gets the viewing only, no watched mark and no rating**: the fact writer of this read names a Film by its Letterboxd id or its movie id. This narrows decision 4 for such a Film.
+4. A TV viewing already names its Film, so the Letterboxd page check of an id without a movie id is not run for it.
+
+A movie item under a replaced or retired movie id is unchanged by this amendment.
+
+**Alternatives.** Keeping decision 4 leaves series viewings to the next manual import. Admitting a Film from a TV item would make every watched series a catalogue entry, which was not asked.
+
+**Consequences.** It applies from the delivering release to the items the feed still holds; older ones come from the owner's export. No schema change and no data rewrite. A code revert stops new TV viewings and keeps the stored ones.
+
+## Amendment 2026-12-30: a replaced movie id names the successor Film
+
+**Status of this amendment:** Accepted 2026-12-30 (option: record the viewing)  
+**Approval source:** [Product Owner decision of 30 December 2026, recorded on PR #2622](https://github.com/vladimino/iptv-watchlist/pull/2622#issuecomment-8234236206)  
+**Related work:** [AIR-1302](https://trello.com/c/Fx9hYrHE); [ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md)
+
+**Decision.** It extends decision 4.
+
+1. A movie item whose TMDB movie id no `tmdb` claim names, and which exactly one Film left for a successor movie (ADR 0305, kept as `tmdb_dead`), is a viewing of that Film. The successor must be that Film's trusted movie claim, held by no other claim row. The viewing and its watched and rating facts are written as for any movie item under the successor id. A removed Film receives them too (ADR 0311).
+2. It does not cover an id the owner retired for a TV id (ADR 0057), a successor that is a TV id (ADR 0327), or an id more than one Film left or claims. Such an item stays unstored, and no second Film is made.
+3. The old id is not claimed again and no identity is written.
+
+**ADR 0305.** Its amendment of 2026-12-26 says that a later read of a Letterboxd page still naming the old id writes nothing. That concerns admission and identity and stays: this read writes no claim, admits nothing and does not bring the old id back. It writes only the owner's personal facts, on the successor Film.

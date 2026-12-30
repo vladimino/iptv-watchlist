@@ -181,7 +181,7 @@ async function detailBase(env,result,fence,extra=true){
 }
 
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
-// `deps.displayTitles` is the canonical title read (default the shared responsibility). The parse is pure and runs before any
+// an injected read that only wraps the resolver asks for the replaced-id step with `deps.followReplaced`; `deps.displayTitles` is the canonical title read (default the shared responsibility). The parse is pure and runs before any
 // read, so a malformed spelling is `invalid` even when no database answers. A verdict outside the ADR table (a broken injected
 // read) is refused as `unavailable`, never passed through as a success. `deps.statusOnly` (the HTML document) stops at the identity: no later read can change `htmlStatus`
 // of a found Film, because `unavailable` is 200 too.
@@ -198,7 +198,7 @@ export async function filmDetailVerdict(env,segment,deps={}){
  try{
   result=await identity(parsed.input);
   // ADR 0305 decision 6 (AIR-1302): a movie id no Film claims may be one a Film replaced; the page of that id opens the Film through its successor. One statement, only on an absent movie id.
-  if(!deps.identity&&result?.verdict==='absent'&&parsed.scheme==='tmdb_movie'){
+  if((!deps.identity||deps.followReplaced)&&result?.verdict==='absent'&&parsed.scheme==='tmdb_movie'){
    if(!budget.take(1))result={verdict:'unavailable',reason:'budget_exceeded'};
    else{const successor=await replacedMovieSuccessor((sql,params)=>many(database(env),sql,params),parsed.value);if(successor)result=await identity('tmdb_'+successor);}
   }

@@ -29,7 +29,7 @@ export function feedPage(viewings,user='fixture'){
 export const stubDiaryFeed={async resolveFeedFilms(env,rows){
  const out=[];
  for(const row of rows){
-  const lid=lidOfTmdb(row.tmdb),id='film:'+lid;
+  const lid=lidOfTmdb(row.tmdb??row.tvId),id='film:'+lid;
   let known=!!lid;
   if(known&&env?.DB?.prepare){try{known=!!await env.DB.prepare('SELECT 1 FROM film WHERE id=?').bind(id).first();}catch{/* no film table: the plain stand-in */}}
   out.push(known?{filmId:id,lid}:null);
