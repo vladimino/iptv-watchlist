@@ -178,16 +178,8 @@ function packetReport(items,results,stopped,later={}){
   ...(remaining?{next:'Call admin_execute step "run" again with the same confirmation.'}:{}),items:rows};
 }
 
-// Every write of the call wants to wake the enrichment drain; the call asks once, when its writes are done. A call cut
-// short leaves the wake to the scheduled reconcile.
 async function packetRun(confirmation,rawEnv,stored){
- const env={...packetScope(rawEnv),deferredWake:{wanted:false}};
- try{return await packetWrite(confirmation,env,stored);}
- finally{
-  if(env.deferredWake.wanted&&typeof CatalogEnrichmentRunner!=='undefined')try{
-   if(await CatalogEnrichmentRunner.hasRunnable(env,{now:new Date().toISOString()}))await CatalogEnrichmentRunner.kick({...env,deferredWake:null});
-  }catch{/* the reconcile recovers a lost wake */}
- }
+ return CallBudget.withOneWake(packetScope(rawEnv),env=>packetWrite(confirmation,env,stored));
 }
 
 async function packetWrite(confirmation,env,stored){

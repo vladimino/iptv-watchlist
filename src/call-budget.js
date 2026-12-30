@@ -8,3 +8,15 @@ export function callBudget({queries,ms,started=Date.now()}){
   return true;
  }};
 }
+
+// AIR-1289 / AIR-1260: every write of such a call wants to wake the enrichment drain; the call asks once, when its writes are done, also after an early stop or a
+// throw. A call cut short leaves the wake to the scheduled reconcile. `run` gets the env whose writers only mark the wish (`env.deferredWake`).
+export async function withOneWake(rawEnv,run){
+ const env={...rawEnv,deferredWake:{wanted:false}};
+ try{return await run(env);}
+ finally{
+  if(env.deferredWake.wanted&&typeof CatalogEnrichmentRunner!=='undefined')try{
+   if(await CatalogEnrichmentRunner.hasRunnable(env,{now:new Date().toISOString()}))await CatalogEnrichmentRunner.kick({...env,deferredWake:null});
+  }catch{/* the reconcile recovers a lost wake */}
+ }
+}
