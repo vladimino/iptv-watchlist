@@ -21,6 +21,11 @@ const migration=fs.readFileSync('migrations/0056_identity_evidence_commit_witnes
  const used=new Set();
  for(const [,source] of text)for(const m of source.matchAll(/writer:\s*'(resolver_chunk|owner|discovery_identity_correct|discovery_identity_revoke|discovery_reconsider|catalog_policy_exclude|import)'/g))used.add(m[1]);
  for(const writer of used)assert.ok(writer in HISTORY_WRITER_CONTROL,'a history writer value of the code is in the closed map: '+writer);
+ // Every writer an owner step hands to the history (`{lease,writer:'…'}`), whatever its name: a new name must enter the map, and one the trigger would not consume a witness for
+ // cannot be added unnoticed (the owner's «Не фильм» and «Это фильм» wrote names outside it and failed under an active writer).
+ const handed=[...text.values()].flatMap(source=>[...source.matchAll(/\blease\s*,\s*writer\s*:\s*'([a-z_]+)'/g)].map(m=>m[1]));
+ assert.ok(handed.length>=6,'the owner writes are found');
+ for(const writer of handed)assert.ok(Object.hasOwn(HISTORY_WRITER_CONTROL,writer),'an owner write hands a history writer of the closed map: '+writer);
  // The writer vocabulary the database knows (the CHECK on the table), minus the two deliberately ungated ones, is exactly the fenced map.
  const known=[...new Set(fs.readdirSync('migrations').filter(n=>/^\d{4}_.*\.sql$/.test(n)).map(n=>fs.readFileSync('migrations/'+n,'utf8')).join('\n').match(/writer IN \('resolver_chunk'[^)]*\)/g)||[])];
  assert.ok(known.length>=1,'the history writer vocabulary is a CHECK of the schema');

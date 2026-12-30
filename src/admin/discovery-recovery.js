@@ -308,6 +308,14 @@ function drLeaseReadable(value){
  return !!value&&typeof value==='object'&&!Array.isArray(value)&&typeof value.id==='string'&&value.id.length>0&&typeof value.expiresAt==='number'&&Number.isFinite(value.expiresAt)&&value.expiresAt>=0;
 }
 function drRefused(refusal,status,extra={}){return json({error:refusal,refusal,...extra},status);}
+// The 503 of a failed owner write keeps its answer closed; the Worker log names the failure: the action, the error codes and the first messages of its cause chain (D1 and
+// invariant texts, bounded), never the request, a key, a title or a header.
+function drFailed(action,error){
+ const chain=[];
+ for(let item=error;item&&chain.length<3;item=item.cause)chain.push({code:typeof item.code==='string'?item.code:null,message:String(item.message??item).slice(0,200)});
+ console.log(JSON.stringify({event:'discovery_recovery_failed',action,chain}));
+ return drRefused('storage_unavailable',503);
+}
 
 // Each write is split in two: the browser route checks (Access assertion, Origin, action header) and a `*Apply(env,body)` writer that the MCP admin actions call after the Worker verified the owner.
 async function drConfirm(request,env,url){
@@ -1162,7 +1170,7 @@ async function adminIsFilmRoute(request,env,url){
   if(body.isFilm)delete carried.ownerNotFilm;
   // A fresh, immediately actionable decision either way: a chunk searches it once it is in the current window, or screens it again after an undo.
   const next={status:'needs_verification',attempts:0,checkedAt:at,...carried,...(body.isFilm?{ownerIsFilm:{at}}:{})};
-  const wrote=await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next}},{lease,writer:'owner_is_film'});
+  const wrote=await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next}},{lease,writer:'discovery_reconsider'});
   if(!wrote.written.includes(key))return drRefused('record_changed',409);
   return json({...(await ifRead(env,key)).body,changed:true});
  }finally{await releaseDiscoveryLease(env,lease);}
@@ -1178,6 +1186,9 @@ async function adminNotFilmRoute(request,env,url){
 }
 // The write behind the route above and behind the MCP action `discovery_not_film`.
 async function notFilmApply(env,body){
+ try{return await notFilmWrite(env,body);}catch(error){return drFailed('not-film',error);}
+}
+async function notFilmWrite(env,body){
  const key=drKey(body?.key);
  if(!key||typeof body.notFilm!=='boolean'||typeof body.expectedDecisionHash!=='string')return drRefused('invalid_request',400);
  if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
@@ -1202,7 +1213,7 @@ async function notFilmApply(env,body){
    const {ownerNotFilm,...current}=ownerMarkerCarry(previous);
    next={...(ownerNotFilm.previous||{status:'needs_verification',attempts:0,checkedAt:at}),...current};
   }
-  const write=async value=>(await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next:value}},{lease,writer:'owner_not_film'})).written.includes(key);
+  const write=async value=>(await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next:value}},{lease,writer:'discovery_reconsider'})).written.includes(key);
   let done=await write(next);
   // The programme moved on since the mark: the old evidence key no longer fits, so the decision returns without it and without its holds.
   if(!done&&!body.notFilm){const {evidenceKey,terminalReason,retryAt,...rest}=next;next=rest;done=await write(next);}
@@ -1212,34 +1223,34 @@ async function notFilmApply(env,body){
 }
 async function adminDiscoveryReconsiderRoute(request,env,url){
  const action=url.pathname.slice('/api/admin/discovery-recovery/'.length);
- if(action==='is-film'){try{return await adminIsFilmRoute(request,env,url);}catch{return drRefused('storage_unavailable',503);}}
- if(action==='not-film'){try{return await adminNotFilmRoute(request,env,url);}catch{return drRefused('storage_unavailable',503);}}
+ if(action==='is-film'){try{return await adminIsFilmRoute(request,env,url);}catch(error){return drFailed(action,error);}}
+ if(action==='not-film'){try{return await adminNotFilmRoute(request,env,url);}catch(error){return drFailed(action,error);}}
  if(action==='receipt')return request.method==='GET'?await drReceipt(env,url):adminError('method_not_allowed',405);
  if(action==='identity-receipt')return request.method==='GET'?await diReceipt(env,url):adminError('method_not_allowed',405);
  if(action==='identity-confirm'||action==='identity-correct'){
   if(request.method!=='POST')return adminError('method_not_allowed',405);
   try{return action==='identity-confirm'?await diConfirm(request,env,url):await diExecute(request,env,url);}
-  catch{return drRefused('storage_unavailable',503);}
+  catch(error){return drFailed(action,error);}
  }
  if(action==='added-film-remove'&&typeof addFilmRemoveRoute==='function')return await addFilmRemoveRoute(request,env,url);
  if(action==='group-preview'||action==='group-receipt'||action==='group-confirm'||action==='group-execute')return await adminIdentityGroupRoute(request,env,url,action);
  if(action==='revoke-preview'){
   if(request.method!=='GET')return adminError('method_not_allowed',405);
-  try{return await dvPreview(request,env,url);}catch{return drRefused('storage_unavailable',503);}
+  try{return await dvPreview(request,env,url);}catch(error){return drFailed(action,error);}
  }
  if(action==='revoke-confirm'||action==='revoke-execute'){
   if(request.method!=='POST')return adminError('method_not_allowed',405);
   try{return action==='revoke-confirm'?await dvConfirm(request,env,url):await dvExecute(request,env,url);}
-  catch{return drRefused('storage_unavailable',503);}
+  catch(error){return drFailed(action,error);}
  }
  if(action==='policy-exclude'){
   if(request.method==='GET')return await pePreview(request,env,url);
   if(request.method!=='POST')return adminError('method_not_allowed',405);
   try{return await peExecute(request,env,url);}
-  catch{return drRefused('storage_unavailable',503);}
+  catch(error){return drFailed(action,error);}
  }
  if(action!=='confirm'&&action!=='reconsider')return adminError('not_found',404);
  if(request.method!=='POST')return adminError('method_not_allowed',405);
  try{return action==='confirm'?await drConfirm(request,env,url):await drExecute(request,env,url);}
- catch{return drRefused('storage_unavailable',503);}
+ catch(error){return drFailed(action,error);}
 }
