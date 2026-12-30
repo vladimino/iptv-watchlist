@@ -294,7 +294,7 @@ flowchart TD
 **Film aggregate consumer (E5a).** The read of the diagram above is also the `availability` section of the Film aggregate, over the resolution the request already holds (`src/availability-section.js`; [contract](../reference/api/film-aggregate.md#availability-by-filmid-adr-0248)). Neither the aggregate nor the sections of the typed Film read (`src/film-page-sections.js`: permanent film page, Admin card, AIR-1055, with the ADR 0267 carry-over) reads show rows by `storageIds`.
 
 
-**Admin snapshot consumer (E5e): switched.** No answer built from the Admin snapshot uses a show field, so it reads the sealed document. The [availability reference](../reference/domain/film-availability.md) lists every reader. No boundary of the diagrams changes.
+**Admin (E5e): no document read.** The Admin snapshot is removed and no Admin answer reads the programme document: the publication gives Admin the run id and its membership ([ADR 0273](../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) amendment 9). The [availability reference](../reference/domain/film-availability.md) lists every reader.
 
 **Predictions priority consumer (E5b): dormant.** The Hot priority and the earliest start also exist as relations over the same rows by `film.id` (`src/film-prediction-availability-provider.js`; [contract](../reference/domain/film-availability.md)). It is not in the bundle and nothing calls it: Predictions ranks from the completed programme, so no boundary of the diagrams changes until the Predictions cutover.
 
