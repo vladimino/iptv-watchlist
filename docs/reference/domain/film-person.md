@@ -254,7 +254,7 @@ When that lid is on neither current list and has no usable cache, the enrichment
 
 The Film metadata domain holds, apart from the lifecycle dimensions, the TMDB release date and status of a Film (`film_release`), written only by Catalog Enrichment (`src/film-release.js`). A movie gives `release_date` and `status`; a TV-backed Film gives `first_air_date` and series status. A missing value stays missing; no date is built from a year, and the Film's year stays independent. `source` and `source_id` name the TMDB record observed.
 
-The state is computed at read time by `releaseState`, on the Europe/Madrid day: a date today or earlier is `released`, a later one `unreleased`; without a date `Released` (movie) or `Returning Series` / `Ended` (TV) is `released`, `Rumored`, `Planned`, `In Production`, `Post Production` and `Pilot` are `unreleased`, anything else is `unknown`. Consumers read through `readFilmReleaseStates(env, filmIds, {now})`: every requested id gets an entry, and no stored row (or no schema) is `unknown`. The facts do not enter prediction input or freshness.
+The state is computed at read time by `releaseState`, on the Europe/Madrid day: a date today or earlier is `released`, a later one `unreleased`; without a date `Released` (movie) or `Returning Series` / `Ended` (TV) is `released`, `Rumored`, `Planned`, `In Production`, `Post Production` and `Pilot` are `unreleased`, anything else is `unknown`. Consumers read through `readFilmReleaseStates(env, filmIds, {now})`: every requested id gets an entry, and no stored row (or no schema) is `unknown`, as are facts of a TMDB id the Film no longer holds (checked on read). The facts do not enter prediction input or freshness.
 
 ## Lifecycle dimensions and transition rules
 

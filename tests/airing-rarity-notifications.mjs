@@ -32,7 +32,7 @@ let worlds=0;
 // A world with marked publications for 90 days, a silent baseline at NOW-6h and, unless stated, a completed fill and an activation at NOW-5h.
 async function world({carrier=true,activated=true,filled=true,setup=()=>{}}={}){
  const file=path.join(root,'w-'+(worlds++)+'.sqlite');
- migratedCopy(file);
+ migratedCopy(file,121);  // the predecessor of 0122: the tables are added below, or absent
  exec(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
   +"UPDATE published_epg_authority SET mode='d1',cutover='open',generation=5;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;"
   +['A','B'].map(stage=>insert('personal_stage',{stage,state:'open',generation:1,flip_generation:1,updated_at:T})).join('')+(carrier?CARRIER:''));

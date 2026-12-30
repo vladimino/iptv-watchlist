@@ -136,7 +136,15 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  const lost=upstream();
  await run(w,lost,()=>new Date(Date.parse(clock())+3*3600000).toISOString());
  assert.equal(releases(w.file).filter(row=>row.film_id==='film:tmdb:3').length,0);
- assert.equal(parts(w.file)[2].recheck_at,null);
+ assert.ok(parts(w.file)[2].recheck_at>clock(),'kept on the lane for a returning id');
+ // the id returns: the closed row reopens and the facts are asked again
+ exec(w.file,"UPDATE film_external_id SET trusted=1 WHERE film_id='film:tmdb:3'");
+ await run(w,upstream(),()=>new Date(Date.parse(clock())+6*3600000).toISOString());
+ assert.equal(releases(w.file).filter(row=>row.film_id==='film:tmdb:3').length,1,'a returning movie id is observed again');
+ assert.ok(parts(w.file)[2].recheck_at,'and rechecked until released');
+ // a corrected id TMDB does not know: the old id's facts are not readable
+ exec(w.file,"UPDATE film_external_id SET value='404404' WHERE film_id='film:tmdb:1'");
+ assert.equal((await R.readFilmReleaseStates(w.env,['film:tmdb:1'],{now:T})).get('film:tmdb:1').state,'unknown');
 }
 
 // an existing Film: only a catch-up pass seeds it (Watchlist at once, the rest spread), and a TV-backed Film is asked by its TV id
@@ -163,6 +171,16 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  ]);
  assert.ok(up.tmdb().some(url=>url.endsWith('/3/tv/12')));
  assert.equal((await R.readFilmReleaseStates(w.env,['film:lb:tv'],{now:T})).get('film:lb:tv').state,'released');
+ // a TV-backed Film that loses its id and gets it back
+ const dueNow="UPDATE catalog_enrichment_state SET recheck_at='2026-01-01T00:00:00.000Z' WHERE part='release' AND film_id='film:lb:tv'";
+ const tvRow=()=>parts(w.file).find(row=>row.film_id==='film:lb:tv');
+ exec(w.file,"UPDATE film_external_id SET trusted=0 WHERE film_id='film:lb:tv' AND scheme='tmdb_tv';"+dueNow);
+ await run(w,upstream());
+ assert.equal(releases(w.file).some(row=>row.film_id==='film:lb:tv'),false);
+ assert.ok(tvRow().recheck_at>clock());
+ exec(w.file,"UPDATE film_external_id SET trusted=1 WHERE film_id='film:lb:tv' AND scheme='tmdb_tv'");
+ await run(w,upstream(),()=>new Date(Date.parse(clock())+8*86400000).toISOString());
+ assert.equal((await R.readFilmReleaseStates(w.env,['film:lb:tv'],{now:T})).get('film:lb:tv').date,'2015-04-01','a returning TV id is observed again');
  // a merge deletes the retired Film row and its facts
  exec(w.file,"DELETE FROM catalog_enrichment_state WHERE film_id='film:lb:tv';DELETE FROM film_external_id WHERE film_id='film:lb:tv';DELETE FROM film WHERE id='film:lb:tv'");
  assert.equal(releases(w.file).length,1);

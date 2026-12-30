@@ -41,12 +41,12 @@ export async function releaseReady(env){
  return readSchemaFact(db,'film_release',async()=>!!await one(db,"SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_release'"));
 }
 
-// The read contract for consumers. -> Map filmId -> {state,date,status,source,observedAt}: every requested id has an entry; no stored row (or no schema) is `unknown` with null facts. Writes nothing.
+// The read contract for consumers. -> Map filmId -> {state,date,status,source,observedAt}: every requested id has an entry; no stored row (or no schema), or facts of an id the Film no longer holds, is `unknown` with null facts. Writes nothing.
 export async function readFilmReleaseStates(env,filmIds,{now=new Date().toISOString()}={}){
  const ids=[...new Set((filmIds||[]).filter(Boolean))],today=madridToday(Date.parse(now));
  const out=new Map(ids.map(id=>[id,{state:'unknown',date:null,status:null,source:null,observedAt:null}]));
  if(!ids.length||!await releaseReady(env))return out;
- for(const row of await many(database(env),'SELECT film_id,source,release_date,release_status,observed_at FROM film_release WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)])){
+ for(const row of await many(database(env),"SELECT r.film_id,r.source,r.release_date,r.release_status,r.observed_at FROM film_release r WHERE r.film_id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=r.film_id AND e.scheme=CASE r.source WHEN 'tmdb_tv' THEN 'tmdb_tv' ELSE 'tmdb' END AND e.value=r.source_id AND e.trusted=1 AND e.conflicting=0)",[JSON.stringify(ids)])){
   const facts={date:row.release_date??null,status:row.release_status??null,source:row.source};
   out.set(row.film_id,{state:releaseState(facts,today),...facts,observedAt:row.observed_at});
  }
@@ -54,6 +54,7 @@ export async function readFilmReleaseStates(env,filmIds,{now=new Date().toISOStr
 }
 
 // ---- writing ----
+const CLOSED='none';
 const keyOf=anchor=>anchor?(anchor.scheme==='tmdb_tv'?'tv:':'movie:')+anchor.value:null;
 const ROW="film_id=? AND part='release' AND source='tmdb' AND slot=0";
 const fence=({leaseId,generation,now})=>{const lease=Plan.leaseGuard(leaseId,now),control=Plan.controlGuard(generation);return {sql:lease.sql+' AND '+control.sql,params:[...lease.params,...control.params]};};
@@ -68,7 +69,8 @@ export async function releaseAnchor(env,filmId,anchors){
 // The planner's part of the lifecycle: a Film with an anchor has the row; a row of another anchor is asked again. The first question waits for the next hour, so the producer's own TMDB answer comes first.
 export async function ensureReleaseRow(env,{filmId,anchor,row,leaseId,generation,now}){
  const key=keyOf(anchor);
- if(row?row.status==='complete'&&(row.anchor===null||row.anchor===key):!anchor)return;
+ // `none` marks a row closed for want of an id, so a returning id reopens it; a catch-up seeded row (anchor NULL) is left to the lane
+ if(row?row.status==='complete'&&(row.anchor===null||row.anchor===key||(!key&&row.anchor===CLOSED)):!anchor)return;
  // a lost id has nothing to wait for: the lane drops its facts at once
  const guard=fence({leaseId,generation,now}),at=key?nextHour(Date.parse(now)):now;
  await database(env).prepare(`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,anchor,due_since,updated_at,recheck_at) SELECT ?,'release','tmdb',0,'complete',?,?,?,? WHERE ${guard.sql} ON CONFLICT(film_id,part,source,slot) DO UPDATE SET status='complete',reason=NULL,anchor=excluded.anchor,failures=0,retry_at=NULL,recheck_at=excluded.recheck_at,updated_at=excluded.updated_at`)
@@ -106,9 +108,9 @@ export async function recheckRelease(env,{row,leaseId,generation,now,fetchImpl,c
  const claims=await many(db,"SELECT e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id=? AND e.scheme='tmdb' AND e.trusted=1",[filmId]);
  const anchor=await releaseAnchor(env,filmId,Plan.computeAnchors(claims.map(item=>({scheme:item.scheme,value:item.value,trusted:item.trusted,conflicting:item.conflicting,otherOwner:!!item.other_owner,retired:!!item.retired}))));
  if(!anchor){
-  // no id left to ask: facts of an id the Film no longer holds are not its facts
+  // no id to ask: facts of an id the Film no longer holds are not its facts. The row stays on the lane (no TMDB call), because a returning TV id emits no signal that would plan the Film
   const guard=fence(ctx);
-  await db.batch([db.prepare(`DELETE FROM film_release WHERE film_id=? AND ${guard.sql}`).bind(filmId,...guard.params),db.prepare(`UPDATE catalog_enrichment_state SET anchor=NULL,recheck_at=NULL,updated_at=? WHERE ${ROW} AND ${guard.sql}`).bind(now,filmId,...guard.params)]);
+  await db.batch([db.prepare(`DELETE FROM film_release WHERE film_id=? AND ${guard.sql}`).bind(filmId,...guard.params),db.prepare(`UPDATE catalog_enrichment_state SET anchor=?,recheck_at=?,updated_at=? WHERE ${ROW} AND ${guard.sql}`).bind(CLOSED,after(now,UPCOMING_RECHECK_MS),now,filmId,...guard.params)]);
   return 'closed';
  }
  const answer=await fetchRelease(env,{id:anchor.value,tv:anchor.scheme==='tmdb_tv',coordinator,fetchImpl});

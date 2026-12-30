@@ -36,7 +36,7 @@ const dayKey=n=>addDays('2027-03-01',-n);
 let worlds=0;
 function world({carrier=true,filled=true,started=true}={}){
  const file=path.join(root,'w-'+(worlds++)+'.sqlite');
- migratedCopy(file);
+ migratedCopy(file,121);  // the predecessor of 0122: the tables are added below, or absent
  exec(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
   +"UPDATE published_epg_authority SET mode='d1',cutover='open',generation=5;"+(carrier?CARRIER:''));
  let runs=0,pinned=null;

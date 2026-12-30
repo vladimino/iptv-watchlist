@@ -16,7 +16,7 @@ No bulk run. The producer step gives a `release` row to every Film it plans (new
 | no date | 30 days |
 | date more than 180 days old and not confirmed, or no date and a year before last year | 180 days |
 
-Times are rounded up to the hour. The lane runs only when no other enrichment work is runnable, 10 rows at a time, so a long backlog delays it. A transport outcome postpones every due row by an hour; a 404 or unreadable answer backs that row off (1, 2, 4 ... 64 days). Removed Films and identity disagreements are postponed 7 days. A Film with no TMDB id left loses its stored facts.
+Times are rounded up to the hour. The lane runs only when no other enrichment work is runnable, 10 rows at a time, so a long backlog delays it. A transport outcome postpones every due row by an hour; a 404 or unreadable answer backs that row off (1, 2, 4 ... 64 days). Removed Films and identity disagreements are postponed 7 days. A Film with no TMDB id left loses its stored facts; its row keeps a weekly check without a TMDB request, so a returning id is picked up (a movie id at once, when the Film is planned). A read never returns facts of an id the Film no longer holds.
 
 ## Backfill of existing Films (owner operation, not authorized by a deploy)
 
