@@ -600,6 +600,12 @@ export const FILES={
  "ci-telemetry.mjs": {
   "suite": "core"
  },
+ "ci-shards.mjs": {
+  "suite": "core"
+ },
+ "refit-core-weights.mjs": {
+  "suite": "core"
+ },
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },

@@ -97,7 +97,7 @@ for(const file of parked){
  assert.match(FILES[file].parked,/Return condition: AIR-948 resumed or an owner decision/,file+' names its return condition');
  assert.ok(!night.includes(file)&&!all.includes(file)&&!core.includes(file),file+' runs in no suite');
 }
-for(const count of [1,3]){
+for(const count of [1,3,4]){
  const parts=[];
  for(let index=1;index<=count;index++)parts.push(...filesOf(planTests({directory:'tests',suite:'core',shard:{index,count}})));
  assert.deepEqual(parts.sort(),core,`core shards of ${count} cover the core suite once`);

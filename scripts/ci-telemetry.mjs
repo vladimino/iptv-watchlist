@@ -6,7 +6,16 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
-export const CORE_JOBS=Object.freeze(['Test and build','Test shard 2 of 3','Test shard 3 of 3']);
+// Runs up to the four-shard change have the first three jobs only; the "of 3" names are kept because they are required checks.
+export const CORE_JOBS=Object.freeze(['Test and build','Test shard 2 of 3','Test shard 3 of 3','Test shard 4 of 4']);
+export const LEGACY_CORE_JOBS=Object.freeze(CORE_JOBS.slice(0,3));
+const FOURTH=CORE_JOBS[3];
+// Creation time of the oldest known run that has the fourth job. A later run without it lacks a shard; it is not an old three-shard run.
+export function fourShardsSince(entries){
+ const times=entries.filter(e=>(e.jobs||[]).some(j=>j.name===FOURTH)).map(e=>Date.parse(e.run.created_at));
+ return times.length?Math.min(...times):null;
+}
+
 export const TEST_STEP='Run tests';
 export const THRESHOLDS=Object.freeze({r1MaxShardMeanSeconds:600,r1MedianPrFeedbackSeconds:720,r2ShardSumSeconds:1600,window:20});
 
@@ -26,12 +35,14 @@ export function latestJobs(jobs){
 const testStep=job=>(job.steps||[]).find(step=>step.name===TEST_STEP);
 
 // A "core run" for R1/R2: every core job's latest `Run tests` step finished with success (a failed or cancelled shard stops early and would understate time).
-export function coreRun(entry){
+export function coreRun(entry,{since=null}={}){
  const {run,jobs}=entry;
  if(!jobs||run.conclusion!=='success')return null;
  const latest=latestJobs(jobs);
+ const names=latest.has(FOURTH)?CORE_JOBS:LEGACY_CORE_JOBS;
+ if(names===LEGACY_CORE_JOBS&&since!==null&&Date.parse(run.created_at)>=since)return null;
  const shards=[];
- for(const name of CORE_JOBS){
+ for(const name of names){
   const job=latest.get(name),step=job&&testStep(job);
   if(!step||step.conclusion!=='success')return null;
   const seconds=sec(step.started_at,step.completed_at);
@@ -39,7 +50,7 @@ export function coreRun(entry){
   shards.push({name,job,seconds});
  }
  const attemptStart=run.run_started_at||run.created_at;
- const feedback=sec(attemptStart,CORE_JOBS.map(n=>latest.get(n).completed_at).sort().at(-1));
+ const feedback=sec(attemptStart,names.map(n=>latest.get(n).completed_at).sort().at(-1));
  const queue=Math.max(...shards.map(s=>sec(s.job.created_at,s.job.started_at)??0));
  const pre=shards.map(s=>{const steps=s.job.steps||[];const i=steps.findIndex(x=>x.name===TEST_STEP);return sum(steps.slice(0,i).map(x=>sec(x.started_at,x.completed_at)??0));});
  return {id:run.id,event:run.event,branch:run.head_branch,attempt:run.run_attempt,url:run.html_url,created:run.created_at,shards:shards.map(s=>s.seconds),max:Math.max(...shards.map(s=>s.seconds)),sum:sum(shards.map(s=>s.seconds)),feedback,wall:sec(attemptStart,run.updated_at),queue,preTest:pre,shardJobs:shards.map(s=>s.job)};
@@ -48,8 +59,9 @@ export function coreRun(entry){
 // Runs are newest first. The window is the newest `window` core runs; the sample span is every run from the newest back to the oldest window run.
 export function analyze(bundle,{window=THRESHOLDS.window}={}){
  const runs=[...bundle.runs].sort((a,b)=>Date.parse(b.run.created_at)-Date.parse(a.run.created_at));
+ const since=fourShardsSince(runs);
  const win=[];let spanEnd=-1;
- for(let i=0;i<runs.length&&win.length<window;i++){const c=coreRun(runs[i]);if(c){win.push(c);spanEnd=i;}}
+ for(let i=0;i<runs.length&&win.length<window;i++){const c=coreRun(runs[i],{since});if(c){win.push(c);spanEnd=i;}}
  const span=spanEnd<0?[]:runs.slice(0,spanEnd+1);
  const counts={runs:span.length,success:0,failure:0,cancelled:0,other:0,rerunRuns:0,cancelledSuperseded:0,coreFailureRuns:0};
  for(const {run} of span){
@@ -122,10 +134,10 @@ export function render(a,{repo='',generated=''}={}){
  const st=x=>x.triggered?'TRIGGERED (review, not a gate)':'not triggered';
  L.push(`| R1 mean of per-run max shard (${a.window.length} runs) | ${fmt(t.r1ShardMean.value)} s | > ${t.r1ShardMean.threshold} s | ${st(t.r1ShardMean)} |`);
  L.push(`| R1 median PR feedback (${t.r1PrFeedbackMedian.n} PR runs in window) | ${fmt(t.r1PrFeedbackMedian.value)} s (${mmss(t.r1PrFeedbackMedian.value)}) | > ${t.r1PrFeedbackMedian.threshold} s (12 min) | ${st(t.r1PrFeedbackMedian)} |`);
- L.push(`| R2 mean of per-run sum of three shards | ${fmt(t.r2ShardSumMean.value)} s (median ${fmt(t.r2ShardSumMean.median)}, max ${fmt(t.r2ShardSumMean.max)}) | > ${t.r2ShardSumMean.threshold} s | ${st(t.r2ShardSumMean)} |`);
+ L.push(`| R2 mean of per-run sum of the core shards | ${fmt(t.r2ShardSumMean.value)} s (median ${fmt(t.r2ShardSumMean.median)}, max ${fmt(t.r2ShardSumMean.max)}) | > ${t.r2ShardSumMean.threshold} s | ${st(t.r2ShardSumMean)} |`);
  L.push('','R3 (T1, T2 and T3 delivered or closed, and R1 or R2 holds) and R4 (owner reports latency) are not computable from CI data.','');
- L.push('## Window: `Run tests` step per shard (seconds)','','| Run | Event | Attempt | Shard 1 | Shard 2 | Shard 3 | Max | Sum | PR/core feedback | Queue (max) |','| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
- for(const r of a.window)L.push(`| [${r.id}](${r.url}) | ${r.event} | ${r.attempt} | ${r.shards.join(' | ')} | ${r.max} | ${r.sum} | ${mmss(r.feedback)} | ${r.queue} s |`);
+ L.push('## Window: `Run tests` step per shard (seconds)','','| Run | Event | Attempt | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Max | Sum | PR/core feedback | Queue (max) |','| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+ for(const r of a.window)L.push(`| [${r.id}](${r.url}) | ${r.event} | ${r.attempt} | ${CORE_JOBS.map((_,i)=>r.shards[i]??'n/a').join(' | ')} | ${r.max} | ${r.sum} | ${mmss(r.feedback)} | ${r.queue} s |`);
  L.push('',`Mean per-run max ${fmt(t.r1ShardMean.value)} s; mean per-run sum ${fmt(t.r2ShardSumMean.value)} s; feedback (attempt start to last core job end) mean ${fmt(a.feedbackAll.mean)} s, median ${fmt(a.feedbackAll.median)} s over all window runs; queue (job created to started, worst shard) mean ${fmt(a.queue.mean,1)} s, max ${a.queue.max} s.`,'');
  L.push('## Setup and build steps (mean seconds over the window)','','| Job | Step | Mean | Max |','| --- | --- | --- | --- |');
  for(const [job,o] of Object.entries(a.steps))for(const [name,v] of Object.entries(o))if(name!==TEST_STEP&&v.mean>=1)L.push(`| ${job} | ${name} | ${fmt(v.mean,1)} | ${v.max} |`);
@@ -169,8 +181,10 @@ export function collect({repo,window,maxRuns,logsFor,api=ghJson,apiText=ghText})
   const entry={run,jobs:null};
   if(wantJobs){entry.jobs=(api(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`).jobs||[]).map(slimJob);}
   bundle.runs.push(entry);
-  if(entry.jobs&&coreRun(entry)){
-   qualified++;
+  const since=fourShardsSince(bundle.runs);
+  if(entry.jobs&&coreRun(entry,{since})){
+   // Recounted, not incremented: an older run with four shards can disqualify a newer one that lacks a shard.
+   qualified=bundle.runs.filter(e=>e.jobs&&coreRun(e,{since})).length;
    if(logged<logsFor){logged++;for(const job of entry.jobs){if(!CORE_JOBS.includes(job.name))continue;try{const p=parseJobLog(apiText(`repos/${repo}/actions/jobs/${job.id}/logs`));bundle.logs[job.id]=p;}catch{/* log expired or unavailable */}}}
   }
   // keep one older run so the span ends exactly at the window edge

@@ -127,7 +127,7 @@ This is the exact, bounded, read-only package of [#1087](https://github.com/vlad
 
 **Scoped smoke after an activation deploy** (a separate GO; the ids are named by the owner and never written to a public page): `found` by `tmdb_<n>` `200`, `found` by lid `200`, a `redirected` Film `200`, an unknown `tmdb_999999999` `404`, a malformed id `not a lid!` `400`, a duplicate `id=a&id=b` `400`, no id `400`, `POST` `405`; plus the rejection checks (no, expired and wrongly scoped credential: refused at the edge, and the Worker-side `403`/`503` if the check is kept), recorded as status classes only. The per-request statement count is **not yet verified as observable** (see the statement count method below); it is not claimed as confirmed by telemetry. No body is exported.
 
-**Rollback plan.** Code only: revert the activation PR's merge commit and deploy (the deploy needs the three core test jobs); the Worker then serves no route and no readiness. It does not revert R2 or D1 data, authority markers, Access configuration, secrets, flags or Task schedules, none of which the activation touches, and there is no data to undo: the route writes nothing. A rolled-back activation never starts AIR-666.
+**Rollback plan.** Code only: revert the activation PR's merge commit and deploy (the deploy needs all core test jobs); the Worker then serves no route and no readiness. It does not revert R2 or D1 data, authority markers, Access configuration, secrets, flags or Task schedules, none of which the activation touches, and there is no data to undo: the route writes nothing. A rolled-back activation never starts AIR-666.
 
 ## The smoke after the activation deploy (separate owner GO, read-only)
 

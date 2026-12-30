@@ -365,7 +365,7 @@ fs.unlinkSync(me);`;
     const inCohort = file => !serialFiles.includes(file) && (isMutation(file) || weightOf(file) >= HEAVY_MIN_WEIGHT);
     const pressureOf = file => weightOf(file) * (isMutation(file) ? HEAVY_MUTATION_PRESSURE : 1);
     const heaviestMutation = Object.entries(WEIGHTS).filter(entry => isMutation(entry[0])).sort((a, b) => b[1] - a[1]).slice(0, 2).map(entry => entry[0]);
-    // The contract holds for the two shards the suite used first and for the three it runs in CI now (a third shard gives each runner real margin under the 180 s gate).
+    // The contract holds for the two shards the suite used first and for three. CI runs only the core suite, over four shards; that plan is checked below.
     for (const count of [2, 3]) {
       const parts = Array.from({length: count}, (_, index) => planTests({directory: 'tests', suite: 'all', shard: {index: index + 1, count}}));
       const filesOf = part => [...part.parallel, ...part.serial];
@@ -404,24 +404,27 @@ fs.unlinkSync(me);`;
       const coreWhole = planTests({directory: 'tests', suite: 'core'});
       const coreWeight = file => CORE_WEIGHTS[file] ?? DEFAULT_WEIGHT;
       const coreLightest = Math.min(...Object.values(CORE_WEIGHTS));
-      const coreParts = [1, 2, 3].map(index => planTests({directory: 'tests', suite: 'core', shard: {index, count: 3}}));
-      const coreFiles = part => [...part.parallel, ...part.serial];
-      assert.deepEqual(coreParts.flatMap(coreFiles).sort(), [...coreWhole.parallel, ...coreWhole.serial].sort(), 'the three core shards are the core suite, once');
-      const coreLoad = coreParts.map(part => coreFiles(part).reduce((sum, file) => sum + coreWeight(file), 0));
-      const coreOffsetLoad = coreLoad.map((value, index) => index === 0 ? value + FIRST_SHARD_OFFSET : value);
-      assert.ok(Math.max(...coreOffsetLoad) - Math.min(...coreOffsetLoad) <= coreLightest, `core shards carry the same weight, shard 1 less by the offset: ${coreLoad.join(' vs ')} (offset ${FIRST_SHARD_OFFSET})`);
-      assert.ok(Math.min(...coreLoad.slice(1)) - coreLoad[0] >= FIRST_SHARD_OFFSET - coreLightest, `core shard 1 carries less weight than the others: ${coreLoad.join(' vs ')}`);
-      const coreSerial = ['local-dev-smoke.mjs', 'sqlite-session-semantics.mjs'].map(file => coreParts.findIndex(part => part.serial.includes(file)));
-      assert.ok(coreSerial.every(owner => owner >= 0), 'every serial-only file is in a core shard');
-      assert.notEqual(coreSerial[0], coreSerial[1], 'the two serial-only files are in different core shards');
-      assert.ok(coreParts.every(part => !coreFiles(part).some(file => /-mutation\.mjs$/.test(file))), 'core shards contain no mutant-kill files');
-      const coreCohort = part => coreFiles(part).filter(file => !serialFiles.includes(file) && coreWeight(file) >= HEAVY_MIN_WEIGHT);
-      const corePressure = coreParts.map(part => coreCohort(part).reduce((sum, file) => sum + coreWeight(file), 0));
-      const coreCredited = corePressure.map((value, index) => index === 0 ? value - CORE_FIRST_SHARD_HEAVY_CREDIT : value);
-      // AIR-521: deleting the canary suites (the 22-unit epg-diagnostic-run was a heavy-cohort file) left 11 heavy files, so the greedy deal is discrete-limited to 124/113/97 (about 15%); 0.08 was reachable only with that file. Scheduling heuristic only: real shard time is gated by CI.
-      const coreMeanPressure = corePressure.reduce((a, b) => a + b, 0) / 3;
-      assert.ok(Math.max(...coreCredited) - Math.min(...coreCredited) <= 0.16 * coreMeanPressure, `core heavy-file pressure is spread once shard 1's core credit is counted: ${corePressure.join(' vs ')} (credit ${CORE_FIRST_SHARD_HEAVY_CREDIT})`);
-      assert.deepEqual(planTests({directory: 'tests', suite: 'core', shard: {index: 2, count: 3}}), coreParts[1], 'the core split does not depend on who asks');
+      // CI runs four shards; three stays covered because the plan must hold for a neighbouring count too.
+      for (const count of [3, 4]) {
+        const coreParts = Array.from({length: count}, (_, index) => planTests({directory: 'tests', suite: 'core', shard: {index: index + 1, count}}));
+        const coreFiles = part => [...part.parallel, ...part.serial];
+        assert.deepEqual(coreParts.flatMap(coreFiles).sort(), [...coreWhole.parallel, ...coreWhole.serial].sort(), `the ${count} core shards are the core suite, once`);
+        const coreLoad = coreParts.map(part => coreFiles(part).reduce((sum, file) => sum + coreWeight(file), 0));
+        const coreOffsetLoad = coreLoad.map((value, index) => index === 0 ? value + FIRST_SHARD_OFFSET : value);
+        assert.ok(Math.max(...coreOffsetLoad) - Math.min(...coreOffsetLoad) <= coreLightest, `${count} core shards carry the same weight, shard 1 less by the offset: ${coreLoad.join(' vs ')} (offset ${FIRST_SHARD_OFFSET})`);
+        assert.ok(Math.min(...coreLoad.slice(1)) - coreLoad[0] >= FIRST_SHARD_OFFSET - coreLightest, `core shard 1 of ${count} carries less weight than the others: ${coreLoad.join(' vs ')}`);
+        const coreSerial = ['local-dev-smoke.mjs', 'sqlite-session-semantics.mjs'].map(file => coreParts.findIndex(part => part.serial.includes(file)));
+        assert.ok(coreSerial.every(owner => owner >= 0), 'every serial-only file is in a core shard');
+        assert.notEqual(coreSerial[0], coreSerial[1], 'the two serial-only files are in different core shards');
+        assert.ok(coreParts.every(part => !coreFiles(part).some(file => /-mutation\.mjs$/.test(file))), 'core shards contain no mutant-kill files');
+        const coreCohort = part => coreFiles(part).filter(file => !serialFiles.includes(file) && coreWeight(file) >= HEAVY_MIN_WEIGHT);
+        const corePressure = coreParts.map(part => coreCohort(part).reduce((sum, file) => sum + coreWeight(file), 0));
+        const coreCredited = corePressure.map((value, index) => index === 0 ? value - CORE_FIRST_SHARD_HEAVY_CREDIT : value);
+        // AIR-521: deleting the canary suites (the 22-unit epg-diagnostic-run was a heavy-cohort file) left 11 heavy files, so the greedy deal is discrete-limited to 124/113/97 (about 15%); 0.08 was reachable only with that file. Scheduling heuristic only: real shard time is gated by CI.
+        const coreMeanPressure = corePressure.reduce((a, b) => a + b, 0) / count;
+        assert.ok(Math.max(...coreCredited) - Math.min(...coreCredited) <= 0.16 * coreMeanPressure, `core heavy-file pressure is spread once shard 1's core credit is counted: ${corePressure.join(' vs ')} (credit ${CORE_FIRST_SHARD_HEAVY_CREDIT})`);
+        assert.deepEqual(planTests({directory: 'tests', suite: 'core', shard: {index: 2, count}}), coreParts[1], 'the core split does not depend on who asks');
+      }
       const nightly = planTests({directory: 'tests', suite: 'non-functional', shard: {index: 1, count: 3}});
       const nightlyOld = planTests({directory: 'tests', suite: 'non-functional', shard: {index: 1, count: 3}, weights: WEIGHTS, heavyCredit: FIRST_SHARD_HEAVY_CREDIT});
       assert.deepEqual(nightly, nightlyOld, 'the non-functional shard plan still uses WEIGHTS and FIRST_SHARD_HEAVY_CREDIT');

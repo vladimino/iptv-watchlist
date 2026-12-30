@@ -17,7 +17,7 @@ import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 //   npm test -- --jobs 2              at most 2 files at a time (also TEST_JOBS=2)
 //   npm test -- --timeout-ms 120000   per-file limit (also TEST_TIMEOUT_MS), default 300000
 //   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (also TEST_ISOLATE_MEASUREMENTS=1)
-//   npm test -- --shard 1/3           this part of the selected suite only (also TEST_SHARD); CI runs the core suite as three jobs (AIR-418)
+//   npm test -- --shard 1/3           this part of the selected suite only (also TEST_SHARD); CI runs the core suite as four jobs (tests/ci-shards.mjs)
 //
 // AIR-583. Every run creates one private temporary root `iptv-run-XXXXXX` inside the OS temp directory and hands it to every test file as TMPDIR, TMP and TEMP
 // (and IPTV_TEST_RUN_ROOT), so what the files and their tools (SQLite, Miniflare, workerd, Wrangler) create in os.tmpdir() lands there. The runner deletes exactly that
@@ -164,6 +164,7 @@ export const WEIGHTS={
 };
 // AIR-494: core-only scheduling costs, mean GitHub Actions `ok <file> (<s>s)` over 12 successful CI/CD runs after AIR-490 (fit set; docs/evidence/ci/air-494-core-shard-recalibration-2026-11-15.md). Rounded seconds, entries of 2 or more; the two serial-only files keep solo-time / 0.233 s per unit so they pay for the tail they add after the parallel phase. Mutation files are not in this map: the required jobs run `--suite core`. Unlisted core files keep DEFAULT_WEIGHT.
 // AIR-764 CI repair (13 Dec 2026, docs/evidence/ci/core-shard-recalibration-2026-12-13.md): the same method refit on 16 successful CI/CD runs of 13 Dec 2026 (the 8 earlier successful runs of the same day are the hold-out); the core suite had grown to about 2000 s of summed file time per shard and most of its heaviest files had no entry, so the deal treated them as DEFAULT_WEIGHT.
+// Refit it with scripts/refit-core-weights.mjs (docs/process/ci-telemetry.md).
 // The map lives in a data file outside scripts/ and src/: several dormancy tests scan those trees for module names, and test file names would match them.
 export const CORE_WEIGHTS=Object.freeze(JSON.parse(readFileSync(fileURLToPath(new URL('../tests/support/core-weights.json',import.meta.url)),'utf8')));
 export const DEFAULT_WEIGHT=0.5;
