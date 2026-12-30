@@ -5,6 +5,8 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {STAGE_A_OPEN_SQL, watchedFactSql} from './stage-a-consumed.mjs';
 import * as C from '../src/collections-store.js';
+
+const one = async (env, {importKey, at, ...entry}) => (await C.settleImportItems(env, {importKey, at, entries: [entry]}))[0];
 import {listCollections, readCollection} from '../src/collections-read.js';
 import {progressOf} from '../src/domain/collections.js';
 import {mergeFilms} from '../src/canonical-mutations.js';
@@ -103,14 +105,14 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   await assert.rejects(C.openImport(env, {...input, importKey: 'bad', items: [{itemKey: '1', tmdbId: 'x'}]}), code('collection_invalid'));
   assert.equal(count(file, 'collection_import'), 1, 'a refused open leaves nothing');
   await assert.rejects(C.finishImport(env, {importKey: 'i1', state: 'processed'}), code('collection_import_pending'));
-  const settle = (itemKey, film) => C.settleImportItem(env, {importKey: 'i1', itemKey, filmId: 'film:' + film, at: T(5)});
+  const settle = (itemKey, film) => one(env, {importKey: 'i1', itemKey, filmId: 'film:' + film, at: T(5)});
   assert.deepEqual([(await settle('1', 'a')).outcome, (await settle('3', 'c')).outcome, (await settle('4', 'd')).outcome], ['added', 'excluded_local', 'excluded_global']);
   assert.deepEqual(await settle('2', 'b').then(r => [r.outcome, r.sourceIsNew]), ['already_member', true]);
   assert.deepEqual(await settle('7', 'a').then(r => [r.outcome, r.sourceIsNew]), ['already_member', false]);
   assert.deepEqual(await settle('5', 'e').then(r => [r.outcome, r.reason]), ['unresolved', 'year_mismatch']);
   assert.equal((await settle('1', 'a')).outcome, 'added', 'a retry repeats nothing');
   assert.equal(sql(file, "SELECT COUNT(*) AS n FROM collection_recommendation WHERE source_key='s1'")[0].n, 4);
-  await C.rejectImportItem(env, {importKey: 'i1', itemKey: '6', outcome: 'refused', reason: 'no_identity'});
+  await one(env, {importKey: 'i1', itemKey: '6', outcome: 'refused', reason: 'no_identity'});
   assert.equal((await C.finishImport(env, {importKey: 'i1', state: 'processed'})).import.state, 'processed');
   await assert.rejects(C.finishImport(env, {importKey: 'i1', state: 'closed'}), code('collection_import_closed'));
   const report = await C.readImport(env, {importKey: 'i1', limit: 3});
@@ -118,7 +120,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   assert.equal(report.next, '3');
   await C.openImport(env, {...input, importKey: 'i2', items: [{itemKey: '1', filmId: 'film:e'}]});
   await C.finishImport(env, {importKey: 'i2', state: 'closed'});
-  await assert.rejects(C.settleImportItem(env, {importKey: 'i2', itemKey: '1', filmId: 'film:e'}), code('collection_import_closed'));
+  await assert.rejects(one(env, {importKey: 'i2', itemKey: '1', filmId: 'film:e'}), code('collection_import_closed'));
 }
 
 // ---- progress, filters, sorts, paging; reads write nothing ----
@@ -196,7 +198,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   const {env, file} = await seeded();
   const rec = (c, f, s, at) => `INSERT INTO collection_recommendation VALUES ('collection:${c}','film:${f}','${s}','${at}');`;
   await C.openImport(env, {importKey: 'i1', collectionId: 'collection:1', sourceKey: 's1', items: [{itemKey: '1'}]});
-  await C.settleImportItem(env, {importKey: 'i1', itemKey: '1', filmId: 'film:a', at: T(3)});
+  await one(env, {importKey: 'i1', itemKey: '1', filmId: 'film:a', at: T(3)});
   exec(file, rec(1, 'b', 's1', T(9)) + rec(1, 'a', 's2', T(8)) + rec(1, 'b', 's2', T(2)) + rec(2, 'a', 's1', T(4))
     + `INSERT INTO collection_manual_addition VALUES ('collection:1','film:a','site','${T(2)}'),('collection:1','film:b','mcp','${T(5)}');`
     + `INSERT INTO collection_exclusion VALUES ('collection:2','film:a','site','${T(5)}');`

@@ -2,9 +2,9 @@
 // verified TMDB movie through the one admission coordinator. A title and a year are never identity. No queue or scheduler: the owner repeats the call until nothing is pending.
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
-import {callBudget,withOneWake} from './call-budget.js';
-import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,rejectImportItem,settleImportItem} from './collections-store.js';
-import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest} from './film-admission-unified.js';
+import {callBudget,inTmdbGroups,withOneWake} from './call-budget.js';
+import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,settleImportItems,survivorsOf} from './collections-store.js';
+import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 // One step stays far under the Worker's D1 query and subrequest limits: an admission costs tens of queries and one TMDB request.
@@ -13,11 +13,10 @@ export const IMPORT_STEP_ADMISSIONS=5;
 // One owner run of /mcp/site takes steps until a budget ends. The weights are D1 queries above what tests/collections-api.mjs measures for one item;
 // 7,500 keeps a quarter of the 10,000 queries (and subrequests) of one Workers Paid invocation free. The time budget keeps one client call short.
 export const IMPORT_RUN_QUERY_BUDGET=7500,IMPORT_RUN_TIME_BUDGET_MS=45000;
-export const IMPORT_ADMISSION_QUERIES=200,IMPORT_ITEM_QUERIES=20;
+export const IMPORT_ADMISSION_QUERIES=140,IMPORT_ITEM_QUERIES=10;
 // This many temporary failures with nothing settled between them ends a run: the source is likely out.
 export const IMPORT_RUN_BARREN_LIMIT=2*IMPORT_STEP_ADMISSIONS;
 const REASONS_SHOWN=50;
-const REDIRECT_HOPS=8;
 const TMDB_ID=/^[1-9]\d{0,11}$/;
 const SCHEME=/^[a-z][a-z0-9_]{0,39}$/;
 // The movie id travels as `tmdbId`; a retired id is never an identity.
@@ -48,42 +47,41 @@ export async function startImport(env,{importKey,collectionId,source,items,at}){
  return openImport(env,{importKey,collectionId,source:{sourceKey:source?.sourceKey,name:source?.name,url:source?.url},items:list,at});
 }
 
-async function survivor(db,id){
- let current=id;
- for(let hop=0;hop<=REDIRECT_HOPS;hop++){
-  const next=(await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[current]))?.to_film_id;
-  if(!next)return await one(db,'SELECT 1 AS hit FROM film WHERE id=?',[current])?current:null;
-  current=next;
- }
- return null;
-}
-async function claimOwner(db,scheme,value){
- const rows=await many(db,'SELECT film_id FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0 LIMIT 2',[scheme,value]);
- return rows.length===1?survivor(db,rows[0].film_id):null;
-}
-// What the catalogue already holds for the supplied identities: -> {filmId} | {admit:tmdb} | {outcome,reason}.
-export async function resolveItem(db,item){
- const supplied=[item.tmdb_id&&['tmdb',item.tmdb_id],item.external_scheme&&[item.external_scheme,item.external_value]].filter(Boolean);
- const held=[],unheld=[];
- if(item.supplied_film_id){const film=await survivor(db,item.supplied_film_id);if(film)held.push(film);}
- for(const [scheme,value] of supplied){const film=await claimOwner(db,scheme,value);if(film)held.push(film);else unheld.push([scheme,value]);}
- const films=[...new Set(held)];
- if(films.length>1)return {outcome:'unresolved',reason:'identity_mismatch'};
- if(films.length){
-  // A supplied id the Film contradicts is not ignored.
-  for(const [scheme,value] of unheld)if(await one(db,'SELECT 1 AS hit FROM film_external_id WHERE film_id=? AND scheme=? AND value<>? AND trusted=1 AND conflicting=0',[films[0],scheme,value]))return {outcome:'unresolved',reason:'identity_mismatch'};
-  return {filmId:films[0]};
- }
- if(item.tmdb_id)return {admit:item.tmdb_id};
- return {outcome:'unresolved',reason:item.supplied_film_id?'film_unknown':item.external_scheme?'external_id_unknown':'no_trusted_identity'};
+const pairOf=(scheme,value)=>JSON.stringify([scheme,value]);
+// What the catalogue already holds for the supplied identities of many items, in set reads: -> [{filmId} | {admit:tmdb} | {outcome,reason}] in item order.
+export async function resolveItems(db,items){
+ const lists=items.map(item=>[item.tmdb_id&&['tmdb',item.tmdb_id],item.external_scheme&&[item.external_scheme,item.external_value]].filter(Boolean));
+ const pairs=[...new Set(lists.flat().map(([scheme,value])=>pairOf(scheme,value)))];
+ const claims=pairs.length?await many(db,"SELECT e.scheme,e.value,e.film_id FROM json_each(?) j CROSS JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') WHERE e.trusted=1 AND e.conflicting=0",['['+pairs.join(',')+']']):[];
+ // A value claimed by two Films names neither.
+ const owners=new Map();
+ for(const row of claims){const key=pairOf(row.scheme,row.value);owners.set(key,owners.has(key)?null:row.film_id);}
+ const films=await survivorsOf(db,[...new Set([...items.map(item=>item.supplied_film_id),...owners.values()].filter(Boolean))]);
+ const found=items.map((item,at)=>{
+  const held=[films.get(item.supplied_film_id)],unheld=[];
+  for(const [scheme,value] of lists[at]){const film=films.get(owners.get(pairOf(scheme,value)));if(film)held.push(film);else unheld.push([scheme,value]);}
+  return {films:[...new Set(held.filter(Boolean))],unheld};
+ });
+ const checked=[...new Set(found.filter(entry=>entry.films.length===1&&entry.unheld.length).map(entry=>entry.films[0]))];
+ const stored=checked.length?await many(db,'SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0',[JSON.stringify(checked)]):[];
+ return items.map((item,at)=>{
+  const {films:[film,second],unheld}=found[at];
+  if(second)return {outcome:'unresolved',reason:'identity_mismatch'};
+  if(film){
+   // A supplied id the Film contradicts is not ignored.
+   return unheld.some(([scheme,value])=>stored.some(row=>row.film_id===film&&row.scheme===scheme&&row.value!==value))?{outcome:'unresolved',reason:'identity_mismatch'}:{filmId:film};
+  }
+  if(item.tmdb_id)return {admit:item.tmdb_id};
+  return {outcome:'unresolved',reason:item.supplied_film_id?'film_unknown':item.external_scheme?'external_id_unknown':'no_trusted_identity'};
+ });
 }
 
 // The shape the shared presented-film policy (documentary, concert) reads.
 const presented=(movie,tmdb)=>({title:movie.title,original:movie.original_title,overview:movie.overview,runtime:movie.runtime,year:Number(String(movie.release_date||'').slice(0,4))||null,tmdbId:tmdb,
  genres:(movie.genres||[]).map(genre=>genre.name),genreIds:(movie.genres||[]).map(genre=>genre.id)});
 
-// -> {filmId} | {outcome,reason} (ends the item) | {pending:reason}. `readMovie(env,tmdb)` answers the TMDB movie document.
-async function admitItem(env,{importKey,sourceKey},item,readMovie){
+// Verifies the TMDB movie of one item. -> {input} for the bulk admission | {outcome,reason} (ends the item) | {pending:reason}. `readMovie(env,tmdb)` answers the TMDB movie document.
+async function admissionOf(env,{importKey,sourceKey},item,readMovie){
  const tmdb=item.tmdb_id;
  let movie;
  try{movie=await readMovie(env,tmdb);}
@@ -96,18 +94,22 @@ async function admitItem(env,{importKey,sourceKey},item,readMovie){
  const released=Number(String(movie.release_date||'').slice(0,4))||null;
  if(item.year!==null&&released!==null&&Math.abs(Number(item.year)-released)>1)return {outcome:'unresolved',reason:'year_mismatch'};
  const facts={sourceKey,tmdb,importKey,itemKey:item.item_key};
- const out=await admitUnified(env,{tmdb,proof:{...facts,kind:TMDB_COLLECTIONS_PROOF_KIND,source:'collections_import',canonicalIdentity:'tmdb:'+tmdb,title,proofDigest:await collectionsProofDigest(facts)}});
- if(out.outcome==='conflict'||out.outcome==='refused')return {outcome:'refused',reason:out.reason||out.outcome};
- if(['admitted','attached','present'].includes(out.outcome)){
-  const filmId=out.id||await claimOwner(database(env),'tmdb',tmdb);
-  if(filmId)return {filmId};
- }
- return {pending:out.reason||out.outcome};
+ return {input:{tmdb,proof:{...facts,kind:TMDB_COLLECTIONS_PROOF_KIND,source:'collections_import',canonicalIdentity:'tmdb:'+tmdb,title,proofDigest:await collectionsProofDigest(facts)}}};
 }
+// The result of one admitted input -> {filmId} | {outcome,reason} | {pending:reason}.
+function admitted(out){
+ if(out.outcome==='conflict'||out.outcome==='refused')return {outcome:'refused',reason:out.reason||out.outcome};
+ if(['admitted','attached','present'].includes(out.outcome)&&out.id)return {filmId:out.id};
+ return {pending:out.errorClass||out.reason||out.outcome};
+}
+const codeOf=error=>typeof error?.code==='string'?error.code:'failed';
 
-// One bounded step over pending items. The random order keeps an item that fails every time from holding back the rest.
-// A run of several steps passes `skip` (items that failed temporarily in this run), `gate` (the reason to start nothing more, asked before each item and each admission).
-export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
+// One bounded step over pending items: set reads resolve them, the catalogue's answers are settled together, then the movie documents of the new films are read a few at a time, the verified ones are
+// admitted together by the one bulk admission and settled together. A second item naming a movie already taken waits and is resolved again after it, as one item after another would be.
+// The random order keeps an item that fails every time from holding back the rest.
+// A run of several steps passes `skip` (items that failed temporarily in this run), `gate` (the reason to start nothing more, asked before each item and each admission)
+// and `expiresAt`, after which neither an admission nor a write of what was read starts.
+export async function runImportStep(env,{importKey},{readMovie,skip,gate,expiresAt}){
  const db=database(env);
  const parent=db&&await one(db,'SELECT import_key,source_key,state FROM collection_import WHERE import_key=?',[importKey]);
  if(!parent)throw new CollectionsError('collection_import_unknown',importKey);
@@ -115,29 +117,79 @@ export async function runImportStep(env,{importKey},{readMovie,skip,gate}){
  if(parent.state!=='open')return step;
  const rows=await many(db,"SELECT * FROM collection_import_item WHERE import_key=? AND outcome='pending' AND item_key NOT IN (SELECT value FROM json_each(?)) ORDER BY random() LIMIT ?",[importKey,JSON.stringify([...skip??[]]),IMPORT_STEP_ITEMS]);
  step.seen=rows.length;
- for(const item of rows){
-  const itemKey=item.item_key;
-  step.stoppedBy=gate?.(IMPORT_ITEM_QUERIES)??null;
-  if(step.stoppedBy)break;
+ const expired=()=>expiresAt!==undefined&&!(Date.now()<=expiresAt);
+ const failedItem=(itemKey,code)=>{console.warn(JSON.stringify({event:'collection_import_item_failed',code:code.slice(0,60)}));step.pendingReasons[itemKey]=code;};
+ const take=(entries,itemKey,answer)=>{
+  if(answer.pending)step.pendingReasons[itemKey]=answer.pending;
+  else entries.push(answer.filmId?{itemKey,filmId:answer.filmId}:{itemKey,outcome:answer.outcome,reason:answer.reason});
+ };
+ const settle=async entries=>{
+  if(!entries.length)return;
   try{
-   let answer=await resolveItem(db,item);
-   if(answer.admit){
-    // In a run the rows after this one belong to the next step; reading them now would only spend queries.
-    if(step.admissionAttempts>=IMPORT_STEP_ADMISSIONS){if(skip)break;continue;}
-    step.stoppedBy=gate?.(IMPORT_ADMISSION_QUERIES)??null;
-    if(step.stoppedBy)break;
-    step.admissionAttempts++;
-    answer=await admitItem(env,{importKey,sourceKey:parent.source_key},item,readMovie);
+   for(const done of await settleImportItems(env,{importKey,entries})){
+    if(done.outcome!=='pending'){step.settled++;delete step.pendingReasons[done.itemKey];}
+    else if(done.error)failedItem(done.itemKey,done.error);
+    else step.pendingReasons[done.itemKey]='film_moved';
    }
-   if(answer.pending){step.pendingReasons[itemKey]=answer.pending;continue;}
-   const done=answer.filmId?await settleImportItem(env,{importKey,itemKey,filmId:answer.filmId}):await rejectImportItem(env,{importKey,itemKey,outcome:answer.outcome,reason:answer.reason});
-   if(done.outcome==='pending')step.pendingReasons[itemKey]='film_moved';else step.settled++;
   }catch(error){
-   const code=typeof error?.code==='string'?error.code:'failed';
-   if(code==='collection_import_closed'||SYSTEMIC.has(code)){step.stoppedBy=code;break;}
-   console.warn(JSON.stringify({event:'collection_import_item_failed',code:code.slice(0,60)}));
-   step.pendingReasons[itemKey]=code;
+   const code=codeOf(error);
+   if(code==='collection_import_closed'||SYSTEMIC.has(code))step.stoppedBy=code;
+   else for(const {itemKey} of entries)failedItem(itemKey,code);
   }
+ };
+ const admit=async(picked,entries)=>{
+  const inputs=[];
+  // Each item keeps its own answer or failure.
+  await inTmdbGroups(picked,async item=>{
+   try{
+    const verified=await admissionOf(env,{importKey,sourceKey:parent.source_key},item,readMovie);
+    if(verified.input)inputs.push({itemKey:item.item_key,input:verified.input});else take(entries,item.item_key,verified);
+   }catch(error){failedItem(item.item_key,codeOf(error));}
+  });
+  if(expired()){step.stoppedBy='confirmation_expired';entries.length=0;return;}
+  if(!inputs.length)return;
+  try{
+   const done=await admitTmdbMany(env,inputs.map(entry=>entry.input),{deadline:expiresAt});
+   for(const {index,...out} of done.results){
+    if(out.outcome==='failed')failedItem(inputs[index].itemKey,out.errorClass);
+    else take(entries,inputs[index].itemKey,admitted(out));
+   }
+   const answered=new Set(done.results.map(out=>out.index));
+   if(done.stopped){
+    if(SYSTEMIC.has(done.stopped.code))step.stoppedBy=done.stopped.code;
+    else inputs.forEach(({itemKey},index)=>{if(!answered.has(index))failedItem(itemKey,done.stopped.code);});
+   }else if(answered.size<inputs.length)step.stoppedBy='confirmation_expired';
+  }catch(error){
+   const code=codeOf(error);
+   if(SYSTEMIC.has(code))step.stoppedBy=code;else for(const {itemKey} of inputs)failedItem(itemKey,code);
+  }
+ };
+ for(let queue=rows;queue.length&&!step.stoppedBy;){
+  const answers=await resolveItems(db,queue);
+  const known=[],picked=[],later=[],movies=new Set();
+  let ended=null;
+  for(const [at,item] of queue.entries()){
+   const answer=answers[at];
+   if(answer.admit&&movies.has(answer.admit)){later.push(item);continue;}
+   if(answer.admit&&step.admissionAttempts>=IMPORT_STEP_ADMISSIONS)continue;
+   ended=gate?.(IMPORT_ITEM_QUERIES)??null;
+   if(ended)break;
+   if(!answer.admit){take(known,item.item_key,answer);continue;}
+   ended=gate?.(IMPORT_ADMISSION_QUERIES)??null;
+   if(ended)break;
+   step.admissionAttempts++;
+   movies.add(answer.admit);
+   picked.push(item);
+  }
+  // What was taken is finished, whatever ended the taking; only the confirmation's expiry starts nothing more.
+  await settle(known);
+  if(picked.length&&!step.stoppedBy){
+   const read=[];
+   await admit(picked,read);
+   await settle(read);
+  }
+  step.stoppedBy??=ended;
+  queue=later;
  }
  if(!step.stoppedBy){
   try{await finishImport(env,{importKey,state:'processed'});}
@@ -158,7 +210,7 @@ async function importRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.CO
  const run={steps:0,settled:0,admissionAttempts:0,temporary:0,pendingReasons:{},stoppedBy:null};
  let barren=0;
  while(!run.stoppedBy){
-  const step=await runImportStep(env,{importKey},{readMovie,skip,gate});
+  const step=await runImportStep(env,{importKey},{readMovie,skip,gate,expiresAt});
   run.steps++;run.settled+=step.settled;run.admissionAttempts+=step.admissionAttempts;run.stoppedBy=step.stoppedBy;
   const failed=Object.entries(step.pendingReasons);
   for(const [itemKey,reason] of failed){skip.add(itemKey);reasons[itemKey]=reason;}

@@ -24,15 +24,18 @@ const originOf=value=>{if(!ORIGINS.includes(value))throw fail('collection_invali
 const collectionIdOf=value=>{if(typeof value!=='string'||!/^collection:./.test(value)||value.length>200)throw fail('collection_invalid','collection');return value;};
 const filmIdOf=value=>{if(typeof value!=='string'||!value.startsWith('film:')||value.length>300)throw fail('collection_invalid','film');return value;};
 
-// Runs the statements as one batch; the answer is the number of rows each statement changed.
+// Runs the statements as one batch.
 // A referenced Film or collection that moved between the read and the batch (a merge, a delete) fails its foreign key: the batch is rolled back whole and the caller repeats it.
-async function write(db,statements){
- let out;
- try{out=await db.batch(statements.flatMap(([sql,params])=>[db.prepare(sql).bind(...params),db.prepare('SELECT changes() AS n').bind()]));}
+async function commit(db,prepared){
+ try{return await db.batch(prepared);}
  catch(error){
   if(/FOREIGN KEY constraint failed/i.test(String(error?.message)+' '+String(error?.cause?.message)))throw fail('collection_write_conflict');
   throw error;
  }
+}
+// One batch; the answer is the number of rows each statement changed.
+async function write(db,statements){
+ const out=await commit(db,statements.flatMap(([sql,params])=>[db.prepare(sql).bind(...params),db.prepare('SELECT changes() AS n').bind()]));
  return statements.map((_,index)=>Number(out[index*2+1].results?.[0]?.n)||0);
 }
 // One statement and, when `news` answers an Event, that Event in the same batch. -> rows changed.
@@ -53,11 +56,25 @@ async function requireCollection(db,id){
  if(!row)throw fail('collection_unknown',id);
  return row;
 }
-// A merged id resolves to its survivor (redirects are kept flat by mergeFilms).
+const REDIRECT_HOPS=8;
+// Merged ids resolve to their survivors, one read per hop for the whole list (redirects are kept flat by mergeFilms). -> Map(id -> survivor id, or null when no such Film).
+export async function survivorsOf(db,ids){
+ const at=new Map(ids.map(id=>[id,id]));
+ let moving=[...at.keys()];
+ for(let hop=0;moving.length&&hop<=REDIRECT_HOPS;hop++){
+  const next=new Map((await many(db,'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify(moving.map(id=>at.get(id)))])).map(row=>[row.from_id,row.to_film_id]));
+  moving=moving.filter(id=>next.has(at.get(id)));
+  for(const id of moving)at.set(id,next.get(at.get(id)));
+ }
+ // A chain past the bound resolves to nothing.
+ for(const id of moving)at.set(id,null);
+ const held=new Set(at.size?(await many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify([...at.values()])])).map(row=>row.id):[]);
+ for(const [id,survivor] of at)if(!held.has(survivor))at.set(id,null);
+ return at;
+}
 async function survivorOf(db,id){
- const film=filmIdOf(id);
- const survivor=(await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[film]))?.to_film_id??film;
- if(!(await one(db,'SELECT id FROM film WHERE id=?',[survivor])))throw fail('collection_film_unknown',id);
+ const film=filmIdOf(id),survivor=(await survivorsOf(db,[film])).get(film);
+ if(!survivor)throw fail('collection_film_unknown',id);
  return survivor;
 }
 const shape=row=>({id:row.id,name:row.name,createdAt:row.created_at,updatedAt:row.updated_at});
@@ -245,25 +262,7 @@ export async function openImport(env,{importKey,collectionId,sourceKey:known,sou
  if(row.content_digest!==digest)throw fail('collection_import_conflict',key);
  return {changed:changed>0,import:importShape(row)};
 }
-async function pendingItem(db,importKey,itemKey){
- const parent=await importRow(db,importKey);
- if(!parent)throw fail('collection_import_unknown',importKey);
- const item=await itemRow(db,importKey,itemKey);
- if(!item)throw fail('collection_import_item_unknown',itemKey);
- // A settled item answers its stored outcome, so a retried call repeats nothing.
- if(item.outcome!=='pending')return {parent,item,settled:true};
- if(parent.state!=='open')throw fail('collection_import_closed',importKey);
- return {parent,item,settled:false};
-}
 const touch=(importKey,now)=>["UPDATE collection_import SET updated_at=? WHERE import_key=? AND state='open'",[now,importKey]];
-// Ends an item as unresolved or refused, with a reason.
-export async function rejectImportItem(env,{importKey,itemKey,outcome,reason,at}){
- const db=handle(env),now=stamp(at);
- if(!['unresolved','refused'].includes(outcome))throw fail('collection_invalid','outcome');
- const why=text(reason,200,'reason');
- if(!(await pendingItem(db,importKey,itemKey)).settled)await write(db,[["UPDATE collection_import_item SET outcome=?,reason=? WHERE import_key=? AND item_key=? AND outcome='pending' AND EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open')",[outcome,why,importKey,itemKey,importKey]],touch(importKey,now)]);
- return itemShape(await itemRow(db,importKey,itemKey));
-}
 const SETTLE_SQL='UPDATE collection_import_item SET film_id=s.film,outcome=s.outcome,source_is_new=CASE WHEN s.outcome=\'already_member\' THEN s.new_source END FROM ('
  +'SELECT f.id AS film,CASE WHEN NOT ('+notRemoved('f.id')+") THEN 'hidden_removed'"
  +" WHEN EXISTS (SELECT 1 FROM collection_global_exclusion g WHERE g.film_id=f.id) THEN 'excluded_global'"
@@ -276,16 +275,61 @@ const SETTLE_SQL='UPDATE collection_import_item SET film_id=s.film,outcome=s.out
  +" WHERE collection_import_item.import_key=? AND collection_import_item.item_key=? AND collection_import_item.outcome='pending'";
 const RECOMMEND_ITEM_SQL='INSERT INTO collection_recommendation (collection_id,film_id,source_key,added_at) SELECT p.collection_id,i.film_id,p.source_key,? FROM collection_import_item i JOIN collection_import p ON p.import_key=i.import_key'
  +" WHERE i.import_key=? AND i.item_key=? AND i.film_id=? AND p.state='open' ON CONFLICT(collection_id,film_id,source_key) DO NOTHING";
-// Ends an item with its resolved Film. Outcome and recommendation commit together; excluded and removed Films still record the recommendation.
-export async function settleImportItem(env,{importKey,itemKey,filmId,at}){
+const REJECT_SQL="UPDATE collection_import_item SET outcome=?,reason=? WHERE import_key=? AND item_key=? AND outcome='pending' AND EXISTS (SELECT 1 FROM collection_import WHERE import_key=? AND state='open')";
+// How many items one settling batch carries, at most two statements each.
+export const SETTLE_CHUNK=25;
+const itemRows=async(db,importKey,keys)=>new Map((await many(db,'SELECT * FROM collection_import_item WHERE import_key=? AND item_key IN (SELECT value FROM json_each(?))',[importKey,JSON.stringify(keys)])).map(row=>[row.item_key,row]));
+// One batch for the items of one chunk: set reads, then each pending item's own guarded statements in order (a later item of the same Film sees the earlier one).
+async function settleChunk(db,importKey,entries,now){
+ const parent=await importRow(db,importKey);
+ if(!parent)throw fail('collection_import_unknown',importKey);
+ const keys=entries.map(entry=>entry.itemKey),rows=await itemRows(db,importKey,keys);
+ // A settled item answers its stored outcome, so a retried call repeats nothing.
+ const open=entries.filter(entry=>{const row=rows.get(entry.itemKey);if(!row)throw fail('collection_import_item_unknown',entry.itemKey);return row.outcome==='pending';});
+ if(open.length&&parent.state!=='open')throw fail('collection_import_closed',importKey);
+ const named=open.filter(entry=>entry.filmId!==undefined),films=await survivorsOf(db,named.map(entry=>filmIdOf(entry.filmId)));
+ const found=[...new Set([...films.values()].filter(Boolean))];
+ const years=new Map(found.length?(await many(db,'SELECT film_id,year FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(found)])).map(row=>[row.film_id,row.year]):[]);
+ const statements=[],unknown=new Set();
+ for(const {itemKey,filmId,outcome,reason} of open){
+  const reject=(as,why)=>statements.push([REJECT_SQL,[as,why,importKey,itemKey,importKey]]);
+  if(filmId===undefined){reject(outcome,reason);continue;}
+  const film=films.get(filmId),supplied=rows.get(itemKey).year,year=years.get(film);
+  if(!film)unknown.add(itemKey);
+  else if(supplied!==null&&year!=null&&Math.abs(Number(supplied)-Number(year))>1)reject('unresolved','year_mismatch');
+  else statements.push([SETTLE_SQL,[importKey,film,importKey,itemKey]],[RECOMMEND_ITEM_SQL,[now,importKey,itemKey,film]]);
+ }
+ if(statements.length)await commit(db,[...statements,touch(importKey,now)].map(([sql,params])=>db.prepare(sql).bind(...params)));
+ const after=statements.length?await itemRows(db,importKey,keys):rows;
+ return entries.map(({itemKey})=>({...itemShape(after.get(itemKey)),...(unknown.has(itemKey)?{error:'collection_film_unknown'}:{})}));
+}
+// Ends items: [{itemKey, filmId}] with their resolved Films, [{itemKey, outcome: unresolved|refused, reason}] without one. Outcome and recommendation commit together; excluded and removed
+// Films still record the recommendation. Each item keeps its own guards; a refused batch writes nothing and its items are written one by one. -> the stored items in the order asked;
+// one that stayed pending in a longer list carries `error`, a list of one throws it.
+export async function settleImportItems(env,{importKey,entries,at}){
  const db=handle(env),now=stamp(at);
- const {item,settled}=await pendingItem(db,importKey,itemKey);
- if(settled)return itemShape(item);
- const film=await survivorOf(db,filmId);
- const year=(await one(db,'SELECT year FROM film_metadata WHERE film_id=?',[film]))?.year;
- if(item.year!==null&&year!=null&&Math.abs(Number(item.year)-Number(year))>1)return rejectImportItem(env,{importKey,itemKey,outcome:'unresolved',reason:'year_mismatch',at:now});
- await write(db,[[SETTLE_SQL,[importKey,film,importKey,itemKey]],[RECOMMEND_ITEM_SQL,[now,importKey,itemKey,film]],touch(importKey,now)]);
- return itemShape(await itemRow(db,importKey,itemKey));
+ const list=entries.map(entry=>{
+  if(entry.filmId!==undefined)return {itemKey:entry.itemKey,filmId:filmIdOf(entry.filmId)};
+  if(!['unresolved','refused'].includes(entry.outcome))throw fail('collection_invalid','outcome');
+  return {itemKey:entry.itemKey,outcome:entry.outcome,reason:text(entry.reason,200,'reason')};
+ });
+ const out=[];
+ for(let start=0;start<list.length;start+=SETTLE_CHUNK){
+  const chunk=list.slice(start,start+SETTLE_CHUNK);
+  try{out.push(...await settleChunk(db,importKey,chunk,now));}
+  catch(error){
+   if(chunk.length===1||error?.code==='collection_import_closed')throw error;
+   for(const entry of chunk){
+    try{out.push(...await settleChunk(db,importKey,[entry],now));}
+    catch(alone){
+     if(alone?.code==='collection_import_closed')throw alone;
+     out.push({itemKey:entry.itemKey,outcome:'pending',error:typeof alone?.code==='string'?alone.code:'failed'});
+    }
+   }
+  }
+ }
+ if(list.length===1&&out[0].error)throw fail(out[0].error,list[0].itemKey);
+ return out;
 }
 // One Event per import that added a Film or a source to one. The counts are those at the moment the import ends.
 async function importNews(db,importKey,state,now){

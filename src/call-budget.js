@@ -9,6 +9,12 @@ export function callBudget({queries,ms,started=Date.now()}){
  }};
 }
 
+// How many TMDB reads such a call has in flight at once.
+export const TMDB_PARALLEL=5;
+export async function inTmdbGroups(list,work){
+ for(let at=0;at<list.length;at+=TMDB_PARALLEL)await Promise.all(list.slice(at,at+TMDB_PARALLEL).map(work));
+}
+
 // AIR-1289 / AIR-1260: every write of such a call wants to wake the enrichment drain; the call asks once, when its writes are done, also after an early stop or a
 // throw. A call cut short leaves the wake to the scheduled reconcile. `run` gets the env whose writers only mark the wish (`env.deferredWake`).
 export async function withOneWake(rawEnv,run){

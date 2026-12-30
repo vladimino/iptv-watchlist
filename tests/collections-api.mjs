@@ -223,17 +223,73 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  out=await runImportRun(on,{importKey:'t2'},{readMovie:read(()=>true),expiresAt:far});
  assert.deepEqual([out.stoppedBy,out.settled,reads.length],['temporary_failures',0,2*IMPORT_STEP_ADMISSIONS]);
  // Expiry during a run: nothing starts after it.
- reads.length=0;await start('t3',range(650,4));
+ reads.length=0;await start('t3',range(650,8));
+ const filmsBefore=Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n);
  const RealDate=Date;let shift=0;
  globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealDate.now()+shift]));}static now(){return RealDate.now()+shift;}};
  try{out=await runImportRun(on,{importKey:'t3'},{readMovie:async(env,tmdb)=>{shift=7200000;return read(()=>false)(env,tmdb);},expiresAt:far});}finally{globalThis.Date=RealDate;}
- assert.deepEqual([out.stoppedBy,out.settled,reads.length],['confirmation_expired',1,1]);
+ assert.deepEqual([out.stoppedBy,out.settled,reads.length],['confirmation_expired',0,IMPORT_STEP_ADMISSIONS],'the group being read is not admitted or written, no other is read');
+ assert.equal(Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n),filmsBefore);
  // Two runs of one import at once: every item settles, one Film each.
  const films=Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n);
  await start('t4',range(680,6));
  await Promise.all([0,1].map(()=>runImportRun(on,{importKey:'t4'},{readMovie:async(_,tmdb)=>movie(tmdb),expiresAt:far})));
  const done=await importReport(on,{importKey:'t4'});
  assert.deepEqual([done.import.state,done.counts,Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n)-films],['processed',{added:6},6]);
+}
+
+// ---- one step is bulk: a movie twice admits one Film, a refused settling batch is written item by item ----
+{
+ const f=world(),db=d1Standin(f),on={DB:db};
+ await Store.createCollection(on,{id:'collection:b',name:'B'});
+ const items=[{itemKey:'1',tmdbId:'900'},{itemKey:'2',tmdbId:'900'},{itemKey:'3',tmdbId:'10'},{itemKey:'4',filmId:'film:a'},{itemKey:'5',tmdbId:'901'}];
+ await startImport(on,{importKey:'b1',collectionId:'collection:b',source,items});
+ let refusals=1;
+ const settling=new WeakSet();
+ const flaky={DB:{...db,prepare:text=>{const prepared=db.prepare(text);if(!text.startsWith('UPDATE collection_import_item SET film_id'))return prepared;return {...prepared,bind:(...params)=>{const bound=prepared.bind(...params);settling.add(bound);return bound;}};},batch:async statements=>{
+  // The first settling batch is refused as if a Film had moved under it: nothing of it is written.
+  if(refusals&&statements.some(statement=>settling.has(statement))){refusals--;throw new Error('FOREIGN KEY constraint failed');}
+  return db.batch(statements);
+ }}};
+ const step=await runImportStep(flaky,{importKey:'b1'},{readMovie:async(_,tmdb)=>movie(tmdb)});
+ const done=await importReport(on,{importKey:'b1'});
+ assert.deepEqual([refusals,step.settled,step.admissionAttempts,done.import.state,done.counts,done.newlyAdmittedFilms],[0,5,2,'processed',{added:3,already_member:2},2]);
+ assert.equal(Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n),5);
+}
+
+// ---- the movie documents of a step are read together; a twin of a taken movie waits for it, as one item after another ----
+{
+ const f=world(),db=d1Standin(f),on={DB:{...db,batch:db.batch,prepare:text=>db.prepare(text.replace('ORDER BY random()','ORDER BY item_key'))}};
+ await Store.createCollection(on,{id:'collection:p',name:'P'});
+ const run=async(importKey,items,readMovie)=>{
+  await startImport(on,{importKey,collectionId:'collection:p',source,items});
+  const step=await runImportStep(on,{importKey},{readMovie});
+  return [step,Object.fromEntries((await importReport(on,{importKey})).items.map(item=>[item.itemKey,item.outcome+(item.reason?':'+item.reason:'')]))];
+ };
+ let flying=0,most=0;
+ const [step]=await run('p1',Array.from({length:IMPORT_STEP_ADMISSIONS},(_,at)=>({itemKey:'i'+at,tmdbId:String(950+at)})),async(_,tmdb)=>{
+  most=Math.max(most,++flying);await new Promise(resolve=>setTimeout(resolve,20));flying--;
+  if(tmdb==='951')throw new Error('TMDB HTTP 429');
+  return movie(tmdb);
+ });
+ assert.deepEqual([most,step.settled,step.admissionAttempts,step.pendingReasons],[IMPORT_STEP_ADMISSIONS,IMPORT_STEP_ADMISSIONS-1,IMPORT_STEP_ADMISSIONS,{i1:'source_unavailable'}]);
+ const reads=[],read=async(_,tmdb)=>{reads.push(tmdb);return movie(tmdb);};
+ // The wrong year after the right one is the Film admitted a moment before; the wrong year first stays unresolved and the right one admits.
+ let [out,outcomes]=await run('p2',[{itemKey:'a',tmdbId:'960',year:1999},{itemKey:'b',tmdbId:'960',year:1980}],read);
+ assert.deepEqual([outcomes,out.admissionAttempts,reads.length],[{a:'added',b:'already_member'},1,1]);
+ reads.length=0;[out,outcomes]=await run('p3',[{itemKey:'a',tmdbId:'961',year:1980},{itemKey:'b',tmdbId:'961',year:1999}],read);
+ assert.deepEqual([outcomes,out.admissionAttempts,reads.length],[{a:'unresolved:year_mismatch',b:'added'},2,2]);
+}
+
+// ---- the confirmation expiry during the reads: what the catalogue answered is already written, nothing read is admitted ----
+{
+ const f=world(),db=d1Standin(f),on={DB:db};
+ await Store.createCollection(on,{id:'collection:e',name:'E'});
+ await startImport(on,{importKey:'e1',collectionId:'collection:e',source,items:[{itemKey:'held',filmId:'film:a'},{itemKey:'new',tmdbId:'970'}]});
+ const expiresAt=Date.now()+60000,RealDate=Date;let shift=0,step;
+ globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealDate.now()+shift]));}static now(){return RealDate.now()+shift;}};
+ try{step=await runImportRun(on,{importKey:'e1'},{expiresAt,readMovie:async(_,tmdb)=>{shift=7200000;return movie(tmdb);}});}finally{globalThis.Date=RealDate;}
+ assert.deepEqual([step.stoppedBy,step.settled,(await importReport(on,{importKey:'e1'})).counts],['confirmation_expired',1,{added:1,pending:1}]);
 }
 
 // ---- one enrichment wake per run call, after the last write: on a full run, on an early stop and on a throw ----
