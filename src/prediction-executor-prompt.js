@@ -20,6 +20,27 @@ export const FACTS_SYSTEM=`Извлеки из metadata, статьи Викип
 Ключи ${Object.keys(GENRE_DIMENSIONS).join(', ')} — жанровые (action — боевик, comedy — комедия, horror — ужасы, scifi — фантастика, adventure — приключения): пиши такой ключ, только если фильм этого жанра и есть факты; иначе пропусти ключ.
 Нет фактов — unknown.`;
 
+// AIR-1283 probe: candidate fields of the next fingerprint schema, asked only by a named shadow run and never stored.
+export const PROBE_DIMENSIONS=['world_discovery_strength','narrative_recontextualization','relationship_evolution','ensemble_character_depth','antagonist_motivation_consistency','action_set_piece_quality','emotional_payoff','horror_suspense'];
+export const PROBE_HUMOR=['situational','character_driven','witty_dialogue','one_liners','self_parody','black_humor','absurdist','satire','slapstick','gross_out','stupidity_driven'];
+export const PROBE_MECHANICS=['world_discovery','hidden_design','causal_mosaic'];
+const PROBE_VALUES=['weak','medium','strong','unknown','not_applicable'];
+export const PROBE_SYSTEM=`Опиши устройство фильма по metadata, статье Википедии, пронумерованным выдержкам и своим уверенным знаниям. Это свойства самого фильма, а не чей-то вкус; мнения критиков не пересказывай. Чего не знаешь — unknown, чего в фильме нет — not_applicable. Ответь ОДНИМ компактным JSON без markdown:
+{"dimensions":{${PROBE_DIMENSIONS.map(key=>`"${key}":["${PROBE_VALUES.join('|')}","источник"]`).join(',')}},
+"humorStyles":["0-4 из: ${PROBE_HUMOR.join(',')}"],"mechanics":[["0-3 из: ${PROBE_MECHANICS.join(',')}","источник"]]}
+«источник» — строго одно из: номер выдержки (1, 2, …), "wiki", "meta", "own".`;
+export function cleanProbe(answer){
+ const dimensions={};
+ for(const key of PROBE_DIMENSIONS){
+  const [value,source]=[answer.dimensions?.[key]].flat();
+  dimensions[key]=[PROBE_VALUES.includes(value)?value:'unknown',sourceOf(source)];
+ }
+ const named=(value,allowed)=>[...new Set((Array.isArray(value)?value:[]).map(item=>[item].flat()[0]).filter(item=>allowed.includes(item)))];
+ const mechanics=new Map();
+ for(const entry of Array.isArray(answer.mechanics)?answer.mechanics:[]){const [name,source]=[entry].flat();if(PROBE_MECHANICS.includes(name)&&!mechanics.has(name))mechanics.set(name,[name,sourceOf(source)]);}
+ return {dimensions,humorStyles:named(answer.humorStyles,PROBE_HUMOR).slice(0,4),mechanics:[...mechanics.values()]};
+}
+
 export const PREDICT_SYSTEM=`Ты предсказываешь личную оценку фильма одним конкретным зрителем (шкала 0.5-5, шаг 0.5). Он этот фильм ещё не оценил.
 О вкусе: профиль, его инструкция (predictionInstruction), оценки других частей серии и, как слабый фон, оценки фильмов тех же жанров. О фильме: metadata и извлечённые факты. Не используй память о чьих-либо личных оценках этого фильма.
 Порядок оценки: premise → execution → decision logic → payoff. Подтверждённым считается только конкретный факт; unknown никогда не превращай в минус. Используй всю шкалу.
