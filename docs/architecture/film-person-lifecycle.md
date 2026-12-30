@@ -684,3 +684,7 @@ erDiagram
 ```
 
 The Film page reads both facts in its detail batch: countries by Film, and characters mapped to the canonical Person through the holder of the record's `tmdb_person` key ([read contract](../reference/api/catalog.md#film-detail-countries-and-characters)). It writes nothing.
+
+## Airing rarity follows the Film identity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md))
+
+`mergeFilms` does not touch the projection. A survivor whose retired id still has a rarity row reads `unknown`; the next maintenance pass recomputes the survivor over its whole family and deletes the retired row in the same batch. A removed Film ([ADR 0311](../adr/0311-a-film-removed-from-the-catalogue-is-hidden-not-deleted.md)) keeps its row and is hidden by the readers' existing rule. Inert until the tables are applied and filled.

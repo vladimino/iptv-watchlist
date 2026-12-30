@@ -22,3 +22,7 @@ node scripts/airing-history-backfill.mjs --apply --confirm apply-airing-history-
 A write with an unknown outcome is not retried; start the script again. Nothing is deleted. Record the dry run, the apply report and the resulting row count as dated evidence.
 
 Offline proof: `tests/airing-history.mjs`.
+
+## Airing rarity hold ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md))
+
+While the projection tables exist, a write run sets `film_airing_rarity_state.repair_run` before its first history write and clears it only after marking the affected Films `stale`; until then every rarity answer is `unknown` and the maintenance step writes nothing. Its repair run is `apply-airing-history-backfill`, and it marks every Film of the history. An interrupted run leaves the state set, and only a repeat (same manifest) or its revert takes it over; another run is refused with `rarity_repair_held`. Do not clear the column by hand. Without the tables nothing changes.

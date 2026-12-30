@@ -81,3 +81,7 @@ A write with an unknown outcome is not retried: run the same command again with 
 Undo: `--revert --confirm revert-airing-history-attach --manifest <file>` sets back to NULL exactly the manifest's rows that still hold the Film it names; the manifest is written before each statement. A live capture that later attached the same Film to one of those rows is indistinguishable, so revert NULLs it too. A last manifest line cut by an interruption is ignored (its statement was never sent). Without the manifest the changed rows cannot be told apart from others. Time Travel restores the **whole database**, including every later write, so it is the last resort only.
 
 Offline proof: `tests/airing-history-attach.mjs` and `tests/airing-history-attach-from-key.mjs`.
+
+## Airing rarity hold ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md))
+
+While the projection tables exist, a write run sets `film_airing_rarity_state.repair_run` before its first history write and clears it only after marking the affected Films `stale`; until then every rarity answer is `unknown` and the maintenance step writes nothing. An apply and a revert of one manifest are one repair run (`attach-airing-history:<manifest name>`). An interrupted run leaves the state set, and only a repeat (same manifest) or its revert takes it over; another run is refused with `rarity_repair_held`. Do not clear the column by hand. Without the tables nothing changes.
