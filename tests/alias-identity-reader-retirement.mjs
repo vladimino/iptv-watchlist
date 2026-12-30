@@ -48,6 +48,7 @@ const ALIAS_KEEP=Object.freeze([
  'src/film-admission.js',
  'src/film-admission-unified.js',
  'src/catalog-enrichment-dead-tmdb.js', // ADR 0305: stored titles, read only to check a successor record before a move; never identity.
+ 'src/film-removal.js', // ADR 0311 amendment 2: titles of removed Films, read only to leave their records out of the «Лимб» queue; never identity.
 ]);
 
 for(const file of IDENTITY_READERS){

@@ -260,7 +260,9 @@ function gardenPoster(film) {
 }
 const gardenTmdb = film => `<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">Открыть в TMDB ↗</a>`;
 const gardenFacts = film => [film.original && film.original !== film.title ? film.original : null, film.year, film.runtime ? film.runtime + ' мин' : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · ');
-const gardenRefusal = film => film.refusal === 'already_current' ? 'Уже привязан' : 'Привязать нельзя';
+const gardenRefusal = film => film.refusal === 'already_current' ? 'Уже привязан' : film.refusal === 'film_removed' ? 'Убран из каталога' : 'Привязать нельзя';
+// A removed film cannot be chosen until it is back (ADR 0311); the way back stays beside it.
+const gardenBringBack = (film, style = 'pc-link') => film.removedFilmId ? `<button type="button" class="${style}" data-back-film="${gardenEscape(film.removedFilmId)}"${gd.busy ? ' disabled' : ''}>${gardenIs('act', 'unremove') && gd.card.returning === film.removedFilmId ? GARDEN_SPIN + gd.pending.label : 'Вернуть в каталог'}</button>` : '';
 // Where it airs helps to tell two films apart: the first three names, the rest unfold in place.
 function gardenChannels(names = []) {
   if (!names.length) return '';
@@ -289,7 +291,7 @@ const gardenButton = (action, text, main) => `<button type="button" class="pc-bu
 const gardenPickButton = (film, main, text = 'Это он', style = 'pc-button') => `<button type="button" class="${style}${main ? ' is-main' : ''}" data-pick="${gardenEscape(film.tmdbId)}"${gardenState('pick', film.tmdbId)}>${gardenLabel('pick', film.tmdbId, text)}</button>`;
 const gardenChosen = film => gardenIs('pick', film.tmdbId) ? ' is-chosen' : '';
 function gardenGrid(films) {
-  return `<div class="gd-grid">${films.map(film => `<div class="gd-pick${gardenChosen(film)}">${gardenPoster(film)}<b>${gardenEscape(film.title)}</b><small>${gardenEscape([film.year, film.runtime ? film.runtime + ' мин' : film.runtime === 0 ? GARDEN_NO_RUNTIME : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · '))}</small><small>${gardenEscape(film.directors.join(', '))}</small>${film.overview ? `<p>${gardenEscape(film.overview)}</p>` : ''}${gardenTmdb(film)}${film.refusal === 'film_absent' ? '<small>Нет в каталоге: добавлю</small>' : ''}${gardenPickable(film) ? gardenPickButton(film, gardenDescribed(film, gd.card.programme)) : `<em>${gardenRefusal(film)}</em>`}</div>`).join('')}</div>`;
+  return `<div class="gd-grid">${films.map(film => `<div class="gd-pick${gardenChosen(film)}">${gardenPoster(film)}<b>${gardenEscape(film.title)}</b><small>${gardenEscape([film.year, film.runtime ? film.runtime + ' мин' : film.runtime === 0 ? GARDEN_NO_RUNTIME : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · '))}</small><small>${gardenEscape(film.directors.join(', '))}</small>${film.overview ? `<p>${gardenEscape(film.overview)}</p>` : ''}${gardenTmdb(film)}${film.refusal === 'film_absent' ? '<small>Нет в каталоге: добавлю</small>' : ''}${gardenPickable(film) ? gardenPickButton(film, gardenDescribed(film, gd.card.programme)) : `<em>${gardenRefusal(film)}</em>${gardenBringBack(film)}`}</div>`).join('')}</div>`;
 }
 // One answer covers every programme under this title and year: say so when that may be more than one film.
 function gardenShared() {
@@ -315,7 +317,7 @@ function gardenFilm(film, choose) {
   const mark = (value, agrees) => `<b${agrees === null ? '' : ` class="${agrees ? 'is-ok' : 'is-no'}"`}>${gardenEscape(value)}</b>`;
   const numbers = [film.year ? mark(film.year, match.year) : null, film.runtime ? mark(film.runtime + ' мин', match.runtime) : film.runtime === 0 ? mark(GARDEN_NO_RUNTIME, false) : null, gardenEscape(film.countries.map(gardenCountry).join(', '))].filter(Boolean).join(' · ');
   const directors = film.directors.join(', '), cast = film.cast.join(', ');
-  const side = choose ? `<div class="wz-side">${film.refusal === 'film_absent' ? '<em>добавится в каталог</em>' : ''}<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">TMDB ↗</a>${gardenPickable(film) ? `<button type="button" class="wz-btn" data-choose="${gardenEscape(film.tmdbId)}"${gd.busy ? ' disabled' : ''}>Выбрать</button>` : `<em>${gardenRefusal(film)}</em>`}</div>` : '';
+  const side = choose ? `<div class="wz-side">${film.refusal === 'film_absent' ? '<em>добавится в каталог</em>' : ''}<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">TMDB ↗</a>${gardenPickable(film) ? `<button type="button" class="wz-btn" data-choose="${gardenEscape(film.tmdbId)}"${gd.busy ? ' disabled' : ''}>Выбрать</button>` : `<em>${gardenRefusal(film)}</em>${gardenBringBack(film)}`}</div>` : '';
   return `<article class="wz-film">${gardenPoster(film)}<div class="wz-info"><h3>${gardenEscape(film.title)}${film.original && film.original !== film.title ? `<small>${gardenEscape(film.original)}</small>` : ''}</h3><p class="wz-num">${numbers}</p>${directors ? `<p class="wz-who">реж. ${gardenEscape(directors)}</p>` : ''}${cast ? `<p class="wz-who wz-cast">${gardenEscape(cast)}</p>` : ''}</div>${side}${film.overview ? `<p class="wz-ov">${gardenEscape(film.overview)}</p>` : ''}</article>`;
 }
 const gardenGroup = (label, body, fresh) => `<p class="wz-group${fresh ? ' is-new' : ''}">${label}</p>${body}`;
@@ -419,7 +421,8 @@ function gardenCardHtml() {
     return gardenTop() + gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenGrid(same)
       + gardenLinks() + gardenActs([gardenButton('other', 'Другой'), notFilm, gardenButton('later', 'Позже')]);
   }
-  const why = match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
+  const why = best.refusal === 'film_removed' ? ''
+    : match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
     : match.runtime === false ? `Не сходится длина: в программе ${p.minutes.join(', ')} мин, у фильма ${best.runtime}. Это может быть другая версия или другой фильм.`
       : formatOnly ? '' : !match.title ? 'Название не совпадает в точности.'
         : card.row.follow ? ''
@@ -429,6 +432,8 @@ function gardenCardHtml() {
   const people = best.directors.join(', ');
   const blocked = !best.refusal ? '' : best.refusal === 'film_absent'
     ? gardenBox('Этого фильма ещё нет в каталоге', 'Если это он, добавлю его. «Отменить» уберёт обратно.')
+    : best.refusal === 'film_removed'
+    ? `<div class="gd-box"><b>Этот фильм убран из каталога</b><p>Чтобы привязать, сначала верни его.</p>${gardenBringBack(best)}</div>`
     : gardenBox(gardenRefusal(best), 'Выбери другой или отложи.');
   return gardenTop() + gardenHead(card.row.follow ? 'А это тоже он?' : match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
     + `<div class="gd-pair">${gardenEpg()}<div class="gd-guess${gardenChosen(best)}">${gardenPoster(best)}<div class="gd-info"><h3>${gardenEscape(best.title)}</h3><p class="gd-sub">${gardenEscape(gardenFacts(best))}</p>${people ? `<p class="gd-sub">${gardenEscape(people)}</p>` : ''}<div class="gd-chips">${chips}</div>${best.overview ? `<p class="gd-long">${gardenEscape(best.overview)}</p>` : ''}${gardenTmdb(best)}</div></div></div>`
@@ -799,17 +804,22 @@ async function gardenRemoveAdded(item) {
   const why = done.body.reasons?.map(reason => GARDEN_KEPT[reason]).filter(Boolean).join(', ') || (done.body.error === 'lease_held' ? 'запись занята' : 'убрать не получилось');
   return `${item.title}: связь снята, но фильм остался в каталоге: ${why}. Убрать его можно кнопкой «Убрать из каталога» на странице фильма.`;
 }
-async function gardenUnremove() {
-  const card = gd.card;
-  if (gd.busy || !card?.removed) return;
+// `filmId`: the button beside a removed film; without it, the one under a refusal.
+async function gardenUnremove(filmId) {
+  const card = gd.card, id = filmId || card?.removed;
+  if (gd.busy || !id) return;
+  card.returning = filmId || null;
   gardenBegin('act', 'unremove', 'Возвращаю…', 'Возвращаю фильм в каталог…');
   gardenRender();
-  const done = await gardenPost(`/films/${encodeURIComponent(card.removed)}/removal`, 'film_removal', {action: 'restore'});
+  const done = await gardenPost(`/films/${encodeURIComponent(id)}/removal`, 'film_removal', {action: 'restore'});
   gardenEnd();
   if (done.ok && done.body.result === 'restored') {
     card.removed = null;
     card.failure = null;
-    return gardenSearch('');
+    // The owner's own search stays. The card's first guesses are read again too when they still call this film removed.
+    const query = card.query;
+    if (query && card.candidates?.some(film => film.removedFilmId === id)) await gardenSearch('');
+    return gd.card === card ? gardenSearch(query) : undefined;
   }
   card.failure = done.lost ? GARDEN_UNKNOWN : 'Не получилось вернуть фильм.';
   if (done.lost) card.removed = null;
@@ -1131,6 +1141,11 @@ gardenEl().addEventListener('click', event => {
   const target = name => event.target.closest(`[${name}]`)?.getAttribute(name);
   if (target('data-pick')) return gardenPick(target('data-pick'));
   if (target('data-choose')) return gardenChoose(target('data-choose'));
+  if (target('data-back-film')) {
+    if (gd.busy || !gd.card) return;
+    Object.assign(gd.card, {removed: null, failure: null});
+    return gardenUnremove(target('data-back-film'));
+  }
   // Only unfolds the programme's description: a redraw would lose what is being typed.
   if (target('data-desc')) return event.target.closest('.wz-prog').classList.toggle('is-open');
   // Unfolds in place too. The pinned panel of a phone is unpinned, so a long list cannot cover the films.

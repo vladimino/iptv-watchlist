@@ -5,6 +5,24 @@
 // Choosing a candidate is the existing identity confirm and execute pair; these reads only say whether that gate would accept it.
 const LIMB_STUCK_WINDOW=1500;
 const LIMB_CANDIDATES_MAX=6;
+// The same comparisons the card shows as «название», «год», «длина» (public/admin-limb.js).
+const LIMB_FORMAT=/(\s*[([](?:v\.?o\.?(?:s\.?(?:e\.?)?)?|hd|uhd|4k|sd|3d|dual)[)\]])+\s*$/i;
+const limbFold=text=>String(text||'').replace(LIMB_FORMAT,'').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+// ADR 0311 amendment 2: a record whose title, year and length agree with a removed Film is not asked about. A fact either side does not state agrees with nothing.
+// Derived at each read and stored nowhere, so «Вернуть в каталог» brings the record back.
+async function limbWithoutRemoved(env,entries,known){
+ if(typeof FilmRemoval==='undefined'||!entries.some(entry=>entry.row.year&&entry.row.minutes.length))return entries.map(entry=>entry.row);
+ const films=new Map();
+ for(const film of await FilmRemoval.removedFilmFacts(env)){
+  if(!film.year||!film.runtime)continue;
+  for(const title of new Set(film.titles.map(limbFold).filter(Boolean)))films.set(title,[...films.get(title)||[],film]);
+ }
+ const agrees=(row,film)=>Math.abs(row.year-film.year)<=1&&row.minutes.some(minutes=>Math.abs(minutes-film.runtime)<=Math.max(8,film.runtime*.08));
+ const hidden=new Set(entries.filter(({row,titles})=>row.year&&titles.some(title=>films.get(limbFold(title))?.some(film=>agrees(row,film)))).map(entry=>entry.row));
+ // A record whose confirmed or held id is a film still in the catalogue is that film by its own data: it is asked about.
+ const live=await FilmRemoval.liveMovieIds(env,[...new Set([...hidden].flatMap(row=>known.get(row)||[]))]);
+ return entries.map(entry=>entry.row).filter(row=>!hidden.has(row)||known.get(row)?.some(id=>live.has(id)));
+}
 // «Мои ответы» is read whole, so the page searches and unfolds it without another request.
 const LIMB_ANSWERS_MAX=2000;
 function limbReasonGroup(decision){
@@ -56,15 +74,16 @@ async function adminLimbStuck(env,url){
  if(after.length>600)return adminError('invalid_cursor',400);
  const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
  if(!window.handled)return adminError('not_authoritative',409);
- const rows=[],known=new Map();
+ const entries=[],known=new Map();
  for(const {key,observation,decision} of window.items){
   if(decision.status==='verified'||decision.status==='excluded_nonfilm'||screenedNonfilmReason(observation,decision))continue;
   const row={key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)};
   const ids=[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
   if(ids.length)known.set(row,ids);
-  rows.push(row);
+  entries.push({row,titles:[observation.title,...(Array.isArray(observation.rawTitles)?observation.rawTitles:[])].filter(Boolean)});
  }
- await limbMarkReady(env,known);
+ const rows=await limbWithoutRemoved(env,entries,known);
+ await limbMarkReady(env,new Map(rows.filter(row=>known.has(row)).map(row=>[row,known.get(row)])));
  return json({rows,next:window.next,hold:await limbHoldBeside(env,window.gate)});
 }
 // An order hint only: a row whose confirmed or held id is a catalogue film can be answered at once. A failed read marks nothing.
@@ -126,11 +145,14 @@ async function adminLimbCandidates(env,url){
  const current=currentId?limbCandidate(currentId,currentMovie,null):null;
  const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
  const admitted=ids.length?await DiscoveryAuthority.readAdmissionsById(env,ids.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id])):{films:new Map()};
+ const removed=typeof FilmRemoval==='undefined'?new Map():await FilmRemoval.removedMovieIds(env,ids);
  const record={year:observation.year??null,confirmedTmdbId:observation.confirmedTmdbId??null,decision};
  const candidates=ids.map((id,index)=>{
   if(!details[index]&&!hits.has(id))return null;
   const film=admitted.films?.get('tmdb_'+id)??admitted.films?.get('tmdb_tv_'+id)??null;
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
+  // A removed Film is said to be removed, never «not in the catalogue» (ADR 0313 decision 4 refuses the assign either way).
+  if(removed.has(id))return {...limbCandidate(id,details[index],hits.get(id)),refusal:'film_removed',removedFilmId:removed.get(id)};
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
  return json({programme,decisionHash,hold,query:q||observation.title||'',candidates,searchFailed:false,...(onlyCurrent?{onlyCurrent}:{}),...(current?{current}:{})});
