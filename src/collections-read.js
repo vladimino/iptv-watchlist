@@ -67,7 +67,7 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  const facts=await factsOf(env,[...new Set([...members.values()].flat().map(member=>member.filmId))],deps,{overview:true});
  const all=rows.map(row=>{
   const list=membersOf(members.get(row.id),facts.films);
-  return {...row,progress:progressOf(list),segments:segmentsOf(list),members:list};
+  return {...row,progress:progressOf(list),segments:segmentsOf(list),sourceCount:new Set(list.flatMap(member=>member.sources)).size,members:list};
  });
  const unread=all.some(item=>item.progress.state!=='known');
  if(Object.keys(filters).length)requireSources(filters,facts.sources,!unread);

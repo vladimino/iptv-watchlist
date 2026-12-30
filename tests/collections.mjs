@@ -133,6 +133,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   const release = {readRelease: async () => new Map([['film:b', 'released'], ['film:c', 'unreleased']])};
   const overview = await listCollections(env, {}, deps);
   assert.deepEqual(overview.items.map(i => [i.name, i.progress.watched, i.progress.total, i.progress.percent, i.progress.complete]), [['Alpha', 1, 1, 100, true], ['Empty', 0, 0, 0, false], ['Noir', 1, 3, 33, false]]);
+  assert.deepEqual(overview.items.map(i => i.sourceCount), [1, 0, 2], 'independent sources among the active members');
   const names = async (input, d = deps) => (await listCollections(env, input, d)).items.map(i => i.name);
   assert.deepEqual(await names({sort: 'progress', direction: 'desc'}), ['Alpha', 'Noir', 'Empty']);
   assert.deepEqual(await names({sort: 'remaining'}), ['Alpha', 'Empty', 'Noir']);
