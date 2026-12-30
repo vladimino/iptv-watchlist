@@ -86,7 +86,10 @@ async function packetPreview(rawEnv,items){
  // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
  const adding=judged.filter(out=>out.adds);
  // Movies run in parallel, the items of one movie in turn, so each movie is read once (`env.tmdbMemo`).
- const movies=[...Map.groupBy(adding,out=>out.item.tmdbId).values()];
+ // No `Map.groupBy`: CI and `engines` allow Node 20.
+ const byMovie=new Map();
+ for(const out of adding)byMovie.set(out.item.tmdbId,[...(byMovie.get(out.item.tmdbId)||[]),out]);
+ const movies=[...byMovie.values()];
  for(let at=0;at<movies.length;at+=PACKET_TMDB_PARALLEL)await Promise.all(movies.slice(at,at+PACKET_TMDB_PARALLEL).map(async group=>{
   for(const out of group){
    const built=await addFilmEntry(env,{tmdbId:out.item.tmdbId,key:out.item.key,observation:out.record});
