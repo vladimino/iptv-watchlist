@@ -121,7 +121,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd Diary viewing history: activation, observation and rollback (owner approval required to switch on)](letterboxd-diary-history.md)
 - [Finds display-only title exclusion: build, placement and switch (owner approval required)](finds-display-exclusion.md)
 - [Immutable prediction versions: the writer and the completed historical materialization](prediction-versions.md)
-- [EPG Film metadata input retirement: prepared operation and rollback (AIR-818, ADR 0244 D8c; not performed, owner GO required)](epg-film-metadata-retirement.md)
+- [EPG Film metadata input retirement: operation and rollback (AIR-818, ADR 0244 D8c; performed with owner GO, 30 December 2026)](epg-film-metadata-retirement.md)
 - [`metadata_sync` and R2 catalogue mirror writes retirement: operation and rollback (AIR-820, ADR 0244 D8d2; owner GO 29 December 2026)](metadata-sync-retirement.md)
 - [Copy of the matched cache-only search titles](watchlist-cache-alias-copy.md)
 - [Catalog poster hydration (retired)](catalog-poster-hydration.md)
