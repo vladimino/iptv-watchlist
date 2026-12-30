@@ -141,6 +141,13 @@ export async function executorCase({file,profileHash}){
    const drafted=(await run({filmIds:[predicted],draftProfile:{calibration:'черновик-v4'}})).results[0].compared;
    assert.deepEqual(Object.keys(drafted),['@cf/google/gemma-4-26b-a4b-it#draft']);
    assert.deepEqual(prompts.filter(messages=>!messages[0].content.startsWith('Извлеки')).map(messages=>messages[1].content.includes('черновик-v4')),[false,true]);
+   // the schema probe is a second read of the same material; its answer only travels with the result
+   prompts.length=0;
+   const model2=env.AI.run;
+   env.AI.run=async(model,input)=>input.messages[0].content.startsWith('Опиши устройство')?{response:JSON.stringify({dimensions:{emotional_payoff:['strong','wiki'],horror_suspense:'huge'},humorStyles:['satire','puns'],mechanics:[['hidden_design',1]]})}:model2(model,input);
+   const probed=(await run({filmIds:[predicted],probeFields:true})).results[0].probe;
+   env.AI.run=model2;
+   assert.deepEqual([probed.dimensions.emotional_payoff,probed.dimensions.horror_suspense,probed.humorStyles,probed.mechanics],[['strong','wiki'],['unknown','own'],['satire'],['hidden_design']]);
    keywords=[];
 
    // the owner's opinion of the target is removed from every part of the profile; other Films and rule words stay
