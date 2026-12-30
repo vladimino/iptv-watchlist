@@ -30,7 +30,7 @@ const DENIALS_SQL=nowIso=>`SELECT i.canonical_film_id AS film_id, i.mode AS mode
 const STORED_DIGEST=`CASE f.field ${['year','runtime','synopsis','genres'].map(name=>`WHEN '${name}' THEN b.${name}_digest`).join(' ')} END`;
 const MATERIAL_SQL=`SELECT p.film_id AS film_id, p.version_id AS version_id, f.field AS field, ${STORED_DIGEST} AS stored, f.value_digest AS current FROM film_prediction_pointer p CROSS JOIN film_prediction_basis b ON b.id=(SELECT b2.id FROM film_prediction_basis b2 WHERE b2.film_id=p.film_id AND b2.version_id=p.version_id ORDER BY CASE b2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1) CROSS JOIN film_metadata_field f ON f.film_id=p.film_id AND f.field IN ('year','runtime','synopsis','genres') WHERE p.state='present' AND b.basis_version=1 AND ${STORED_DIGEST}<>f.value_digest`;
 
-// AIR-1311: page reads keep the outcome of the pass over every predicted Film for a short time in the ISOLATE (owner decision: a prediction may be hidden up to a minute after a material change).
+// AIR-1313: page reads keep the outcome of the pass over every predicted Film for a short time in the ISOLATE (owner decision: a prediction may be hidden up to a minute after a material change).
 // Only a finished result is kept, never a pending read: one request must not wait on another request's I/O. A failed pass is not kept. The revision and the denials are always read.
 export const MATERIAL_READ_TTL_MS=60000;
 const materialMemo=new WeakMap();
@@ -202,5 +202,5 @@ export function seamProviders({profileOf,ruleOf,targetOf,now=()=>Date.now()}){
   };
   return Object.freeze(Object.fromEntries(['diagnostics','inspect','page'].map(name=>[name,call(name)])));
  };
- return {planner,context,recovery:env=>canonicalRecoveryProvider(env.DB,{nowMs:now(),materialTtlMs:MATERIAL_READ_TTL_MS})};
+ return {planner,context,recovery:env=>canonicalRecoveryProvider(env.DB,{nowMs:now(),materialTtlMs:env.MATERIAL_READ==='fresh'?0:MATERIAL_READ_TTL_MS})};
 }
