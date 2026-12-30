@@ -1,6 +1,10 @@
 // ADR 0331: the `8 * * * *` cron hands its firing to the placed `fetch` handler of the same Worker; nothing outside the binding can start it.
 import assert from 'node:assert/strict';
-import worker from '../dist/server/index.js';
+import {execFileSync} from 'node:child_process';
+
+// The Worker is built here: a test shard starts without dist/, and no other file is sure to have built it first.
+execFileSync(process.execPath,['build.mjs'],{stdio:'pipe'});
+const {default:worker}=await import('../dist/server/index.js');
 
 const run=async(cron,env)=>{const pending=[];await worker.scheduled({cron,scheduledTime:Date.parse('2026-12-30T17:08:00Z')},env,{waitUntil:p=>pending.push(p)});for(let i=0;i<pending.length;i++)await pending[i].catch(()=>{});};
 // An env that records every binding the code asks for.
