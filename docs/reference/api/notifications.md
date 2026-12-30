@@ -123,3 +123,5 @@ GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effec
 **Settings.** `rare` and `rare_find` follow the rules of `find`: a missing row is on, re-enabling moves `enabled_at`, nothing is backfilled.
 
 A `person` reason is once per Film: after a notification of an earlier episode with any Person, later episodes do not repeat it ([ADR 0291 amendment 9](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-9-2026-12-30-air-1153-person-is-once-per-film), AIR-1153).
+
+A page row's `film` may carry `genres` (the stored `film_metadata` labels, shown as a line above the countries); absent when there are none or they are unreadable, and never in the brief list (AIR-1251).
