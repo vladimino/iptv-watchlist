@@ -126,11 +126,11 @@ writeAtomic('dist/server/index.js',[
  // ADR 0291 amendment 5: the owner-edited settings, read by the EPG fetch, the notification pass and the settings page.
  scoped('src/owner-settings.js','OwnerSettings'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
-// ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
  // AIR-1272 / ADR 0322: the shared rarity rules and the one rarity reader of the API and MCP answers.
  scopedImports('src/airing-rarity.js','AiringRarity','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
  scopedImports('src/airing-rarity-read.js','AiringRarityRead','const {database}=FilmPersonAuthority;\n'+
   'const {RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_WINDOW_DAYS,parseDays,rareFilterSql,readFilmRarity,readRarityReliability,windowFirstDay}=AiringRarity;'),
+// ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
  scopedImports('src/film-removal.js','FilmRemoval','const {database,many}=FilmPersonAuthority;',{extra:['notRemoved','removalAware']}),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
