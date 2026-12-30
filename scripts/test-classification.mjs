@@ -117,6 +117,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."
  },
+ "collections-home-film.mjs": {
+  "suite": "core",
+  "note": "AIR-1263. /api/collections/selection and /film, the Finds collection filter cut before the LIMIT by film.id, refusal, saved scenario key; no write on read."
+ },
+ "collections-ui.mjs": {
+  "suite": "core",
+  "note": "AIR-1263. Film page lists popup and section (autosave, «Сохранено» after success only, restore and retry, global exclusion) and the main page filter selection."
+ },
  "collections-events.mjs": {
   "suite": "core",
   "note": "AIR-1265, ADR 0321 decision 8. Collection Events and the milestone evaluator on the real schema: silent fill, 50/75 once, completion and reopening by cause, import as one change, CAS, tick, no write on read."
