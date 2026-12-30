@@ -1,13 +1,15 @@
 'use strict';
-// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы», «Программа» and «Люди». The presets of all pages are one document with one ETag and
+// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы», «Программа», «Люди» and the collection pages. The presets of all pages are one document with one ETag and
 // one limit, so they are read and written here once; each mounted view lists only its own page. What a scenario holds and what applying it does
 // stays in each page's script.
 const Scenarios = (() => {
-  const PATH = '/api/ui/filter-presets', LIMIT = 30;
-  const store = {items: [], etag: '"none"', loading: null, loaded: false, failed: false, saving: false};
+  const LIMIT = 30;
+  // The collection scenarios are a second document (src/filter-presets.js) with its own ETag and limit. `latest` numbers the latest read or committed
+  // write of a document: an answer of an earlier read is stale and is dropped.
+  const storeAt = path => ({path, items: [], etag: '"none"', loading: null, loaded: false, failed: false, saving: false, latest: 0});
+  const main = storeAt('/api/ui/filter-presets'), collections = storeAt('/api/ui/collection-presets');
+  const storeOf = page => page === 'collection' ? collections : main;
   const views = new Set();
-  // The number of the latest read or committed write: an answer of an earlier read is stale and is dropped.
-  let latest = 0;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   // A stored query without `page` is a main page one.
   const pageOf = query => new URLSearchParams(String(query || '')).get('page') || 'main';
@@ -65,19 +67,19 @@ const Scenarios = (() => {
   }
 
   // One read at a time unless a `fresh` one is asked for; the answer replaces the shared list.
-  function load(fresh = false) {
+  function load(fresh = false, store = main) {
     if (store.loading && !fresh) return store.loading;
-    const turn = ++latest;
+    const turn = ++store.latest;
     store.loading = (async () => {
       let read = null;
       try {
-        const response = await fetch(PATH);
+        const response = await fetch(store.path);
         if (!response.ok) throw new Error();
         const data = await response.json();
         read = {items: Array.isArray(data.presets) ? data.presets : [], etag: response.headers.get('ETag') || '"none"'};
       } catch {}
       // Whoever waits for a superseded read waits for the one that replaced it.
-      if (turn !== latest) return store.loading;
+      if (turn !== store.latest) return store.loading;
       store.loading = null;
       if (read) Object.assign(store, read, {loaded: true, failed: false});
       else store.failed = true;
@@ -86,17 +88,17 @@ const Scenarios = (() => {
     return store.loading;
   }
   // For a page shown before the background reads: asks only when nothing has been read yet.
-  const ensure = () => store.loaded ? Promise.resolve() : load();
+  const ensure = page => storeOf(page).loaded ? Promise.resolve() : load(false, storeOf(page));
 
   // -> {ok} or {message} for the view that asked.
-  async function send(method, path, body) {
+  async function send(store, method, path, body) {
     if (store.saving) return {ok: false};
     store.saving = true;
     try {
       const options = {method, headers: {'If-Match': store.etag}};
       if (body) {options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body);}
       const response = await fetch(path, options);
-      if (response.status === 412) {await load(true); return {message: 'Сценарии изменились на другом устройстве. Список обновлён — повтори действие.'};}
+      if (response.status === 412) {await load(true, store); return {message: 'Сценарии изменились на другом устройстве. Список обновлён — повтори действие.'};}
       if (!response.ok) {
         if (response.status !== 400) return {message: 'Не удалось сохранить сценарий.'};
         let error = '';
@@ -104,7 +106,7 @@ const Scenarios = (() => {
         return {limit: error === 'Too many filter presets', message: 'Проверь название сценария.'};
       }
       const data = await response.json();
-      latest++;
+      store.latest++;
       store.loading = null;
       if (Array.isArray(data.presets)) {store.items = data.presets; store.loaded = true; store.failed = false;}
       store.etag = response.headers.get('ETag') || store.etag;
@@ -113,7 +115,7 @@ const Scenarios = (() => {
     finally {store.saving = false;}
   }
 
-  // `page` is 'main', 'guide', 'films' or 'people'. `getQuery()` answers the filters on screen without `page`, or null while they cannot be saved.
+  // `page` is 'main', 'guide', 'films', 'people' or 'collection'. `getQuery()` answers the filters on screen without `page`, or null while they cannot be saved.
   // `apply(query)` may answer (or resolve to) a line for the owner. `isCurrent(query)` says whether a stored query is what is on screen.
   function mount(root, {page = 'main', getQuery, apply, isCurrent, note = ''}) {
     if (!root) return null;
@@ -121,6 +123,7 @@ const Scenarios = (() => {
     root.setAttribute?.('aria-labelledby', 'presets-title-' + page);
     const $ = selector => root.querySelector(selector);
     let editor = null, prompt = null, status = '';
+    const store = storeOf(page), PATH = store.path;
     const own = () => store.items.filter(item => pageOf(item.query) === page);
     const find = id => own().find(item => item.id === id);
     const current = item => {try {return !!item && !!isCurrent(item.query);} catch {return false;}};
@@ -171,10 +174,10 @@ const Scenarios = (() => {
       }
     }
     async function write(method, path, body) {
-      const result = await send(method, path, body);
+      const result = await send(store, method, path, body);
       if (result.ok) {status = ''; editor = null; prompt = null;}
       // The limit counts the scenarios of every page, so it is reached while this list is shorter.
-      else if (result.limit) status = `Лимит — ${LIMIT} сценариев на все страницы вместе, он уже достигнут (здесь: ${own().length}). Удали ненужный здесь или на другой странице.`;
+      else if (result.limit) status = `Лимит — ${LIMIT} сценариев на все ${page === 'collection' ? 'списки' : 'страницы'} вместе, он уже достигнут (здесь: ${own().length}). Удали ненужный здесь или на другой странице.`;
       else if (result.message) status = result.message;
       renderAll();
       return !!result.ok;
