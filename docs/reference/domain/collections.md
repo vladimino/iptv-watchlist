@@ -58,11 +58,11 @@ The hourly Worker tick runs `sweepCollections`: up to two pages of 50 collection
 
 - Progress is watched active members over all active members, unreleased ones included, floored to a whole percent. An empty collection is 0% and not complete.
 - Watched is the consumed rule of the Personal consumer seam (`readPersonalMarks`): a watched fact or a rating. When Personal facts cannot be read, progress and segments are unavailable.
-- Other facts come from their owners by `film.id`: title from the canonical title read, year from Film metadata, Watchlist membership, the current programme (`archive`, `soon`). Release state comes from an injected reader; while none exists (the API and MCP pass none) it is `unavailable`, never guessed.
+- Other facts come from their owners by `film.id`: title from the canonical title read, year from Film metadata, Watchlist membership, the current programme (`archive`, `soon`). Release state is read from Film metadata (`readReleaseMarks` in `src/collections-read.js` over `film_release`) and computed at read time: `released`, `unreleased` or `unknown` (no stored fact), never guessed; where the release store does not exist it is `unavailable`. The overview also answers `sourceCount`, the distinct independent sources of each collection's active members.
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
 - Overview progress conditions: `completed`, `overHalf` (strictly more than half), `remainingPercentBelow`, `remainingCountBelow`; an empty collection matches neither remainder condition. Sorts: `name`, `progress`, `remaining` (unwatched count).
-- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. Prediction, genre and country filters are not implemented.
+- Collection page filters: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`. Sorts: `title`, `year`, `sources` (number of independent sources), `added`. The forecast comes from the Person page's prediction reader and never stands for the owner's rating; started marks and «Особо жду» come from their owners and are refused when unread.
 
 ## Bounds and reads
 

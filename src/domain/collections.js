@@ -1,5 +1,6 @@
 // ADR 0321 decision 4 (AIR-1259): pure read-time computations over the facts of the active members of a collection. No I/O.
-// A member is {filmId,title,year,sources:[sourceKey],addedAt,watched:true|false|null,watchlist:true|false|null,programme:'archive'|'soon'|null,release:'released'|'unreleased'|'unknown'|null,rated:true|false|null}; null is "not read".
+// A member is {filmId,title,year,sources:[sourceKey],addedAt,watched:true|false|null,watchlist:true|false|null,programme:'archive'|'soon'|null,release:'released'|'unreleased'|'unknown'|null,rated:true|false|null,
+// rating:number|null,prediction:number|null,genres:[genreKey],countries:[code],started:true|false|null,anticipated:true|false|null}; null is "not read" (rating and prediction: also "none"). A forecast never stands in for my rating.
 
 // Never rounded up: 100 only when every active member is watched. An empty collection is 0% and not complete, whatever can be read.
 export function progressOf(members){
@@ -28,6 +29,9 @@ export const PROGRESS_FILTERS={
  remainingPercentBelow:(p,value)=>p.total>0&&(p.total-p.watched)*100<value*p.total,
  remainingCountBelow:(p,value)=>p.total>0&&p.total-p.watched<value,
 };
+// «Моя оценка», the ranges of «Фильмы»: 4 and above, 3 to 3.5, up to 2.5, and «без оценки» (a watched Film known to have none).
+export const RATING_FILTERS={'4':m=>m.rating>=4,'3':m=>m.rating>=3&&m.rating<=3.5,low:m=>m.rating!==null&&m.rating<=2.5,none:m=>m.watched===true&&m.rated===false};
+export const PREDICTION_PRESETS=['3.5','4','4.5'];
 export const MEMBER_FILTERS={
  watched:(member,value)=>member.watched===value,
  watchlist:UNWATCHED_CONDITIONS.watchlist,
@@ -36,6 +40,12 @@ export const MEMBER_FILTERS={
  rated:(member,value)=>member.rated===value,
  sourceKey:(member,value)=>member.sources.includes(value),
  year:(member,value)=>member.year===value,
+ started:(member,value)=>member.started===value,
+ anticipated:(member,value)=>member.anticipated===value,
+ rating:(member,value)=>RATING_FILTERS[value](member),
+ prediction:(member,value)=>member.prediction!==null&&member.prediction>=Number(value),
+ genre:(member,value)=>member.genres.includes(value),
+ country:(member,value)=>member.countries.includes(value),
 };
 const collator=new Intl.Collator('ru');
 const byName=(a,b)=>collator.compare(a.name??'',b.name??'')||(a.id<b.id?-1:a.id>b.id?1:0);

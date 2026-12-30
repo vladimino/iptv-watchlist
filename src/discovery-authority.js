@@ -2388,7 +2388,7 @@ export async function upsertAdmissions(env,films,context={}){
  // a write reserve; it is separate from `deadline`, which stops the admission batches themselves), else `deadline`, else none.
  if(typeof CanonicalDiscoveryAdmission!=='undefined'){
   const budget=Number.isFinite(context.canonicalDeadline)?context.canonicalDeadline:Number.isFinite(context.deadline)?context.deadline:null;
-  try{await CanonicalDiscoveryAdmission.admitDiscoveryFilms(env,{films:Object.fromEntries(entries.map(row=>[row[0],row[1]])),written,deadline:budget});}catch{/* discovery keeps its own outcome */}
+  try{await CanonicalDiscoveryAdmission.admitDiscoveryFilms(env,{films:Object.fromEntries(entries.map(row=>[row[0],row[1]])),written,deadline:budget,...(context.ownFilmsOnly?{sweepLimit:0,localizationLimit:0}:{})});}catch{/* discovery keeps its own outcome */}
  }
  if(written.length)await wakeEnrichment(env);
  return {written,refused,batches,reads,remaining:entries.length-index,carried};

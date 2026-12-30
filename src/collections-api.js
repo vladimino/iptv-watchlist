@@ -5,7 +5,7 @@ import {listCollections,readCollection} from './collections-read.js';
 import {importReport,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
 import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
-import {MEMBER_FILTERS,PROGRESS_FILTERS} from './domain/collections.js';
+import {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS} from './domain/collections.js';
 
 const STATUS={collection_invalid:400,collection_unknown:404,collection_film_unknown:404,collection_source_unknown:404,collection_import_unknown:404,collection_import_item_unknown:404,
  collection_conflict:409,collection_import_conflict:409,collection_import_closed:409,collection_import_pending:409,collection_write_conflict:409,collections_filter_unavailable:409,collections_too_large:413,collections_unavailable:503};
@@ -20,7 +20,8 @@ export async function collectionAnswer(work){
 }
 
 // The filters of a query or of tool arguments, typed by their name. An unknown value is passed on and refused by the read model.
-const BOOLEAN=new Set(['completed','overHalf','watched','rated','watchlist']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
+const CHOICES={prediction:value=>PREDICTION_PRESETS.includes(value),rating:value=>Object.hasOwn(RATING_FILTERS,value),genre:value=>value.length>0&&value.length<=60,country:value=>/^[A-Z]{2}$/.test(value)};
+const BOOLEAN=new Set(['completed','overHalf','watched','rated','watchlist','started','anticipated']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
 export function collectionFilters(source,names){
  const out={};
  for(const name of names){
@@ -28,7 +29,7 @@ export function collectionFilters(source,names){
   if(value===undefined||value===null)continue;
   if(BOOLEAN.has(name)){if(![true,false,'true','false'].includes(value))throw new CollectionsError('collection_invalid','filter '+name);out[name]=value===true||value==='true';}
   else if(NUMBER.has(name)){if(!/^\d{1,9}$/.test(String(value)))throw new CollectionsError('collection_invalid','filter '+name);out[name]=Number(value);}
-  else out[name]=String(value);
+  else{out[name]=String(value);if(Object.hasOwn(CHOICES,name)&&!CHOICES[name](out[name]))throw new CollectionsError('collection_invalid','filter '+name);}
  }
  return out;
 }
