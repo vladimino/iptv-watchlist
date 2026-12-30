@@ -57,7 +57,8 @@ export async function readHistory(env,{collectionId}={}){
 // What the catalogue says about an unsettled item NOW, by the import's own identity rule; the stored outcome is not changed by it.
 async function currentOf(db,item,collectionId){
  const answer=await resolveItem(db,item);
- if(answer.admit)return {state:'admissible'};
+ // Only an item that was never processed may still be admitted: a stored refusal or mismatch is an answer, not an invitation.
+ if(answer.admit)return {state:item.outcome==='pending'?'admissible':'absent'};
  if(!answer.filmId)return {state:'unidentified',reason:answer.reason};
  const film=answer.filmId;
  const row=await one(db,'SELECT CASE WHEN NOT ('+notRemoved('f.id')+") THEN 'hidden_removed'"

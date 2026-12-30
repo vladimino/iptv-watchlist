@@ -4,7 +4,7 @@ const CL_TABS = ['exclusions', 'history', 'unsettled'];
 const CL_OUTCOMES = [['added', 'добавлено'], ['already_member', 'уже было'], ['excluded_local', 'скрыто в списке'], ['excluded_global', 'скрыто везде'], ['hidden_removed', 'убрано из каталога'], ['unresolved', 'не решено'], ['refused', 'отклонено'], ['pending', 'не обработано']];
 const CL_STATES = {open: 'открыт', processed: 'обработан', closed: 'закрыт'};
 const CL_REASONS = {identity_mismatch: 'переданные идентификаторы указывают на разное', film_unknown: 'такого фильма в каталоге нет', external_id_unknown: 'внешний идентификатор неизвестен', no_trusted_identity: 'нет надёжного идентификатора (название и год не считаются)', year_mismatch: 'год не совпадает', not_a_movie: 'в TMDB это не фильм', policy_excluded: 'такие фильмы в каталог не добавляются', title_missing: 'у записи TMDB нет названия'};
-const CL_CURRENT = {admissible: 'Сейчас в каталоге нет; приём возможен по TMDB id', unidentified: 'Сейчас фильм по этим данным не определить', member: 'Сейчас фильм уже в этом списке', not_member: 'Сейчас фильм есть в каталоге, но не в этом списке', excluded_local: 'Сейчас фильм скрыт в этом списке', excluded_global: 'Сейчас фильм скрыт во всех списках', hidden_removed: 'Сейчас фильм убран из каталога'};
+const CL_CURRENT = {admissible: 'Сейчас в каталоге нет; приём возможен по TMDB id', absent: 'Сейчас в каталоге нет', unidentified: 'Сейчас фильм по этим данным не определить', member: 'Сейчас фильм уже в этом списке', not_member: 'Сейчас фильм есть в каталоге, но не в этом списке', excluded_local: 'Сейчас фильм скрыт в этом списке', excluded_global: 'Сейчас фильм скрыт во всех списках', hidden_removed: 'Сейчас фильм убран из каталога'};
 const CL_UNKNOWN = 'Неизвестно, сохранилось ли. Список перечитан: проверь его, прежде чем повторять.';
 const CL_ADD_NOTE = 'Добавление будет ручным: источник за этим фильмом не записывается, и позиция импорта останется в этой вкладке.';
 const clState = {tab: 'exclusions', collection: '', q: '', collections: [], data: null, confirm: null, busy: false, turn: 0, report: null, find: null};
@@ -95,10 +95,10 @@ const clItemId = item => JSON.stringify([item.importKey, item.itemKey]);
 function clFindHtml(item) {
   const find = clState.find;
   if (find?.id !== clItemId(item)) return '';
-  const results = find.results === null ? '<p class="pl-note" role="alert">Поиск не ответил.</p>' : (find.results || []).map(entry => entry.film || entry).filter(film => film.filmId).slice(0, 8).map(film => {
+  const results = find.results === null ? '<p class="pl-note" role="alert">Поиск не ответил.</p>' : (find.results || []).slice(0, 8).map(film => {
     const title = clTitle(film), key = 'add:' + film.filmId;
     return `<li><div class="cl-line"><span>${clEsc(title)} <span class="cl-dim">${clEsc(film.year || '')}</span></span>${clButton(key, 'Выбрать')}</div>${clAsk(key)}</li>`;
-  }).join('') || (find.results ? '<li class="pl-note">Ничего не найдено.</li>' : '');
+  }).join('') || (find.results ? `<li class="pl-note">${find.more ? 'Пока ничего не найдено, поиск не дошёл до конца. Уточни название.' : 'Ничего не найдено.'}</li>` : '');
   return `<form class="cl-find" data-find><input class="pc-input" name="q" aria-label="Найти фильм в каталоге" value="${clEsc(find.q)}" autocomplete="off"><button class="pc-button is-quiet">Искать</button></form><ul class="cl-positions">${results}</ul>`;
 }
 function clUnsettledHtml(item) {
@@ -118,7 +118,7 @@ function clAskFor(key) {
   if (key.startsWith('add:') || key.startsWith('now:')) {
     const item = clState.data.items.find(entry => clItemId(entry) === (key.startsWith('now:') ? key.slice(4) : clState.find.id));
     const filmId = key.startsWith('add:') ? key.slice(4) : item.current.filmId;
-    const found = key.startsWith('add:') ? (clState.find.results || []).map(entry => entry.film || entry).find(film => film.filmId === filmId) : item.current;
+    const found = key.startsWith('add:') ? (clState.find.results || []).find(film => film.filmId === filmId) : item.current;
     const name = clTitle(found);
     return {key, yes: 'Добавить вручную', command: {action: 'add', collectionId: item.collectionId, filmId}, text: `Добавить «${name}» в «${item.collectionName}»? ${CL_ADD_NOTE}`,
       done: body => body.visibility === 'active' ? `«${name}» ${body.changed ? 'добавлен вручную' : 'уже был добавлен вручную'} в «${item.collectionName}». Позиция импорта осталась как была.`
@@ -127,7 +127,8 @@ function clAskFor(key) {
   const [kind] = key.split(':'), importKey = key.slice(kind.length + 1).split('\n')[0];
   if (kind === 'close') return {key, yes: 'Закрыть', command: {action: 'import_close', importKey}, text: 'Закрыть импорт? Необработанные позиции останутся необработанными, продолжить его будет нельзя.', done: () => 'Импорт закрыт.'};
   return {key, yes: 'Продолжить', step: importKey, text: 'Сделать следующий шаг импорта? Сервер примет в каталог не больше пяти новых фильмов за раз.',
-    done: body => `Шаг выполнен: решено позиций ${body.step.settled}, не обработано ${body.counts.pending || 0}.` + (body.step.stoppedBy ? ' Шаг остановлен до конца.' : '')};
+    done: body => body.import.state !== 'open' && !body.step.settled && !body.step.admissionAttempts ? `Импорт уже ${CL_STATES[body.import.state]}: шаг не выполнялся.`
+      : `Шаг выполнен: решено позиций ${body.step.settled}, не обработано ${body.counts.pending || 0}.` + (body.step.stoppedBy ? ' Шаг остановлен до конца.' : '')};
 }
 // The `import` command is keyed by its content: the stored items are read back and sent unchanged.
 async function clImportCommand(importKey) {
@@ -215,7 +216,7 @@ async function clClick(event) {
   } else if ('reportMore' in target.dataset) await clReport(clState.report.importKey, true);
   else if (target.dataset.search) {
     const item = clState.data.items.find(entry => clItemId(entry) === target.dataset.search);
-    Object.assign(clState, {find: {id: target.dataset.search, q: item.supplied.title || '', results: undefined}, confirm: null});
+    Object.assign(clState, {find: {id: target.dataset.search, q: clQuery(item.supplied.title || ''), results: undefined}, confirm: null});
     clRender();
     if (clState.find.q) await clSearch(clState.find.q);
   } else if ('more' in target.dataset) {
@@ -228,12 +229,17 @@ async function clClick(event) {
     clRender();
   }
 }
+// The catalogue search refuses (400) more than 200 characters or 8 words, so a long stored title is cut and shown as cut.
+function clQuery(text) {
+  const ninth = [...String(text).matchAll(/[\p{L}\p{N}\p{M}]+/gu)][8];
+  return [...(ninth ? String(text).slice(0, ninth.index) : String(text))].slice(0, 200).join('').trim();
+}
 async function clSearch(query) {
   const find = clState.find;
-  find.q = query;
-  const results = await collectionsFindFilm(query);
+  find.q = clQuery(query);
+  const answer = await collectionsFindFilm(find.q);
   if (clState.find !== find) return;
-  find.results = results;
+  Object.assign(find, {results: answer && answer.films, more: answer?.more});
   clRender();
 }
 async function clStart() {

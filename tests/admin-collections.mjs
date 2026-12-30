@@ -71,7 +71,7 @@ const context={URLSearchParams,Intl,Date,console,encodeURIComponent,location:{se
  document:{querySelector:()=>node,querySelectorAll:()=>[]},
  fetch:(path,init={})=>call(path,{method:init.method,body:init.body,headers:init.headers})};
 vm.createContext(context);
-vm.runInContext(fs.readFileSync('src/admin/collections-client.js','utf8')+'\n'+fs.readFileSync('public/admin-collections.js','utf8').replace(/\nclStart\(\);\s*$/,'\n')+'\nglobalThis.page={clState,clAskFor,clConfirmed,clLoad};',context);
+vm.runInContext(fs.readFileSync('src/admin/collections-client.js','utf8')+'\n'+fs.readFileSync('public/admin-collections.js','utf8').replace(/\nclStart\(\);\s*$/,'\n')+'\nglobalThis.page={clState,clAskFor,clConfirmed,clLoad,clQuery,clSearch};',context);
 const {page}=context;
 const confirm=async(tab,key)=>{page.clState.tab=tab;await page.clLoad();page.clState.confirm=page.clAskFor(key);const text=page.clState.confirm.text;await page.clConfirmed();return text;};
 
@@ -100,4 +100,37 @@ assert.match(node.textContent,/уже был добавлен вручную/);
 assert.equal((await get('/api/collections/unsettled')).items.find(entry=>entry.itemKey===item.itemKey).outcome,'unresolved');
 await confirm('history','close:k1');
 assert.equal((await get('/api/collections/history')).imports[0].state,'closed');
+// Continued after it was closed elsewhere (the page still shows the old state): no step is claimed.
+page.clState.tab='history';await page.clLoad();
+page.clState.confirm=page.clAskFor('step:k1');await page.clConfirmed();
+assert.match(node.textContent,/^Импорт уже закрыт: шаг не выполнялся/);
+
+// The current state by stored outcome and reason: only a pending item with an unheld TMDB id is called admissible.
+{
+ await post({action:'import',importKey:'k2',collectionId:'collection:2',source,items:[['p','90'],['r1','91'],['r2','92'],['r3','93'],['u1','94'],['u2','10']].map(([itemKey,tmdbId])=>({itemKey,tmdbId}))});
+ const CASES=[['p','pending',null,'admissible'],['r1','refused','policy_excluded','absent'],['r2','refused','not_a_movie','absent'],['r3','refused','title_missing','absent'],['u1','unresolved','year_mismatch','absent'],['u2','unresolved','year_mismatch','member']];
+ const rows=CASES.map(([key,outcome,reason])=>`UPDATE collection_import_item SET outcome='${outcome}',reason=${reason?`'${reason}'`:'NULL'},film_id=NULL,source_is_new=NULL WHERE import_key='k2' AND item_key='${key}';`).join('');
+ // 'u2' is the held Film film:a, which the import above settled; it is put back as unsettled.
+ const run=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+rows,encoding:'utf8'});assert.equal(run.status,0,run.stderr);
+ const found=new Map((await get('/api/collections/unsettled?collectionId=collection%3A2')).items.map(entry=>[entry.itemKey,entry]));
+ for(const [key,outcome,reason,state] of CASES)assert.deepEqual([found.get(key).outcome,found.get(key).reason,found.get(key).current.state],[outcome,reason,state],key);
+}
+
+// The search: a long title is cut to the reader's limit, and an empty page with `next` is followed and never reported as the end.
+{
+ const long='one two three four five six seven eight nine ten '+'x'.repeat(300);
+ assert.equal(page.clQuery(long),'one two three four five six seven eight');
+ assert.equal([...page.clQuery('я'.repeat(500))].length,200);
+ assert.equal((await call('/api/catalog/search?'+new URLSearchParams({q:page.clQuery(long)}))).status,200);
+ const real=context.fetch,asked=[];
+ page.clState.tab='unsettled';await page.clLoad();
+ context.fetch=async path=>{asked.push(path);return Response.json({items:[],next:'c'});};
+ asked.length=0;
+ page.clState.find={id:JSON.stringify(['k1','3']),q:'',results:undefined};
+ await page.clSearch('nothing');
+ assert.deepEqual([asked.length,page.clState.find.more],[4,true]);
+ assert.match(node.innerHTML,/поиск не дошёл до конца/);
+ assert.doesNotMatch(node.innerHTML,/Ничего не найдено/);
+ context.fetch=real;
+}
 console.log('admin-collections: ok');

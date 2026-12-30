@@ -18,11 +18,19 @@ const collectionsGet=(path,params)=>{
 const collectionsPost=command=>collectionsCall('',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'collections'},body:JSON.stringify(command)});
 // A write's outcome is unknown when no answer arrived or it cannot be read: a platform 5xx can follow a committed batch.
 const collectionsUnknown=result=>!result.ok&&(result.status===0||result.status>=500||result.error==='unreadable');
-// Catalogue search of the Film to add (GET /api/catalog/search, the public reader).
+// Catalogue search of the Film to add (GET /api/catalog/search, the public reader). A page may hold no Film and still have `next` (its work bound): it is followed a few times.
+// -> {films, more} or null when the search did not answer. `more` says an empty answer is not the end.
 async function collectionsFindFilm(query){
  try{
-  const response=await fetch('/api/catalog/search?'+new URLSearchParams({q:query}),{credentials:'same-origin',headers:{Accept:'application/json'}});
-  const body=response.ok?await response.json():null;
-  return Array.isArray(body?.items)?body.items:null;
+  let cursor='';
+  for(let page=0;page<4;page++){
+   const response=await fetch('/api/catalog/search?'+new URLSearchParams(cursor?{q:query,cursor}:{q:query}),{credentials:'same-origin',headers:{Accept:'application/json'}});
+   const body=response.ok?await response.json():null;
+   if(!Array.isArray(body?.items))return null;
+   const films=body.items.map(entry=>entry.film||entry).filter(film=>film.filmId);
+   cursor=typeof body.next==='string'?body.next:'';
+   if(films.length||!cursor)return {films,more:!!cursor};
+  }
+  return {films:[],more:true};
  }catch{return null;}
 }
