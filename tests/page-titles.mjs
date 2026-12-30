@@ -23,6 +23,7 @@ assert.equal(PageTitle.admin('Фильмы'),'Админка: Фильмы · В
 const ENTRYPOINTS={
  'index.html':PageTitle.of(''),
  'notifications.html':PageTitle.of('Уведомления'),
+ 'collections.html':PageTitle.of('Списки'),
  'admin.html':PageTitle.admin('Фильмы'),'admin-overview.html':PageTitle.admin('Панель управления'),
  'admin-actions.html':PageTitle.admin('Ручные операции'),
  'admin-channels.html':PageTitle.admin('Каналы'),

@@ -85,6 +85,7 @@ ${SEGMENTS.map(([name,label,options])=>`<div class="collection-group" role="grou
 ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'],['country','Страна','Все страны'],['source','Источник','Все источники']].map(([name,label,all])=>`<label class="collection-select"><span class="f-label">${label}</span><select data-collection-select="${name}" data-all="${all}"><option value="">${all}</option></select></label>`).join('')}
 </aside>
 <div class="guide-main">
+<a class="collection-back" href="/collections">← Все списки</a>
 <div class="guide-heading"><h1 tabindex="-1" data-collection-part="name">Список</h1></div>
 <div data-collection-part="progress"></div>
 <div class="catalog-actions collection-tools"><button type="button" class="catalog-button" data-collection-action="add-open" aria-expanded="false">Добавить фильм</button>
