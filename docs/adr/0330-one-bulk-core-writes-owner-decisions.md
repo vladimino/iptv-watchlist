@@ -35,7 +35,7 @@ The rest of ADR 0326 stands: the approved list, the binding to the decision hash
 - A single action that died while `running` keeps its unknown outcome; only a packet releases its own intents.
 - While a group of new films is admitted and answered, the lease is held longer and a Discovery chunk gives way for that time.
 - The film admission and the settling of each new film stay per film and are the slow part of a packet of new films; such a packet may still need several calls.
-- A call that dies after an admission and before the decision leaves an added film; a repeat of the same confirmation completes it (ADR 0313 decision 7).
+- A call that dies after an admission and before the decision leaves an added film; a repeat of the same confirmation completes it while the programme run is unchanged (ADR 0313 decision 7); after a new run it takes a new packet.
 
 ## Recovery and migration boundary
 
