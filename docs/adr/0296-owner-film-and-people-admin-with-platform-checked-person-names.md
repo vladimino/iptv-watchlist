@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, and decision 2 by amendment 3 of 2026-12-27
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30
 
 ## Context
 
@@ -116,3 +116,18 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Owner decision.** For a current name written by DeepSeek the check starts with gemma and the second voice is qwen.
 - **Engineering choices.** The writer is the `model` of the stored provenance of the displayed AI name, the dated id of decision 2. The other rules of decision 2 apply to this pair as to the ordinary one: an answer of gemma equal to the current name confirms alone; otherwise qwen is asked, also when gemma gave a usable different answer, and may confirm; a doubt carries gemma's proposal, else qwen's, else none. Names of every other writer, gemma included, keep their voices. An unfinished row records its opening voice and starts again if the writer of the unchanged name now calls for another one. No migration.
 - **Not measured.** The pilot did not measure the order gemma then qwen on names DeepSeek wrote. The pair is the one of the rejected first rule, used here only where gemma did not write the name.
+
+## Amendment 4 (Accepted, AIR-1310): one full name and one shared Film merge without the owner
+
+**Accepted** 2026-12-30 by the Product Owner (option: «Принимаю»: one name and one shared Film merge by themselves, whatever the role; three cases stay with the owner: only a stored alias matched, the two original names differ, or more than 50 People hold the name), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2620#issuecomment-8235498019). The acceptance does not authorize setting `PERSON_AUTO_MERGE`. Where the text above differs, this section applies.
+
+**Problem.** «Возможные дубли» compared only directors and the first ten actors of each programme Film, so two records of one human billed lower were never paired, and every obvious duplicate waited for the owner. Direction from the card ([AIR-1310](https://trello.com/c/fHDlfFWf)): records with one name in one Film are merged without the owner's participation; the role is not a criterion; only less obvious cases stay manual.
+
+- **Identity basis.** Two People with the same full normalized name (the Person term index; no fuzzy or cross-script matching) who are credited in one Film, in any role, are one human. The name sources that count are each side's current preferred name and original-alphabet name only; a stored alias, an unaccepted name fact and an owner-replaced name never merge, they only offer the pair to the owner. Nor do a name of more than 50 People, or a pair whose two original names differ (for example one machine-written Russian name over different originals): those are the owner's too. This widens the co-credit basis of [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 3 (same role, one Letterboxd and one TMDB record, unique partner) and is a named exception to «a name alone is never identity»: the shared Film is the second proof. It changes decision 5 above («nothing is merged automatically»).
+- **Never merged this way.** Two values of one native or trusted bridge key (ADR 0242); a pair the owner declared different; a record that was ever split (undo or detach); a rejected key; a bridge key held by a third Person; People of a group who share no name; groups above the writer's cap. The group is followed over namesakes to a fixed point before it is judged. These stay in the manual queue.
+- **Contract.** The existing merge writer proves the group itself and asserts the facts inside its batch; the ledger basis is `co_credit`, so no migration. Merges are reversible by the existing undo, and an undone one is not repeated.
+- **Candidates.** The namesakes of every Person credited on a programme Film (any role and billing place) are searched across the whole catalogue.
+- **Process and cost.** A bounded, resumable step of the hourly tick, after its other work, held by the pause of `people`, inert unless `PERSON_AUTO_MERGE=on` ([contract](../reference/api/admin.md#obvious-duplicates-merge-by-themselves)). The first run over the accumulated pairs waits until the owner has seen their count and examples.
+- **Accepted risk.** Two different people of one name in one Film, in different sources or without a source key, are merged wrongly; the card's «Отменить» restores both. The row limit exception of [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-8-the-duplicate-candidates-may-exceed-the-row-limit) covers the candidate read; its larger cost is not measured on production.
+- **Rejected.** A new ledger basis (needs a migration for no behaviour); recording an owner `same` decision for each pair (it would attribute to the owner a decision they did not make); role-bound matching (the owner's direction).
+

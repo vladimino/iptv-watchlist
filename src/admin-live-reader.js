@@ -5,6 +5,8 @@
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
 // plain scripts of the Worker scope, not modules: the bundle provides the names, and an offline caller loads them first (scripts/admin-live-domain.mjs). A missing one is a ReferenceError, never a skipped rule.
 // What could not be read is typed, never zero: the field is left off the record and the queue code is named in `unavailable` with the reason. A held or moved authority throws (the caller answers 503).
+import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
+import {judgeSameFilmName} from './domain/canonical-person-membership.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
@@ -544,7 +546,10 @@ export async function readAdminLivePersonQueue(env,{queue,population='programme'
  return {runId,readAt,total:holders?holders.length:null,examined,items:items.slice(0,limit),next,unavailable:judged.unavailable};
 }
 
-// ---- duplicate candidates (AIR-1113, ADR 0296 decision 5) ----
+// The Films of these programme member keys, by the same mapping as every Admin read (AIR-1310).
+export async function adminLiveFilmIds(env,keys){return mappedFilms(shown(await mapKeys(database(env),keys)));}
+
+// ---- duplicate candidates (AIR-1113, ADR 0296 decision 5; AIR-1310) ----
 
 // Two records of the two People carry different values of one native key (ADR 0242): the merge writer refuses such a pair, so it is not offered.
 function nativeKeysDiffer(left,right){
@@ -554,53 +559,39 @@ function nativeKeysDiffer(left,right){
  }
  return false;
 }
-// Computed on every read, stored nowhere: the pairs of programme People that share a full normalized name in the term index. A shared name is a candidate only, never identity proof.
+// Computed on every read, stored nowhere: every Person credited on a programme Film (any role and billing place) against the whole catalogue by a full normalized name of the term index. A shared name alone is a candidate only, never identity proof.
 // AIR-1119: a pair the owner declared different (`person_duplicate_dismissal`, a queue preference, not identity evidence) is listed in `dismissed` instead of `pairs`, so it can be taken back.
-// -> {runId, readAt, pairs: [[personId, personId]], dismissed: [[personId, personId]]} in the order of the shared name, or {..., pairs: [], dismissed: [], unavailable} while the term index is not open (never "no duplicates").
+// AIR-1310: `auto` holds the pairs that merge by themselves (one name and one shared Film, judged by `judgeSameFilmName`); `pairs` is what is left to the owner.
+// -> {runId, readAt, pairs, dismissed, auto, autoEnabled} (pairs of ids in the order of the shared name), or empty lists and `unavailable` while the term index is not open (never "no duplicates").
 export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISOString()}={}){
  const held=await personGate(env),gate=await filmGate(env),db=database(env);
+ const autoEnabled=env?.PERSON_AUTO_MERGE==='on';
  let ready;
  try{ready=readyVerdict((await many(db,READY_SQL,[]))[0]);}
  catch(error){
   if(!NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))throw failed('canonical_read_unavailable',error);
   ready={state:'unbuilt'};
  }
- if(ready.state!=='open')return {runId:null,readAt,pairs:[],dismissed:[],unavailable:'person_search_index_unbuilt'};
+ if(ready.state!=='open')return {runId:null,readAt,pairs:[],dismissed:[],auto:[],autoEnabled,unavailable:'person_search_index_unbuilt'};
  const {runId,keys}=await programmeKeys(env);
- const holders=await holdersOf(db,mappedFilms(await mapKeys(db,keys)));
- const names=PersonSearchIndex.namesOfMany(json(holders));
- const byName=groupBy(await read(db,names.sql,names.params),'term');
+ const rows=await readNamesakes(db,await readFilmPeople(db,mappedFilms(await mapKeys(db,keys)),read),read);
  const found=new Map();
- for(const term of [...byName.keys()].sort(byText)){
-  const people=[...new Set(byName.get(term).map(row=>row.person_id))].sort(byText);
-  for(let a=0;a<people.length;a++)for(let b=a+1;b<people.length;b++)found.set(people[a]+'\u0000'+people[b],[people[a],people[b]]);
+ for(const row of rows.sort((a,b)=>byText(a.term,b.term)||byText(a.ids[0],b.ids[0])||byText(a.ids[1],b.ids[1]))){
+  const pair=[...row.ids].sort(byText);
+  if(!found.has(pair.join('\u0000')))found.set(pair.join('\u0000'),pair);
  }
  const involved=[...new Set([...found.values()].flat())];
- const natives=new Map(involved.map(id=>[id,new Map()]));
- if(involved.length)for(const row of await read(db,'SELECT r.person_id AS person_id,r.record_id AS record_id FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value',[json(involved)])){
-  const key=nativeKeyOf(row.record_id);
-  if(!key)continue;
-  const own=natives.get(row.person_id);
-  if(!own.has(key.scheme))own.set(key.scheme,new Set());
-  own.get(key.scheme).add(key.value);
+ const facts=await readSameFilmFacts(db,involved);
+ const groupOf=new Map();
+ judgeSameFilmName(facts).forEach((group,at)=>{if(!group.refused)for(const id of group.personIds)groupOf.set(id,at);});
+ const pairs=[],dismissed=[],auto=[];
+ for(const [key,pair] of found){
+  if(nativeKeysDiffer(facts.natives.get(pair[0]),facts.natives.get(pair[1])))continue;
+  if(facts.dismissed.has(key))dismissed.push(pair);
+  else if(groupOf.has(pair[0])&&groupOf.get(pair[0])===groupOf.get(pair[1]))auto.push(pair);
+  else pairs.push(pair);
  }
- const candidates=[...found.values()].filter(([a,b])=>!nativeKeysDiffer(natives.get(a),natives.get(b)));
- const different=await differentPairs(db,[...new Set(candidates.flat())]);
- const pairs=[],dismissed=[];
- for(const pair of candidates)(different.has([...pair].sort(byText).join('\u0000'))?dismissed:pairs).push(pair);
  await filmStill(env,gate);
  await personStill(held);
- return {runId,readAt,pairs,dismissed};
-}
-
-// The stored pairs among these People, by their current ids: a Person retired into one of them by a merge (`person_redirect`, kept flat by the merge writer) keeps its pairs. Bounded by the candidates.
-async function differentPairs(db,ids){
- const found=new Set();
- if(!ids.length)return found;
- const current=new Map(ids.map(id=>[id,id]));
- for(const row of await read(db,'SELECT r.from_id AS from_id,r.to_person_id AS to_person_id FROM json_each(?) j CROSS JOIN person_redirect r ON r.to_person_id=j.value',[json(ids)]))current.set(row.from_id,row.to_person_id);
- for(const row of await read(db,'SELECT d.person_low AS low,d.person_high AS high FROM json_each(?) j CROSS JOIN person_duplicate_dismissal d ON d.person_low=j.value',[json([...current.keys()])])){
-  if(current.has(row.high))found.add([current.get(row.low),current.get(row.high)].sort(byText).join('\u0000'));
- }
- return found;
+ return {runId,readAt,pairs,dismissed,auto,autoEnabled};
 }

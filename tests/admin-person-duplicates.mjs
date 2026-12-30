@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {duplicatesWorld, adminHarness, LB, TMDB, LB2, TMDB2} from './support/person-duplicates-fixture.mjs';
+import {duplicatesWorld, adminHarness, LB, TMDB, LB2, TMDB2, OUTSIDE} from './support/person-duplicates-fixture.mjs';
 import {exec, rows, rev} from './support/person-search-fixture.mjs';
 
 const file = await duplicatesWorld();
@@ -15,11 +15,14 @@ assert.equal(first.status, 200, JSON.stringify(first.body));
 assert.equal(first.body.contract, 'admin-person-duplicates/1');
 assert.equal(first.body.runId, 'run1');
 assert.deepEqual(first.body.dismissed, []);
-assert.deepEqual(first.body.pairs, [[LB2, TMDB2], [LB, TMDB]], 'namesakes of the programme; two TMDB keys are never offered; a Person outside the programme is not listed');
+assert.deepEqual(first.body.pairs, [[LB2, TMDB2], [LB, TMDB], [OUTSIDE, TMDB]], 'namesakes of the programme People across the whole catalogue (AIR-1310); two native keys of one kind are never offered');
+assert.deepEqual([first.body.auto, first.body.autoEnabled], [[], false], 'no shared film: nothing merges by itself');
 assert.equal(access.seen.written, 0);
 assert.ok(access.seen.statements.every(text => /^\s*(SELECT|WITH)\b/i.test(text)), 'the read writes nothing');
 console.log('duplicates read: statements ' + access.seen.statements.length + ', rows read ' + access.stats.read);
 
+// The rest of this file is about the programme pairs: the outside namesake leaves the index.
+exec(file, `DELETE FROM person_search_term WHERE person_id='${OUTSIDE}';`);
 // An index that is not open is not "no duplicates".
 exec(file, "UPDATE person_search_state SET state='closed';");
 const closed = await get();
