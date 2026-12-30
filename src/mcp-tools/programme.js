@@ -61,7 +61,7 @@ async function titleMatches(env,q){
 const cardDependencies=env=>({predictions:films=>guideCardPredictions(env,films)});
 // The facts of one card an assistant needs; the synopsis, credits and artwork stay on the Film pages.
 const film=card=>card?.state==='unavailable'?{state:'unavailable',reason:card.reason}
- :{filmId:card.filmId,title:card.title,originalTitle:card.originalTitle,year:card.year,runtime:card.runtime,genres:card.genres,prediction:card.prediction,personal:card.personal,watchlist:card.watchlist};
+ :{filmId:card.filmId,title:card.title,originalTitle:card.originalTitle,year:card.year,runtime:card.runtime,genres:card.genres,prediction:card.prediction,personal:card.personal,watchlist:card.watchlist,...(card.rarity?{rarity:card.rarity}:{})};
 
 async function programmeSearch(args,{env}){
  const nowMs=Date.now(),range=timeRange(args,nowMs);
@@ -92,12 +92,13 @@ async function watchlistGet(args,{env}){
  const set=(name,value)=>{if(value!==null)input[name]=value;};
  set('q',textArg(args,'q'));set('genre',textArg(args,'genre',80));set('year_min',intArg(args,'yearMin',0,9999));set('year_max',intArg(args,'yearMax',0,9999));set('runtime_max',intArg(args,'runtimeMax',0,99999));
  for(const name of ['watched','rated','available'])set(name,boolArg(args,name));
+ if(boolArg(args,'rare')===true)input.rare=true;
  set('sort',optional(args,'sort',v=>['relevance','alphabetical','recent','availability'].includes(v),'is not supported'));
  set('cursor',textArg(args,'cursor',CURSOR_MAX));
  // A query that names a Film by id is answered by the identity read, which applies no other filter.
  const typed=input.q?FilmSearchReader.translateFilmSearchInput(input.q):null;
  need(!typed||!(typed.ids.length||typed.slug)||Object.keys(input).every(name=>['watchlist','limit','q','sort','cursor'].includes(name)),'q that names a Film by id takes no other filter');
- const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
+ const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options),rarity:AiringRarityRead.rarityFilter});
  const body=answered.body;
  if(answered.http!==200)return refuse(body.error?.reason||body.error?.code||'watchlist_unavailable');
  if(body.unavailable)return refuse('filter_unavailable',{unavailable:body.unavailable});
@@ -112,7 +113,7 @@ async function watchlistGet(args,{env}){
   cards=found.films;
  }
  return reply({films:rows.map(item=>{const card=cards[item.filmId];return {filmId:item.filmId,title:item.title,originalTitle:item.originalTitle,year:item.year,...(item.availability?{availability:item.availability}:{}),
-   ...(card&&card.state!=='unavailable'?{runtime:card.runtime,genres:card.genres,prediction:card.prediction,personal:{state:card.personal.state,rating:card.personal.rating.state==='rated'?card.personal.rating.value:null,watched:card.personal.watched}}:{facts:'unavailable'})};}),
+   ...(card&&card.state!=='unavailable'?{runtime:card.runtime,genres:card.genres,prediction:card.prediction,personal:{state:card.personal.state,rating:card.personal.rating.state==='rated'?card.personal.rating.value:null,watched:card.personal.watched},...(card.rarity?{rarity:card.rarity}:{})}:{facts:'unavailable'})};}),
   nextCursor:body.next??null,...(body.workBound?{partialPage:true}:{})});
 }
 
@@ -130,7 +131,7 @@ async function findsSearch(args,{env}){
  set('prediction',optional(args,'minPrediction',v=>[3.5,4,4.5].includes(v),'must be 3.5, 4 or 4.5'));
  set('chance',optional(args,'minProbability',v=>[0.5,0.7,0.85].includes(v),'must be 0.5, 0.7 or 0.85'));
  set('from',intArg(args,'yearFrom',1900,9999));set('to',intArg(args,'yearTo',1900,9999));set('runtime',intArg(args,'runtimeMax',1,99999));
- for(const [name,param] of [['lastChance','lastChance'],['anticipated','anticipated'],['started','started']])if(boolArg(args,name)===true)params.set(param,'1');
+ for(const [name,param] of [['lastChance','lastChance'],['anticipated','anticipated'],['started','started'],['rare','rare']])if(boolArg(args,name)===true)params.set(param,'1');
  const limit=intArg(args,'limit',1,FINDS_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',CURSOR_MAX),key=digest(JSON.stringify([channels,params.toString()]));
  let offset=0,run=null;
  if(cursor!==null){
@@ -149,7 +150,7 @@ async function findsSearch(args,{env}){
  return reply({generatedAt:body.generatedAt,total:body.total,
   // The Finds page is cut in SQL before its title and filter rules; `truncated` says more shows may exist than this answer can reach: narrow the filters.
   truncated:observe.capped,
-  films:films.map(entry=>({id:entry.id,tmdbId:entry.tmdbId,title:entry.title,originalTitle:entry.original,year:entry.year,runtime:entry.runtime,genres:entry.genres,
+  films:films.map(entry=>({...(entry.rarity?{rarity:entry.rarity}:{}),id:entry.id,tmdbId:entry.tmdbId,title:entry.title,originalTitle:entry.original,year:entry.year,runtime:entry.runtime,genres:entry.genres,
    prediction:{predictedRating:entry.prediction.predictedRating,probability4Plus:entry.prediction.probability4Plus,confidence:entry.prediction.confidence},
    availability:entry.availability??null,showsTotal:(entry.shows||[]).length,shows:(entry.shows||[]).slice(0,5).map(show=>({channelId:show.channelId,channel:show.channel,start:madridText(Number(show.start))}))})),
   nextCursor:offset+films.length<body.films.length?encodeCursor([key,body.programmeRunId,offset+films.length]):null});
@@ -183,10 +184,10 @@ mcpPublish('/mcp/site',{
  tools:[
   tool('programme_search','Programme search','Shows of the current programme window by Europe/Madrid time, with prediction, watched and Watchlist facts per Film. date defaults to today; after/before are HH:MM; without before the range ends at 06:00 next day. q matches Film titles, channels are ids or names, nextPerFilm keeps only the next show of each Film, favouritesOnly keeps the favourite channels. At most '+PROGRAMME_MAX+' shows a page.',
    {date:STRING,after:STRING,before:STRING,q:STRING,channels:STRINGS,nextPerFilm:BOOL,watched:BOOL,watchlist:BOOL,favouritesOnly:BOOL,limit:INTEGER,cursor:STRING},programmeSearch),
-  tool('watchlist_get','Watchlist','The Films of the Watchlist, filtered and paged, with prediction and watched facts. available=true keeps Films watchable now. At most '+WATCHLIST_MAX+' Films a page.',
-   {q:STRING,genre:STRING,yearMin:INTEGER,yearMax:INTEGER,runtimeMax:INTEGER,watched:BOOL,rated:BOOL,available:BOOL,sort:STRING,limit:INTEGER,cursor:STRING},watchlistGet),
-  tool('finds_search','Finds search','The Finds (unwatched discoveries predicted highly that are on TV), with the filters of the Finds page: every listed genre must match (AND), channels are any of them, countries (ISO 3166-1 codes) are any of them. truncated=true means narrower filters are needed to see everything. At most '+FINDS_MAX+' Films a page.',
-   {q:STRING,channels:STRINGS,genres:STRINGS,countries:STRINGS,actorIds:STRINGS,directorIds:STRINGS,period:STRING,minPrediction:{type:'number'},minProbability:{type:'number'},yearFrom:INTEGER,yearTo:INTEGER,runtimeMax:INTEGER,lastChance:BOOL,anticipated:BOOL,started:BOOL,limit:INTEGER,cursor:STRING},findsSearch),
+  tool('watchlist_get','Watchlist','The Films of the Watchlist, filtered and paged, with prediction and watched facts. available=true keeps Films watchable now, rare=true keeps «rare guests» (at most 5 known airing days in 60; refused while unavailable). At most '+WATCHLIST_MAX+' Films a page.',
+   {q:STRING,genre:STRING,yearMin:INTEGER,yearMax:INTEGER,runtimeMax:INTEGER,watched:BOOL,rated:BOOL,available:BOOL,rare:BOOL,sort:STRING,limit:INTEGER,cursor:STRING},watchlistGet),
+  tool('finds_search','Finds search','The Finds (unwatched discoveries predicted highly that are on TV), with the filters of the Finds page: every listed genre must match (AND), channels are any of them, countries (ISO 3166-1 codes) are any of them. rare=true keeps «rare guests» (at most 5 known airing days in 60; refused while unavailable). truncated=true means narrower filters are needed to see everything. At most '+FINDS_MAX+' Films a page.',
+   {q:STRING,channels:STRINGS,genres:STRINGS,countries:STRINGS,actorIds:STRINGS,directorIds:STRINGS,period:STRING,minPrediction:{type:'number'},minProbability:{type:'number'},yearFrom:INTEGER,yearTo:INTEGER,runtimeMax:INTEGER,lastChance:BOOL,anticipated:BOOL,started:BOOL,rare:BOOL,limit:INTEGER,cursor:STRING},findsSearch),
   tool('events_search','Events search','History Events, newest first, optionally of one type and/or referencing a Film whose title matches q. At most '+EVENTS_MAX+' Events a page, '+EVENT_FILMS+' Films per Event.',
    {type:STRING,q:STRING,limit:INTEGER,cursor:STRING},eventsSearch),
  ]});

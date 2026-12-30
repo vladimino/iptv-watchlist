@@ -5374,6 +5374,8 @@ async function viewScreen(pinned,request,predictionScope){
  if(d1Page&&typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
  if(!(typeof availablePageEmpty==='function'&&availablePageEmpty(query))&&d1Page){
   if(predictionScope&&query)query.staleVersions=await predictionScope.staleVersions();
+  // AIR-1272: the same page as «Редкие гости» of the Finds; an unanswerable filter only widens the overlay.
+  if(query?.rareOnly&&typeof AiringRarityRead!=='undefined'){const rare=await AiringRarityRead.rarityFilter(pinned,{nowMs:now});if(rare.available)query.filmPredicate=rare.where('pe.film_id');}
   // The same floor as the Finds page. Here it only picks which predictions are overlaid, so an unread setting does not fail the view.
   if(query&&typeof findsHomeRules==='function'){try{query.home=await findsHomeRules(pinned);}catch{/* the built-in floor */}}
   const page=await PublishedEpg.readFindsPage(pinned,typeof findsPageInput==='function'?findsPageInput(pin,query||{},now,predictionScope):{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-(typeof CATALOG_ARCHIVE_MS==='number'?CATALOG_ARCHIVE_MS:72*3600000),to:now+(typeof CATALOG_FUTURE_MS==='number'?CATALOG_FUTURE_MS:24*3600000),now,limit:16});

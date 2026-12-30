@@ -18,6 +18,8 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {buildFilmSearchRows,planFilmSearchReplace} from '../src/domain/film-search-index.js';
 import * as Events from '../src/event-record-store.js';
+import {addDays} from '../src/airing-rarity.js';
+import {madridDayKey} from '../src/domain/orchestration-policy.js';
 
 const TEAM='https://programme-team.cloudflareaccess.com',AUD='b2'.repeat(32),OWNER='owner@example.test';
 const signing=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
@@ -234,6 +236,29 @@ assert.equal((await call('finds_search',{channels:['nope']})).refused.error,'unk
  for(const bad of [{type:'Bad Type'},{limit:21},{cursor:'junk'}])assert.equal((await call('events_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
 }
 assert.equal(sha(),after,'the reads left the database byte for byte unchanged');
+
+// ---- AIR-1272: rarity on the MCP reads; absent until the projection answers ----
+{
+ const held=NOW;
+ const rareRefusal=await call('watchlist_get',{rare:true});
+ assert.equal(rareRefusal.refused?.error,'filter_unavailable',JSON.stringify(rareRefusal));
+ assert.doesNotMatch(JSON.stringify([await call('watchlist_get'),await call('programme_search',{after:'21:00'})]),/rarity/);
+ assert.equal((await call('film_get',{filmId:F[0],sections:['rarity']})).sections.rarity.status,'unknown');
+ const today=madridDayKey(NOW),stamp=new RealDate(NOW).toISOString();
+ d1Standin(file).sql(fs.readFileSync('migrations/staged/film-airing-rarity.sql','utf8'));
+ // The two tables of migration 0099 the reader needs (the chain of this world stops earlier).
+ for(const table of ['notification_pass','film_show_episode'])d1Standin(file).sql(fs.readFileSync('migrations/0099_notification_center.sql','utf8').match(new RegExp('CREATE TABLE '+table+' \\([\\s\\S]*?;'))[0]);
+ d1Standin(file).sql(`DELETE FROM notification_pass;INSERT INTO notification_pass (id,baseline_at,last_success_at) VALUES (1,'${stamp}','${stamp}');`
+  +`INSERT INTO film_airing_rarity_state (id,fill_started_at,fill_paged_at,fill_completed_at,history_since,last_success_at,maintained_published_at,strict_from_day,early_covered_days)`
+  +` VALUES (1,'${stamp}','${stamp}','${stamp}','${addDays(today,-59)}','${stamp}','${stamp}','${addDays(today,1)}','${JSON.stringify(Array.from({length:60},(_,n)=>addDays(today,-n)))}');`
+  +`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day,rare_from) VALUES (${q(F[0])},'${JSON.stringify([1,2,3,4,5,6].map(n=>addDays(today,-n)))}','${addDays(today,-1)}','${addDays(today,54)}');`);
+ const seen=await call('watchlist_get',{});
+ assert.equal(seen.films.find(item=>item.filmId===F[0]).rarity.status,'not_rare',JSON.stringify(seen));
+ assert.deepEqual((await call('watchlist_get',{rare:true})).films.map(item=>item.filmId).sort(),[F[1],F[2]],'a member with six days is left out before the page');
+ assert.equal((await call('programme_search',{after:'21:00'})).shows[0].film.rarity.status,'rare');
+ assert.equal((await call('film_get',{filmId:F[0],sections:['rarity']})).sections.rarity.status,'not_rare');
+ NOW=held;
+}
 
 // ---- finds_search: the Finds page of the same route, over the read audit's D1 scenario ----
 {

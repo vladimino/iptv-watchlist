@@ -385,6 +385,6 @@ The feed is separate from Events.
 - **Feed and settings.** A `person` reason reads «Режиссёр: Имя · первый показ 27 декабря, 21:00, Канал» (the fact recorded when it was added). The setting «Любимые персоны» is drawn when the server lists the `person` type.
 - **Events.** A Person bell publishes no Event (ADR 0291 section 9).
 
-## Accepted read model (not implemented): rarity filter ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#4-read-contract), Accepted)
+## Rarity read model and filter ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#4-read-contract), AIR-1272; no page control yet)
 
-The Watchlist and Finds reads would take `rare`, `not_rare` or `unknown` from the projection. In a paged read the rarity filter is part of the statement that selects the page, before its limit. While the projection is not reliable the filter is unavailable, not empty.
+One reader, `src/airing-rarity-read.js`, over the shared predicate of `src/airing-rarity.js`, adds `rarity` to the Watchlist, programme, Finds, film-page and card answers and offers the «rare» filter to the Finds page statement and the Film search, before their limits ([API contract](../reference/api/catalog.md#airing-rarity-air-1272)). While the projection is not reliable the answers are unchanged and the filter is refused, never empty. No page control or notification uses it yet.

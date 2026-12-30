@@ -40,7 +40,7 @@ const queryOf=(args,names)=>Object.fromEntries(names.filter(([name])=>args[name]
 
 const FILM_ID=str(300,'Film id from another tool: "film:…", "tmdb_<n>" or a Letterboxd id.');
 const PERSON_ID=str(300,'Person id from person_search: "person:…".');
-const SECTIONS=['watchlist','availability','personal','predictions'];
+const SECTIONS=['watchlist','availability','personal','predictions','rarity'];
 const filmRead=(env,filmId,sections)=>fromRoute(()=>{
  const segment=encodeURIComponent(filmId);
  return filmPageSectionsRoute({method:'GET'},env,internalUrl('/api/catalog/film-id/'+segment,{sections:sections.join(',')}),segment);

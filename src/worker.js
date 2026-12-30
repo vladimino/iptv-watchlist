@@ -656,6 +656,7 @@ async function filmDocumentStatus(env,id){
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
 const filmPagePresent=()=>({
  shows:dedupeShows,lifecycle:catalogLifecycle,mergedItem:catalogMergedItem,moodFacet:canonicalMoodFacet,freshness:predictionFreshnessWith,
+ rarity:typeof AiringRarityRead==='undefined'?null:AiringRarityRead.filmRarity,
  prediction(item){
   const prediction=item?.prediction??null,fingerprint=catalogItemFingerprint(item),facet=prediction||fingerprint?canonicalMoodFacet(fingerprint,prediction):null;
   return {prediction:prediction?catalogPredictionView(prediction,facet):null,fingerprint:fingerprint?catalogFingerprintView(fingerprint,facet):null};
@@ -932,6 +933,7 @@ function findsPageInput(publication,query,now,predictionScope){
   directorNeedles:availableCreditNeedles(query.directors),
   period:query.period,
   lastChanceOnly:query.lastChanceOnly,
+  ...(query.filmPredicate?{filmPredicate:query.filmPredicate}:{}),
   showFilmIds:query.anticipatedShowIds,
   staleVersions:query.staleVersions,
   minRating:Math.max(query.home?.minRating??AVAILABLE_MIN_RATING,query.minPrediction||0),
@@ -998,6 +1000,8 @@ async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
 // AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
 // The owner's floor and card count of the home «Находки» block; null without the module (a vm stand-in).
 async function findsHomeRules(env){return typeof OwnerSettings!=='undefined'?await OwnerSettings.readHomeFinds(env):null;}
+// AIR-1272 / ADR 0322: `films[].rarity` of the list answers; absent while the projection gives no answer (and in the vm stand-in without the reader).
+async function attachAiringRarity(env,films,nowMs){if(typeof AiringRarityRead!=='undefined')await AiringRarityRead.attachRarity(env,films,{nowMs});}
 async function catalogAvailableRoute(env,request,options={}){
  const now=Date.now();
  const query=availablePageQuery(request);
@@ -1018,6 +1022,12 @@ async function catalogAvailableRoute(env,request,options={}){
   // membership and personal facts in SQL, then identity SEARCH is the page TMDB ids. The R2 path
   // still reads the generation programme document.
   programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
+  // AIR-1272: «Редкие гости» is a condition of the page statement; a projection that cannot answer refuses the page, never an empty one.
+  if(query.rareOnly){
+   const rare=d1Page&&typeof AiringRarityRead!=='undefined'?await AiringRarityRead.rarityFilter(env,{nowMs:now}):{available:false,reason:'unsupported_publication'};
+   if(!rare.available)return json({error:'The rare filter is not available right now',code:'rarity_unavailable',reason:rare.reason},503);
+   query.filmPredicate=rare.where('pe.film_id');
+  }
   if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(withFindsRules(emptyAvailableAnswer(pinnedRunId,true,now),query));
    programme=await programmeRead;
@@ -1164,6 +1174,7 @@ async function catalogAvailableRoute(env,request,options={}){
   logFindsStage('prediction','start');
   try{await predictionScope.still();logFindsStage('prediction','end');}catch(error){logFindsStage('prediction','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   releaseComposition();
+  await attachAiringRarity(env,answer.films,now);
   return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
  logFindsStage('composition','start');
@@ -1172,6 +1183,7 @@ async function catalogAvailableRoute(env,request,options={}){
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
  releaseComposition();
+ await attachAiringRarity(env,legacyAnswer.films,now);
  return await finishAvailableAnswer(env,legacyAnswer,routeObservation.legacy?()=>routeObservation.legacy.still():null,finishComposition);
  // The composed answer no longer reads these maps. Drop them, and the fulfilled Watchlist promise that still carries the document, before the title read and the closing fences. The fence witnesses (metaGate, wbox, predictionScope) stay.
  function releaseComposition(){
@@ -1309,6 +1321,8 @@ function availablePageQuery(request){
   moods:params.getAll('mood').filter(Boolean),
   execution,
   lastChanceOnly:params.get('lastChance')==='1',
+  // AIR-1272 «Редкие гости»: present only when asked for.
+  ...(params.get('rare')==='1'?{rareOnly:true}:{}),
   anticipatedOnly:params.get('anticipated')==='1',
   minPrediction:[3.5,4,4.5].includes(prediction)?prediction:null,
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
@@ -4190,6 +4204,7 @@ async function routeRequest(request,env,execution){
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
     stageDone('reviews');
+    await attachAiringRarity(env,presented.films,Date.now());
     // `?cast=defer`: in canonical person mode the list is answered without any cast and the page asks for it next (`?cast=only`). An empty Film list gives the
     // mode proof without a credit read, and drops the catalog cast as the whole answer does. Any other mode keeps the stored cast, so nothing is deferred.
     const defer=url.searchParams.get('cast')==='defer';
@@ -4228,6 +4243,7 @@ async function routeRequest(request,env,execution){
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,{},reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
+    await attachAiringRarity(env,presented.films,Date.now());
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
    }catch(error){{const faulted=publishedEpgUserReadRefusal(error)||watchlistRouteFault(error)||discoveryUserReadRefusal(error);if(faulted)return faulted;}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
@@ -4236,7 +4252,7 @@ async function routeRequest(request,env,execution){
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
    // AIR-856 (ADR 0248 decision 10): `availability` is the filter and sort over the programme window; only a request that asks for it reads it.
-   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,rarity:typeof AiringRarityRead==='undefined'?undefined:AiringRarityRead.rarityFilter,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
