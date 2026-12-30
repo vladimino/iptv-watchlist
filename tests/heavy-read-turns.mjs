@@ -91,6 +91,10 @@ assert.equal(heavy[0],'/api/programme');
 assert.ok(heavy.filter(path=>path==='/api/programme').length>=2,'the failed first read and the retry');
 assert.ok(heavy.indexOf('/api/catalog/available')>heavy.indexOf('/api/enrichment/view'),'Finds after the view of the first load');
 assert.equal(run('heavyActive'),0);
+// Neither the retry nor the refresh reads the footer before its pause.
+assert.equal(calls.includes('/api/enrichment/footer/status'),false,'the footer waits for its pause under a failed load too');
+timers.find(timer=>timer.ms===8000).fn();
+for(let i=0;i<200&&(pending.length||run('heavyActive')>0);i++)await step();
 
 // A large read that hangs: after HEAVY_TURN_MAX_MS its turn cancels it (the request is aborted, not abandoned), and the next large read starts only after
 // the cancelled one has settled. The page then goes on and recovers on the next refresh.

@@ -3583,7 +3583,7 @@ async function loadHeavyReads({quiet=true}={}){
  done.push(await loadProgramme({quiet}));
  done.push(await loadEnrichment({quiet}));
  done.push(await loadCatalog());
- done.push(await loadFooterTurn({quiet}));
+ done.push(footerDue?await loadFooterTurn({quiet}):true);
  return done;
 }
 async function runLiveRefresh(followUp=false){
@@ -3677,15 +3677,19 @@ function loadPageBackground(){
  loadPresets();
  loadEvents();
  // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
+ footerDue=false;
  Promise.allSettled([loadEnrichment(),loadCatalog()]).then(loadFooterLater);
 }
 // The footer numbers are not urgent and sit below the fold: the first read waits until the main blocks have loaded and the database has had a pause, or until the footer is scrolled near. «загрузка…» stays meanwhile.
 const FOOTER_FIRST_DELAY_MS=8000;
+// Meanwhile a live refresh or a retry does not read the footer either.
+let footerDue=true;
 function loadFooterLater(){
  let started=false,observer=null,timer=null;
- const start=()=>{if(started)return;started=true;if(timer!==null)clearTimeout(timer);observer?.disconnect();loadFooterTurn();};
+ const start=()=>{if(started)return;started=true;footerDue=true;if(timer!==null)clearTimeout(timer);observer?.disconnect();loadFooterTurn();};
  timer=setTimeout(start,FOOTER_FIRST_DELAY_MS);
- const footer=typeof IntersectionObserver==='function'?document.querySelector?.('.status-footer'):null;
+ // without a programme the page is short and the footer is in view at once: only the timer then
+ const footer=programmeReady&&typeof IntersectionObserver==='function'?document.querySelector?.('.status-footer'):null;
  if(footer){observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))start();},{rootMargin:'200px'});observer.observe(footer);}
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
