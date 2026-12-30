@@ -40,7 +40,11 @@ function packetCommandReason(record,item,film){
 }
 
 // Read only: what each item would do now. `eligible` false names the reason; such an item belongs outside the confirmed packet.
-async function packetPreview(env,items){
+// One call of the packet reuses the positive schema and gate answers (AIR-688; every batch still asserts its own marker) and each TMDB read.
+const packetScope=env=>({...env,gateReuse:env.gateReuse||FilmPersonAuthority.createGateReuse(),tmdbMemo:env.tmdbMemo||new Map()});
+
+async function packetPreview(rawEnv,items){
+ const env=packetScope(rawEnv);
  if(!await packetReady(env))return {refused:packetRefusal('not_authoritative',409)};
  const {bucket,versions}=drReadOnly(env.BUCKET);
  const rows=[],totals={assign:0,reject:0,not_film:0,addFilm:0,notEligible:0};
@@ -157,7 +161,8 @@ function packetReport(items,results,stopped,later={}){
   ...(remaining?{next:'Call admin_execute step "run" again with the same confirmation.'}:{}),items:rows};
 }
 
-async function packetRun(confirmation,env,stored){
+async function packetRun(confirmation,rawEnv,stored){
+ const env=packetScope(rawEnv);
  const {items}=packetItems(stored.args.items,true);
  const key=confirmation.idempotencyKey;
  if(!await packetReady(env))return packetRefusal('not_authoritative',409);

@@ -42,7 +42,11 @@ async function addFilmEntry(env,{tmdbId,key,observation}){
  const refused=await addFilmStoredRefusal(env,tmdbId);
  if(refused)return {refused};
  let movie;
- try{movie=await tmdbRequest(env,'movie/'+tmdbId+ADD_FILM_MOVIE_QUERY);}
+ try{
+  // One packet call reads each movie once (`env.tmdbMemo`); only a successful answer is kept.
+  movie=env.tmdbMemo?.get(tmdbId)??await tmdbRequest(env,'movie/'+tmdbId+ADD_FILM_MOVIE_QUERY);
+  env.tmdbMemo?.set(tmdbId,movie);
+ }
  catch(error){return {refused:error?.message==='TMDB HTTP 404'?'tmdb_not_found':'tmdb_unavailable'};}
  if(!movie||String(movie.id)!==tmdbId||!movie.title&&!movie.original_title)return {refused:'tmdb_not_found'};
  const pointer=await publishedPointer(env);
@@ -76,7 +80,7 @@ async function addFilmApply(env,{intent,tmdbId,key,built,lease}){
  if(entry){
   if(!await renewDiscoveryLease(env,lease))return {refused:'lease_held'};
   let wrote;
-  try{wrote=await DiscoveryAuthority.upsertAdmissions(env,{['tmdb_'+tmdbId]:entry},{lease});}catch{return {refused:'admission_refused'};}
+  try{wrote=await DiscoveryAuthority.upsertAdmissions(env,{['tmdb_'+tmdbId]:entry},{lease,ownFilmsOnly:true});}catch{return {refused:'admission_refused'};}
   if(!wrote.written.includes('tmdb_'+tmdbId))return {refused:'admission_refused'};
  }
  try{
