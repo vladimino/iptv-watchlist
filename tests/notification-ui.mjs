@@ -371,8 +371,8 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  const types=['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment'];
  const events=types.map((type,n)=>({id:'e'+n,type,at:new Date(NOW-n*60000).toISOString()}));
  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:false,scrollTop:0,href:'',addEventListener(){},querySelectorAll:()=>[]});return nodes.get(id);};
- const asked=[],sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,window:{location:{search:''}},
-  document:{getElementById:node,querySelector:()=>node('scroll'),addEventListener(){}},fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({events,cursor:null})};}});
+ const asked=[],sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,window:{location:{search:''},addEventListener(){}},
+  setInterval(){},document:{getElementById:node,querySelector:()=>node('scroll'),addEventListener(){}},fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({events,cursor:null})};}});
  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/countries.js','utf8')+fs.readFileSync('public/scroll-tail.js','utf8')+script,sandbox);
  await settle();
  assert.deepEqual([asked,(node('activity-list').innerHTML.match(/class="activity-event/g)||[]).length,node('activity-status').textContent],[['/api/events'],types.length,'']);

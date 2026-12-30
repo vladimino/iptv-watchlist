@@ -58,4 +58,30 @@ for(const [id,expected] of [['collection:a',side],['collection:b',side],[null,fi
  vm.runInContext(`applyCollectionScreen(${JSON.stringify(id)})`,context);
  assert.equal(activity.parentNode,expected,String(id));
 }
+// A new Event that appears while a document is open raises a toast, on the programme's cadence; the first read is the baseline and a failed refresh is quiet.
+{
+ const script=await get('/events-feed.js'),context=['return-home','countries','scroll-tail'].map(name=>fs.readFileSync(`public/${name}.js`,'utf8')).join('\n');
+ const settle=async()=>{for(let i=0;i<40;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const event=(id,age,extra={})=>({id,type:'epg',at:new Date(Date.now()-age).toISOString(),films:5,...extra});
+ for(const trigger of ['interval','focus','visibilitychange']){
+  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:false,scrollTop:200,href:'',addEventListener(){},querySelectorAll:()=>[]});return nodes.get(id);};
+  const toasts=[],region={scrollHeight:0,clientHeight:0,appendChild(child){child.parentNode=region;toasts.push(child);},removeChild(){}},handlers={},methods=[];
+  let events=[event('old',60000)],down=false,tick=null,every=null;
+  const sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,setTimeout:()=>1,clearTimeout(){},
+   setInterval(fn,ms){tick=fn;every=ms;},window:{location:{search:'',pathname:'/collections'},addEventListener(type,fn){handlers[type]=fn;}},
+   document:{hidden:false,body:{},getElementById:id=>id==='toast-region'?region:node(id),querySelector:()=>node('scroll'),addEventListener(type,fn){handlers[type]=fn;},
+    createElement:()=>({setAttribute(){},addEventListener(){}})},
+   fetch:async(url,options)=>{methods.push(options?.method||'GET');return down?{ok:false,status:503}:{ok:true,json:async()=>({events,cursor:null})};}});
+  vm.runInContext(context+script,sandbox);await settle();
+  const fire=async()=>{(trigger==='interval'?tick:handlers[trigger])();await settle();};
+  assert.equal(toasts.length,0,'the first read is the baseline');
+  assert.equal(every,60000);
+  down=true;const shown=node('activity-status').textContent;await fire();
+  assert.equal(node('activity-status').textContent,shown,'a failed background refresh changes nothing');
+  down=false;events=[event('new',0),...events];await fire();
+  assert.equal(toasts.length,1,`${trigger}: the new Event toasts`);assert.match(toasts[0].innerHTML,/Обновлён EPG/);
+  await fire();assert.equal(toasts.length,1,'once');
+  assert.ok(methods.every(method=>method==='GET'));
+ }
+}
 console.log('public page chrome: ok');
