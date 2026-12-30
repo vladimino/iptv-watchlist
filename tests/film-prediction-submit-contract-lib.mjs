@@ -32,13 +32,18 @@ export async function submitContract({file,profileHash}){
     [{filmId:full[0],failure:{kind:'parse_error',reason:'because secret-text'}}],
     [{filmId:full[0],failure:{kind:'parse_error',reason:'insufficient_evidence',preflight:{issues:[{path:'secret.thing',code:'too_few'}]}}}],
     [{filmId:full[0],prediction:PREDICTION,'secret text key':1}],
-    Array.from({length:11},()=>({filmId:full[0],prediction:PREDICTION})),
    ]){
     const out=await submit(items);
-    assert.equal(out.isError,true,out.text);assert.ok(!out.text.includes('secret-text'),out.text);
+    assert.equal(out.isError,true,out.text);assert.ok(!/secret/.test(out.text),out.text);
     assert.equal(state(),before,'a refused call writes nothing: '+out.text);
    }
-   assert.equal((await submit([{filmId:pick[0],prediction:PREDICTION}],{epoch:epoch+1})).isError,true);
+   // the size bound, with distinct ids so the duplicate check cannot be what refuses
+   const eleven=await submit(Array.from({length:11},(_,i)=>({filmId:'film-bound-'+i,prediction:PREDICTION})));
+   assert.equal(eleven.isError,true,eleven.text);assert.match(eleven.text,/accepts 1 to 10 items/);
+   assert.equal(state(),before,'an oversized group writes nothing');
+   const stale=await submit([{filmId:pick[0],prediction:PREDICTION}],{epoch:epoch+1});
+   assert.equal(stale.isError,true,stale.text);
+   assert.match(stale.text,/409/,stale.text);assert.match(stale.text,/lease_lost/,stale.text);assert.match(stale.text,/"reason":\s*"epoch"/,stale.text);
    assert.equal(state(),before,'a stale epoch writes nothing');
 
    // per item: a claim, an invalid prediction, an invalid assessment and a missing fingerprint fail alone; the valid neighbour is committed
