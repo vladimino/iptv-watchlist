@@ -5,6 +5,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import * as Store from '../src/collections-store.js';
+const settleOne=(env,{importKey,...entry})=>Store.settleImportItems(env,{importKey,entries:[entry]});
 import {listCollections,readCollection} from '../src/collections-read.js';
 import {evaluateCollection,evaluateForFilms,sweepCollections,IMPORT_IDLE_MS} from '../src/collection-evaluator.js';
 import {runCollectionCommand} from '../src/collections-api.js';
@@ -107,9 +108,9 @@ const D='collection:2';
 await command({action:'create',id:D,name:'Western'});
 watch('a');watch('b');
 await Store.openImport(env,{importKey:'i1',collectionId:D,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:a'},{itemKey:'2',filmId:'film:b'}]});
-await Store.settleImportItem(env,{importKey:'i1',itemKey:'1',filmId:'film:a'});
+await settleOne(env,{importKey:'i1',itemKey:'1',filmId:'film:a'});
 await evaluateCollection(env,D);
-await Store.settleImportItem(env,{importKey:'i1',itemKey:'2',filmId:'film:b'});
+await settleOne(env,{importKey:'i1',itemKey:'2',filmId:'film:b'});
 await Store.finishImport(env,{importKey:'i1',state:'processed'});
 await Store.finishImport(env,{importKey:'i1',state:'processed'});
 await evaluateCollection(env,D);
@@ -117,7 +118,7 @@ assert.deepEqual(news(),['created','imported'],'a filled and already watched col
 assert.deepEqual(events().at(-1).counts.added,2);
 // An idle open import is closed by age by the tick, which also repairs a missed evaluation and walks all collections.
 await Store.openImport(env,{importKey:'i2',collectionId:D,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:c'},{itemKey:'2',filmId:'film:d'}]});
-await Store.settleImportItem(env,{importKey:'i2',itemKey:'1',filmId:'film:c'});
+await settleOne(env,{importKey:'i2',itemKey:'1',filmId:'film:c'});
 watch('c',0);
 const swept=await sweepCollections(env,{now:Date.now()+IMPORT_IDLE_MS+60000,page:1,pages:5});
 assert.deepEqual([swept.closedImports,swept.evaluated],[1,2]);
@@ -143,7 +144,7 @@ assert.deepEqual(news(),['renamed','deleted']);
  for(const [n,delay] of [0,1,2].entries()){
   const importKey='r'+n;
   await Store.openImport(race.env,{importKey,collectionId:C,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:'+'abc'[n]}]});
-  await Store.settleImportItem(race.env,{importKey,itemKey:'1',filmId:'film:'+'abc'[n]});
+  await settleOne(race.env,{importKey,itemKey:'1',filmId:'film:'+'abc'[n]});
   const out=await Promise.allSettled([Store.finishImport(race.env,{importKey,state:'processed',at:T}),
    new Promise(done=>setTimeout(done,delay)).then(()=>Store.finishImport(race.env,{importKey,state:'processed',at:'2026-12-01T00:00:00.00'+(n+1)+'Z'}))]);
   assert.deepEqual(out.map(item=>item.status),['fulfilled','fulfilled'],String(out.find(item=>item.reason)?.reason));
@@ -170,7 +171,7 @@ for(const state of ['processed','closed']){
  await Store.openImport(race.env,{importKey:'late',collectionId:C,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:a'}]});
  let forced=false;
  const wrap=(statement,sql)=>({...statement,bind:(...params)=>wrap(statement.bind(...params),sql),
-  all:async()=>{const out=await statement.all();if(!forced&&sql.includes('SUM(source_is_new)')){forced=true;await Store.settleImportItem(race.env,{importKey:'late',itemKey:'1',filmId:'film:a'});}return out;}});
+  all:async()=>{const out=await statement.all();if(!forced&&sql.includes('SUM(source_is_new)')){forced=true;await settleOne(race.env,{importKey:'late',itemKey:'1',filmId:'film:a'});}return out;}});
  const env={DB:{...db,prepare:sql=>wrap(db.prepare(sql),sql),batch:list=>db.batch(list)}};
  assert.equal((await Store.finishImport(env,{importKey:'late',state,at:T})).changed,true);
  assert.equal(forced,true);

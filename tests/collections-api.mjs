@@ -236,6 +236,24 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.deepEqual([done.import.state,done.counts,Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n)-films],['processed',{added:6},6]);
 }
 
+// ---- one step is bulk: a movie twice admits one Film, a refused settling batch is written item by item ----
+{
+ const f=world(),db=d1Standin(f),on={DB:db};
+ await Store.createCollection(on,{id:'collection:b',name:'B'});
+ const items=[{itemKey:'1',tmdbId:'900'},{itemKey:'2',tmdbId:'900'},{itemKey:'3',tmdbId:'10'},{itemKey:'4',filmId:'film:a'},{itemKey:'5',tmdbId:'901'}];
+ await startImport(on,{importKey:'b1',collectionId:'collection:b',source,items});
+ let refusals=1;
+ const flaky={DB:{...db,prepare:db.prepare,batch:async statements=>{
+  // The first settling batch is refused as if a Film had moved under it: nothing of it is written.
+  if(refusals&&statements.length>6&&(await db.prepare("SELECT COUNT(*) AS n FROM film").first()).n===5){refusals--;throw new Error('FOREIGN KEY constraint failed');}
+  return db.batch(statements);
+ }}};
+ const step=await runImportStep(flaky,{importKey:'b1'},{readMovie:async(_,tmdb)=>movie(tmdb)});
+ const done=await importReport(on,{importKey:'b1'});
+ assert.deepEqual([refusals,step.settled,step.admissionAttempts,done.import.state,done.counts,done.newlyAdmittedFilms],[0,5,3,'processed',{added:3,already_member:2},2]);
+ assert.equal(Number(sql(f,'SELECT COUNT(*) AS n FROM film')[0].n),5);
+}
+
 // ---- one enrichment wake per run call, after the last write: on a full run, on an early stop and on a throw ----
 {
  const f=world(),db=d1Standin(f),asks=[];
