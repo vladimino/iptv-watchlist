@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-30
 **Approval source:** none
 **Related work:** AIR-892 (retirement of the legacy prediction runner); [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)
-**Supersedes:** in part, once accepted: [ADR 0016](0016-run-diagnostic-provenance.md) (caller fault and server step diagnostics of prediction runs), [ADR 0122](0122-prediction-batch-runner-v2-dual-protocol.md) (decision 9, and run diagnostics of decisions 1 and 12), [ADR 0136](0136-prediction-batch-manifest-size-and-spent-complete.md) (decision 3)
+**Supersedes:** in part, once accepted: [ADR 0016](0016-run-diagnostic-provenance.md) (caller fault and server step diagnostics of prediction runs), [ADR 0122](0122-prediction-batch-runner-v2-dual-protocol.md) (the profile verdict of decision 9, and run diagnostics of decisions 1 and 12), [ADR 0136](0136-prediction-batch-manifest-size-and-spent-complete.md) (decision 3)
 **Superseded by:** None
 
 ## Context
@@ -17,7 +17,7 @@ The fourth protects money. A prediction computed against an old Taste Profile mu
 ## Decision
 
 1. **Profile fence at hold and submit.** While a run is running, `prediction_batch_hold` and `prediction_batch_submit` compare the active Taste Profile (hash and version) with the one pinned in the run manifest. A difference answers `409 {code: "profile_changed"}`: nothing is held or committed, and no failure or retry attempt is recorded. The next run is computed under the new profile. The run keeps one profile; it is not re-pinned.
-2. **No per-film compatibility at submit.** This replaces ADR 0122 decision 9 on this route: there are no `compatible` items written under a moved profile. Which stored predictions the new profile makes stale stays with the selection (ADR 0031, ADR 0035).
+2. **No per-film compatibility at submit.** This replaces only the Taste Profile part of ADR 0122 decision 9 on this route. Its `contract_changed` clause (a changed fingerprint or prediction contract) stays in force. For the profile, there are no `compatible` items written under a moved profile. Which stored predictions the new profile makes stale stays with the selection (ADR 0031, ADR 0035).
 3. **The Worker executor** stops the portion with `profile_changed` and completes the run with that reason. It is not an interruption or a provider outage, so it adds no backoff.
 4. **Dropped.**
    - Caller fault recording and server-observed step diagnostics of prediction runs (ADR 0016).
@@ -25,6 +25,12 @@ The fourth protects money. A prediction computed against an old Taste Profile mu
    - Run diagnostics history for these runs.
 
 The rest of the superseded records stays in force. Fences at hold and submit other than the profile are not decided here.
+
+## Limits of the fence
+
+- The drain of held results at `prediction_batch_start` calls the runner's submit directly and does not pass this check. The runner re-pins each held row against the profile the start read, so a publication between that read and the commit is not seen there.
+- A call whose response was lost and is replayed on a running run answers `409 profile_changed` after a publication, not the per-film replay. What the first call committed stays committed.
+- The `staleProfile` and other counters of ADR 0122 decision 12 are not written on this route. Whether to add them is not decided here.
 
 ## Alternatives considered
 
