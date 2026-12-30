@@ -528,6 +528,28 @@ const SEED_COLUMNS="(film_id,part,source,slot,status,reason,due_since,updated_at
 // ADR 0321 decision 5: an existing Film with a TMDB id gets its release row from the same page. A Watchlist Film is asked at once; the others are spread over RELEASE_SPREAD_HOURS by rowid, so a pass never becomes one burst of TMDB requests.
 export const RELEASE_SPREAD_HOURS=168;
 const RELEASE_SEED=`INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at,recheck_at) SELECT f.id,'release','tmdb',0,'complete',?,?,CASE WHEN EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) THEN ? ELSE strftime('%Y-%m-%dT%H:00:00.000Z',?,'+'||(1+f.rowid%${RELEASE_SPREAD_HOURS})||' hours') END FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('tmdb','tmdb_tv') AND c.trusted=1 AND c.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)`;
+// ---- AIR-1292: which settled rows miss Russian data, and their first recheck time (the lane is `film-russian-recheck.js`) ----
+// A Film of the current or previous year (or of no known year) is where translations still appear; an older one is asked rarely.
+export const RECENT_RECHECK_DAYS=21,OLD_RECHECK_DAYS=84;
+// Films that were settled before this lane existed and are neither on the Watchlist nor in the programme are spread over two weeks.
+export const SEED_SPREAD_HOURS=336;
+
+const CYRILLIC="GLOB '*[А-Яа-яЁё]*'";
+const SETTLED="s.status IN ('complete','complete_with_gaps')";
+const NO_TITLE=`s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.reason='no_russian_title' AND NOT EXISTS (SELECT 1 FROM film_localization_source l WHERE l.film_id=s.film_id AND l.value ${CYRILLIC}) AND NOT EXISTS (SELECT 1 FROM film_dimension t WHERE t.film_id=s.film_id AND t.dimension='localization' AND t.value ${CYRILLIC})`;
+const NO_SYNOPSIS=`s.part='core' AND s.source='tmdb' AND NOT ${LOCKED_CORE} AND NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=s.film_id AND m.synopsis ${CYRILLIC})`;
+export const MISSING=`${SETTLED} AND ((${NO_TITLE}) OR (${NO_SYNOPSIS})) AND ${notRemoved('s.film_id')} AND NOT ${DISAGREES}`;
+// Watchlist first, then the pinned published programme.
+export const rankOf=id=>`CASE WHEN EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=${id}) THEN 0 WHEN EXISTS (SELECT 1 FROM published_epg_show h WHERE h.canonical_film_id=${id} AND h.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')) THEN 1 ELSE 2 END`;
+export const hour=shift=>`strftime('%Y-%m-%dT%H:00:00.000Z',?,${shift})`;
+export const nextShift=`'+'||(CASE WHEN COALESCE((SELECT m.year FROM film_metadata m WHERE m.film_id=s.film_id),9999)>=?-1 THEN ${RECENT_RECHECK_DAYS} ELSE ${OLD_RECHECK_DAYS} END)||' days'`;
+export const yearOf=now=>Number(now.slice(0,4));
+// Gives the settled rows of these Films that still miss Russian data their first recheck time, by primary key; a row that has one is left alone. `seed` (rows settled before this lane): the Watchlist and the programme
+// are due at once, the others are spread. Otherwise (the Film was just served) the next question is one interval away. `guard` is the caller's write fence.
+export function scheduleRussianStatement({filmIds,now,guard,seed=false}){
+ const at=seed?`CASE WHEN ${rankOf('s.film_id')}<2 THEN ? ELSE ${hour(`'+'||(1+s.rowid%${SEED_SPREAD_HOURS})||' hours'`)} END`:hour(nextShift);
+ return [`UPDATE catalog_enrichment_state AS s SET recheck_at=${at} WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.recheck_at IS NULL AND ${MISSING} AND ${guard.sql}`,[...(seed?[now,now]:[now,yearOf(now)]),JSON.stringify(filmIds),...guard.params]];
+}
 // -> {progress, state, ...}. One page, or the end of the pass. Idempotent: a repeated or raced step finds the cursor moved and writes nothing.
 export async function catchupStep(env,{generation,leaseId,now,window=CATCHUP_WINDOW}){
  instant(now);
@@ -558,7 +580,9 @@ export async function catchupStep(env,{generation,leaseId,now,window=CATCHUP_WIN
   [`INSERT OR IGNORE INTO catalog_enrichment_state ${SEED_COLUMNS} SELECT f.id,'film','*',0,'active','check_anchors',?,?,0 FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AND ${G}`,[now,now,json,...guard.params]],
   [`UPDATE catalog_enrichment_state SET reason='check_anchors',retry_at=NULL,plan_epoch=plan_epoch+1,updated_at=? WHERE ${SETTLED_FILM_ROW} AND film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=catalog_enrichment_state.film_id) AND ${missingExpr('catalog_enrichment_state')} AND ${G}`,[now,json,...guard.params]],
   [`UPDATE catalog_enrichment_state SET held=0 WHERE held=1 AND film_id IN (SELECT value FROM json_each(?)) AND ${G}`,[json,...guard.params]],
-  ...(release?[[RELEASE_SEED+` AND ${G}`,[now,now,now,now,json,...guard.params]]]:[]),
+  ...(release?[[RELEASE_SEED+` AND ${G}`,[now,now,now,now,json,...guard.params]],
+   // AIR-1292: the same page schedules the settled rows that still miss a Russian title or synopsis
+   scheduleRussianStatement({filmIds:films,now,guard,seed:true})]:[]),
   [`UPDATE catalog_enrichment_catchup SET cursor=?,next_at=NULL,revision=revision+1,updated_at=? WHERE id=1 AND revision=? AND cursor=? AND closed_at IS NULL AND ${control.sql} AND ${lease.sql} AND ${UNIVERSAL_SQL}`,[last,now,row.revision,row.cursor,...control.params,...lease.params]],
  ];
  try{await batch(env,statements);}catch{return {progress:false,state:'open',reason:'batch_failed'};}

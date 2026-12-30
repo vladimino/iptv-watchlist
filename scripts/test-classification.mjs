@@ -97,6 +97,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1260, ADR 0321. /api/collections and /mcp/site collection_* through the built Worker: authorization, outcomes, admission and refusals, retries, counters, provenance, no write on read, D1 bounds."
   },
+ "film-russian-recheck.mjs": {
+  "suite": "core",
+  "note": "AIR-1292. Recheck of a missing Russian title or synopsis: schedule on settle and on the catch-up page, lowest lane, owner lock, Russian values kept, data that appears later arrives."
+ },
  "film-release.mjs": {
   "suite": "core",
   "note": "AIR-1267. Release facts: typed date and status, recheck schedule, writer, recheck lane, catch-up seed, TV Film, outage, read contract, schema absent."

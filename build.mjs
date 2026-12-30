@@ -593,6 +593,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-release.js','FilmRelease','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {fetchTmdbRelease}=CatalogEnrichmentSources;\n'),
+ scopedImports('src/film-russian-recheck.js','FilmRussianRecheck','const {database,many}=FilmPersonAuthority;\n'+
+  'const {Plan}=CatalogEnrichmentPlan;\n'+
+  'const {MISSING,hour,nextShift,rankOf,scheduleRussianStatement,yearOf}=CatalogEnrichmentStore;\n'+
+  'const {releaseReady}=FilmRelease;\n'),
  scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\n'+
   'const {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\n'+
   'const {database,failed,many,one}=FilmPersonAuthority;\n'),
@@ -754,6 +758,7 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {deferRelease,dueReleaseRows,recheckRelease}=FilmRelease;\n'+
+  'const {dueRussianFilms,reopenRussian,scheduleRussianRecheck}=FilmRussianRecheck;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {readPersonFooterCounts}=PersonFooterCounts;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
