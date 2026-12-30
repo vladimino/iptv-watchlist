@@ -290,8 +290,15 @@ export async function finishImport(env,{importKey,state,at}){
  const db=handle(env),now=stamp(at);
  if(!['processed','closed'].includes(state))throw fail('collection_invalid','state');
  const pending=state==='processed'?" AND NOT EXISTS (SELECT 1 FROM collection_import_item i WHERE i.import_key=collection_import.import_key AND i.outcome='pending')":'';
- const changed=await announced(env,db,["UPDATE collection_import SET state=?,updated_at=? WHERE import_key=? AND state='open'"+pending,[state,now,importKey]],await importNews(db,importKey,state,now));
- const row=await importRow(db,importKey);
+ // With nothing to announce the closing UPDATE must still find nothing added: an item settled in between sends this call round again, so its Event is not lost.
+ const quiet=" AND NOT EXISTS (SELECT 1 FROM collection_import_item i WHERE i.import_key=collection_import.import_key AND (i.outcome='added' OR (i.outcome='already_member' AND i.source_is_new=1)))";
+ let changed,row;
+ for(let attempt=0;attempt<3;attempt++){
+  const news=await importNews(db,importKey,state,now);
+  changed=await announced(env,db,["UPDATE collection_import SET state=?,updated_at=? WHERE import_key=? AND state='open'"+pending+(news?'':quiet),[state,now,importKey]],news);
+  row=await importRow(db,importKey);
+  if(changed>0||row?.state!=='open')break;
+ }
  if(!row)throw fail('collection_import_unknown',importKey);
  if(row.state!==state)throw fail(row.state==='open'?'collection_import_pending':'collection_import_closed',importKey);
  return {changed:changed>0,import:importShape(row)};

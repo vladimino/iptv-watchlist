@@ -163,6 +163,20 @@ assert.deepEqual(news(),['renamed','deleted']);
  for(let tick=0;tick<2;tick++)assert.equal((await sweepCollections(race.env,{page:2,pages:2})).evaluated,4);
 }
 
+// The last added item settles between the Event's read and the closing UPDATE: the import is still announced, once.
+for(const state of ['processed','closed']){
+ const race=world(),db=race.env.DB;
+ await runCollectionCommand(race.env,{action:'create',id:C,name:'Noir'},{origin:'site'});
+ await Store.openImport(race.env,{importKey:'late',collectionId:C,source:{sourceKey:'s',name:'Source',url:'https://e.test/s'},items:[{itemKey:'1',filmId:'film:a'}]});
+ let forced=false;
+ const wrap=(statement,sql)=>({...statement,bind:(...params)=>wrap(statement.bind(...params),sql),
+  all:async()=>{const out=await statement.all();if(!forced&&sql.includes('SUM(source_is_new)')){forced=true;await Store.settleImportItem(race.env,{importKey:'late',itemKey:'1',filmId:'film:a'});}return out;}});
+ const env={DB:{...db,prepare:sql=>wrap(db.prepare(sql),sql),batch:list=>db.batch(list)}};
+ assert.equal((await Store.finishImport(env,{importKey:'late',state,at:T})).changed,true);
+ assert.equal(forced,true);
+ assert.equal(sql(race.file,"SELECT COUNT(*) AS n FROM event_record WHERE json_extract(details,'$.kind')='imported'")[0].n,1,state);
+}
+
 // Without Events on D1 the change is stored and nothing is evaluated.
 {
  const off=world(false);
