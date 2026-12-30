@@ -284,6 +284,63 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  return {filmId:film.filmId,title:raw.title??null,color:tmdb.blackAndWhite?'чёрно-белый':null,queries:[...searched.keys()],systems:{extraction:ARM_FACTS_SYSTEM,prediction:ARM_PREDICT_SYSTEM,...(wanted.includes('E')?{reviewExtraction:ARM_REVIEW_FACTS_SYSTEM}:{})},inputPrefix,arms:out};
 }
 
+// AIR-1282 (E3b): a shadow run may replay saved prediction prompts on another model. It calls only the model: no search, no selection,
+// and no D1 write but the spend. The prompts carry the profile, so they are never logged and never returned.
+export const REPLAY_MODELS=Object.freeze({gemma:EXECUTOR_MODEL,'deepseek-v4.1-flash-1214':'@cf/deepseek-ai/deepseek-v4.1-flash-1214'});
+// The instance event is also limited to 1 MiB, which long prompts reach before this count.
+export const MAX_REPLAY_ITEMS=20;
+const replayItems=items=>Array.isArray(items)&&items.length>=1&&items.length<=MAX_REPLAY_ITEMS
+ &&items.every(item=>/^[A-Za-z0-9._:#-]{1,100}$/.test(typeof item?.key==='string'?item.key:'')&&[item.system,item.user].every(text=>typeof text==='string'&&text))
+ &&new Set(items.map(item=>item.key)).size===items.length;
+
+async function replayRun(env,payload,step,{now,patient}){
+ const mode=executorMode(env);
+ if(mode==='off')return {status:'off'};
+ const refuse=reason=>({status:'blocked',mode,reason,results:[]});
+ if(mode!=='shadow')return refuse('replay_is_shadow_only');
+ const {replay:items,model:name,...rest}=payload;
+ if(Object.keys(rest).length||!Object.hasOwn(REPLAY_MODELS,name)||!replayItems(items))return refuse('invalid_replay_run');
+ const held=await step.do('pause',STEP,()=>patient(()=>backgroundHeld(env,'predictions')));
+ if(held)return {status:'paused',reason:heldReason(held)};
+ const money=await step.do('spend',STEP,()=>patient(()=>spendState(env,now())));
+ if(!money.allowed)return {status:'paused',reason:money.reason};
+ const model=REPLAY_MODELS[name],serial=serialQueue(),results=[];let stop=null;
+ const alive=async()=>{
+  const paused=await patient(()=>backgroundHeld(env,'predictions'));
+  if(paused)throw new SourceStop(heldReason(paused));
+  if(!(await patient(()=>spendState(env,now()))).allowed)throw new SourceStop('quota');
+ };
+ // one step an item, never repeated: a paid call is not paid twice
+ const compute=(item,index)=>step.do('replay-'+index,COMPARE_STEP,async()=>{
+  const {key}=item;
+  try{
+   const messages=[{role:'system',content:item.system},{role:'user',content:item.user}];
+   const answer=await ask(env,now,alive,messages,candidate=>Number.isFinite(Number(candidate.predictedRating)),COMPARE_MODELS[model]?.maxTokens??1800,patient,serial,model);
+   // the same shaping as a computed prediction; its confidence is derived from research, which a replay does not have
+   const confidence=['low','medium','high'].includes(answer?.confidence)?answer.confidence:null;
+   const shaped=buildPrediction(answer,{facts:{},sources:{web:[]},confidence,model,metadata:{}});
+   if(!shaped)return {key,failed:'prediction_unreadable'};
+   const {predictedRating,probability4Plus}=shaped.prediction;
+   return {key,predictedRating,probability4Plus,confidence};
+  }catch(error){
+   if(error?.name==='SourceStop')return {key,failed:error.reason,...(error.reason==='model_unavailable'?{}:{stop:error.reason})};
+   console.warn(JSON.stringify({event:'prediction_executor_replay_failed',index,name:String(error?.name||'Error')}));
+   return {key,failed:'unexpected',...(STORAGE_FAULT.test(String(error?.message)+' '+String(error?.cause?.message))?{stop:'runner_aborted'}:{})};
+  }
+ });
+ for(let first=0;first<items.length&&!stop;first+=CONCURRENCY){
+  const group=items.slice(first,first+CONCURRENCY);
+  const settled=await Promise.allSettled(group.map((item,at)=>compute(item,first+at)));
+  settled.forEach((one,at)=>{
+   const {stop:reason,...out}=one.status==='fulfilled'?one.value:{key:group[at].key,failed:'unexpected',stop:'runner_aborted'};
+   stop??=reason??null;results.push(out);
+  });
+ }
+ // every item is answered: the ones a stop left uncalled carry its reason
+ results.push(...items.slice(results.length).map(item=>({key:item.key,failed:stop})));
+ return {status:stop?'stopped':'done',mode,...(stop?{reason:stop}:{}),model,results};
+}
+
 const STEP={retries:{limit:1,delay:'30 seconds'},timeout:'10 minutes'};
 // A Film step is never repeated: its paid calls are not paid twice.
 const FILM_STEP={retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'};
@@ -314,6 +371,7 @@ async function startInstance(env,id){
 
 export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fetch,now=()=>new Date().toISOString(),sleep=wait}={}){
  const patient=patience(sleep);
+ if(payload?.replay!==undefined)return replayRun(env,payload,step,{now,patient});
  if(payload?.task==='collections')return backfillCollections(env,payload,step,{fetchImpl,now});
  const mode=executorMode(env);
  if(mode==='off')return {status:'off'};
