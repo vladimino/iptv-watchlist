@@ -332,3 +332,13 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 **Status:** Accepted, 2026-12-30; not implemented. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2517#issuecomment-8203794056)
 
 [ADR 0322](0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8) sets the data source and rule of section 8 and replaces the `rare` row of section 4: a `rare` reason for Watchlist Films (rewatch included) and a `rare_find` reason for unwatched Films outside the Watchlist that pass the `find` thresholds. `find` itself is unchanged.
+
+## Amendment 8 (2026-12-30, AIR-1153): the short gap is an absence from the programme
+
+**Status:** Accepted, 2026-12-30. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2601#issuecomment-8229229807)
+
+Amendment 4 measured the short gap between two consecutive show dates. A daily publication that added a show far ahead of the last known one then opened a new episode although the Film had never left the programme, and the owner was notified again on consecutive days.
+
+1. For a subscribed Film the short rule requires an absence: the last known show is at least the configured number of covered Madrid days (3) before the reappearance, which is the publication that lists the Film again, or the new show if that is earlier. While the last known show is ahead, no episode opens under this rule.
+2. It replaces points 2 and, for the short length, 5 of amendment 4. The long rule of section 3 is unchanged and applies to a subscribed Film too.
+3. No migration and no cleanup: episodes and notifications already written stay.
