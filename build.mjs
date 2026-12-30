@@ -792,6 +792,21 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scopedImports('src/letterboxd-diary-feed.js','LetterboxdDiaryFeed','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+ // ADR 0321 (AIR-1260): the Collections writer, read model, bounded import and the one command layer of /api/collections and the collection_* tools.
+ scoped('src/domain/collections.js','CollectionsDomain'),
+ scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;'),
+ scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+  'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
+  'const {CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
+  'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
+ scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,rejectImportItem,settleImportItem}=CollectionsStore;\n'+
+  'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitUnified,collectionsProofDigest}=FilmAdmissionUnified;\n'+
+  'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+ scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\n'+
+  'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
+  'const {listCollections,readCollection}=CollectionsRead;\nconst {importReport,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PROGRESS_FILTERS}=CollectionsDomain;'),
+ fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {ownedAttemptCondition}=ReceiptOperationKey;\n'+
@@ -900,7 +915,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
   'const {canonicalJson}=CatalogEnrichmentPlan;\n'+
   'const {sha256Hex}=Sha256Sync;\n'+
   'const {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch}=PredictionResearchStore;\n'+
-  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget,PROBE_SYSTEM,cleanProbe}=PredictionExecutorPrompt;\n'+
+  'const {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,usableFacts,withoutTarget,scrubTarget}=PredictionExecutorPrompt;\n'+
   'const {SEARCH_USD,SourceStop,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within}=PredictionExecutorSources;\n'),
  'async function runPredictionExecutorWorkflow(env,payload,step,options){return PredictionExecutor.runPredictionExecutor(env,payload,step,predictionExecutorPorts(env),options);}\n'+
   'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+

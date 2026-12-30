@@ -4105,6 +4105,8 @@ async function routeRequest(request,env,execution){
  if(url.pathname==='/mcp/site'||url.pathname==='/mcp/ops')return await mcpRoute(request,env,execution,mcpPublication(url.pathname));
  // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.
  if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
+ // ADR 0321 (AIR-1260): owner only; it checks the owner itself before any storage read.
+ if(url.pathname==='/api/collections'||url.pathname.startsWith('/api/collections/'))return await collectionsRoute(request,env,url);
  if(url.pathname.startsWith('/api/')){
   if(!env.BUCKET)return json({error:'Storage unavailable'},503);
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);

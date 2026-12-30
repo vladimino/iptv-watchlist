@@ -17,7 +17,7 @@ const EXECUTION=plain(call('EXECUTION')),GENERAL=plain(call('GENERAL_EXECUTION')
 const concrete=Object.fromEntries(Object.entries(EXECUTION).map(([k,v])=>[k,v.includes('unknown')?'unknown':v[0]]));
 const metadata={synopsis:'A crew plans a robbery.',genres:['Crime'],runtime:170,directors:['Michael Mann'],actors:['Al Pacino']};
 const item=(basis,refs,confidence='medium')=>({basis,refs,confidence});
-const base={fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution:{...concrete},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium'};
+const base={fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution:{...concrete},moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium'};
 const fp=(over={})=>{const f={...base,...over,execution:{...concrete,...(over.execution||{})}};return f;};
 
 // Reference: the documented rule, written here independently of the Worker's code.

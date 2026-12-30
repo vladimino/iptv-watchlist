@@ -13,7 +13,7 @@ P.sqlite(file,`CREATE TABLE fx_admission (film_id TEXT PRIMARY KEY, discovered_m
 INSERT INTO film (id,contract_version,updated_at) VALUES ('film:new',1,${P.q(P.AT)});
 INSERT INTO fx_admission VALUES ('film:new',1,1,1,1);`);
 const providers={admission:{sql:'SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission'}};
-const context={now:Date.now(),profileHash:P.sha256('p17e:profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'};
+const context={now:Date.now(),profileHash:P.sha256('p17e:profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'};
 const recovery={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
 const seam={recovery:async()=>recovery,route:async()=>({route:'film_id',token:'t1'}),context:async()=>context,planner:(env,db)=>S.createSelectionPlanner(db,{providers})};
 const bundle=P.loadBundle('seam',{seam});
@@ -59,7 +59,7 @@ logs.length=0;
 const env=envFor(file),status=plain(await inWorld('queueStatus')(env));
 assert.equal(status.pendingCount,1);assert.equal(status.provenEligible,1);assert.equal(status.unclassified,0);assert.equal(status.approximate,true);
 assert.equal(status.computedAt,new Date(context.now).toISOString());assert.equal(status.summary.stale,false);assert.equal(status.summary.previousProfile,false);
-assert.equal(status.fingerprintSchemaVersion,1);
+assert.equal(status.fingerprintSchemaVersion,2);
 const overview=await overviewOf(env);
 assert.equal(overview.pending.total,1);assert.equal(overview.state,'eligible');assert.equal(overview.computedAt,status.computedAt);
 const footer=plain(await inWorld('footerStatus')(env,'state'));

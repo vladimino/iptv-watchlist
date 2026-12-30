@@ -170,11 +170,12 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 - [Original-name index of the Person aliases: apply migration 0118 (applied)](person-alias-original-index-apply.md)
 - [Collections schema: apply migration 0119 (applied 30 Dec 2026)](collections-schema-apply.md)
+- [Collections import: preview, steps, resumption and closing (no production import without the owner's approval)](collections-import.md)
 - [Release facts schema: apply migration 0120 (applied 30 Dec 2026)](film-release-apply.md)
 - [Release facts: writer, backfill, rollback](film-release-facts.md)
 - [Airing Rarity schema: apply migration 0122 (applied)](airing-rarity-schema-apply.md)
-- [Airing Rarity fill and calibration (not run)](airing-rarity-backfill.md)
-- [Airing Rarity activation of the rare notifications (not run)](airing-rarity-activation.md)
+- [Airing Rarity fill and calibration (run 30 December 2026)](airing-rarity-backfill.md)
+- [Airing Rarity activation of the rare notifications (activated 30 December 2026)](airing-rarity-activation.md)
 - [Unused v1 show tables: apply migration 0121 (applied)](v1-show-tables-retirement-0121-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

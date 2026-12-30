@@ -314,7 +314,7 @@ assert.equal(background.length,0);
 vm.runInContext('delete globalThis.RatingsD1',context);
 
 const predictionFields=Object.fromEntries(Object.entries(vm.runInContext('EXECUTION',context)).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
-const fingerprint={fingerprintSchemaVersion:1,plotMechanics:['investigation'],execution:predictionFields,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
+const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['investigation'],execution:predictionFields,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
 // AIR-152: a schema rejection names the field through the MCP result; the contract is published by enrichment_schema.
 const schemaTool=await tool(env(),'enrichment_schema',{});
@@ -363,8 +363,8 @@ const diagnosticRecords=new Map(Object.entries({
  'programme.json':{runId:'run-zz',films:[]},
  'epg/discovered-films.json':{},
  'epg/published-generation.json':{programmeRunId:'run-zz',phase:'published'},
- 'enrichment/films/film-zz-1/fingerprint.json':{fingerprintSchemaVersion:1,fingerprintHash:'fp-zz',plotMechanics:['CANARY-PLOT'.repeat(2000)]},
- 'enrichment/films/film-zz-1/predictions.json':{current:{tasteProfileVersion:2,tasteProfileHash:'old-hash',fingerprintHash:'fp-zz',fingerprintSchemaVersion:1,predictionPromptVersion:1,mainRisk:'CANARY-RISK'}},
+ 'enrichment/films/film-zz-1/fingerprint.json':{fingerprintSchemaVersion:2,fingerprintHash:'fp-zz',plotMechanics:['CANARY-PLOT'.repeat(2000)]},
+ 'enrichment/films/film-zz-1/predictions.json':{current:{tasteProfileVersion:2,tasteProfileHash:'old-hash',fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,predictionPromptVersion:1,mainRisk:'CANARY-RISK'}},
 }));
 const diagnosticGets=[],diagnosticPuts=[],diagnosticLists=[];
 const diagnosticBucket={async get(key){diagnosticGets.push(key);const value=diagnosticRecords.get(key);return value?{json:async()=>structuredClone(value)}:null;},async put(key){diagnosticPuts.push(key);},async list(options){diagnosticLists.push(options||{});return {objects:[],truncated:false};}};

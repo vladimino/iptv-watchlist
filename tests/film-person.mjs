@@ -43,7 +43,7 @@ const stateKeys=['attempts','dimension','failureReason','lastError','nextAction'
 function assertState(state){assert.deepEqual(Object.keys(state).sort(),state.dimension==='localization'?[...stateKeys,'value'].sort():stateKeys);}
 
 function base(extra={}){
- return {letterboxdId:'28nq',tmdbId:'1656',now:NOW,decision:{status:'verified'},metadata:{present:true,metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsisPresent:true},title:{original:zorro.original,dictionary:zorro},fingerprint:{present:true,schemaVersion:1,invalidatedAt:null,generatedAt:FRESH},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',...extra};
+ return {letterboxdId:'28nq',tmdbId:'1656',now:NOW,decision:{status:'verified'},metadata:{present:true,metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsisPresent:true},title:{original:zorro.original,dictionary:zorro},fingerprint:{present:true,schemaVersion:2,invalidatedAt:null,generatedAt:FRESH},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',...extra};
 }
 const film=filmView(base());
 for(const dimension of FILM_DIMENSIONS)assertState(film[dimension]);
@@ -245,11 +245,11 @@ assert.equal(noPrint.prediction.status,'missing');
 assert.equal(noPrint.prediction.nextAction,'fingerprint_and_prediction');
 assert.equal(displayReady(noPrint),true);
 assert.equal(predictionReady(noPrint),false);
-const badSchema=filmView(base({fingerprint:{present:true,schemaVersion:2,invalidatedAt:null}}));
+const badSchema=filmView(base({fingerprint:{present:true,schemaVersion:3,invalidatedAt:null}}));
 assert.equal(badSchema.fingerprint.status,'stale');
 assert.equal(badSchema.prediction.status,'stale');
 assert.equal(badSchema.prediction.nextAction,'fingerprint_and_prediction');
-const invalidated=filmView(base({fingerprint:{present:true,schemaVersion:1,invalidatedAt:FRESH}}));
+const invalidated=filmView(base({fingerprint:{present:true,schemaVersion:2,invalidatedAt:FRESH}}));
 assert.equal(invalidated.fingerprint.status,'stale');
 const profileDrift=filmView(base({profile:{version:4,profileHash:'profile-b'}}));
 assert.equal(profileDrift.fingerprint.status,'current');
@@ -267,7 +267,7 @@ assert.equal(transition(film.prediction,'missing').ok,false);
 const queued=filmView(base({prediction:{present:false}}));
 assert.equal(queued.prediction.status,'missing');
 assert.equal(queued.prediction.nextAction,'prediction_only');
-const retry=filmView(base({prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1,failure:'model timeout'}}));
+const retry=filmView(base({prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:1,failure:'model timeout'}}));
 assert.equal(retry.prediction.status,'failed');
 assert.equal(retry.prediction.failureReason,'model timeout');
 assert.equal(retry.prediction.nextAction,'retry_prediction');
@@ -371,7 +371,7 @@ assert.equal(unnamed.localization.status,'missing');
 assert.equal(unnamed.localization.nextAction,'lookup_wikidata_name');
 
 const history=[{score:1}];
-const tmdbFirst=filmView({tmdbId:'1656',now:NOW,decision:{status:'verified'},title:{original:'The Legend of Zorro'},metadata:{present:false},fingerprint:{present:true,schemaVersion:1},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',predictionHistory:history});
+const tmdbFirst=filmView({tmdbId:'1656',now:NOW,decision:{status:'verified'},title:{original:'The Legend of Zorro'},metadata:{present:false},fingerprint:{present:true,schemaVersion:1},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',predictionHistory:history});
 assert.equal(tmdbFirst.id,'film:tmdb:1656');
 const attachedLetterboxd=linkFilms(tmdbFirst,{letterboxdId:'28nq'},NOW);
 assert.equal(attachedLetterboxd.ok,true);

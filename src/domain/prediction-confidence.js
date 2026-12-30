@@ -8,7 +8,7 @@ const CONFIDENCE_STATUSES=['evidenced','legacy','insufficient'];
 const ITEM_CONFIDENCE=['low','medium','high'];
 const ITEM_BASIS=['metadata','model_knowledge','web_research'];
 const CONFIDENCE_METADATA_REFS=['metadata:synopsis','metadata:genres','metadata:runtime','metadata:credits'];
-const CONFIDENCE_MECHANICS=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict'];
+const CONFIDENCE_MECHANICS=['heist','scam','investigation','mystery','chase_escape','rescue','escort_protection','survival','siege','ticking_clock','expedition_discovery','puzzle','plan_counterplan','multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];
 const EXECUTION_VOCABULARY={plot_engine:['weak','medium','strong','unknown'],pace:['slow','medium','fast','variable','unknown'],stakes:['low','medium','high','unknown'],decision_logic:['weak','mixed','strong','unknown'],protagonist_competence:['low','mixed','high','unknown'],opposition_competence:['low','mixed','high','not_applicable','unknown'],problem_solving:['weak','medium','strong','unknown'],plan_counterplan_strength:['none','weak','medium','strong','unknown'],multi_party_goals:['none','weak','medium','strong','unknown'],chemistry:['weak','medium','strong','unknown'],payoff:['weak','mixed','strong','unknown'],ending_quality:['weak','mixed','strong','unknown'],technical_plausibility:['weak','mixed','strong','not_applicable','unknown'],action_readability:['weak','mixed','strong','unknown'],hero_vulnerability:['low','mixed','high','unknown'],comedy_stupidity_for_gags:['low','mixed','high','unknown'],comedy_gross_out:['low','mixed','high','unknown'],horror_rule_consistency:['weak','mixed','strong','unknown'],horror_threat_causality:['weak','mixed','strong','unknown'],scifi_plot_driven_concept:['weak','medium','strong','unknown'],adventure_discovery_strength:['weak','medium','strong','unknown']};
 // Schema-1 general dimensions. Pace and stakes are in this set with the dimensions the card names:
 // a gap in either one counts. Genre dimensions stay outside it.
@@ -92,7 +92,7 @@ function levelFor(reasons,counts){
 function assessPredictionConfidence(fingerprint){
  const hash=confidenceHash(fingerprint),reasons=new Set();
  if(!confidencePlain(fingerprint))return confidenceResult('low','insufficient',reasons.add('evidence_unusable'),emptyCoverage(),null);
- if(Object.hasOwn(fingerprint,'fingerprintSchemaVersion')&&fingerprint.fingerprintSchemaVersion!==1)return confidenceResult('low','insufficient',reasons.add('unsupported_schema'),emptyCoverage(),hash);
+ if(Object.hasOwn(fingerprint,'fingerprintSchemaVersion')&&![1,2].includes(fingerprint.fingerprintSchemaVersion))return confidenceResult('low','insufficient',reasons.add('unsupported_schema'),emptyCoverage(),hash);
  if(!Object.hasOwn(fingerprint,'evidence'))return confidenceResult('low','legacy',reasons.add('legacy_no_evidence'),emptyCoverage(),hash);
  const evidence=fingerprint.evidence;
  if(!confidencePlain(evidence))return confidenceResult('low','insufficient',reasons.add('evidence_unusable'),emptyCoverage(),hash);

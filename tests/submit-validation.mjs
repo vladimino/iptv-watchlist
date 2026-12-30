@@ -15,7 +15,7 @@ async function api(path,body,method='POST'){const response=await ctx.worker.fetc
 const film=id=>({id,title:'Heat '+id,original:id,year:1995,tmdbId:id.replace(/\D/g,''),genres:[],actors:[],directors:[],shows:[{start:Date.now()}]});
 const EXECUTION=plain(call('EXECUTION'));
 const execution=Object.fromEntries(Object.entries(EXECUTION).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
-const fingerprint={fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
+const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
 const secret=/TITLE-CANARY|PAYLOAD-CANARY|Storage checkpoint interrupted|Bearer|token|Invalid fingerprint|Invalid prediction/i;
 function boot(ids){records.clear();etags.clear();revision=0;failKey='';logs.length=0;records.set('enrichment/profile/current.json',{version:1,profileHash:'p',profile:{ratingScale:'Half stars'}});records.set('sync.json',{runId:'test',stage:'complete'});const catalog={};for(const id of ids)catalog[id]=film(id);records.set('programme.json',{runId:'test',films:[]});records.set('epg/discovered-films.json',catalog);}
@@ -44,7 +44,7 @@ function preflight(root,rules,value){
 const {moodLabels:_dropped,...noMood}=fingerprint;
 const badEnums={...fingerprint,execution:{...execution,payoff:'medium',hero_vulnerability:'medium'}};
 const badTypes={predictedRating:'nope',probability4Plus:2,confidence:'sure',matchSignals:'one',mainRisk:42,moodLabels:['x']};
-const samples=[[noMood,'fingerprint'],[badEnums,'fingerprint'],[fingerprint,'fingerprint'],[{...fingerprint,fingerprintSchemaVersion:2,plotMechanics:['heist',7],sourceRefs:['ftp://x'],strengths:[' ']},'fingerprint'],[badTypes,'prediction'],[prediction,'prediction'],[{...prediction,predictedRating:4.2,mainRisk:null},'prediction'],[undefined,'prediction'],[[],'fingerprint']];
+const samples=[[noMood,'fingerprint'],[badEnums,'fingerprint'],[fingerprint,'fingerprint'],[{...fingerprint,fingerprintSchemaVersion:3,plotMechanics:['heist',7],sourceRefs:['ftp://x'],strengths:[' ']},'fingerprint'],[badTypes,'prediction'],[prediction,'prediction'],[{...prediction,predictedRating:4.2,mainRisk:null},'prediction'],[undefined,'prediction'],[[],'fingerprint']];
 for(const [sample,root] of samples){const server=root==='fingerprint'?fp(sample):pp(sample);assert.deepEqual(server,preflight(root,schema.contract[root].rules,sample),JSON.stringify(sample));for(const issue of server){assert.ok(schema.contract.issueCodes.includes(issue.code));assert.match(issue.path,/^(fingerprint|prediction)(\.[A-Za-z0-9_]+){0,2}$/);}}
 assert.deepEqual(codes(fp(noMood)),['fingerprint.moodLabels required']);
 assert.deepEqual(codes(fp(badEnums)),['fingerprint.execution.payoff invalid_enum','fingerprint.execution.hero_vulnerability invalid_enum']);

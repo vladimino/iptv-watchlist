@@ -32,6 +32,7 @@ export const PREFIX_ROUTES={
  '/api/admin/discovery-recovery/':['/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/identity-receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],
  '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/import'],
  '/api/anticipated':['/api/anticipated'],
+ '/api/collections/':['/api/collections','/api/collections/collection:1','/api/collections/exclusions','/api/collections/imports/k1'],
  '/api/channel-favourites':['/api/channel-favourites'],
  '/api/notifications':['/api/notifications'], // AIR-1072: reads over a seeded store are also held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
@@ -63,6 +64,7 @@ export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site analytics_query':{dataset:'prediction_outcomes'},
  '/mcp/site admin_inventory':{view:'health'},
  '/mcp/site limb_read':{view:'stuck'},
+ '/mcp/site collection_get':{id:'collection:1'},'/mcp/site collection_import_get':{importKey:'k1'},
  '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };

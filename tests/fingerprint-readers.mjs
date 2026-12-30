@@ -22,7 +22,12 @@ const baseEnv={TMDB_REQUEST_INTERVAL_MS:0,BUCKET:store};
 const sha256=text=>createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex');
 const plain=value=>JSON.parse(JSON.stringify(value));
 const domain=['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
-const enrichmentSource=fs.readFileSync('src/enrichment.js','utf8');
+const currentSource=fs.readFileSync('src/enrichment.js','utf8');
+// The releases below are synthetic: they start from schema 1 with an empty registry, so the current source is taken back there.
+const registryStart=currentSource.indexOf('const FINGERPRINT_TRANSITIONS=['),registryEnd=currentSource.indexOf('\n];',registryStart)+3;
+assert.ok(registryStart>0&&registryEnd>registryStart);
+const enrichmentSource=(currentSource.slice(0,registryStart)+'const FINGERPRINT_TRANSITIONS=[];'+currentSource.slice(registryEnd))
+ .replace('const FINGERPRINT_SCHEMA_VERSION=2;','const FINGERPRINT_SCHEMA_VERSION=1;').replace("'multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];","'multi_party_conflict'];");
 const scratch=vm.createContext({});vm.runInContext(domain,scratch);
 const canonical=vm.runInContext('profileImpactCanonical',scratch);
 const split={transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'selective',changes:[{kind:'value_split',field:'plotMechanics',from:'chase_escape',to:['chase','escape']}],selectors:[{kind:'mechanic',values:['chase_escape'],regenerate:{mode:'partial',fields:['plotMechanics']}}]};

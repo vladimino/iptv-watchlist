@@ -21,7 +21,7 @@ const plain=v=>JSON.parse(JSON.stringify(v));
 const EXECUTION=plain(vm.runInContext('EXECUTION',w.ctx)),GENERAL=plain(vm.runInContext('GENERAL_EXECUTION',w.ctx));
 const item=(basis,refs,confidence='medium')=>({basis,refs,confidence});
 const metadata={synopsis:'A crew plans a robbery and a detective closes in.',genres:['Crime','Thriller'],runtime:120,directors:['A Director'],actors:['An Actor']};
-const baseFp={fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium'};
+const baseFp={fingerprintSchemaVersion:2,plotMechanics:['heist','investigation'],moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium'};
 const unknownExec=Object.fromEntries(Object.entries(EXECUTION).map(([k,v])=>[k,v.includes('unknown')?'unknown':v[0]]));
 const prediction=(over={})=>({predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый'],...over});
 // a realistic fingerprint: every general dimension concrete, each with model_knowledge and web_research evidence, mechanics with metadata and model knowledge; the source fields are omitted (ADR 0129)

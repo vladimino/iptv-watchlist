@@ -20,13 +20,13 @@ assert.equal(context.coveragePercent(199,200),99.5);
 assert.notEqual(context.coveragePercent(199,200),100);
 
 const profile={version:1,profileHash:'hash-zz'};
-const currentPrediction={tasteProfileVersion:1,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:1,predictionPromptVersion:1};
+const currentPrediction={tasteProfileVersion:1,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,predictionPromptVersion:1};
 const now=Date.now();
 const films=[],index={};
 for(let i=0;i<200;i++){
  const id=`film-zz-${String(i).padStart(3,'0')}`;
  films.push({id,tmdbId:String(800000+i),shows:[{start:now}]});
- if(i<199)index[id]={fingerprintHash:'fp-zz',impactFeatures:{fingerprintHash:'fp-zz',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},prediction:currentPrediction};
+ if(i<199)index[id]={fingerprintHash:'fp-zz',impactFeatures:{fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},prediction:currentPrediction};
 }
 const bucket=new MemoryBucket();
 await bucket.put('programme.json',JSON.stringify({runId:'run-zz',films}));

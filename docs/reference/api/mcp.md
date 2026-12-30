@@ -140,6 +140,10 @@ mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server
 - A tool annotated `readOnlyHint: true` is called by `tests/get-write-audit.mjs` and must have no effect; put required arguments in `MCP_PUBLICATION_ARGUMENTS`.
 - Test the module in its own `tests/*.mjs` and register it in `scripts/test-classification.mjs`.
 
+### Collections on `/mcp/site` (AIR-1260)
+
+`src/mcp-tools/collections.js`: the read tools `collection_list`, `collection_get`, `collection_exclusions`, `collection_import_get` and the admin actions `collection_create`, `collection_rename`, `collection_delete`, `collection_member`, `collection_global_exclusion`, `collection_import`, `collection_import_close` ([contract](collections.md#mcpsite)).
+
 ### Films, Persons and taste on `/mcp/site`
 
 AIR-1086, module `src/mcp-tools/films.js`. All are read only and call the site's own reader or route function in-process, with its authority gates, typed refusals and cursors. `structuredContent` is `httpStatus` plus that body; `400`, `404`, `409`, `503` and `5xx` set `isError`. A result over 256 KiB is a tool error, never a truncated answer. `prediction_quality` is deferred.

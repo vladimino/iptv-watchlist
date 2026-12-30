@@ -1147,7 +1147,7 @@ const bundled=loadBundledFilmScopes();
 {
  const domain=vm.runInNewContext(['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(name=>fs.readFileSync(name,'utf8')).join('\n')+'\n;({predictionTransitionCompatibility,profileDeclarationText})',{});
  const BASE=JSON.parse(fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=','').replace(/;\s*$/,''));
- const TARGET={fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1},STRICT={fingerprint:'strict',prompt:'strict',profile:'strict'};
+ const TARGET={fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1},STRICT={fingerprint:'strict',prompt:'strict',profile:'strict'};
  const verdictWith=(modes,digest)=>({pointer,fingerprint,genres,profile})=>domain.predictionTransitionCompatibility(
   {tasteProfileVersion:pointer.taste_profile_version,tasteProfileHash:pointer.taste_profile_hash,fingerprintHash:pointer.fingerprint_hash,fingerprintSchemaVersion:pointer.fingerprint_schema_version,predictionPromptVersion:pointer.prediction_prompt_version},
   {fingerprintHash:fingerprint.fingerprint_hash,fingerprintSchemaVersion:fingerprint.schema_version,fingerprintPromptVersion:fingerprint.prompt_version,invalidatedAt:fingerprint.invalidated_at,...(fingerprint.features||{})},
@@ -1160,8 +1160,8 @@ const bundled=loadBundledFilmScopes();
  // The resolution as the resolver hands it to the sections (claims, the CAPPED authorized sets and the overflow list), built from a real aggregate body.
  const resolutionOf=(body,over={})=>{const claims=body.identity.claims;return {verdict:'found',filmId:body.identity.filmId,token:body.identity.token,claims,authorized:{tmdb_movie:claims.filter(c=>c.scheme==='tmdb').map(c=>c.value).sort(),tmdb_tv:[],letterboxd_lid:claims.filter(c=>c.scheme==='letterboxd').map(c=>c.value).sort()},aliasOverflow:[],...over};};
  const setProfile=(file,version,hash,generation=1)=>sqlite(file,`DELETE FROM prediction_profile;INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (${version},${q(hash)},1,${q(AT)},'enrichment/profile.json',${q('d'.repeat(64))},NULL);UPDATE prediction_domain_authority SET profile_generation=${generation} WHERE id=1;`);
- const setFingerprint=(file,id,{hash='fh1',schema=1,prompt=1,invalidated=null,features='{}'}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},${q(hash)},${schema},${prompt},${q(AT)},${q(invalidated)},${q('enrichment/films/'+id+'/fingerprint.json')},${q('e'.repeat(64))},${q(features)})`);
- const setPointer=(file,id,{version=4,hash='p4',fingerprint='fh1',sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},${version},${q(hash)},${q(fingerprint)},1,1,3.5,${q('enrichment/films/'+id+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
+ const setFingerprint=(file,id,{hash='fh1',schema=2,prompt=1,invalidated=null,features='{}'}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},${q(hash)},${schema},${prompt},${q(AT)},${q(invalidated)},${q('enrichment/films/'+id+'/fingerprint.json')},${q('e'.repeat(64))},${q(features)})`);
+ const setPointer=(file,id,{version=4,hash='p4',fingerprint='fh1',sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},${version},${q(hash)},${q(fingerprint)},2,1,3.5,${q('enrichment/films/'+id+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
  const setLineage=(file,lineage)=>sqlite(file,`UPDATE prediction_profile SET lineage_json=${q(lineage==null?null:typeof lineage==='string'?lineage:JSON.stringify(lineage))} WHERE active=1`);
  // A profile 4 whose only change over 3 is an approved SELECTIVE impact on the given canonical genres (the approval digest is bound to the declaration, as the real rule demands).
  const selectiveLineage=values=>{
@@ -1472,8 +1472,8 @@ const bundled=loadBundledFilmScopes();
    assert.equal(token,(await bundled.fingerprintRegistryDigests()).registry,'the bundle\'s own registry digest');
    const f=readySelective(['драма']);
    const profile={version:4,profileHash:'p4',lineage:selectiveLineage(['horror'])};
-   const pointer=version=>({film_id:'l5',taste_profile_version:version,taste_profile_hash:version===4?'p4':'p3',fingerprint_hash:'fh1',fingerprint_schema_version:1,prediction_prompt_version:1});
-   const fingerprint=(over={})=>({film_id:'l5',fingerprint_hash:'fh1',schema_version:1,prompt_version:1,invalidated_at:null,features:null,...over});
+   const pointer=version=>({film_id:'l5',taste_profile_version:version,taste_profile_hash:version===4?'p4':'p3',fingerprint_hash:'fh1',fingerprint_schema_version:2,prediction_prompt_version:1});
+   const fingerprint=(over={})=>({film_id:'l5',fingerprint_hash:'fh1',schema_version:2,prompt_version:1,invalidated_at:null,features:null,...over});
    const freshness=await bundled.predictionFreshness(env(f),profile);
    for(const [label,args] of [
     ['exact profile',{pointer:pointer(4),fingerprint:fingerprint(),genres:['драма']}],
@@ -1482,7 +1482,7 @@ const bundled=loadBundledFilmScopes();
     ['an older profile, genres unknown',{pointer:pointer(3),fingerprint:fingerprint(),genres:null}],
     ['an invalidated fingerprint',{pointer:pointer(4),fingerprint:fingerprint({invalidated_at:AT}),genres:['драма']}],
     ['another fingerprint hash',{pointer:pointer(4),fingerprint:fingerprint({fingerprint_hash:'fh2'}),genres:['драма']}],
-    ['another schema version',{pointer:pointer(4),fingerprint:fingerprint({schema_version:2}),genres:['драма']}],
+    ['another schema version',{pointer:pointer(4),fingerprint:fingerprint({schema_version:1}),genres:['драма']}],
    ]){
     const viaBinding=await real.verdictOf({...args,profile});
     const record=bundled.FilmReadinessBinding;
