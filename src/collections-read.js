@@ -2,8 +2,7 @@
 // Progress is computed before any filter; filters and sorting apply before paging.
 import {database,many} from './film-person-authority.js';
 import {CANONICAL_READ_MAX_IDS,displayTitles} from './canonical-read-model.js';
-import {READ_MAX_FILMS,readFilms} from './personal-facts.js';
-import {readFactAuthorities,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
+import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks} from './person-film-facts.js';
 import {CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
 import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
 
@@ -12,16 +11,6 @@ export const PAGE_MAX=200;
 const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,at)=>list.slice(at*size,(at+1)*size));
 const fail=(code,detail)=>new CollectionsError(code,detail);
 
-async function personalOf(env,ids,read){
- const out=new Map();
- try{
-  for(const part of chunks(ids,READ_MAX_FILMS))for(const film of await read(env,part)){
-   const readable=film.coverage.state!=='unavailable';
-   out.set(film.filmId,{watched:readable?film.consumed===true:null,rated:readable?film.rating.state==='known':null});
-  }
- }catch{return new Map();}
- return out;
-}
 async function titlesOf(env,ids,read){
  const out=new Map();
  for(const part of chunks(ids,CANONICAL_READ_MAX_IDS))for(const [id,entry] of (await read(env,part)).titles)out.set(id,entry);
@@ -33,15 +22,15 @@ async function factsOf(env,ids,deps){
  const [rows,titles,personal,authorities,programme,release]=await Promise.all([
   ids.length?many(db,'SELECT f.id,f.original_title,m.year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))',[json]):[],
   titlesOf(env,ids,deps.readTitles??displayTitles),
-  personalOf(env,ids,deps.readPersonal??readFilms),
+  readPersonalMarks(env,ids),
   readFactAuthorities(env),
   ids.length?(deps.readProgramme??readProgrammeSet)(env,{nowMs:deps.nowMs??Date.now()}):{state:'complete',marks:new Map()},
   deps.readRelease&&ids.length?deps.readRelease(env,ids):null,
  ]);
  const watchlist=await readWatchlistMarks(env,ids,authorities,{wholeSet:true});
  const films=new Map(rows.map(row=>{
-  const title=titles.get(row.id)?.value??row.original_title??null,own=personal.get(row.id);
-  return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:own?.watched??null,rated:own?.rated??null,watchlist:watchlist.get(row.id)??null,
+  const title=titles.get(row.id)?.value??row.original_title??null,own=personal.get(row.id),readable=own.watched.coverage!=='unavailable';
+  return [row.id,{filmId:row.id,title,year:row.year==null?null:Number(row.year),watched:readable?own.watched.mark==='watched':null,rated:readable?own.rating.state==='rated':null,watchlist:watchlist.get(row.id)??null,
    programme:programme.marks.get(row.id)??null,release:release?release.get(row.id)??'unknown':null}];
  }));
  return {films,sources:{watchlist:authorities.watchlist.ok===true,programme:programme.state,release:release?'read':'unavailable'}};

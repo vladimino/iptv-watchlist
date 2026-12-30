@@ -30,7 +30,7 @@ Active members are the Films with a recommendation or a manual addition in the c
 ## Progress, filters and sorting
 
 - Progress is watched active members over all active members, unreleased ones included, floored to a whole percent. An empty collection is 0% and not complete.
-- Watched is the consumed rule of the [Personal typed reader](../data/d1-schema.md): a watched fact or a rating. When Personal facts cannot be read, progress and segments are unavailable.
+- Watched is the consumed rule of the Personal consumer seam (`readPersonalMarks`): a watched fact or a rating. When Personal facts cannot be read, progress and segments are unavailable.
 - Other facts come from their owners by `film.id`: title from the canonical title read, year from Film metadata, Watchlist membership, the current programme (`archive`, `soon`). Release state comes from an injected reader; while none exists it is `unavailable`, never guessed.
 - Filters and sorting apply before paging and never change progress. A filter whose facts cannot be read is refused (`collections_filter_unavailable`), never answered with an empty list. An `incomplete` programme read returns only proven members and is reported in `sources.programme`.
 - Overview conditions `programme`, `watchlist` and `release` must hold for one and the same unwatched Film.
