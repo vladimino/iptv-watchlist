@@ -33,6 +33,12 @@ function packetItems(list,bound){
 
 async function packetReady(env){return typeof DiscoveryAuthority!=='undefined'&&(await DiscoveryAuthority.readAuthority(env)).ready;}
 
+// The command check of the single confirm (year, identity and candidate rules), so the preview refuses what the run would refuse.
+function packetCommandReason(record,item,film){
+ const command=DiscoveryIdentity.identityCommand(record,{effect:item.effect,tmdbId:item.tmdbId,basis:item.basis||'preview',manualChoice:item.manualChoice===true},film);
+ return command.ok?null:command.reason;
+}
+
 // Read only: what each item would do now. `eligible` false names the reason; such an item belongs outside the confirmed packet.
 async function packetPreview(env,items){
  if(!await packetReady(env))return {refused:packetRefusal('not_authoritative',409)};
@@ -43,7 +49,7 @@ async function packetPreview(env,items){
   const observed=await drObserve(bucket,versions,item.key,Date.now(),null,env);
   programmeRunId??=observed.index.programmeRunId;
   const row={key:item.key,effect:item.effect,title:observed.record?.title??null,expectedDecisionHash:observed.record?.decisionHash??null};
-  let reason=observed.record?null:'not_found';
+  let reason=observed.record?null:'not_found',adding=false;
   if(!reason&&item.effect==='not_film'){
    if(observed.record.decision?.status==='verified')reason='already_resolved';
    else if(observed.record.decision?.ownerNotFilm)reason='already_marked';
@@ -57,19 +63,22 @@ async function packetPreview(env,items){
      const film=await diCatalogFilm(env,item.tmdbId);
      if(film.status==='unavailable')reason='catalogue_unread';
      else{
+      let entry=film.film;
       row.filmInCatalog=!!film.film;
       if(film.film)row.film={title:film.film.title??null,year:film.film.year??null};
       else if(!item.addFilm)reason='film_absent';
       else{
        // The admission rules are read here (TMDB, no write), so the owner does not approve an adding that would be refused.
        const built=await addFilmEntry(env,{tmdbId:item.tmdbId,key:item.key,observation:observed.record});
-       if(built.refused)reason=built.refused;else totals.addFilm++;
+       if(built.refused)reason=built.refused;else{entry=built.entry;adding=true;}
       }
+      if(!reason)reason=packetCommandReason(observed.record,item,entry);
      }
     }
-   }
+   }else if(!reason)reason=packetCommandReason(observed.record,item,null);
   }
   row.eligible=!reason;
+  if(!reason&&adding)totals.addFilm++;
   if(reason){row.reason=reason;totals.notEligible++;}else totals[item.effect]++;
   rows.push(row);
  }
