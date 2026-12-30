@@ -23,17 +23,17 @@ const CatalogSearch=(()=>{
 
  // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
  const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
- const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',soon:'',genre:'',country:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',soon:'',rare:'',genre:'',country:'',yearFrom:'',yearTo:'',seen:'',rate:''});
  // Countries are one comma list of ISO codes (OR), sorted, so one selection has one address.
  const countryList=value=>[...new Set(String(value??'').split(',').filter(code=>/^[A-Z]{2}$/.test(code)))].sort().slice(0,COUNTRY_MAX);
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
- const TOGGLES=['watchlist','anticipated','started','archive','soon'];
+ const TOGGLES=['watchlist','anticipated','started','archive','soon','rare'];
  // AIR-1106: the lists are switches; «Показы» is one segmented control over `archive` and `soon`.
- const SWITCHES=['watchlist','anticipated','started'];
+ const SWITCHES=['watchlist','anticipated','started','rare'];
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
- const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',country:'ccountry',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
- const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',country:'country',yearFrom:'year_min',yearTo:'year_max'};
+ const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',rare:'crare',genre:'cgenre',country:'ccountry',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
+ const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',rare:'rare',genre:'genre',country:'country',yearFrom:'year_min',yearTo:'year_max'};
  const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
  // A value the panel cannot show is no filter.
  function filtersOf(read){
@@ -91,7 +91,7 @@ const CatalogSearch=(()=>{
  const trimmed=query=>String(query??'').trim();
  const effectiveSort=(query,sort)=>chosenSort(sort)!=='relevance'?sort:trimmed(query)?'relevance':'recent';
  // Whether the answer can be short because the programme window was read only in part.
- const programmeAsked=({sort,filters})=>sort==='availability'||!!filters?.soon||!!filters?.archive;
+ const programmeAsked=({sort,filters})=>sort==='availability'||!!filters?.soon||!!filters?.archive||!!filters?.rare;
  function requestPath({query,sort,filters,cursor}={}){
    const params=new URLSearchParams();
   const q=trimmed(query);
@@ -100,6 +100,8 @@ const CatalogSearch=(()=>{
   if(order!=='relevance')params.set('sort',order);
   for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,name==='watchlist'?filters[name]:TOGGLES.includes(name)?'true':filters[name]);
   for(const [param,value] of Object.entries({...SEEN_PARAMS[filters?.seen],...RATE_PARAMS[filters?.rate]}))params.set(param,value);
+  // «Редкие гости» selects the Films that carry the tag here: rare and with a current or upcoming show.
+  if(filters?.rare)params.set('showing','true');
   params.set('limit',String(LIMIT));
   if(cursor)params.set('cursor',cursor);
   return PATH+'?'+params.toString();
@@ -159,7 +161,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={country:'Не удалось прочитать страны. Это не значит, что фильмов нет.',watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.',availability:'Не удалось прочитать программу. Это не значит, что фильмов в ней нет. Без «Скоро» и порядка «Сначала доступные» каталог ищет как обычно.'};
+ const REFUSED_TEXT={rare:'Фильтр «Редкие гости» сейчас недоступен. Это не значит, что таких фильмов нет.',country:'Не удалось прочитать страны. Это не значит, что фильмов нет.',watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.',availability:'Не удалось прочитать программу. Это не значит, что фильмов в ней нет. Без «Скоро», «Редких гостей» и порядка «Сначала доступные» каталог ищет как обычно.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -205,6 +207,8 @@ const CatalogSearch=(()=>{
   if(programme)tags.push(`<span class="catalog-tag person-film-now is-${facts.programme}" title="В текущей программе">${programme}</span>`);
   // A partial programme window proves no absence: a Film without a known show is unknown, never «недоступно».
   if(!programme&&item.availability?.coverage?.status==='incomplete'&&item.availability.state==='unavailable')tags.push('<span class="catalog-tag catalog-tag-warn">Программа: нет данных</span>');
+  const rare=facts&&person?person.rareHTML(facts):'';
+  if(rare)tags.push(rare);
   if(listed)tags.push('<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>');
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
@@ -255,7 +259,7 @@ const CatalogSearch=(()=>{
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
   const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),programme:node('[data-catalog-programme]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
   const panel=deps.panel,field=name=>panel?.querySelector?.(`[data-catalog-filter="${name}"]`);
-  const model={on:false,sort:'relevance',filters:{...NO_FILTERS},query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
+  const model={on:false,sort:'relevance',filters:{...NO_FILTERS},query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false,rareOffered:false};
   const browse=()=>!trimmed(model.query);
   // AIR-1106: this page's scenarios hold its filters only; applying one leaves the search text and the order as they are.
   let scenarios=null;
@@ -315,6 +319,8 @@ const CatalogSearch=(()=>{
     const control=field(name);
     if(!control)continue;
     if(name==='country')continue;
+    // Offered only while the answers carry rarity; a filter already on (an address, a scenario) stays reachable.
+    if(name==='rare')control.hidden=!model.rareOffered&&!model.filters.rare;
     if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
     else if(SWITCHES.includes(name))control.setAttribute('aria-checked',String(!!model.filters[name]));
     else if(TOGGLES.includes(name))continue;
@@ -351,6 +357,7 @@ const CatalogSearch=(()=>{
      if(response.status===200&&answered?.contract==='film-cards/1'&&answered.verdict==='found')body=answered;
     }catch{}
     const facts=new Map((body?.films||[]).map(film=>[film.filmId,film]));
+    if(body?.films?.some(film=>film.rarity))model.rareOffered=true;
     for(const entry of batch)entry.facts=facts.get(entry.item.filmId)||UNREAD_FACTS;
     if(body?.programme?.state==='incomplete')model.incomplete=true;
     if(batch.some(entry=>model.list.includes(entry)))paint();

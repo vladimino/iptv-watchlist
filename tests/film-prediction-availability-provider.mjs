@@ -1,5 +1,5 @@
 // AIR-854 (X3): the dormant by-film Hot and start relations (src/film-prediction-availability-provider.js) against the LIVE legacy rules, on the full migration chain with the D1 limits that matter to one large statement.
-// The oracle is the running Worker code, not a copy: `predictionPriority`, `buildPredictionQueue` and `readCompletedProgramme` get the same synthetic shows. Nothing here calls Cloudflare, R2, TMDB or production D1.
+// The oracle is the running Worker code, not a copy: `readCompletedProgramme` and recorded copies of the retired priority rules and queue orders get the same synthetic shows. Nothing here calls Cloudflare, R2, TMDB or production D1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,9 +43,25 @@ function relations(file,providers){
 const legacy=await flowWorld({films:1});
 // ADR 0319: the planner adds one rank to the live rules, for a deadline closer than three hours.
 const ranked=p=>p.rank===0&&p.expiresInMs<3*H?2:p.rank;
+// The priority rules of the retired legacy queue (`predictionPriority`, removed by AIR-892), kept here as the reference the relations were accepted against.
+function liveRules(film,now=Date.now()){
+ const starts=(film.shows||[]).map(s=>s.start).filter(t=>Number.isFinite(t)&&t>=now-72*3600000&&t<now+24*3600000);
+ if(!starts.length&&Number.isFinite(film.epgLastAiring)&&legacy.ctx.filmIsHot(film,now))starts.push(film.epgLastAiring);
+ const hot=legacy.ctx.filmIsHot(film,now),availableNow=starts.some(t=>t<=now),today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid'}).format(now),availableToday=starts.some(t=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid'}).format(t)===today),deadline=starts.length?Math.max(...starts)+72*3600000:null;
+ return {hot,availableNow,availableToday,availableUntil:deadline?new Date(deadline).toISOString():null,rank:hot?(availableNow&&deadline-now<=24*3600000?0:1):2,expiresInMs:deadline?deadline-now:Infinity};
+}
+// The showings of the completed programme by TMDB id, as the retired queue read them (`completedShowsByTmdb`, removed by AIR-892).
+function showsByTmdbId(programme){
+ const out=new Map();
+ for(const entry of [...(programme?.films||[]),...(programme?.catalogFilms||[])]){
+  if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;
+  const key=String(entry.tmdbId);out.set(key,[...(out.get(key)||[]),...entry.shows]);
+ }
+ return out;
+}
 // What the live rules say about one show list, in the columns of the relations. A Film is left out of the start relation only when its earliest start itself makes it Hot.
 function wanted(starts,now){
- const p=legacy.ctx.predictionPriority({shows:starts.map(start=>({start}))},now),earliest=starts.length?Math.min(...starts):null;
+ const p=liveRules({shows:starts.map(start=>({start}))},now),earliest=starts.length?Math.min(...starts):null;
  return p.hot?{hot:{rank:ranked(p),expires_in_ms:p.expiresInMs,available:p.availableNow||p.availableToday?1:0,earliest_start_ms:earliest},start:legacy.ctx.filmIsHot({shows:[{start:earliest}]},now)?null:earliest}:{hot:null,start:earliest};
 }
 // `specs`: Film number -> the starts that count. Everything the database holds beyond them must not show.
@@ -150,7 +166,8 @@ const store=(run,specs)=>{
 };
 {
  const {w,specs}=await queueWorld(NOW),file=migrated();
- const queue=await w.ctx.buildPredictionQueue(w.env,w.records.get('programme.json'),'manual_reconcile',null,null,{now:NOW});
+ // The orders the retired live queue builder produced for this publication (NOW, then four carried instants), recorded before AIR-892 removed it.
+ const recorded=JSON.parse(fs.readFileSync(new URL('./fixtures/film-prediction-availability-legacy.json',import.meta.url),'utf8')),queue=recorded.queue;
  assert.equal(queue.priorityBasis,'completed');
  exec(file,[generation('r',iso(NOW-H),{replayed:iso(NOW-H/2)}),pin('r'),...store('r',specs)]);
  const state=await A.readAvailabilityPriority(dbOf(file),{nowMs:NOW});
@@ -172,12 +189,9 @@ const store=(run,specs)=>{
  // ---- 4. The 36-hour carry of the last completed publication -------------------------------------------------------------------------------------------------------------------------------------------------
  // The queue ranked the completed run at NOW, then a run that is not completed is published. The queue keeps the frozen priority; the relations compute it from the rows of the completed run at the same instant.
  const origin=NOW-H/2;
- const frozen={...queue,priorityAsOf:iso(origin)};
- w.records.set('sync.json',{runId:'p2',stage:'seal'});w.records.set('watchlist.json',{films:[]});
- const partial={runId:'p2',films:[]};
  exec(file,[`UPDATE published_epg_generation SET published_at=${q(iso(origin))},created_at=${q(iso(origin))} WHERE programme_run_id='r'`,generation('p2',iso(NOW)),pin('p2',{certified:false}),show('p2',NOW,{canon:film(1003),tmdb:'1003'})]);
- for(const [now,want] of [[NOW+H,'carried'],[NOW+20*H,'carried'],[origin+36*H,'carried'],[origin+36*H+1,'neutral']]){
-  const next=await w.ctx.buildPredictionQueue(w.env,partial,'manual_reconcile',frozen,null,{now});
+ for(const [at,[now,want]] of [[NOW+H,'carried'],[NOW+20*H,'carried'],[origin+36*H,'carried'],[origin+36*H+1,'neutral']].entries()){
+  const next=recorded.carry[at];
   const carried=await A.readAvailabilityPriority(dbOf(file),{nowMs:now}),label='carry at +'+(now-origin);
   if(want==='neutral'){
    assert.equal(next.hotPending.length,0,label);
@@ -217,7 +231,7 @@ const store=(run,specs)=>{
  }
  out.push(`INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('b','programme',0,${q(JSON.stringify({runId:'b',films:members}))})`);
  exec(file,out.map(s=>s.replace('INSERT INTO published_epg_show','INSERT OR IGNORE INTO published_epg_show')));
- const programme=await PublishedEpg.readCompletedProgramme({DB:dbOf(file)},'b'),shows=legacy.ctx.completedShowsByTmdb(programme);
+ const programme=await PublishedEpg.readCompletedProgramme({DB:dbOf(file)},'b'),shows=showsByTmdbId(programme);
  const specs=new Map();for(let n=1;n<=60;n++)specs.set(n,[...(shows.get(String(n))||[])].map(s=>Number(s.start)));
  const state=await A.readAvailabilityPriority(dbOf(file),{nowMs:NOW});
  assert.deepEqual([state.basis,state.programmeRunId,state.carryRunId,state.reasons],['completed','b','a',['discovery_replay_pending']]);

@@ -49,9 +49,7 @@ async function resolve(item,movies,options={}){
  live.records.set('enrichment/profile/current.json',{version:1,profileHash:'hash'});
  live.watchlistFilms=options.watchlist||[];
  const result=await vm.runInContext('resolveDiscoveryBatch(env,{runId:"run-1",films:watchlistFilms},4)',live);
- // The resolver writes no queue document (ADR 0245 P12); the legacy runner builds it on demand.
- assert.equal(live.records.has('enrichment/prediction-queue.json'),false);
- await vm.runInContext('refreshPredictionQueue(env,{runId:"run-1",films:watchlistFilms})',live);
+ // The resolver writes no queue document (ADR 0245 P12).
  return {live,result,records:live.records};
 }
 
@@ -83,9 +81,6 @@ assert.equal(robbie.records.get('epg/discovery-resolution.json')['robbie william
 assert.equal(robbie.records.get('epg/discovered-films.json').tmdb_9326142,undefined);
 assert.equal(robbie.records.get('epg/discovery-score-preview.json').items['robbie williams live at the apple music festival|2016'].outcome,'candidate_decision');
 assert.equal(robbie.records.get('programme.json').runId,'run-1');
-const robbieQueue=robbie.records.get('enrichment/prediction-queue.json');
-assert.ok(!robbieQueue||!(robbieQueue.hotPending||[]).includes('tmdb_9326142'));
-assert.ok(!robbieQueue||!(robbieQueue.pending||[]).includes('tmdb_9326142'));
 
 const rieuTitle='Rieu Royale - André Rieu Coronation Concert Live in Amsterdam';
 const rieu=await resolve(candidate(rieuTitle,2013,140,{categories:['Music']}),[{id:9238858,title:rieuTitle,year:2013,runtime:140,genres:[{id:10402,name:'Music'},{id:10770,name:'TV Movie'}]}]);
@@ -93,8 +88,6 @@ const rieuKey=rieu.records.get('epg/discovery-latest.json').items[0].key;
 assert.equal(rieu.records.get('epg/discovery-resolution.json')[rieuKey].status,'no_confident_match');
 assert.equal(rieu.records.get('epg/discovery-resolution.json')[rieuKey].reason,'concert_recording');
 assert.equal(rieu.records.get('epg/discovered-films.json').tmdb_9238858,undefined);
-const rieuQueue=rieu.records.get('enrichment/prediction-queue.json');
-assert.ok(!rieuQueue||!(rieuQueue.hotPending||[]).includes('tmdb_9238858'));
 
 function withheld(records,key,id,reason){
  const decision=records.get('epg/discovery-resolution.json')[key];
@@ -102,9 +95,6 @@ function withheld(records,key,id,reason){
  assert.equal(decision.reason,reason,key);
  assert.equal(records.get('epg/discovered-films.json')['tmdb_'+id],undefined,key);
  assert.equal(records.get('epg/discovery-score-preview.json').items[key].reason,reason,key);
- const queue=records.get('enrichment/prediction-queue.json');
- assert.ok(!queue||!(queue.hotPending||[]).includes('tmdb_'+id),key);
- assert.ok(!queue||!(queue.pending||[]).includes('tmdb_'+id),key);
  assert.equal(records.get('programme.json').runId,'run-1',key);
  assert.deepEqual(records.get('programme.json').films,[],key);
  assert.equal(records.has('epg/published-generation.json'),false,key);
@@ -112,7 +102,6 @@ function withheld(records,key,id,reason){
 function admitted(records,key,id){
  assert.equal(records.get('epg/discovery-resolution.json')[key].status,'verified',key);
  assert.equal(records.get('epg/discovered-films.json')['tmdb_'+id].canonicalIdentity,'tmdb:'+id,key);
- assert.ok(records.get('enrichment/prediction-queue.json').hotPending.includes('tmdb_'+id),key);
  assert.equal(records.get('programme.json').runId,'run-1',key);
  assert.equal(records.has('epg/published-generation.json'),false,key);
 }

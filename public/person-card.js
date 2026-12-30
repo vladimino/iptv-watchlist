@@ -4,6 +4,8 @@
 const PersonCard=(()=>{
  const HOSTS=['image.tmdb.org','upload.wikimedia.org'];
  const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'};
+ // The one wording of a single Person's role. `gender` is served only when a source says female; unknown keeps the default.
+ const roleText=(role,gender)=>role==='actor'&&gender==='female'?'Актриса':ROLE_TEXT[role];
  const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
  const text=value=>typeof value==='string'&&value.trim()?value.trim():'';
  function portraitUrl(portrait){
@@ -43,7 +45,7 @@ function originalLine(person,original=person?.originalName){const value=text(ori
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
  // control is their sibling, last in order and placed over a portrait corner by CSS; the portrait link stays out of the tab order.
  function card(person,control=''){
-  const title=name(person),original=originalLine(person),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
+  const title=name(person),original=originalLine(person),roles=(person?.roles||[]).map(role=>roleText(role,person.gender)).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
   const note=text(person?.note)?`<span class="person-card-note">${escape(person.note)}</span>`:'';
   const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${note}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
@@ -61,5 +63,5 @@ function originalLine(person,original=person?.originalName){const value=text(ori
   image.remove();box.setAttribute('data-person-portrait','broken');
  }
  if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('error',onImageError,true);
- return {escape,portraitUrl,portrait,name,originalLine,characterLine,href,attribution,card,onImageError};
+ return {escape,portraitUrl,portrait,name,originalLine,characterLine,roleText,href,attribution,card,onImageError};
 })();

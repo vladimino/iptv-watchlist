@@ -894,7 +894,10 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // A hop retried after its status was saved but before its checkpoint reads this status as prior; counting its own hopId twice would inflate `chunks`.
  const sameHop=!!priorStats&&priorStats.lastHopId===hopId;
  const lapNow=nextReplayLapAt&&nextReplayLapAt!==replayLapAt?nextReplayLapAt:null;
- const replayStats=source.programmeRunId?{programmeRunId:source.programmeRunId,epgCompletedAt:completion?.at||null,epgCompletionRecovered:completion?!!completion.recovered:null,clock:completion?'sync_completion_receipt':null,lastHopId:hopId,firstReplayChunkAt:priorStats?.firstReplayChunkAt||(replayRun.skipped?null:startedAt),firstAssignedAt,firstAssignedSinceCompletedMs:firstAssignedAt?(priorStats?.firstAssignedSinceCompletedMs??sinceCompleted(firstAssignedAt)):null,chunks:(priorStats?.chunks||0)+(replayRun.skipped||sameHop?0:1),coverage,coverageMilestones:milestones,lapCompletedAt:lapNow||priorStats?.lapCompletedAt||null,lapCompletedSinceCompletedMs:lapNow?sinceCompleted(lapNow):priorStats?.lapCompletedSinceCompletedMs??null}:null;
+ const unfinished=sameRun&&last.checkpoint==='cheap_pass'&&last.hopId!==hopId;
+ const replayStats=source.programmeRunId?{programmeRunId:source.programmeRunId,epgCompletedAt:completion?.at||null,epgCompletionRecovered:completion?!!completion.recovered:null,clock:completion?'sync_completion_receipt':null,lastHopId:hopId,firstReplayChunkAt:priorStats?.firstReplayChunkAt||(replayRun.skipped?null:startedAt),firstAssignedAt,firstAssignedSinceCompletedMs:firstAssignedAt?(priorStats?.firstAssignedSinceCompletedMs??sinceCompleted(firstAssignedAt)):null,chunks:(priorStats?.chunks||0)+(replayRun.skipped||sameHop?0:1),coverage,coverageMilestones:milestones,lapCompletedAt:lapNow||priorStats?.lapCompletedAt||null,lapCompletedSinceCompletedMs:lapNow?sinceCompleted(lapNow):priorStats?.lapCompletedSinceCompletedMs??null,
+  // AIR-1187: chunks of this run that ended after their cheap-pass status and before their final one, as the next chunk finds them.
+  unfinishedChunks:(priorStats?.unfinishedChunks||0)+(unfinished?1:0),lastUnfinishedAt:unfinished?last.at||null:priorStats?.lastUnfinishedAt||null}:null;
  const walkStarted=Date.now();
  const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,screenAfter,screenLimit:PAGED_CHEAP_DECISIONS,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}),'select',Math.max(limit,DiscoveryAuthority.SELECT_PAGE));
  timings.walkMs=Date.now()-walkStarted;timings.pages=selected.queries;timings.concurrency=1;
@@ -1018,7 +1021,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   if(Date.now()+(writeCostMs||PAGED_DEFAULT_WRITE_MS)+(pending.length?candidateHeadroom():0)<=persistLimit()){
    await heartbeat();
    try{await fence();}catch(e){throw lost(e,'cheap_pass');}
-   await timedWrite(()=>saveJSON(env,'epg/discovery-status.json',{schemaVersion:2,stage:'partial',startedAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId||null,hopId,checked:screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,tmdbCalls:0,added:0,remaining:null,hotRemaining:null,error:null,retryAt:null,checkpoint:'cheap_pass'}));
+   // AIR-1187: the status is one document and this write replaces it, so it carries what the run has already done (laps, cursors, the legacy sweep count, the
+   // replay statistics); a chunk that ends before its final status would otherwise hand the next one an empty run that laps everything again. A chunk that can
+   // still verify a name asks for the replay instead: if it ends here, only that lap restores the showings (ADR 0142 decision 5).
+   const mayVerify=pending.length>0||freshlyVerified.size>0||driftSeen.size>0||!legacyResting&&(Number(legacyTotals.sweepChunks)||0)<PAGED_LEGACY_SWEEP_CHUNKS;
+   const carried={selectAfter,touchAfter,screenAfter,receiptAfter:receiptResume,...(owner.seen?{ownerSeen:owner.seen}:{}),...(daytime?{dayPass:true}:{}),replayAfter:mayVerify?'':replayRun.after||'',replayLapAt:mayVerify?null:nextReplayLapAt,
+    ...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt}:{}),legacyAfter,legacyLapAt,...(sameRun&&last.legacyRevalidation?{legacyRevalidation:last.legacyRevalidation}:{}),replayStats};
+   await timedWrite(()=>saveJSON(env,'epg/discovery-status.json',{schemaVersion:2,stage:'partial',startedAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId||null,hopId,checked:screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,tmdbCalls:0,added:0,remaining:null,hotRemaining:null,error:null,retryAt:null,checkpoint:'cheap_pass',...carried}));
   }
  }
  // Replay (decision 5): the cheap pass assigns the slots of the verified observations of this page with no TMDB call, hot ones first, inside the chunk's time. It repairs a
@@ -1355,7 +1364,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||slotsMissed||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,...(daytime?{dayPass:true}:{}),maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:slotsMissed?null:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending:lapPending||slotsMissed}:{}),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||owner.waiting||cheapRemaining>0||lapPending||slotsMissed||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,...(owner.seen?{ownerSeen:owner.seen}:{}),...(owner.waiting?{ownerYielded:true}:{}),paged:true,...(daytime?{dayPass:true}:{}),maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:slotsMissed?'':replayRun.after||'',replayLapAt:slotsMissed?null:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending:lapPending||slotsMissed}:{}),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -2236,7 +2245,7 @@ async function advanceDiscovery(env,body={}){
   // AIR-154: settle the orphan atomically against the record we read; a concurrent writer wins and we wait.
   const at=new Date().toISOString(),budget=Math.min(DISCOVERY_CHUNK_BUDGET,Math.max(1,Number.isInteger(current.remainingChunks)?current.remainingChunks:1));
   if(health.chunkCompleted){
-   const record=continuationAfterChunk(last.programmeChanged?{...last,stage:'programme_changed'}:last,budget,current.hopId,at,current.programmeRunId);
+   const record=continuationAfterChunk({...last,...(last.programmeChanged?{stage:'programme_changed'}:{}),dayPass:current.dayPass===true},budget,current.hopId,at,current.programmeRunId);
    const settled=await replaceContinuation(env,record,stored.etag);
    trace.recovery={orphanHopId:health.hopId,action:'settled',chunkCompleted:true,budget:health.resumeBudget,settled};
    if(!settled){trace.branch='record_changed';const after=(await readContinuation(env)).record;trace.saved={...continuationSummary(after),owned:false,write:'other_hop'};return busyOutcome(after,trace,await busyUntil());}
@@ -2248,7 +2257,7 @@ async function advanceDiscovery(env,body={}){
    // The record keeps the budget, the generation and the count. `interrupted` is a stop for every ordinary step
    // until the next EPG commit opens a new series, the owner forces a resolve, or the separate interrupted-recovery
    // confirm passes. Nothing is run and no lease is taken.
-   const interruptions=health.interruptions+1,record={stage:'paused',reason:'interrupted',at,hopId:current.hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId:current.programmeRunId??null,interruptions};
+   const interruptions=health.interruptions+1,record={stage:'paused',reason:'interrupted',at,hopId:current.hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId:current.programmeRunId??null,interruptions,...(current.dayPass===true?{dayPass:true}:{})};
    const settled=await replaceContinuation(env,record,stored.etag);
    trace.recovery={orphanHopId:health.hopId,action:'interrupted',chunkCompleted:false,budget:0,settled,interruptions};
    if(!settled){trace.branch='record_changed';const after=(await readContinuation(env)).record;trace.saved={...continuationSummary(after),owned:false,write:'other_hop'};return busyOutcome(after,trace,await busyUntil());}
@@ -2307,13 +2316,16 @@ async function advanceDiscovery(env,body={}){
  trace.branch='chunk';trace.hopId=hopId;trace.budget=budget;
  // The running record names the generation the chunk will pin to, so a later orphan check can match it.
  const programmeRunId=current?.programmeRunId??published??null;
+ // AIR-1187: the daytime mark is the series', read from its record and written back to every record of it, whatever the hop's result is (a refusal, a collision,
+ // a backoff or an unfinished hop carries none of its own).
+ const dayPass=current?.reason==='due_work'||current?.dayPass===true;
  // A hop resumed from an orphan that never reached its checkpoint carries the interruption count forward.
  // An interrupted-recovery hop starts one below the fail-closed limit, so a death before its checkpoint
  // stops the series again instead of becoming an automatic resume.
  const interruptions=recoveryBudget!=null?DISCOVERY_INTERRUPTION_LIMIT-1:trace.recovery?.action==='resumed'?trace.recovery.interruptions:0;
  const recoveryPermit=recoveryBudget!=null?{kind:'interrupted',at:new Date().toISOString(),fromHopId:diagnosticId(current?.hopId)}:null;
  let opened;
- try{opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag,openPins?{recoveryPins:openPins}:undefined);}
+ try{opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(dayPass?{dayPass:true}:{}),...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag,openPins?{recoveryPins:openPins}:undefined);}
  catch(error){
   // ADR 0251: the pinned opening owns the lease it just took. A typed EPG-priority refusal is the existing busy wait with that deadline, and any other error
   // releases the lease before it propagates; none of them charges an attempt or installs a hold. Legacy proofs keep their current propagation.
@@ -2331,10 +2343,10 @@ async function advanceDiscovery(env,body={}){
  // failure: the step stays committed and the error is classified in `trailingError`. The lease is released after
  // the checkpoint; a failed release cannot undo it and only makes the next hop wait until the lease expires.
  let result,committed=null,chunkMeter=null;trace.leaseReleased=null;trace.trailingError=null;
- const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
+ const checkpoint=async summary=>{const record=continuationAfterChunk({...summary,dayPass},budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
-  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS,current?.reason==='due_work'||current?.dayPass===true):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
+  result=report?.films?await resolveDiscoveryChunk(env,report,body.limit||24,acquired,checkpoint,now,Number.isFinite(body.chunkBudgetMs)&&body.chunkBudgetMs>0?body.chunkBudgetMs:PAGED_CHUNK_BUDGET_MS,dayPass):{stage:'awaiting_epg_discovery',checked:0,remaining:null};
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{

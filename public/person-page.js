@@ -11,7 +11,7 @@
 const PersonPage=(()=>{
  const PATH='/api/catalog/person/',ROLES=['actor','director'],STATUSES=['watched','unmarked'],ORDERS=['old','rating','title'],PREDICTIONS=['3.5','4','4.5'],REMEMBERED_MAX=20;
  const FLAGS=['watchlist','programme','anticipated','started'];
- const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'},NO_DATA='нет данных';
+ const NO_DATA='нет данных';
  const esc=PersonCard.escape;
  const text=value=>typeof value==='string'?value.trim():'';
  const oneOf=(value,list)=>list.includes(value)?value:'';
@@ -99,12 +99,15 @@ const PersonPage=(()=>{
   return href?`<a class="credit-link" data-person-link href="${esc(href)}">${esc(name)}</a>`:esc(name);
  }
  const creditsHTML=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.map((name,index)=>directorHTML(name,film.directorIds?.[index])).join(', '):'',esc(Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):'')].filter(Boolean).join(' · ');
- function filmHTML(film){
+ // ADR 0322: in the filmography and on /films the tag is only for a rare Film with a current or upcoming show (the programme mark of the answer).
+ const rareHTML=film=>film?.rarity?.status==='rare'&&(film.programme==='archive'||film.programme==='soon')&&typeof rareTag==='function'?rareTag():'';
+ function filmHTML(film,gender){
   const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster),watched=watchedMark(film.watched);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
-  const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', '),characters=PersonCard.characterLine(film);
+  const roles=film.roles.map(role=>PersonCard.roleText(role,gender)).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', '),characters=PersonCard.characterLine(film);
   const programme={archive:'В архиве',soon:'Скоро'}[film.programme],note=noteText(film.watched,film.rating),prediction=predictionText(film.prediction);
   const tags=[programme?`<span class="catalog-tag person-film-now is-${film.programme}" title="В текущей программе">${programme}</span>`:'',
+   rareHTML(film),
    film.watchlist===true?'<span class="catalog-tag person-film-listed">Watchlist</span>':film.watchlist===false?'':`<span class="person-film-note">Watchlist: ${NO_DATA}</span>`,
    note?`<span class="person-film-note">${esc(note)}</span>`:''].join('');
   return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-seen">Просмотрен</span>':''}</span>`
@@ -115,11 +118,12 @@ const PersonPage=(()=>{
    +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }
  // The server orders the films; the year orders are only grouped by year here, the others are one list.
- function filmsHTML(films,order='new'){
-  if(order==='rating'||order==='title')return `<ul class="person-films">${films.map(filmHTML).join('')}</ul>`;
+ function filmsHTML(films,order='new',gender){
+  const row=film=>filmHTML(film,gender);
+  if(order==='rating'||order==='title')return `<ul class="person-films">${films.map(row).join('')}</ul>`;
   const groups=new Map();
   for(const film of films){const year=Number.isInteger(film.year)?film.year:null;if(!groups.has(year))groups.set(year,[]);groups.get(year).push(film);}
-  return [...groups].map(([year,list])=>`<section class="person-year"><h3>${year??'Год неизвестен'}</h3><ul class="person-films">${list.map(filmHTML).join('')}</ul></section>`).join('');
+  return [...groups].map(([year,list])=>`<section class="person-year"><h3>${year??'Год неизвестен'}</h3><ul class="person-films">${list.map(row).join('')}</ul></section>`).join('');
  }
 
  // ---- statistics ----------------------------------------------------------------------------------------------------------------------
@@ -238,7 +242,7 @@ const PersonPage=(()=>{
   part('original').textContent=original;
   part('bell').innerHTML=found&&typeof PersonBell!=='undefined'?PersonBell.slot(model.personId,name):'';
   if(typeof PersonBell!=='undefined')PersonBell.refresh(part('bell'));
-  part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
+  part('roles').textContent=found?person.roles.map(role=>PersonCard.roleText(role,person.gender)).filter(Boolean).join(' · '):'';
   paintStats();
   part('attribution').innerHTML=found?PersonCard.attribution(person.portrait):'';
   part('state').textContent=found?'':STATE[state][1];
@@ -256,6 +260,7 @@ const PersonPage=(()=>{
   for(const button of side.buttons){
    const value=filters[button.dataset.personFilter];
    if(typeof value==='boolean')FilterUI.paintSwitch(button,value);else button.setAttribute('aria-pressed',String(value===button.dataset.value));
+   if(button.dataset.value==='actor')button.textContent=PersonCard.roleText('actor',person?.gender);
   }
   if(side.genre)side.genre.value=filters.genre;
   FilterUI.paintReset(side.reset,count);
@@ -284,7 +289,7 @@ const PersonPage=(()=>{
   action('reset').hidden=!!loading||!isFiltered(filters)||!(failure==='first'||!failure&&!list.films.length&&!list.next);
  }
  function paintFilms(){
-  part('films').innerHTML=model.list.films.length?filmsHTML(model.list.films,model.list.order):model.loading?SKELETON:'';
+  part('films').innerHTML=model.list.films.length?filmsHTML(model.list.films,model.list.order,model.person?.gender):model.loading?SKELETON:'';
   paintStatus();
  }
 
@@ -444,5 +449,5 @@ const PersonPage=(()=>{
   model=null;
  }
  // `badgeHTML`, `creditsHTML` and `letterboxdHTML` are also the /films card's (AIR-1035): one wording of one fact.
- return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsHTML,letterboxdHTML};
+ return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsHTML,letterboxdHTML,rareHTML};
 })();

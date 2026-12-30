@@ -11,6 +11,19 @@ const TMDB_ID=/^[1-9][0-9]{0,11}$/;
 // Parse -> {status:'found'|'absent'|'unverified', candidates, externalIds, original, proof}. A response is accepted ONLY when it proves the entity that was asked for (TMDB: body.id equals the requested key; Wikidata: the
 // entity keyed by the requested Q id, and its own id when present). A 200 with another id, an empty object or any other shape is `unverified` (a data problem, never an absence); `absent` needs a verified entity with nothing to offer.
 // Candidates are typed by what they are: the TMDB original `name` (kind original), the ru translation (ru_translation), the also_known_as entries (aka), the Wikidata ru label (ru_label), its ru aliases (alias) and en label (original).
+// AIR-1291. The gender each source states, from the response already read. TMDB: 1 female, 2 male, 3 non-binary, 0 not set. Wikidata P21 (best rank, deprecated ignored):
+// female and trans woman, male and trans man, any other value or several different ones `other`. A body without the field says nothing and stores nothing.
+const TMDB_GENDERS=['unknown','female','male','other'];
+const WIKIDATA_GENDERS={Q6581072:'female',Q1052281:'female',Q6581097:'male',Q2449503:'male'};
+const tmdbGender=body=>TMDB_GENDERS[body?.gender]&&Number.isInteger(body.gender)?{gender:TMDB_GENDERS[body.gender]}:{};
+function wikidataGender(entity){
+ const claims=entity?.claims;
+ if(!claims||typeof claims!=='object')return {};
+ const stated=(Array.isArray(claims.P21)?claims.P21:[]).filter(claim=>claim?.rank!=='deprecated');
+ const preferred=stated.filter(claim=>claim.rank==='preferred');
+ const values=new Set((preferred.length?preferred:stated).map(claim=>claim?.mainsnak?.datavalue?.value?.id).filter(Boolean).map(id=>WIKIDATA_GENDERS[id]??'other'));
+ return {gender:values.size===0?'unknown':values.size===1?[...values][0]:'other'};
+}
 export function parseTmdbPerson(body,expectedId){
  const none=reason=>({status:'unverified',reason,candidates:[],externalIds:{},original:null,proof:null});
  if(!body||typeof body!=='object'||Array.isArray(body))return none('not_object');
@@ -34,7 +47,7 @@ export function parseTmdbPerson(body,expectedId){
  const imdb=clean(body.external_ids?.imdb_id);
  if(/^nm[0-9]{5,12}$/.test(imdb))externalIds.imdb_nm=imdb;
  // a verified entity with an original name always offers something to keep (an original-only result is `found` with a gap, not an absence); `absent` comes only from a genuine 404
- return {status:'found',reason:null,candidates,externalIds,original,proof:{source:'tmdb',key:String(expectedId),entityId:String(body.id),language:'ru',type:'person'}};
+ return {status:'found',reason:null,...tmdbGender(body),candidates,externalIds,original,proof:{source:'tmdb',key:String(expectedId),entityId:String(body.id),language:'ru',type:'person'}};
 }
 export function parseWikidataEntity(body,qid){
  const none=reason=>({status:'unverified',reason,candidates:[],original:null,proof:null});
@@ -54,7 +67,7 @@ export function parseWikidataEntity(body,qid){
  const en=clean(entity.labels?.en?.value);
  if(en)candidates.push({value:en,source:'wikidata',kind:'original'});
  // valid empty entity (labels:{}): verified, nothing to keep. Any label, alias or original is kept even without a Russian name.
- return {status:candidates.length?'found':'absent',reason:candidates.length?null:'no_names',candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
+ return {status:candidates.length?'found':'absent',reason:candidates.length?null:'no_names',...wikidataGender(entity),candidates,original:en||null,proof:{source:'wikidata',key:qid,entityId:qid,language:'ru',type:'entity'}};
 }
 // A failed transport or an HTTP error is `failed` (retry), a 404 on a proven key is `absent` (a proven absence is not a failure).
 // PRODUCTION SHAPE (AIR-756 review): the TMDB request carries the read-access Bearer token exactly like the Film fetcher (`env.TMDB_API_READ_ACCESS_TOKEN`), the Wikidata request the identifying User-Agent of the other Wikidata readers,
@@ -260,7 +273,7 @@ export async function lookupPortrait({source,key,fetchImpl,coordinator=null,toke
   }
   const parsed=parseTmdbPortrait(sent.body,key);
   if(parsed.status==='unverified'||!parsed.proof)return parsed;
-  return {...parsed,proof:{...parsed.proof,responseDigest:await causeDigest(sent.body)}};
+  return {...parsed,...tmdbGender(sent.body),proof:{...parsed.proof,responseDigest:await causeDigest(sent.body)}};
  }
  if(source==='wikidata'){
   if(!QID.test(String(key)))return blankPortrait('bad_key');
@@ -271,14 +284,15 @@ export async function lookupPortrait({source,key,fetchImpl,coordinator=null,toke
   }
   const p18=parseWikidataP18(entity.body,key);
   if(p18.status==='unverified')return blankPortrait(p18.reason);
-  if(p18.status==='absent')return {status:'absent',reason:p18.reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:p18.proof?{...p18.proof,responseDigest:await causeDigest(entity.body)}:null};
+  const gender=wikidataGender(entity.body.entities[key]);
+  if(p18.status==='absent')return {...gender,status:'absent',reason:p18.reason,reference:null,sourceFile:null,license:null,licenseUrl:null,attribution:null,proof:p18.proof?{...p18.proof,responseDigest:await causeDigest(entity.body)}:null};
   const proof={...p18.proof,fileName:p18.fileName,responseDigest:await causeDigest(entity.body)};
   const commonsUrl=COMMONS_API+'?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&redirects=1&titles='+encodeURIComponent('File:'+p18.fileName);
   const image=await portraitRequest({url:commonsUrl,headers:{accept:'application/json','user-agent':WIKIDATA_USER_AGENT},fetchImpl,coordinator,scope:'wikidata',timeoutMs:timeoutMs??TIMEOUT_MS.wikidata});
   if(image.status!=='ok')return {...portraitFailed(image.status==='absent_http'?{status:'failed',reason:'http_404'}:image),proof};
   const parsed=parseCommonsImage(image.body,p18.fileName);
   if(parsed.status==='unverified')return {...parsed,proof};
-  return {...parsed,proof:{...proof,fileTitle:parsed.fileTitle,commonsResponseDigest:await causeDigest(image.body)}};
+  return {...parsed,...gender,proof:{...proof,fileTitle:parsed.fileTitle,commonsResponseDigest:await causeDigest(image.body)}};
  }
  return blankPortrait('bad_key');
 }

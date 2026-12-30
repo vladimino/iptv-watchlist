@@ -92,7 +92,7 @@ export async function personDetailVerdict(env,rawSegment,deps={}){
     nameState:name.status==='missing'?'name_missing':name.signal?(name.signal==='owner_name_conflict'?'owner_name_conflict':'name_conflict'):'resolved',
     nameFallback:name.status==='missing'&&name.original?{value:name.original,label:'original_name'}:null,
     originalName:name.original??null,
-    aliases:person.aliases,aliasCursor:person.aliasCursor,externalIds:person.externalIds,roles:person.roles,records:person.records,formerIds:person.formerIds,partial:person.partial,
+    aliases:person.aliases,aliasCursor:person.aliasCursor,externalIds:person.externalIds,roles:person.roles,...(person.gender?{gender:person.gender}:{}),records:person.records,formerIds:person.formerIds,partial:person.partial,
     adminFilmographyPath:'/api/admin/person-id/'+encodeURIComponent(person.id)+'/filmography',
    },
    conflicts,

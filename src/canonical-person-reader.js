@@ -128,6 +128,24 @@ async function portraitFacts(db, person) {
   }
 }
 
+// AIR-1291. The Persons among `ids` whose stored source gender is female (`person_gender_source`, migration 0123), read through the current membership on record_id so
+// a merge or split moves it with the records. TMDB decides when it names a gender, Wikidata only when TMDB says nothing; two different answers of one source are unknown.
+// Gender only words a label: a schema before 0123 and any failed read are "unknown", never a failed Person.
+const GENDER_SQL='SELECT r.person_id,g.source,g.gender FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value CROSS JOIN person_gender_source g ON g.record_id=r.record_id';
+export function resolveGender(rows){
+  for (const source of ['tmdb', 'wikidata']) {
+    const values = new Set(rows.filter(row => row.source === source && row.gender !== 'unknown').map(row => row.gender));
+    if (values.size) return values.size === 1 ? [...values][0] : null;
+  }
+  return null;
+}
+export async function readFemalePersons(db, ids) {
+  if (!ids.length) return new Set();
+  let rows;
+  try { rows = await many(db, GENDER_SQL, [JSON.stringify(ids)]); } catch { return new Set(); }
+  return new Set(ids.filter(id => resolveGender(rows.filter(row => row.person_id === id)) === 'female'));
+}
+
 // The Canonical Person: preferred name and status, aliases (original, accepted and unverified) for search, external ids, roles, redirects and the member records.
 // Every list is bounded and `partial` names the lists that were cut; `aliasCursor` continues the stored aliases (readPersonAliases).
 // `portraitOptional` (ADR 0271): a portrait table that cannot be read answers `portrait: null` (unknown, never `absent`) instead of failing the whole Person.
@@ -138,7 +156,7 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
   const located = await locate(db, env, requested);
   if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority};
   const person = located.id;
-  const [facts, original, firstAliases, assertions, formerIds, hasDirector, hasActor, portraits] = await Promise.all([
+  const [facts, original, firstAliases, assertions, formerIds, hasDirector, hasActor, portraits, female] = await Promise.all([
     nameFacts(db, person),
     readOriginal(db, person),
     aliasPage(db, person, null, PERSON_ALIAS_CAP),
@@ -147,6 +165,7 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
     removalAware(sql => one(db, sql("SELECT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=? AND c.role='director' AND " + notRemoved('c.film_id') + ") AS present"), [person])),
     removalAware(sql => one(db, sql("SELECT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=? AND c.role='actor' AND " + notRemoved('c.film_id') + ") AS present"), [person])),
     portraitFacts(db, person).catch(error => { if (portraitOptional) return null; throw error; }),
+    readFemalePersons(db, [person]),
   ]);
   const recordPage = bound(located.recordIds, PERSON_RECORD_CAP), assertionPage = bound(assertions, PERSON_KEY_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
   const name = preferredName(facts, original);
@@ -163,6 +182,8 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
     aliasCursor: firstAliases.more ? encodeCursor({kind: 'alias', personId: requested, role: null, after: JSON.stringify(firstAliases.last), member}) : null,
     externalIds: await externalIdProjection(db, person, recordPage.rows, assertionPage.rows),
     roles,
+    // present only when female: anything else keeps the default wording
+    ...(female.has(person) ? {gender: 'female'} : {}),
     records: recordPage.rows.map(recordId => ({recordId, native: nativeKeyOf(recordId)})),
     formerIds: formerPage.rows.map(row => row.from_id),
     portrait: portraits === null ? null : effectivePortrait(portraits.map(row => ({recordId: row.record_id, source: row.source, status: row.status, reference: row.reference, license: row.license, attribution: row.attribution, licenseUrl: row.license_url, observedAt: row.observed_at}))),

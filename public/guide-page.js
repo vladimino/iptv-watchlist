@@ -29,7 +29,7 @@ const GuideModel = (() => {
         if (!Number.isFinite(start) || !film) continue;
         const show = {start: start * 1000, end: Number.isFinite(end) ? end * 1000 : null, filmId: String(film[0]), runtime: film[1] ?? null,
           channelId: String(channel.channelId), channelName: String(channel.name || channel.channelId), basis: flags?.basis ?? null, matchReason: flags?.matchReason ?? null,
-          watchlist: fact(film[2]), watched: fact(film[3])};
+          watchlist: fact(film[2]), watched: fact(film[3]), rare: fact(film[4])};
         const id = idOf(show);
         if (seen.has(id)) continue;
         seen.add(id);
@@ -114,7 +114,7 @@ const GuidePage = (() => {
   const M = GuideModel;
   const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
-  const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', ONLY_KEY = 'guide.anticipated', NONE = '';
+  const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', ONLY_KEY = 'guide.anticipated', RARE_KEY = 'guide.rare', NONE = '';
   // ADR 0294: the owner's favourite channels.
   const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITES_TIMEOUT_MS = 10000;
   const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
@@ -129,6 +129,8 @@ const GuidePage = (() => {
   const cards = new Map(), stale = new Map(), requested = new Set();
   // ADR 0285 amendment 1: the «Особо жду» filter, kept in the address as `anticipated=1`. It only narrows the shows of the index.
   let only = false;
+  // ADR 0322: «Редкие гости», kept like it (`rare=1`): the shows of rare Films. The index answers it for the whole window.
+  let rareOnly = false;
   let search = '', panelOpen = false, restore = null, noPast = false;
   // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0288).
   let readAt = 0;
@@ -145,8 +147,9 @@ const GuidePage = (() => {
   const now = () => Date.now();
   // With the filter on and the list not read, nothing is known about the shows: neither all of them nor none.
   const listStatus = () => typeof anticipatedStatus !== 'function' ? 'unavailable' : anticipatedStatus();
-  const gap = () => !only || listStatus() === 'ready' ? null : listStatus();
-  const narrow = all => !only ? all : gap() ? [] : all.filter(show => matchAnticipated(show.filmId));
+  const rareKnown = () => index?.facts?.rare === 'ok';
+  const gap = () => only && listStatus() !== 'ready' ? listStatus() : rareOnly && index && !rareKnown() ? 'rare' : null;
+  const narrow = all => gap() ? [] : !only && !rareOnly ? all : all.filter(show => (!only || matchAnticipated(show.filmId)) && (!rareOnly || show.rare === 1));
   // Every show of the one channel of the view, and the ones the filters leave.
   const whole = () => channel ? M.byChannel(M.alive(shows, now()), channel) : [];
   const filtered = all => narrow(M.matching(all, filters, index?.facts));
@@ -430,6 +433,7 @@ const GuidePage = (() => {
     const url = new URL(window.location.href);
     if (channel) url.searchParams.set('channel', channel);
     if (only) url.searchParams.set('anticipated', '1');
+    if (rareOnly) url.searchParams.set('rare', '1');
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     hooks.addressed?.();
   }
@@ -513,11 +517,12 @@ const GuidePage = (() => {
       }
     }
     paintAnticipatedFilter();
+    paintRareFilter();
     FilterUI.paintReset($('[data-guide-reset]'), selectedCount());
     scenarios?.refresh();
   }
   // The filters the owner has chosen, available or not; the channel is not one of them.
-  const selectedCount = () => Object.values(filters).filter(value => value === 'yes' || value === 'no').length + (only ? 1 : 0);
+  const selectedCount = () => Object.values(filters).filter(value => value === 'yes' || value === 'no').length + (only ? 1 : 0) + (rareOnly ? 1 : 0);
   // ADR 0285 amendment 1: an unread list disables the filter; a filter named by the address stays on and can be left.
   function paintAnticipatedFilter() {
     const row = $('[data-guide-filter="anticipated"]'), status = listStatus(), note = row.querySelector('.guide-filter-note');
@@ -526,6 +531,13 @@ const GuidePage = (() => {
     const button = row.querySelector('button');
     button.disabled = status !== 'ready' && !only;
     FilterUI.paintSwitch(button, only);
+  }
+  // Offered only while the index answers rarity; a filter already on stays reachable so it can be turned off.
+  function paintRareFilter() {
+    const row = $('[data-guide-filter="rare"]');
+    row.hidden = !rareOnly && !rareKnown();
+    row.querySelector('.guide-filter-note').hidden = !index || rareKnown();
+    FilterUI.paintSwitch(row.querySelector('button'), rareOnly);
   }
   // The availability window of the loaded index, as the main page words it: the 72-hour catch-up and the last show the index really holds.
   function paintWindow() {
@@ -560,8 +572,9 @@ const GuidePage = (() => {
     if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
     if (channel && !whole().length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
     if (gap() === 'loading') return [...blocks, block('empty', '<p class="guide-empty" role="status">Загружаем «Особо жду»…</p>')];
+    if (gap() === 'rare') return [...blocks, block('empty', '<div class="guide-empty" role="alert"><p>Фильтр «Редкие гости» сейчас недоступен. Это не пустая программа.</p><button type="button" class="catalog-button" data-guide-retry>Повторить</button></div>')];
     if (gap()) return [...blocks, block('empty', '<div class="guide-empty" role="alert"><p>Список «Особо жду» недоступен. Это не пустая программа.</p><button type="button" class="catalog-button" data-guide-anticipated-retry>Повторить</button></div>')];
-    if (only && whole().length && !narrow(whole()).length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'Среди известных показов этого канала нет фильмов из «Особо жду»'}</p>`), note('horizon-end', HORIZON + '.')];
+    if (only && !rareOnly && whole().length && !narrow(whole()).length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'Среди известных показов этого канала нет фильмов из «Особо жду»'}</p>`), note('horizon-end', HORIZON + '.')];
     if (!current.length && whole().length) return [...blocks, block('empty', '<p class="guide-empty">На этом канале нет показов под выбранные фильтры.</p>')];
     if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
     blocks.push(from === 0 && noPast ? note('no-past', HEAD_NOTE) : more('earlier', 'data-guide-earlier', 'Более ранние'));
@@ -680,7 +693,7 @@ const GuidePage = (() => {
     const choice = target.closest?.('[data-guide-filter] button');
     if (choice) {
       const name = choice.closest('[data-guide-filter]').dataset.guideFilter;
-      if (name === 'anticipated') filter(!only); else setFilter({[name]: choice.value});
+      if (name === 'anticipated') filter(!only); else if (name === 'rare') filterRare(!rareOnly); else setFilter({[name]: choice.value});
       return;
     }
     if (target.closest?.('[data-guide-reset]')) {reset(); return;}
@@ -730,20 +743,31 @@ const GuidePage = (() => {
     save();
     readCards();
   }
-  // «Сбросить» clears the three filters and keeps the channel.
+  // «Сбросить» clears the filters and keeps the channel.
   function reset() {
     filter(false);
+    filterRare(false);
     setFilter({watchlist: 'all', watched: 'all'});
   }
-  // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
+  // A switch («Особо жду», «Редкие гости») rewrites the current history entry and starts the view at now, on top of the page.
   function filter(on) {
     applying++;
     store(ONLY_KEY, on ? '1' : '');
     if (on === only) return;
     only = on;
+    switched('anticipated', on);
+  }
+  function filterRare(on) {
+    applying++;
+    store(RARE_KEY, on ? '1' : '');
+    if (on === rareOnly) return;
+    rareOnly = on;
+    switched('rare', on);
+  }
+  function switched(param, on) {
     release();
     const url = new URL(window.location.href);
-    if (on) url.searchParams.set('anticipated', '1'); else url.searchParams.delete('anticipated');
+    if (on) url.searchParams.set(param, '1'); else url.searchParams.delete(param);
     const {guide, ...state} = window.history.state || {};
     window.history.replaceState(state, '', url.pathname + url.search + url.hash);
     hooks.addressed?.();
@@ -769,12 +793,13 @@ const GuidePage = (() => {
     const params = new URLSearchParams();
     for (const [name] of FILTERS) if (choiceOf(filters[name]) !== 'all') params.set(name, filters[name]);
     if (only) params.set('anticipated', '1');
+    if (rareOnly) params.set('rare', '1');
     params.set('channel', channel);
     return params.toString();
   }
   function isScenario(query) {
     const params = new URLSearchParams(query), named = params.get('channel');
-    return FILTERS.every(([name]) => choiceOf(params.get(name)) === choiceOf(filters[name])) && (params.get('anticipated') === '1') === only && (!named || named === channel);
+    return FILTERS.every(([name]) => choiceOf(params.get(name)) === choiceOf(filters[name])) && (params.get('anticipated') === '1') === only && (params.get('rare') === '1') === rareOnly && (!named || named === channel);
   }
   // Only the server can say a channel is gone: one missing from the index may just have no show in the window.
   async function gone(id) {
@@ -791,6 +816,8 @@ const GuidePage = (() => {
     release();
     filters = {watchlist: choiceOf(params.get('watchlist')), watched: choiceOf(params.get('watched'))};
     only = params.get('anticipated') === '1';
+    rareOnly = params.get('rare') === '1';
+    store(RARE_KEY, rareOnly ? '1' : '');
     store(FILTER_KEY, JSON.stringify(filters));
     store(ONLY_KEY, only ? '1' : '');
     if (named && !missing) {channel = named; picked = false; choosing = false; openSelected = true; store(CHANNEL_KEY, channel);}
@@ -798,6 +825,7 @@ const GuidePage = (() => {
       const url = new URL(window.location.href);
       if (channel) url.searchParams.set('channel', channel);
       if (only) url.searchParams.set('anticipated', '1'); else url.searchParams.delete('anticipated');
+      if (rareOnly) url.searchParams.set('rare', '1'); else url.searchParams.delete('rare');
       const {guide, ...state} = window.history.state || {};
       window.history.replaceState(state, '', url.pathname + url.search + url.hash);
       hooks.addressed?.();
@@ -829,7 +857,7 @@ const GuidePage = (() => {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
       + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2><button type="button" class="reset" data-guide-reset disabled>Сбросить</button></div><section class="presets" data-guide-scenarios></section><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
-      + FILTERS.map(row => segmented(...row)).join('') + filterRow('anticipated', '', FilterUI.switchHTML('Особо жду')) + '<div class="guide-channels"></div></aside>'
+      + FILTERS.map(row => segmented(...row)).join('') + filterRow('anticipated', '', FilterUI.switchHTML('Особо жду')) + filterRow('rare', '', FilterUI.switchHTML('Редкие гости')) + '<div class="guide-channels"></div></aside>'
       + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><div class="guide-channel-head"><h2 class="guide-channel-name"></h2><button type="button" class="guide-star" data-guide-favourite hidden></button><small class="guide-star-note" role="status" hidden></small></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     if (typeof Scenarios !== 'undefined') scenarios = Scenarios.mount(root.querySelector('[data-guide-scenarios]'),
       {page: 'guide', getQuery: scenarioQuery, apply: applyScenario, isCurrent: isScenario, note: 'Сохраняет фильтры и выбранный канал'});
@@ -867,9 +895,12 @@ const GuidePage = (() => {
     picked = !named;
     channel = named || stored(CHANNEL_KEY) || null;
     only = options.url.searchParams.get('anticipated') === '1';
+    rareOnly = options.url.searchParams.get('rare') === '1';
     // AIR-1204: «Особо жду» is remembered like the other filters. An address that names a channel or the filter is taken as it is.
     const recalled = !only && !named && options.navigation !== 'pop' && stored(ONLY_KEY) === '1';
     if (recalled) only = true;
+    const recalledRare = !rareOnly && !named && options.navigation !== 'pop' && stored(RARE_KEY) === '1';
+    if (recalledRare) rareOnly = true;
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
     filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
     // Filters returned by Back are the current choice again, also for the next visit.
@@ -878,7 +909,7 @@ const GuidePage = (() => {
     noPast = false;
     panelOpen = false;
     openSelected = true;
-    if (channel && !named || recalled) address();
+    if (channel && !named || recalled || recalledRare) address();
     chooseChannel();
     view = restore ? restore.view : index ? M.initialView(list(), now()) : null;
     opening = !restore;
