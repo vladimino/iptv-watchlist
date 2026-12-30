@@ -413,7 +413,6 @@ export async function mergeFilms(env,input){
  if(decisions)s.push([assertSql('NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?)'),[from]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[to]]);
  s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[from]]);
- s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_generation WHERE film_id=?) AND NOT EXISTS (SELECT 1 FROM film_epg_last_airing WHERE film_id=?)'),[from,from]]);
  const proofAt=s.length;
  // External ids move as untrusted copies first, then the retired Film's rows go, then the trusted ones are restored on the survivor, so
  // the one-trusted-owner index is never violated and a different owner of the same trusted value still refuses the batch.

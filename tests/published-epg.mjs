@@ -8,17 +8,15 @@ import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as PublishedEpg from '../src/published-epg.js';
 import {CHUNK_BYTES,CHUNK_STATEMENTS,CLAIM_TTL_MS,MAX_STATEMENT_BYTES,advancedFence,currentGeneration,generationObjectKey,patchProgramme,programmeShows,publishGeneration,readAuthority,readDocument,readDocumentAt,readMembers,readShows,repairMirrors,saveWatchlist,writeMirrors} from '../src/published-epg.js';
-import {DEFAULT_CHUNK_BYTES,DEFAULT_CHUNK_STATEMENTS,MAX_ROW_STATEMENT_BYTES} from '../src/generation-stage.js';
-import {generationProjection} from '../src/epg-repository.js';
 import {readAuthority as readCache} from '../src/metadata-cache.js';
 import {readPredictionAuthority, routeRead} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {addRefColumns} from './typed-refs-fixture.mjs';
 
-assert.equal(CHUNK_STATEMENTS,DEFAULT_CHUNK_STATEMENTS);
-assert.equal(CHUNK_BYTES,DEFAULT_CHUNK_BYTES);
-assert.equal(MAX_STATEMENT_BYTES,MAX_ROW_STATEMENT_BYTES);
+assert.equal(CHUNK_STATEMENTS,950);
+assert.equal(CHUNK_BYTES,1000000);
+assert.equal(MAX_STATEMENT_BYTES,90000);
 assert.equal(CLAIM_TTL_MS,15*60*1000);
 assert.equal(generationObjectKey('run-1','programme.json'),'epg/generations/run-1/programme.json');
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/env\.DB\b/);
@@ -48,8 +46,7 @@ for(const retired of ['importPublished','activatePublished','sealPublished','rel
 assert.equal(fs.existsSync('scripts/published-epg-authority.mjs'),false);
 assert.doesNotMatch(fs.readFileSync('scripts/published-epg-production.mjs','utf8'),/time_travel\/restore/);
 
-const projected=generationProjection({programmeRunId:'run-1',phase:'published',expectedProgrammeRunId:null,publishedAt:'2026-11-01T00:00:00.000Z',films:[{filmId:'film:heat',shows:[{channelId:'ch',channel:'One',startMs:10,endMs:20,epgTitle:'Heat',basis:'title_year',matchReason:null}]}]});
-assert.deepEqual(programmeShows([{id:'film:heat',shows:[{channelId:'ch',channel:'One',start:10,end:20,epgTitle:'Heat',basis:'title_year',matchReason:null}]}]).map(show=>({film_id:show.filmId,channel_id:show.channelId,channel:show.channel,start_ms:show.startMs,end_ms:show.endMs,epg_title:show.epgTitle,basis:show.basis,match_reason:show.matchReason})),projected.films[0].shows);
+assert.deepEqual(programmeShows([{id:'film:heat',shows:[{channelId:'ch',channel:'One',start:10,end:20,epgTitle:'Heat',basis:'title_year',matchReason:null}]}]),[{filmId:'film:heat',channelId:'ch',channel:'One',startMs:10,endMs:20,epgTitle:'Heat',basis:'title_year',matchReason:null}]);
 assert.deepEqual(programmeShows([{id:'film:heat',shows:[]}]),[]);
 assert.deepEqual(programmeShows([{id:'film:heat'}]),[]);
 

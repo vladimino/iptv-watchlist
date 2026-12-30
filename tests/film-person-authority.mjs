@@ -384,10 +384,6 @@ const filmInput=(id,expectedRevision,extra={})=>({id,expectedRevision,at:AT,film
  await makeFilm('film:r','tmdb:30',[{scheme:'tmdb',value:30,trusted:true}]);await makeFilm('film:s','tmdb:31',[{scheme:'tmdb',value:31,trusted:true}]);
  await assert.rejects(()=>mergeFilms(env,{from:'film:r',to:'film:s',expected:{from:0,to:1},at:AT,evidence:{verified:true}}),error=>error.code==='film_person_revision_conflict');
  assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:r'"),1);
- // A retired Film that belongs to a generation is refused (as the repository does).
- sqlite(file,"INSERT INTO film_epg_last_airing (film_id,airing_ms,programme_run_id) VALUES ('film:r',1,NULL)");
- await assert.rejects(()=>mergeFilms(env,{from:'film:r',to:'film:s',expected:{from:1,to:1},at:AT,evidence:{verified:true}}),error=>error.code==='film_person_precondition');
- sqlite(file,"DELETE FROM film_epg_last_airing");
  // All or nothing: a late statement refuses (a row elsewhere still references the retired Film), and nothing of the merge persists.
  assert.equal(sqlite(file,"INSERT INTO candidate (observation_key,title,normalized_title,raw_titles_json,durations_json,observation_schema_version,observation_json,seen_in_latest) VALUES ('obs-1','T','t','[]','[]',1,'{}',1);INSERT INTO candidate_decision (observation_key,status,film_id,checked_at) VALUES ('obs-1','accepted','film:r','x')").status,0);
  const snapshot={credits:rows(file,'SELECT * FROM film_person_credit ORDER BY film_id,person_id,role'),ids:rows(file,'SELECT * FROM film_external_id ORDER BY film_id,scheme,value'),aliases:rows(file,'SELECT * FROM film_alias ORDER BY film_id,value'),redirects:rows(file,'SELECT * FROM film_redirect ORDER BY from_id'),revisions:rows(file,'SELECT * FROM canonical_revision ORDER BY kind,id')};
