@@ -67,6 +67,17 @@ export function typedClaimVerdict(rows){
 }
 // The owner's retirement ledger (append-only): a retire of a movie id that no restore supersedes retires it, whatever Film row exists. Read by the film route and by POST /api/started.
 const RETIREMENT_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
+// ADR 0057 (AIR-290): a retired movie claim is history, never a conflicting identity. The one notion for every reader that judges the claims a Film holds, as the Film resolver
+// applies it: an untrusted (or conflicting) `tmdb` claim whose value the owner's ledger retires. An unretired doubtful claim stays a conflict. A trusted retired claim is not history
+// here: it still names the Film's movie id, and the readers answer `retired` for it.
+export function isRetiredHistoryClaim(claim,retired){
+ return claim.scheme==='tmdb'&&!(Number(claim.trusted)===1&&Number(claim.conflicting)===0)&&retired.has(String(claim.value));
+}
+// The retired movie ids among the doubtful `tmdb` claims of `claims`. No statement at all when there is no doubtful claim.
+export async function retiredHistoryValues(db,claims){
+ const values=[...new Set(claims.filter(claim=>claim.scheme==='tmdb'&&!(Number(claim.trusted)===1&&Number(claim.conflicting)===0)).map(claim=>String(claim.value)))];
+ return new Set(values.length?(await many(db,RETIRED_MOVIES_SQL,[JSON.stringify(values)])).map(row=>String(row.movie_id)):[]);
+}
 // AIR-475. The canonical Film behind one typed TMDB movie id, answered from D1 only: {state:'absent'|'retired'|'conflict'|'found',film?}. The film route calls it at `open`
 // when Discovery holds no record: a retained Film (programme, watchlist, rated archive or none of them any more) is a Film because D1 holds it, never because Discovery or
 // a rated-archive admission names it. Nothing is written or scanned: one typed id, one trusted claim, one Film, its metadata and credits. The rated-archive admission, when
@@ -243,7 +254,8 @@ export async function catalogFilmIdentityBridge(env,id,{presentation=false}={}){
   else if(claims.some(row=>Number(row.live)===0&&row.live!==undefined))found={state:'removed'};
   else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))found={state:'retired'};
   else{
-   const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[owner]);
+   const held=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[owner]);
+   const retired=await retiredHistoryValues(db,held),own=held.filter(row=>!isRetiredHistoryClaim(row,retired));
    const trusted=name=>own.filter(row=>row.scheme===name&&isOwn(row)).map(row=>String(row.value));
    const tmdbIds=trusted('tmdb'),tvIds=trusted('tmdb_tv'),lids=trusted('letterboxd');
    // Any claim of the Film that is not its one trusted value of the scheme (an untrusted or conflicting row, a second trusted value) holds the bridge.
@@ -339,7 +351,8 @@ async function provenClaimFilms(env,wanted){
   const film=single.get(item.scheme+':'+item.value),proof=film&&proofs.get(film);
   if(!proof||proof.state!=='ok')continue;
   if(item.scheme==='tmdb'?proof.tmdb!==item.value:proof.lid!==item.value)continue;
-  if(item.hint!==''&&proof.tmdb!==item.hint)continue;
+  // A stated movie id the Film itself holds as retired history (Letterboxd keeps showing it) is not a disagreement.
+  if(item.hint!==''&&proof.tmdb!==item.hint&&!proof.retiredTmdb?.includes(item.hint))continue;
   proven.set(key,film);
  }
  return {gate,proven};
@@ -567,7 +580,7 @@ function paintSurfaceTitle(film,display){
 
 // AIR-833 (ADR 0245 decision 5). The same identity predicates as catalogFilmIdentityBridge plus the retirement ledger and the canonical_identity check of catalogStartedFilm, for a set of Film ids in a
 // fixed number of statements per chunk (no per-Film statement). {state:'ok',tmdb,tmdbTv,lid} | {state:'conflict'|'retired'|'redirected'|'not_found', reason}. `ok` means: the Film is not a redirect source, every tmdb/tmdb_tv/letterboxd
-// claim it holds is trusted and non-conflicting with one value per scheme, no other Film and no untrusted or conflicting row claims either value, no active retirement of its movie id, a trusted movie claim and a trusted TV claim are not both present, and its canonical_identity
+// claim it holds, retired history apart (isRetiredHistoryClaim; listed as `retiredTmdb`), is trusted and non-conflicting with one value per scheme, no other Film and no untrusted or conflicting row claims either value, no active retirement of its movie id, a trusted movie claim and a trusted TV claim are not both present, and its canonical_identity
 // (when set) names its own trusted TMDB movie claim or, for a TV-only Film, its trusted tmdb_tv claim. A Film with no external claim at all is `ok` with tmdb, tmdbTv and lid null: its identity is its film.id. Called only when the marker is open (any other state throws before a
 // statement); a generation that moved during the reads is refused. tests/prediction-model-input.mjs proves these answers equal the bridge and catalogStartedFilm on every fixture state.
 export const IDENTITY_PROOF_CHUNK=80;
@@ -594,14 +607,16 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
    const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
    const byFilm=new Map(),contested=new Set(other.map(row=>row.owner)),redirected=new Set(redirects.map(row=>row.from_id)),row=new Map(films.map(item=>[item.id,item]));
    for(const claim of own){if(!byFilm.has(claim.film_id))byFilm.set(claim.film_id,[]);byFilm.get(claim.film_id).push(claim);}
-   const movies=[...new Set(own.filter(claim=>claim.scheme==='tmdb'&&isOwn(claim)).map(claim=>String(claim.value)))];
+   // Every movie claim, doubtful ones included: a retired one is history (isRetiredHistoryClaim). Still one statement per chunk.
+   const movies=[...new Set(own.filter(claim=>claim.scheme==='tmdb').map(claim=>String(claim.value)))];
    const retired=new Set(movies.length?(await many(db,RETIRED_MOVIES_SQL,[JSON.stringify(movies)])).map(item=>String(item.movie_id)):[]);
    for(const id of chunk){
     if(!row.has(id)){out.set(id,{state:'not_found',reason:'film_not_found'});continue;}
     if(redirected.has(id)){out.set(id,{state:'redirected',reason:'redirect_source'});continue;}
     // ADR 0311: a removed Film is proven for no reader of this proof (no link from a stored Event or a programme slot, no credit, no prediction input).
     if(Number(row.get(id).live)===0){out.set(id,{state:'removed',reason:'film_removed'});continue;}
-    const claims=byFilm.get(id)||[],trusted=name=>claims.filter(item=>item.scheme===name&&isOwn(item)).map(item=>String(item.value));
+    const held=byFilm.get(id)||[],history=held.filter(item=>isRetiredHistoryClaim(item,retired)).map(item=>String(item.value));
+    const claims=held.filter(item=>!isRetiredHistoryClaim(item,retired)),trusted=name=>claims.filter(item=>item.scheme===name&&isOwn(item)).map(item=>String(item.value));
     const tmdb=trusted('tmdb'),tv=trusted('tmdb_tv'),lids=trusted('letterboxd');
     if(claims.some(item=>!isOwn(item))||tmdb.length>1||tv.length>1||(options?.lids!=='many'&&lids.length>1)){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
     if(tmdb.length&&tv.length){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
@@ -610,7 +625,7 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
     const identity=row.get(id).canonical_identity;
     if(tmdb.length&&identity!=null&&identity!=='tmdb:'+tmdb[0]){out.set(id,{state:'conflict',reason:'canonical_identity_disagrees'});continue;}
     if(!tmdb.length&&tv.length&&identity!=null&&identity!=='tmdb_tv:'+tv[0]){out.set(id,{state:'conflict',reason:'canonical_identity_disagrees'});continue;}
-    out.set(id,{state:'ok',tmdb:tmdb[0]??null,tmdbTv:tv[0]??null,lid:lids[0]&&LID.test(lids[0])?lids[0]:null});
+    out.set(id,{state:'ok',tmdb:tmdb[0]??null,tmdbTv:tv[0]??null,lid:lids[0]&&LID.test(lids[0])?lids[0]:null,...(history.length?{retiredTmdb:history}:{})});
    }
   }
  }catch(error){
@@ -1346,6 +1361,7 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
  }
  const unique=[...new Set(keys)];
  const films=[],externals=[],identityOnly=options?.identityOnly===true,FILM_SQL=identityOnly?IDENTITY_SQL:META_SQL;
+ let retiredHistory;
  try{
   for(let at=0;at<unique.length;at+=TITLE_READ_CHUNK){
    const chunk=unique.slice(at,at+TITLE_READ_CHUNK);
@@ -1368,6 +1384,7 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
    films.push(...await many(db,FILM_SQL,[JSON.stringify(chunk),chunk.length]));
    externals.push(...await many(db,EXT_FILM_SQL,[JSON.stringify(chunk)]));
   }
+  retiredHistory=await retiredHistoryValues(db,externals);
  }catch(error){throw failed('canonical_read_unavailable',error);}
  const byFilm=new Map();
  for(const row of films)byFilm.set(row.film_id,row);
@@ -1401,7 +1418,7 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
   }
   if(!filmId)continue;
   const row=byFilm.get(filmId),ext=extByFilm.get(filmId)||[];
-  const tmdbLocal=identityClaim(ext,'tmdb');
+  const tmdbLocal=identityClaim(ext.filter(item=>!isRetiredHistoryClaim(item,retiredHistory)),'tmdb');
   const tmdbClaim=tmdbLocal.conflict||tmdbLocal.value==null?tmdbLocal:claimOf('tmdb',tmdbLocal.value);
   const lidLocal=identityClaim(ext,'letterboxd');
   const lidClaim=lidLocal.conflict||lidLocal.value==null?lidLocal:claimOf('letterboxd',lidLocal.value);
@@ -1465,10 +1482,7 @@ export async function catalogWatchlistFactsFromD1(env,lids,gate){
   for(const [lid,filmId] of proven){
    const row=facts.get(filmId)?.[0],own=claims.get(filmId)||[];
    if(!row)continue;
-   // A movie id the owner retired, left as an untrusted row beside the Film's trusted TV claim, is history, not a conflicting identity: the Film is read as the TV Film it is, with no movie id.
-   const hasSeries=own.some(item=>item.scheme==='tmdb_tv'&&Number(item.trusted)===1&&Number(item.conflicting)===0);
-   const dead=item=>hasSeries&&item.scheme==='tmdb'&&Number(item.trusted)!==1&&Number(item.conflicting)===0&&retired.has(String(item.value));
-   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own.filter(item=>!dead(item)),'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
+   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own.filter(item=>!isRetiredHistoryClaim(item,retired)),'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
    if(lidLocal.conflict||local.conflict||movie.conflict){out.set(lid,{blocked:true});continue;}
    const tmdbId=movie.value!=null&&!retired.has(movie.value)?movie.value:null;
    // The TV id of a Film with no movie id: its one trusted `tmdb_tv` claim, unshared. It is never written into the movie id.

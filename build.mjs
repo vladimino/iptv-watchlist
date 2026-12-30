@@ -103,7 +103,7 @@ function personalStageBBundle(){
 function personalConsumerBundle(){
  const listingPreamble='const {database}=FilmPersonAuthority;const {readListingCapability,guardOf,LISTING_CATALOGUE_SQL,listingObjectsExact}=WatchlistD1;';
  const consumersPreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState,readFilms,PersonalFactsError,READ_MAX_FILMS}=PersonalFacts;const {everListed,readListingEvidenceState,EVER_LISTED_MAX_KEYS}=WatchlistListingEvidence;';
- const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition}=PersonalConsumers;';
+ const routePreamble='const {isRetiredHistoryClaim,retiredHistoryValues}=CanonicalCatalogReader;const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition}=PersonalConsumers;';
  return scopedImports('src/watchlist-listing-evidence.js','WatchlistListingEvidence',listingPreamble)+'\n'+scopedImports('src/personal-consumers.js','PersonalConsumers',consumersPreamble)+'\n'+scopedImports('src/personal-consumer-route.js','PersonalConsumerRoute',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
@@ -439,7 +439,8 @@ writeAtomic('dist/server/index.js',[
   'const {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch}=FilmAggregateResolver;'),
  fs.readFileSync('src/domain/prediction-confidence.js','utf8'),
  scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;'),
- scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent','const {isRetiredHistoryClaim,retiredHistoryValues}=CanonicalCatalogReader;\n'+
+  'const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  fs.readFileSync('src/enrichment.js','utf8'),
  fs.readFileSync('src/letterboxd-diary.js','utf8'),
  fs.readFileSync('src/letterboxd-diary-identity.js','utf8'),

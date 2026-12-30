@@ -633,6 +633,9 @@ export const FILES={
  "alias-identity-reader-retirement.mjs": {
   "suite": "core"
  },
+ "retired-tv-claim-readers.mjs": {
+  "suite": "core"
+ },
  "ratings-link-lid-claim-retirement.mjs": {
   "suite": "core"
  },
