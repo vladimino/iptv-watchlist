@@ -22,10 +22,11 @@ function openFilm(id){
   const open=new Set();
   const groups=()=>Array.from(list.querySelectorAll('[data-event-id]')).flatMap(item=>Array.from(item.querySelectorAll('details'),(node,index)=>[item.dataset.eventId+'#'+index,node]));
   for(const [key,node] of groups())if(node.open)open.add(key);
-  const top=scroll.scrollTop;
+  // The reading position is held by the card at the top, not by pixels: newer events are inserted above it.
+  const anchor=rememberActivityAnchor(scroll),position=scroll.scrollTop;
   list.innerHTML=ordered.map(event=>eventHTML(event,older.get(event.id))).join('');
   for(const [key,node] of groups())if(open.has(key))node.open=true;
-  scroll.scrollTop=top;
+  restoreActivityAnchor(scroll,anchor,position);
   status.textContent=ordered.length?'':'Здесь появятся события списка.';
  }
  // `quiet`: a background refresh, whose failure changes nothing on the page.

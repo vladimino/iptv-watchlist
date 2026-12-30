@@ -84,4 +84,24 @@ for(const [id,expected] of [['collection:a',side],['collection:b',side],[null,fi
   assert.ok(methods.every(method=>method==='GET'));
  }
 }
+// A refresh while the feed is scrolled down keeps the card being read in place, though newer events arrive above it.
+{
+ const script=await get('/events-feed.js'),context=['return-home','countries','scroll-tail'].map(name=>fs.readFileSync(`public/${name}.js`,'utf8')).join('\n');
+ const settle=async()=>{for(let i=0;i<40;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const list={innerHTML:'',querySelectorAll:()=>[]};
+ const cards=()=>[...list.innerHTML.matchAll(/<li class="activity-event[^>]*data-event-id="([^"]+)"/g)].map((match,index)=>({dataset:{eventId:match[1]},offsetTop:index*100,offsetHeight:100}));
+ const scroll={scrollTop:0,addEventListener(){},querySelectorAll:()=>cards(),querySelector:selector=>cards().find(card=>selector===`[data-event-id="${card.dataset.eventId}"]`)||null};
+ const other=()=>({textContent:'',hidden:false,href:'',addEventListener(){}});
+ let events=Array.from({length:8},(_,n)=>({id:'e'+n,type:'epg',at:new Date(Date.now()-(n+1)*60000).toISOString()})),focus=null;
+ const sandbox=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIComponent,decodeURIComponent,setTimeout:()=>1,clearTimeout(){},setInterval(){},
+  window:{location:{search:'',pathname:'/collections'},addEventListener(type,fn){if(type==='focus')focus=fn;}},
+  document:{hidden:false,body:null,getElementById:id=>id==='activity-list'?list:other(),querySelector:()=>scroll,addEventListener(){}},
+  fetch:async()=>({ok:true,json:async()=>({events,cursor:null})})});
+ vm.runInContext(context+script,sandbox);await settle();
+ const reading=()=>{const card=cards().find(item=>item.offsetTop+item.offsetHeight>scroll.scrollTop);return [card.dataset.eventId,scroll.scrollTop-card.offsetTop];};
+ scroll.scrollTop=330;const before=reading();
+ events=[...[0,1,2].map(n=>({id:'new'+n,type:'epg',at:new Date(Date.now()+n).toISOString()})),...events];
+ focus();await settle();
+ assert.equal(cards().length,11);assert.deepEqual(reading(),before,'the card being read stays where it was');
+}
 console.log('public page chrome: ok');
