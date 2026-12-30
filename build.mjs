@@ -532,6 +532,7 @@ writeAtomic('dist/server/index.js',[
   'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
+  'const {RARITY_MARKED_SQL,RARITY_REDIRECT_HOPS,addDays,coveredRarityDays,parseDays,rarityActivatedAt,readRarityReliability}=AiringRarity;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  // AIR-1270 (ADR 0322): the shared Airing Rarity rules and their maintenance step.
  scopedImports('src/airing-rarity-maintenance.js','AiringRarityMaintenance','const {database}=FilmPersonAuthority;\n'+
@@ -543,6 +544,7 @@ writeAtomic('dist/server/index.js',[
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
   'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
+  'const {rarityActivatedAt}=AiringRarity;\n'+
   'const {showPhase,AVAILABILITY_SOON_MS}=FilmAvailability;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+

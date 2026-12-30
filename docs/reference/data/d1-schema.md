@@ -1395,9 +1395,9 @@ The same file rebuilds `catalog_enrichment_state` with the same columns, rows, r
 | Table | Key | Writers |
 | --- | --- | --- |
 | `film_airing_rarity` | `film_id` (canonical Film, no foreign key); `WITHOUT ROWID` | maintenance step and fill (compare-and-set); history repair (`stale`, `revision`); the fill's verification (`stale` on a mismatch) |
-| `film_airing_rarity_state` | `id = 1`; no row until a writer creates it | maintenance step and fill; history repair (`repair_run`, `repair_epoch`, `early_covered_days`); the phase 6 activation (`activated_at`) |
+| `film_airing_rarity_state` | `id = 1`; no row until a writer creates it | maintenance step and fill; history repair (`repair_run`, `repair_epoch`, `early_covered_days`); the phase 6 activation (`activated_at`, [operator script](../../runbooks/airing-rarity-activation.md)) |
 
-Readers and the notification pass write neither table. Index `film_airing_rarity_by_latest_day` `(latest_day)` serves candidate detection; the key follows it, so `(latest_day, film_id)` pages in index order. `stale` rows have no index (the ADR names one secondary index): paging them scans the table by key.
+Readers and the notification pass write neither table (the pass reads `activated_at` and the episode snapshot for its [rare reasons](../api/notifications.md#rare-reasons-adr-0322)). Index `film_airing_rarity_by_latest_day` `(latest_day)` serves candidate detection; the key follows it, so `(latest_day, film_id)` pages in index order. `stale` rows have no index (the ADR names one secondary index): paging them scans the table by key.
 
 `film_airing_rarity` columns:
 

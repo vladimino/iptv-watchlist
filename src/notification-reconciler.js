@@ -1,5 +1,6 @@
 // AIR-1070 / ADR 0291 (Accepted), stage 1: the one level-triggered reconciling step of the Notification Center. It keeps one `film_show_episode` row per canonical Film and appends the reasons
-// `anticipated`, `find` and (stage 2, AIR-1135) `person` to one notification per (Film, episode). No rare guest, no API, no UI.
+// `anticipated`, `find` and (stage 2, AIR-1135) `person` to one notification per (Film, episode). No API, no UI.
+// AIR-1275 / ADR 0322 section 7: `rare` (a Watchlist Film) and `rare_find` (outside it, unwatched, above the exceptional-find thresholds), only after the owner's activation of the rarity projection.
 // `person` exists only while the table `person_subscription` (migration 0105) does; `reconcilePersonNotifications` is the same step for one Person, run after a subscribe.
 //
 // Input is `readGuideWindow`; an `unavailable` answer writes nothing.
@@ -17,6 +18,7 @@ import {anticipationPresent,listAnticipated} from './film-anticipation.js';
 import {readFactAuthorities,watchedFilmSql} from './person-film-facts.js';
 import {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL} from './film-prediction-read-facade.js';
 import {madridDayKey} from './domain/orchestration-policy.js';
+import {RARITY_MARKED_SQL,RARITY_REDIRECT_HOPS,addDays,coveredRarityDays,parseDays,rarityActivatedAt,readRarityReliability} from './airing-rarity.js';
 
 export const NOTIFICATION_PAUSE_MS=48*3600000;   // ADR 0291 section 5, provisional
 export const NOTIFICATION_GAP_DAYS=14;            // ADR 0291 section 3: covered Madrid days without a known show
@@ -37,7 +39,8 @@ export const NOTIFICATION_REDIRECT_HOPS=8;   // the identity contract's redirect
 const BULK_ROWS=2000;       // Films per bound JSON parameter: an engineering batch size, never a limit
 const BATCH_STATEMENTS=90;    // statements per D1 batch of the Films that get a reason
 const NOTE_GUARDS=10;     // reasons per notification insert: at most 6 binds each
-const SUBJECT='';             // `anticipated` and `find` have no subject; `person` has the Person id
+const SUBJECT='';             // `anticipated`, `find`, `rare` and `rare_find` have no subject; `person` has the Person id
+const RARE_KINDS=Object.freeze(['rare','rare_find']); // one class: an episode gets at most one of them
 
 const STATE_SQL='SELECT baseline_at,last_success_at FROM notification_pass WHERE id=1';
 const SETTINGS_SQL='SELECT kind,enabled,enabled_at FROM notification_setting';
@@ -62,6 +65,12 @@ const NOTES_SQL='SELECT n.id,n.film_id,n.episode_at,(SELECT json_group_array(jso
 // ADR 0311: a removed Film gets no new «find» or Person reason; like a watched one, it is left out here.
 const VIEWED_SQL='SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value')+' OR EXISTS (SELECT 1 FROM personal_viewing v WHERE v.film_id=j.value) OR NOT ('+notRemoved('j.value')+')';
 const LISTED_SQL='SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))';
+// The rarity snapshot of exactly the decided episode, when it says `rare` (ADR 0322 sections 4 and 7). A stale row, a retired id not yet folded in and a removed Film give nothing.
+// Binds: [[filmId, episodeAt], ...].
+const SNAPSHOT_SQL="SELECT x.film_id AS film_id,x.held_from_day AS from_day,x.held_previous_day AS previous_day FROM json_each(?) j CROSS JOIN film_airing_rarity x ON x.film_id=json_extract(j.value,'$[0]') "
+ +"WHERE x.stale=0 AND x.held_state='rare' AND x.held_from_day IS NOT NULL AND x.held_episode_at=json_extract(j.value,'$[1]') AND "+notRemoved('x.film_id')
+ +' AND NOT EXISTS (WITH RECURSIVE f(id,n) AS (SELECT r.from_id,1 FROM film_redirect r WHERE r.to_film_id=x.film_id UNION ALL SELECT r.from_id,f.n+1 FROM f CROSS JOIN film_redirect r ON r.to_film_id=f.id WHERE f.n<'+RARITY_REDIRECT_HOPS+') SELECT 1 FROM f CROSS JOIN film_airing_rarity o ON o.film_id=f.id)';
+const RARITY_STATE_SQL='SELECT strict_from_day,early_covered_days,history_since FROM film_airing_rarity_state WHERE id=1';
 // The subscribed Persons' credits, by the index film_person_credit_record_by_person: it reads their credit rows only, never the programme's Films.
 const CREDITS_SQL="SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,c.role AS role FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value AND c.role IN ('actor','director')";
 const NAMES_SQL='SELECT j.value AS person_id,NULL AS name,'+PERSON_NAME_FACTS_SQL('j.value')+' AS name_facts,'+PERSON_ORIGINAL_SQL('j.value')+' AS original FROM json_each(?) j';
@@ -169,8 +178,56 @@ async function activeSubscriptions(env){
  }catch{return null;}
 }
 
+// ADR 0322 section 7: the Films whose decided episode is a first known airing or a return after `gapDays` covered days. The days counted are the rarity coverage, not the episode coverage above.
+async function rareEpisodes(env,{films,candidates,gapDays,nowMs}){
+ const db=database(env);
+ if(!(await readRarityReliability(db,{nowMs})).reliable)throw new Error('rarity_unreliable');
+ const rows=await removalAware(sql=>manyFor(db,sql(SNAPSHOT_SQL),candidates.map(id=>[id,films.get(id).episodeAt])));
+ const out=new Map();
+ if(!rows.length)return out;
+ const state=await one(db,RARITY_STATE_SQL),generations=await many(db,RARITY_MARKED_SQL,['']),earlyDays=parseDays(state.early_covered_days);
+ for(const row of rows){
+  const previousDay=row.previous_day??null;
+  const coveredGap=previousDay===null?null:coveredRarityDays({generations,strictFromDay:state.strict_from_day,earlyDays,historySince:state.history_since,from:addDays(previousDay,1),to:addDays(row.from_day,-1)}).size;
+  if(previousDay!==null&&coveredGap<gapDays)continue;
+  out.set(row.film_id,{startDay:row.from_day,previousDay,coveredDays:coveredGap});
+ }
+ return out;
+}
+
+// `rare` and `rare_find`. What cannot be read skips its kind for this pass.
+async function rareReasons(env,{rules,films,open,openFind,predictions,nowMs,add,skipped}){
+ const db=database(env);
+ let episodes,authorities,listed;
+ try{
+  const candidates=[...new Set([...open,...openFind].map(([filmId])=>filmId))];
+  episodes=await rareEpisodes(env,{films,candidates,gapDays:rules.gapDays,nowMs});
+  if(!episodes.size)return;
+  authorities=await readFactAuthorities(env);
+  if(!authorities.watchlist.ok)throw new Error('facts_unavailable');
+  listed=new Set((await manyFor(db,LISTED_SQL,[...episodes.keys()].flatMap(id=>films.get(id).family))).map(row=>row.film_id));
+ }catch{if(open.length)skipped.push('rare');if(openFind.length)skipped.push('rare_find');return;}
+ const inList=filmId=>films.get(filmId).family.some(id=>listed.has(id));
+ // Watched Films included: a rewatch.
+ for(const [filmId] of open)if(episodes.has(filmId)&&inList(filmId))add(filmId,'rare',episodes.get(filmId));
+ let outside=openFind.map(([filmId])=>filmId).filter(filmId=>episodes.has(filmId)&&!inList(filmId));
+ if(!outside.length)return;
+ try{
+  if(!authorities.personal.ok)throw new Error('facts_unavailable');
+  const answers=await predictionsOf(env,outside,predictions);
+  if(outside.every(id=>answers[id]?.state==='unknown'))throw new Error('predictions_unavailable');
+  outside=outside.filter(id=>isFind(answers[id],rules));
+  if(!outside.length)return;
+  const viewed=new Set((await removalAware(sql=>manyFor(db,sql(VIEWED_SQL),outside.flatMap(id=>films.get(id).family)))).map(row=>row.film_id));
+  for(const filmId of outside){
+   if(films.get(filmId).family.some(id=>viewed.has(id)))continue;
+   add(filmId,'rare_find',{...episodes.get(filmId),predictedRating:answers[filmId].predictedRating,confidence:answers[filmId].confidence});
+  }
+ }catch{skipped.push('rare_find');}
+}
+
 // The reasons true now. `persons` is the subscribed Persons of this run, or null while `person` does not apply. An authority that cannot be read skips its kind for this pass.
-async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions}){
+async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions,nowMs}){
  const db=database(env),reasons=new Map(),skipped=[];
  const add=(filmId,kind,details,subject=SUBJECT,subjects=[SUBJECT])=>{if(!reasons.has(filmId))reasons.set(filmId,[]);reasons.get(filmId).push({kind,subject,subjects,details:{...details,firstShow:films.get(filmId).firstShow}});};
  const eligible=kind=>{const after=enabledAfter.get(kind)??null;return after===null?[]:[...films].filter(([,film])=>!film.silent&&film.episodeAt>after);};
@@ -205,6 +262,8 @@ async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subsc
    }
   }catch{skipped.push('find');}
  }
+ const rare=eligible('rare'),rareFind=eligible('rare_find');
+ if(rare.length||rareFind.length)await rareReasons(env,{rules,films,open:rare,openFind:rareFind,predictions,nowMs,add,skipped});
  if(persons?.size){
   try{await personReasons(env,{films,persons,add});}
   catch{skipped.push('person');}
@@ -217,16 +276,18 @@ async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subsc
 // so a repeat or an overlapping pass adds nothing. `find` is once per Film ever; `anticipated` once per episode (with the values a merge kept); `person` once per episode and Person (any of its merged ids).
 // `person` applies to a silent episode too, so its compare-and-set does not require a non-silent one.
 const casOf=(filmId,film,kind)=>({sql:'EXISTS (SELECT 1 FROM film_show_episode WHERE film_id=? AND episode_at=?'+(kind==='person'?'':' AND silent=0')+')',params:[filmId,film.episodeAt]});
+// The kinds that exclude a reason: `rare` and `rare_find` are one class.
+const classOf=kind=>RARE_KINDS.includes(kind)?RARE_KINDS:[kind];
 const absent=(film,reason)=>({
- sql:'NOT EXISTS (SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind=? AND r.subject_id IN (SELECT value FROM json_each(?))'
+ sql:'NOT EXISTS (SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind IN (SELECT value FROM json_each(?)) AND r.subject_id IN (SELECT value FROM json_each(?))'
   +(reason.kind==='find'?'':' AND x.episode_at IN (SELECT value FROM json_each(?))')+')',
- params:[list(film.family),reason.kind,list(reason.subjects),...(reason.kind==='find'?[]:[list([film.episodeAt,...film.merged])])],
+ params:[list(film.family),list(classOf(reason.kind)),list(reason.subjects),...(reason.kind==='find'?[]:[list([film.episodeAt,...film.merged])])],
 });
 function reasonStatements(filmId,film,reasons,notes,now){
  const ats=[film.episodeAt,...film.merged];
  const family=notes.filter(note=>film.family.includes(note.film_id));
  const own=family.filter(note=>ats.includes(note.episode_at));
- const fresh=reasons.filter(reason=>!(reason.kind==='find'?family:own).some(note=>note.reasons.some(([kind,subject])=>kind===reason.kind&&reason.subjects.includes(subject))));
+ const fresh=reasons.filter(reason=>!(reason.kind==='find'?family:own).some(note=>note.reasons.some(([kind,subject])=>classOf(reason.kind).includes(kind)&&reason.subjects.includes(subject))));
  if(!fresh.length)return [];
  const target=own.sort((a,b)=>(b.film_id===filmId&&b.episode_at===film.episodeAt)-(a.film_id===filmId&&a.episode_at===film.episodeAt)||a.id-b.id)[0];
  const statements=[];
@@ -394,7 +455,17 @@ async function pass(env,{nowMs,predictions,read,only=null}){
    if(setting&&!setting.enabled)return [kind,null];
    return [kind,setting?.enabled_at>state.baseline_at?setting.enabled_at:state.baseline_at];
   }));
-  ({reasons,skipped}=await reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions}));
+  // ADR 0322 section 7: a rare kind is effective from the latest of the baseline, the activation and its own re-enabling. Unreadable activation skips both kinds.
+  let unread=false;
+  if(only===null)try{
+   const activated=await rarityActivatedAt(db);
+   if(activated)for(const kind of RARE_KINDS){
+    const setting=settings.get(kind);
+    if(!setting||setting.enabled)enabledAfter.set(kind,[state.baseline_at,activated,setting?.enabled_at??''].sort().at(-1));
+   }
+  }catch{unread=true;}
+  ({reasons,skipped}=await reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions,nowMs}));
+  if(unread)skipped.push(...RARE_KINDS);
   if(personSkipped)skipped.push('person');
   if(reasons.size)notes=(await manyFor(db,NOTES_SQL,[...reasons.keys()].flatMap(id=>films.get(id).family))).map(row=>({...row,reasons:JSON.parse(row.reasons)}));
  }

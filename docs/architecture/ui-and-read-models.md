@@ -387,4 +387,6 @@ The feed is separate from Events.
 
 ## Rarity read model and filter ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#4-read-contract), AIR-1272; no page control yet)
 
-One reader, `src/airing-rarity-read.js`, over the shared predicate of `src/airing-rarity.js`, adds `rarity` to the Watchlist, programme, Finds, film-page and card answers and offers the «rare» filter to the Finds page statement and the Film search, before their limits ([API contract](../reference/api/catalog.md#airing-rarity-air-1272)). While the projection is not reliable the answers are unchanged and the filter is refused, never empty. No page control or notification uses it yet.
+One reader, `src/airing-rarity-read.js`, over the shared predicate of `src/airing-rarity.js`, adds `rarity` to the Watchlist, programme, Finds, film-page and card answers and offers the «rare» filter to the Finds page statement and the Film search, before their limits ([API contract](../reference/api/catalog.md#airing-rarity-air-1272)). While the projection is not reliable the answers are unchanged and the filter is refused, never empty. No page control uses it yet.
+
+The [rare notification types](../reference/api/notifications.md#rare-reasons-adr-0322) (AIR-1275) appear after their activation: the groups «Редкий гость» and «Редкие находки» with a comet mark, their type filters (hidden until the feed counts them) and two switches on `/admin/settings`.

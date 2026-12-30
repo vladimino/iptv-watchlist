@@ -1,10 +1,10 @@
 // «Настройки» (AIR-1188): the values, the notification switches (/api/notification-settings) and, per ADR 0291 amendment 5, the owner's own values: the programme address,
 // the find thresholds and the reminder days (owner-only /api/admin/settings/values). Values are changed in place and saved together from
 // one bar that names what follows. Nothing is enabled until a valid read; one write at a time; an unconfirmed write is said and followed by a read before any retry.
-const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Исключительные находки'],['person','Люди']];
+const SETTINGS_KINDS=[['anticipated','«Особо жду»'],['find','Исключительные находки'],['person','Люди'],['rare','Редкий гость в Watchlist'],['rare_find','Редкий гость вне Watchlist']];
 const settingsEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-// The diamond of «Исключительная находка», as the notifications draw it.
-const settingsMark=kind=>kind==='find'&&typeof Notifications!=='undefined'?`<span class="set-find">${Notifications.icon('find')}</span>`:'';
+// The diamond of «Исключительная находка» and the comet of «Редкий гость», as the notifications draw them.
+const settingsMark=kind=>['find','rare','rare_find'].includes(kind)&&typeof Notifications!=='undefined'?`<span class="set-find">${Notifications.icon(kind)}</span>`:'';
 const settingsSet=value=>value?'задан':'не задан';
 const settingsClock=time=>String(time.hour).padStart(2,'0')+':'+String(time.minute).padStart(2,'0');
 const settingsNumber=value=>String(value).replace('.',',');

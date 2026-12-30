@@ -19,6 +19,13 @@ export async function rarityTablesPresent(db){
  return readSchemaFact(db,'airing_rarity.tables',async()=>Number((await db.prepare(RARITY_SCHEMA_PROBE_SQL).first())?.n)===2);
 }
 
+// ADR 0322 phase 6: when the rare notifications were activated, or null (no tables, no state row, not activated). Only the owner-run activation sets it.
+export const RARITY_ACTIVATED_SQL='SELECT activated_at FROM film_airing_rarity_state WHERE id=1';
+export async function rarityActivatedAt(db){
+ if(!(await rarityTablesPresent(db)))return null;
+ return (await db.prepare(RARITY_ACTIVATED_SQL).first())?.activated_at??null;
+}
+
 // ---- Madrid days (keys are YYYY-MM-DD) ----
 export const addDays=(day,n)=>new Date(Date.parse(day+'T12:00:00Z')+n*24*3600000).toISOString().slice(0,10);
 export const dayStartMs=day=>madridInstant(day,0,0);

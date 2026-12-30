@@ -61,6 +61,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1271 / ADR 0322. The operator fill over the real chain plus the staged carrier and the production D1 transport: dry run writes nothing, interrupted and lost writes resume, generation advance, merge, late repair, coverage boundary, verification before completion, close; the pass statement cap."
  },
+ "airing-rarity-notifications.mjs": {
+  "suite": "core",
+  "note": "AIR-1275 / ADR 0322 section 7. The rare and rare_find notification reasons through the reconciling step, maintenance step, activation and feed readers: first known and returned, gap, one episode, find once ever, late prediction, settings, silent activation, unavailable rarity, unchanged behaviour without the tables."
+ },
  "staged-film-airing-rarity.mjs": {
   "suite": "core",
   "note": "AIR-1269 / ADR 0322. Staged Airing Rarity carrier over the real chain: DDL only, constraints, no existing object changed, keyed and indexed plans."

@@ -15,8 +15,9 @@ const Notifications=(()=>{
  const svg=(path,size=16,width=2)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
  const MAILBOX=svg('M3 13l3-8h12l3 8v6H3zM3 13h5a4 4 0 0 0 8 0h5',22,1.7);
  const ENVELOPE=svg('M3 10l9-7 9 7v10H3zM3 10l9 7 9-7');   // an open envelope: «mark read»
- // The bell is the one of «Особо жду» (app.js); the diamond marks a find, a star being a rating.
+ // The bell is the one of «Особо жду» (app.js); the diamond marks a find, a star being a rating; the comet marks a rare guest (ADR 0322).
  const ICONS={anticipated:'M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4',person:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-6 8-6s8 2 8 6',find:'M6 4h12l4 5-10 11L2 9zM2 9h20M9 4L8 9l4 11 4-11-1-5'};
+ ICONS.rare=ICONS.rare_find='M15 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM11 12l-8 8M10 8l-6 6M16 14l-6 6';
  const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
  // ---- words ----
@@ -56,8 +57,17 @@ const Notifications=(()=>{
  const personHref=id=>/^person:.{1,300}$/.test(String(id))?'/person/'+encodeURIComponent(id):null;
  const personName=person=>typeof person?.name==='string'&&person.name.trim()?person.name.trim():'Имя неизвестно';
 
+ // ADR 0322: a number of days only between two known ends with every day between them covered; a first known airing is not «never shown before».
+ function rareText(rare){
+  if(!rare)return 'редкий показ';
+  if(!rare.previousDay)return 'первый известный показ';
+  const days=Math.round((Date.parse(rare.startDay)-Date.parse(rare.previousDay))/86400000)-1;
+  return days>0&&rare.coveredDays===days?`снова в программе после ${days} ${plural(days,'дня','дней','дней')}`:'снова в программе после перерыва';
+ }
+
  // ---- groups and rows ----
- const groupTitle=group=>group.kind==='person'?personName(group.person):group.kind==='anticipated'?'Особо жду':'Исключительные находки';
+ const GROUP_TITLES={anticipated:'Особо жду',find:'Исключительные находки',rare:'Редкий гость',rare_find:'Редкие находки'};
+ const groupTitle=group=>group.kind==='person'?personName(group.person):GROUP_TITLES[group.kind]||GROUP_TITLES.find;
  function groupNameHtml(group){
   const href=group.kind==='person'?personHref(group.person?.id):null,text=escape(groupTitle(group));
   return svg(ICONS[group.kind]||ICONS.find)+(href?`<a href="${escape(href)}">${text}</a>`:`<span>${text}</span>`);
@@ -65,10 +75,13 @@ const Notifications=(()=>{
  // What a row says beyond its group: the other reasons of the Film, the predicted rating of a find, and that a reason came later (ADR 0291 decision 4).
  function subLine(item,group){
   const parts=[];
-  if(group.kind==='find'&&typeof item.find?.predictedRating==='number')parts.push(`прогноз ${item.find.predictedRating.toFixed(1)}${item.find.confidence==='high'?', уверенность высокая':''}`);
+  const predicted=group.kind==='find'?item.find:group.kind==='rare_find'?item.rare:null;
+  if(typeof predicted?.predictedRating==='number')parts.push(`прогноз ${predicted.predictedRating.toFixed(1)}${predicted.confidence==='high'?', уверенность высокая':''}`);
+  if(group.kind==='rare'||group.kind==='rare_find')parts.push(rareText(item.rare));
   const also=(item.also||[]).map(reason=>{
    if(reason.kind==='anticipated')return 'Особо жду';
    if(reason.kind==='person'){const href=personHref(reason.person?.id),name=escape(personName(reason.person));return href?`<a href="${escape(href)}">${name}</a>`:name;}
+   if(reason.kind==='rare'||reason.kind==='rare_find')return 'редкий гость ('+rareText(item.rare)+')';
    return reason.kind==='find'?'исключительная находка'+(typeof item.find?.predictedRating==='number'?` (прогноз ${item.find.predictedRating.toFixed(1)})`:''):'';
   }).filter(Boolean);
   if(also.length)parts.push('также: '+also.join(', '));
@@ -266,7 +279,8 @@ const Notifications=(()=>{
 
  // ---- the page ----
  const emptyText='Пока нет уведомлений.',emptyUnreadText='Непрочитанных уведомлений нет.',emptyTypeText='Уведомлений этого типа нет.';
- const TYPE_NAMES={person:'Персоны',anticipated:'Особо жду',find:'Исключительные находки'};
+ const TYPE_NAMES={person:'Персоны',anticipated:'Особо жду',find:'Исключительные находки',rare:'Редкий гость',rare_find:'Редкие находки'};
+ const OPTIONAL_TYPES=['rare','rare_find']; // shown only once the feed counts them (ADR 0322 activation)
  const typeFrom=url=>{const value=url.searchParams.get('type');return Object.hasOwn(TYPE_NAMES,value)?value:'';};
  const faultHtml='<p class="notify-status" role="alert">Уведомления сейчас недоступны. <button type="button" class="notify-link" data-notify-retry>Повторить</button></p>';
  const badgeText=count=>count>99?'99+':String(count);
@@ -387,6 +401,7 @@ const Notifications=(()=>{
     const part=unreadOnly?'unread':'total';
     for(const key of ['',...Object.keys(TYPE_NAMES)]){
      const name=key||'all';
+     if(OPTIONAL_TYPES.includes(key))doc.getElementById('notify-type-'+name).hidden=!state.types?.[key]&&type!==key;
      doc.getElementById('notify-type-'+name).setAttribute('aria-pressed',String(type===key));
      doc.getElementById('notify-type-count-'+name).textContent=counted?String((key?state.types?.[key]:state)?.[part]??''):'';
     }

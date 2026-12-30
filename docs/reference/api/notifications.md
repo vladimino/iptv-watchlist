@@ -1,6 +1,6 @@
 # Notification Center (`notifications/2`)
 
-The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1); these routes read them and change only the read state, the type settings and (stage 2) the Person subscriptions. There is no `rare` setting, no MCP tool, Event, email or push. The UI is described in [UI and read models](../../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073).
+The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1); these routes read them and change only the read state, the type settings and (stage 2) the Person subscriptions. The `rare` and `rare_find` types exist only after the [activation](#rare-reasons-adr-0322) of the rarity projection. There is no MCP tool, Event, email or push. The UI is described in [UI and read models](../../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073).
 
 **Access.** The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`. There is no feature flag: the temporary `NOTIFICATIONS` flag is [retired](../feature-flags.md) (AIR-1142).
 
@@ -22,7 +22,7 @@ The unread view, `unread` and the header list read the partial index `notificati
 
 
 
-The feed is grouped by reason. It replaced the flat `notifications/1` page; `public/notifications.js` is its only client. A notification is in **exactly one** group, decided by priority: `anticipated`, then `person`, then `find`; between two Persons the earlier reason wins, then the smaller stored id. A stored Person or Film id that was merged since answers as its survivor. So the group counts of a view add up to its total. Nothing about groups is stored.
+The feed is grouped by reason. It replaced the flat `notifications/1` page; `public/notifications.js` is its only client. A notification is in **exactly one** group, decided by priority: `anticipated`, then `person`, then `find`, then `rare_find`, then `rare`; between two Persons the earlier reason wins, then the smaller stored id. A stored Person or Film id that was merged since answers as its survivor. So the group counts of a view add up to its total. Nothing about groups is stored.
 
 `GET /api/notifications` (and `HEAD`) lists groups, the one with the newest notification first, 10 per page, each with its first 3 rows:
 
@@ -105,6 +105,19 @@ After an "on" the Worker answers first and then runs the reconciling step for th
 
 GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effects.md)).
 
-## Accepted, not implemented: rare reasons ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8), Accepted)
+## Rare reasons ([ADR 0322](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md#7-notifications-amends-adr-0291-sections-4-and-8), AIR-1275)
 
-No route accepts or returns these today. The design adds the reason kinds and settings `rare` (Watchlist) and `rare_find` (outside the Watchlist), each with its own type; neither may fall back to `find` or `person` in grouping or filtering.
+**Gate.** While `film_airing_rarity_state.activated_at` is absent or NULL (also while the tables are absent) nothing below exists: the settings and `types` do not list the two kinds, `type`, `group` and the read-all body refuse them with `400`, and the reconciling step writes no rare reason. Only the owner-run [activation](../../runbooks/airing-rarity-activation.md) sets it.
+
+| Kind | Film | Also required |
+| --- | --- | --- |
+| `rare` | in the Watchlist, watched ones included | the rare rule |
+| `rare_find` | not in the Watchlist, unwatched | the exceptional-find thresholds and the rare rule |
+
+**Rare rule.** The projection is reliable; the episode is non-silent and opened after the latest of the notification baseline, `activated_at` and the setting's `enabled_at`; the Film's row is not `stale`, has no unfolded merged row, and its snapshot of exactly this episode is `rare`; and either there is no earlier known airing day (first known) or at least `reminder.gap_days` covered days lie strictly between it and the episode's first day (returned). The covered days are those of the rarity projection. The 3-day gap of a subscribed Film never shortens this. A snapshot written after the episode opened adds the reason on a later pass.
+
+`rare` and `rare_find` are one class: once per Film episode, kept across merged episodes. `find` (once per Film ever) does not suppress `rare_find`; both share the notification. An unreadable or unreliable projection or an unreadable Watchlist skips both; an unreadable Personal or Predictions skips `rare_find`; other kinds go on. A stored reason is never withdrawn.
+
+**Feed.** Each kind is its own type and group key. An item with a rare reason carries `rare`: `{kind, startDay, previousDay, coveredDays}` (`previousDay` null: first known), plus `predictedRating` and `confidence` for `rare_find`. The page names a number of days only when both ends are known and every day between them is covered. Missing airings can make a Film look rarer; «first known» is not «never broadcast».
+
+**Settings.** `rare` and `rare_find` follow the rules of `find`: a missing row is on, re-enabling moves `enabled_at`, nothing is backfilled.
