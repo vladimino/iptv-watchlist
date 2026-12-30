@@ -1292,17 +1292,6 @@ async function eventOutboxStatus(env){
 const NORMAL_COMPLETE=['queue_empty','eligible_queue_empty','parse_error','retry_backoff','manifest_spent'];
 function safeRequestId(value){return typeof value==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(value)?value:null;}
 function predictionRequestId(request){return safeRequestId(request?.headers?.get?.('X-Request-Id'))||crypto.randomUUID();}
-function presentDiagnostic(row){
- if(!row)return {lastAttemptedStep:null,lastCompletedStep:null,delivery:'unconfirmed',attribution:null,serverFault:null,callerFault:null,steps:[],itemValidation:null};
- const received=row.callerFault?.receivedRequestId||null;
- const steps=(Array.isArray(row.steps)?row.steps:[]).map(step=>({...step,callerAcknowledged:!!(received&&step.requestId&&step.requestId===received)}));
- const lastCompletedStep=row.lastCompletedStep||[...steps].reverse().find(step=>step.outcome==='produced')?.step||null;
- return {...row,steps,lastAttemptedStep:row.lastAttemptedStep||steps.at(-1)?.step||null,lastCompletedStep,delivery:'unconfirmed',attribution:row.callerFault?.attribution||(row.serverFault?'worker_observed':null)};
-}
-function compactDiagnostics(row){
- const presented=presentDiagnostic(row);
- return {lastAttemptedStep:presented.lastAttemptedStep,lastCompletedStep:presented.lastCompletedStep,delivery:'unconfirmed',attribution:presented.attribution,serverFault:presented.serverFault||null,callerFault:presented.callerFault||null,steps:presented.steps,itemValidation:presented.itemValidation||null};
-}
 // AIR-417. Where a failed prediction boundary failed: the stage, the sanitized error code and guard, one log line per failure. Never a
 // message, a stack, a film id or a body. The 502 answer is unchanged. `stage` is set on the error by atStage at the first boundary it crosses.
 const SAFE_LOG_ID=/^[A-Za-z0-9_-]{1,100}$/;
@@ -1322,7 +1311,6 @@ function stepKeyClass(key){
  const k=typeof key==='string'?key:'';
  if(k===profileKey)return 'profile';if(k===RUNNER_LEASE_KEY||k===PREDICTION_MUTATION_LEASE)return 'lease';
  if(k.startsWith(ENRICHMENT_KEY+'runs/'))return 'run';if(k===ENRICHMENT_KEY+'latest-run.json')return 'run_latest';
- if(k.startsWith(ENRICHMENT_KEY+'run-diagnostics'))return 'diagnostics';
  if(k==='epg/published-generation.json')return 'epg_generation';if(k==='sync.json')return 'sync';
  if(k.startsWith(ENRICHMENT_KEY+'profile/'))return 'profile_version';
  if(k==='epg/discovered-films.json')return 'catalog';
@@ -2591,24 +2579,17 @@ function queueLaneIds(queue,exclude=new Set()){
  return (queue.coldPending||queue.pending||[]).filter(id=>!skip(id));
 }
 function queueReadyIds(queue,now=Date.now(),exclude=new Set()){return queueLaneIds(queue,exclude).filter(id=>!(queue.retries?.[id]?.retryAt>now));}
-const RUN_DIAGNOSTICS_PREFIX=ENRICHMENT_KEY+'run-diagnostics/';
-function leaseExpiredDiagnostic(row,now=Date.now()){
- return !!(row&&row.state==='running'&&row.leaseExpiredAt&&Date.parse(row.leaseExpiredAt)<=now);
-}
-function projectedDiagnostic(row,now=Date.now()){
- if(!leaseExpiredDiagnostic(row,now))return row;
- return {...row,state:'interrupted',stopReason:row.leaseAcquiredAt?'lease_expired':'runner_aborted',endedAt:row.endedAt||row.leaseExpiredAt};
-}
-// The run history `predictionRunEvidence` judges. In D1 authority the run records themselves (every runner writes them; the film_id runner writes no R2
-// diagnostic, so the diagnostics would hide every success but the latest run's). Only the R2 stand-in outside D1 authority still reads the diagnostics.
+// The run history `predictionRunEvidence` judges and `status` lists: the D1 run records, which every runner writes. Outside D1 authority there is no run history.
+// The R2 step diagnostics of the retired runner are not read (AIR-892): nothing writes them.
 async function predictionRunHistory(env,limit){
  const stored=typeof PredictionD1==='undefined'?null:await PredictionD1.recentRuns(env,limit);
- return stored?.handled?stored.value:(await diagnosticHistory(env,limit)).runs;
+ return stored?.handled?stored.value:[];
 }
-async function diagnosticHistory(env,limit=10){
- const page=await env.BUCKET.list({prefix:RUN_DIAGNOSTICS_PREFIX,limit}),rows=[];
- for(const item of page.objects||[]){const row=await loadJSON(env,item.key);if(row)rows.push(projectedDiagnostic(row));}
- return {runs:rows.sort((a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt)||b.runId.localeCompare(a.runId)).slice(0,limit).map(presentDiagnostic)};
+// One listed run. A `running` row that does not hold the live lease is shown as interrupted; nothing is written.
+function presentRun(run,lease,now=Date.now()){
+ const summary=runSummary({...run,selectedIds:run.selectedIds||[]});
+ const state=run.status!=='running'?run.status??null:lease?.runId===run.runId&&lease.expiresAt>now?'running':'interrupted';
+ return {...summary,...(run.selectedIds?{}:{selectedCount:null,batchSize:run.batchSize??null}),state};
 }
 // AIR-417 / AIR-424. While an EPG publication holds or loads the Discovery authority, the catalog cannot be read and the queue cannot be rebuilt.
 // That is a wait, not a storage failure: start answers 503 blocked `prediction_catalog_held`, keeps no lease and writes no stop Event.
@@ -3200,7 +3181,7 @@ async function ownedBatchManifest(env,runId,opts={}){
 const contractChangedResponse=()=>json({error:'Contract changed; start a new run',code:'contract_changed'},409);
 // The same fence for a `film_id` run, whose contract is pinned in its manifest.
 const manifestContractChanged=contract=>contract?.fingerprintSchemaVersion!==FINGERPRINT_SCHEMA_VERSION||contract.fingerprintPromptVersion!==FINGERPRINT_PROMPT_VERSION||contract.predictionPromptVersion!==PREDICTION_PROMPT_VERSION;
-async function enrichmentStatus(env){const recent=(await diagnosticHistory(env,20)).runs;const [profile,run,report,queue,discoveryRead,lease,eventOutbox]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'latest-run.json'),loadJSON(env,'programme.json'),queueStatus(env),loadJSON(env,'epg/discovery-status.json').then(value=>({value}),()=>({value:null,unavailable:true})),loadJSON(env,RUNNER_LEASE_KEY),eventOutboxStatus(env)]);const summary=run?runSummary(run):null,state=run?.status==='running'?(lease?.runId===run.runId&&lease.expiresAt>Date.now()?'running':'blocked'):run?.status==='partial'?'blocked':run?.status==='complete'?'completed':'idle',live={state,runId:run?.runId||null,startedAt:run?.createdAt||null,lastHeartbeatAt:state==='running'&&lease&&lease.runId===run?.runId?lease.heartbeatAt:run?.lastHeartbeatAt||null,added:summary?.added||0,failed:summary?.failed||0,hotRemaining:queue?.hotRemaining??null,coldRemaining:queue?.coldRemaining??null,currentBatchSize:state==='running'?run.batchSize??null:null};return {...live,diagnostics:compactDiagnostics(recent.find(row=>row.runId===run?.runId)||recent[0]||null),live,currentRun:state==='running'?live:null,recentRuns:recent.filter(r=>r.state!=='running').slice(0,10),profileVersion:profile?.version||null,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,compatibility:{profileMode:PREDICTION_PROFILE_MODE,fingerprintMode:PREDICTION_FINGERPRINT_MODE},lastRun:run?{...runSummary(run),counts:run.counts||null,failures:run.failures,reason:run.reason||null,completedAt:run.completedAt||null}:null,selectedCount:queue?(queue.computed?null:(queue.hotCount||0)+(queue.coldCount||0)):report?eligibleEnrichmentFilms(report).length:0,pendingCount:queue?.pendingCount??null,discovery:discoveryRead.value||null,...(discoveryRead.unavailable?{discoveryStatus:'unavailable'}:{}),queue,eventOutbox};}
+async function enrichmentStatus(env){const history=await predictionRunHistory(env,20);const [profile,run,report,queue,discoveryRead,lease,eventOutbox]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'latest-run.json'),loadJSON(env,'programme.json'),queueStatus(env),loadJSON(env,'epg/discovery-status.json').then(value=>({value}),()=>({value:null,unavailable:true})),loadJSON(env,RUNNER_LEASE_KEY),eventOutboxStatus(env)]);const summary=run?runSummary(run):null,state=run?.status==='running'?(lease?.runId===run.runId&&lease.expiresAt>Date.now()?'running':'blocked'):run?.status==='partial'?'blocked':run?.status==='complete'?'completed':'idle',live={state,runId:run?.runId||null,startedAt:run?.createdAt||null,lastHeartbeatAt:state==='running'&&lease&&lease.runId===run?.runId?lease.heartbeatAt:run?.lastHeartbeatAt||null,added:summary?.added||0,failed:summary?.failed||0,hotRemaining:queue?.hotRemaining??null,coldRemaining:queue?.coldRemaining??null,currentBatchSize:state==='running'?run.batchSize??null:null};return {...live,live,currentRun:state==='running'?live:null,recentRuns:history.map(row=>presentRun(row,lease)).filter(row=>row.state!=='running').slice(0,10),profileVersion:profile?.version||null,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,compatibility:{profileMode:PREDICTION_PROFILE_MODE,fingerprintMode:PREDICTION_FINGERPRINT_MODE},lastRun:run?{...runSummary(run),counts:run.counts||null,failures:run.failures,reason:run.reason||null,completedAt:run.completedAt||null}:null,selectedCount:queue?(queue.computed?null:(queue.hotCount||0)+(queue.coldCount||0)):report?eligibleEnrichmentFilms(report).length:0,pendingCount:queue?.pendingCount??null,discovery:discoveryRead.value||null,...(discoveryRead.unavailable?{discoveryStatus:'unavailable'}:{}),queue,eventOutbox};}
 // AIR-586. The view needs a catalog film only for `allEnrichmentFilms` (its id, its TMDB identity and the policy verdict) and the freshness rule (`indexed`
 // reads `id` and `genres`). Identity SEARCH of the on-screen ids (`readAdmissionsById`) feeds this projection; the GET does not dump `epg/discovered-films.json`
 // or the completed programme `catalogFilms`.
@@ -3742,7 +3723,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  // AIR-1157 (ADR 0303): a paused or unreadable pause refuses a new run before anything is read or taken. A run already started keeps its heartbeat, submit and complete; dryRun writes nothing and stays allowed.
  if(path==='/api/enrichment/batch/start'&&request.method==='POST'&&body?.dryRun!==true&&typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'predictions'))return json({status:'blocked',reason:'background_paused',error:'background_paused',code:'background_paused',recoverable:false,...scheduledRunFields()},409);
  if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>filmBatchStart(timed,body,requestId)));
- if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);return json(await diagnosticHistory(env,Number(text)));}
+ if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);const [history,lease]=await Promise.all([predictionRunHistory(env,Number(text)),loadJSON(env,RUNNER_LEASE_KEY)]);return json({runs:history.map(row=>presentRun(row,lease))});}
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});
  if(path==='/api/enrichment/footer/status'&&request.method==='GET'){
   const part=url.searchParams.get('part');

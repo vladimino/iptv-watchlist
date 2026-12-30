@@ -44,10 +44,12 @@ function unreadQueue(){
 function emptyQueue(){
  records.set('enrichment/prediction-queue.json',{schemaVersion:3,hotCount:0,coldCount:0,hotPending:[],coldPending:[],pending:[],priorityCount:0,coldRemaining:0,retries:{}});
 }
-function diagKey(runId,at){return 'enrichment/run-diagnostics/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+runId+'.json';}
+// Outside D1 authority the Worker has no run history (AIR-892). The judgement is tested over a stand-in history, newest first.
+context.predictionRunHistory=async(env,limit)=>[...records.keys()].filter(key=>key.startsWith('test-run-history/')).sort().slice(0,limit).map(key=>structuredClone(records.get(key)));
+function diagKey(runId,at){return 'test-run-history/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-'+runId+'.json';}
 function clearRuns(){
  records.delete('enrichment/latest-run.json');
- for(const key of [...records.keys()].filter(key=>key.startsWith('enrichment/run-diagnostics/')))records.delete(key);
+ for(const key of [...records.keys()].filter(key=>key.startsWith('test-run-history/')))records.delete(key);
 }
 function putRun({runId,status,reason,startedAt,endedAt,added,updated=0,failed=0,latest=false}){
  const results={};for(let i=0;i<added;i++)results['film-'+runId+'-a'+i]='created';

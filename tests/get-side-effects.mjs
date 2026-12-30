@@ -69,7 +69,7 @@ function seed(recovery){
  records.set(constant('profileKey'),{version:1,profileHash:'p'});
  records.set(constant('ENRICHMENT_KEY')+'view-index.json',recovery?{}:{w1:{actualRating:4}});
  if(!recovery)return;
- records.set(constant('RUN_DIAGNOSTICS_PREFIX')+'run-expired.json',{runId:'run-expired',state:'running',startedAt:past,leaseAcquiredAt:past,leaseExpiredAt:past});
+ records.set('enrichment/run-diagnostics/run-expired.json',{runId:'run-expired',state:'running',startedAt:past,leaseAcquiredAt:past,leaseExpiredAt:past});
 }
 
 const writers=new Set();

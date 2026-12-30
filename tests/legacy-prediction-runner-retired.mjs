@@ -7,4 +7,6 @@ const sources=fs.readdirSync('src',{recursive:true}).filter(file=>file.endsWith(
 const retired=['completedShowsByTmdb','withCompletedShows','buildPredictionQueue','predictionPriority','queueFilmProjection','refreshPredictionQueue','currentPredictionQueue','predictionDiagnosticMembership','batchStartWork','batchSubmitLocked','enrichmentComplete','drainBatchStage'];
 for(const name of retired)for(const [file,text] of sources)assert.ok(!new RegExp('(?<![A-Za-z0-9_$.])'+name+'(?![A-Za-z0-9_$])').test(text),name+' is back in src/'+file);
 for(const [file,text] of sources)assert.ok(!text.includes('/api/enrichment/queue/reconcile'),'the queue reconcile route is back in src/'+file);
+// AIR-892: the R2 step diagnostics of the retired runner are neither written nor read.
+for(const [file,text] of sources)assert.ok(!/run-diagnostics|diagnosticHistory/.test(text),'the run diagnostics are back in src/'+file);
 console.log('legacy prediction runner retired: ok ('+retired.length+' names)');

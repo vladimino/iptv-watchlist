@@ -31,8 +31,8 @@ function world({telegram=false}={}){
  const store=attachMonitor({ctx,env,bucket});
  const M=g(ctx,'Monitor');
  const at=ms=>{clock.now=ms;};
- // Outside D1 authority the run history is the stored R2 diagnostics, which nothing writes any more (AIR-892): the stand-in row carries what the judgement reads.
- const diagnose=async(target,run)=>{const results=Object.values(run.results);await target.BUCKET.put('enrichment/run-diagnostics/'+String(9999999999999-Date.parse(run.createdAt)).padStart(13,'0')+'-'+run.runId+'.json',JSON.stringify({
+ // Outside D1 authority the Worker has no run history (AIR-892): the judgement is tested over a stand-in history carrying what it reads.
+ const diagnose=async(target,run)=>{const results=Object.values(run.results);await target.BUCKET.put('test-run-history/'+String(9999999999999-Date.parse(run.createdAt)).padStart(13,'0')+'-'+run.runId+'.json',JSON.stringify({
   runId:run.runId,trigger:run.trigger,startedAt:run.createdAt,endedAt:run.completedAt||null,state:run.status==='complete'?'completed':run.status==='partial'?'blocked':run.status,stopReason:run.stopReason||null,
   leaseAcquiredAt:run.leaseAcquiredAt,firstSubmitAt:run.firstSubmitAt||null,added:results.filter(value=>value==='created').length,updated:results.filter(value=>value==='recalculated').length,failed:Object.keys(run.failures).length}));};
  // A run as the Worker starts it: the lease first (the real acquire), then the run record and latest-run.json.
@@ -46,6 +46,7 @@ function world({telegram=false}={}){
  const footer=async ms=>{at(ms);const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);
   const body=await response.json();return {source:body.integrations.sources.find(item=>item.id==='predictions'),run:body.lastRun};};
  const tick=async ms=>{at(ms);const result=await M.run(env,{now:ms});assert.equal(result.saved,true);const doc=bucket.value(STATE);return {doc,stream:doc.streams.find(item=>item.stream==='predictions')};};
+ ctx.predictionRunHistory=async(_env,limit)=>Promise.all((await bucket.list({prefix:'test-run-history/',limit})).objects.map(async item=>(await bucket.get(item.key)).json()));
  // The production route (serving `film_id`): the queue counts are never computed for the footer, so the verdict comes from the run history alone (AIR-892).
  ctx.PredictionComputedDiagnostics={readerFor:()=>({operation:async paths=>paths.filmId(),footerSlices:async()=>null})};ctx.footerQueueLoad=async()=>({computed:true,slices:null,refused:'queue_census_not_computed'});
  return {save,store,clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
