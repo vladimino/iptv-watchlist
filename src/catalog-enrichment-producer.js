@@ -741,12 +741,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
     const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
-    // AIR-1287 (ADR 0323): TMDB credits follow a fresh, complete TMDB list. A plan that may have something to remove is marked, so that a step cut short fetches the list again instead of resuming from D1.
+    // AIR-1287 (ADR 0323): TMDB credits follow a fresh, complete TMDB list. A plan that may have something to remove marks its last chunk, so that a step cut short fetches the list again instead of resuming from D1.
     const following=!!fresh&&choice.source==='tmdb';
     const persons=following&&(await readPersonSchema(env)).verdict!=='absent';
     const unlisted=()=>staleTmdbCredits(env,{filmId,expected:expected.items,persons});
     const owed=following&&(await unlisted()).length>0;
-    const planOfChunk=chunk=>({digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted),...(owed?{prune:true}:{})});
+    const planOfChunk=chunk=>({digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted),...(owed&&chunk===chunks[chunks.length-1]?{prune:true}:{})});
     // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass. The link's state and counters live in the Film row (`nameLink`), not in this row.
     const heldOpen=chunk=>(linking||owed)&&chunk===chunks[chunks.length-1];
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
@@ -817,6 +817,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       report.creditsRemoved=remove.length;
       console.log(JSON.stringify({event:'c1_credits_removed',filmId,removed:remove.length}));
      }
+     const {prune:_done,...plan}=lastRow.expected;
+     lastRow={...lastRow,expected:plan};
      if(!linking)await putRow(env,ctx,lastRow);
     }
     const linkRow=linking?lastRow:null;
