@@ -1316,7 +1316,7 @@ async function adminNotFilmRoute(request,env,url){
 }
 // The write behind the route above and behind the MCP action `discovery_not_film`; a single mark is a list of one (ADR 0330).
 async function notFilmApply(env,body){
- try{return diOne(await notFilmMany(env,[body]));}catch(error){return drFailed('not-film',error);}
+ try{const [answer]=await notFilmMany(env,[body]);if(answer instanceof Error)throw answer;return answer;}catch(error){return drFailed('not-film',error);}
 }
 // Marks of distinct observations under one lease: one set read, each mark judged and written alone inside shared batches. -> one Response or Error per body.
 async function notFilmMany(env,bodies,{beforeWrite}={}){
