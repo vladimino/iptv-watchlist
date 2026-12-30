@@ -1,5 +1,6 @@
 // ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
 import {database,one} from './film-person-authority.js';
+import {readCollectionLimits} from './owner-settings.js';
 import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection,readSelection} from './collections-read.js';
 import {importReport,runImportRun,runImportStep,startImport} from './collections-import.js';
@@ -51,6 +52,7 @@ export async function readOne(env,source,deps={}){
  const imports=await readImportList(env,{collectionId:source.id});
  return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
 }
+export const readLimits=env=>readCollectionLimits(env);
 // AIR-1263: the Film page's memberships and the main page's collection filter.
 export const readFilm=(env,{filmId}={})=>readFilmMemberships(env,{filmId});
 export const readSelected=(env,{collectionIds}={})=>readSelection(env,{collectionIds});

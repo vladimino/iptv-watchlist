@@ -34,3 +34,13 @@ async function collectionsFindFilm(query){
   return {films:[],more:true};
  }catch{return null;}
 }
+// The «Списки» limits are owner settings: read with the other Admin values and written one key at a time by the settings write (compare-and-swap on the revision shown).
+async function collectionsSettingsCall(init){
+ let response,body=null;
+ try{response=await fetch('/api/admin/settings/values',{credentials:'same-origin',cache:'no-store',...init});}
+ catch{return {status:0,body:null};}
+ try{body=await response.json();}catch{body=null;}
+ return {status:response.status,body};
+}
+const collectionsLimitsGet=()=>collectionsSettingsCall({headers:{Accept:'application/json'}});
+const collectionsLimitPost=command=>collectionsSettingsCall({method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'owner_setting'},body:JSON.stringify(command)});

@@ -831,7 +831,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {resolveItem}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
   'const {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
+  'const {listCollections,readCollection,readSelection}=CollectionsRead;\nconst {readCollectionLimits}=OwnerSettings;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

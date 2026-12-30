@@ -139,7 +139,7 @@ A Person page has one way back, «К списку»: it opens `/people` with the
 
 #### Remembered filters (AIR-1204)
 
-`public/filter-memory.js` keeps the filter state of a page in `localStorage`, one query string per page: `iptv.filters.main` (programme filters, shortlist tab, period and sort), `.films` (catalog filters and `csort`), `.people` (filters, `sort`, `dir`), `.lists` (the [«Списки» overview](../reference/api/collections.md#overview-page-списки): filters, limits and sorting) and `.person` (one state shared by every Person page, its order included). The free-text search (`q`, `searchIn`) is never stored there.
+`public/filter-memory.js` keeps the filter state of a page in `localStorage`, one query string per page: `iptv.filters.main` (programme filters, shortlist tab, period and sort), `.films` (catalog filters and `csort`), `.people` (filters, `sort`, `dir`), `.lists` (the [«Списки» overview](../reference/api/collections.md#overview-page-списки): filters and sorting; its two limits are [owner settings](../reference/api/collections.md#limits), not browser state) and `.person` (one state shared by every Person page, its order included). The free-text search (`q`, `searchIn`) is never stored there.
 
 - **Given back** when the page is opened by an address that names none of its parameters (load, header navigation, «На главную» to a bare home): the address is rewritten in place (`replaceState`, no history entry) with the stored values. An address that names any of them, the search included, is taken as it is. Back and Forward never apply the memory: the history entry is the authority.
 - **Saved** only on the owner's own action on that page (a control, a saved scenario, «Сбросить»), never by opening a link. «Сбросить» leaves the page with nothing but what it does not reset (on `/films`, `/people` and a Person page the order).
@@ -192,7 +192,7 @@ A card shows the poster, the title with the Letterboxd mark, original title and 
 
 ## Admin section «Списки» (ADR 0321, AIR-1264)
 
-`/admin/collections` is a static page over `/api/collections`: exclusions (searched by Film title, filtered by collection), sources and imports, and unsettled import items. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is an existing Collections command ([contract](../reference/api/collections.md#admin-section-списки)). Progress and membership stay derived. The current state of an unsettled item is computed on read and never stored.
+`/admin/collections` is a static page over `/api/collections`: exclusions (searched by Film title, filtered by collection), sources and imports, and unsettled import items. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is an existing Collections command ([contract](../reference/api/collections.md#admin-section-списки)). Progress and membership stay derived. The current state of an unsettled item is computed on read and never stored. The form «Пороги обзора» on the same page reads and writes the two [overview limits](../reference/api/collections.md#limits) through the Admin settings values route, not through `/api/collections`.
 
 ## Loading long lists by scrolling
 
