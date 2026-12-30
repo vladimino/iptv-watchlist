@@ -1352,6 +1352,36 @@ The two Film tables reference `film(id)` with `ON DELETE CASCADE`. A series memb
 
 [`migrations/0118_person_alias_original_index.sql`](../../../migrations/0118_person_alias_original_index.sql) follows a complete version 117 (applied 28 December 2026, [evidence](../../evidence/d1-migration/0118-apply-2026-12-28.md)) and adds one index, `person_record_alias_original` on `person_record_alias (record_id, kind, <Cyrillic TMDB rank>, <type rank>, value)`. The two expressions are those of the `ORDER BY` of `PERSON_ORIGINAL_SQL` (and of `CANONICAL_CAST_FACTS_SQL`, which reads the first alias of each record for the programme cast), so the statement reads only the first aliases of each member record instead of all of them. No code depends on it: without it the same name is chosen with more rows read. Procedure and cost: [apply runbook](../../runbooks/person-alias-original-index-apply.md).
 
+## Collections (migration 0119, not applied)
+
+[`migrations/0119_collections.sql`](../../../migrations/0119_collections.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)) follows a complete version 118 and adds eleven empty STRICT tables. No code reads or writes them yet. Membership and progress are derived at read time and have no table or counter. `film_tmdb_collection` (0117, a TMDB franchise) is unrelated. [Apply runbook](../../runbooks/collections-schema-apply.md).
+
+| Table | Key | Holds |
+| --- | --- | --- |
+| `collection` | `id` (`collection:…`) | name and times |
+| `collection_source` | `source_key` | one logical publication: name and URL; belongs to no collection |
+| `collection_recommendation` | `collection_id, film_id, source_key` | a source put the Film into the collection; no rank |
+| `collection_manual_addition` | `collection_id, film_id` | the owner's own addition (`site` or `mcp`); not a source |
+| `collection_exclusion` | `collection_id, film_id` | local exclusion; restore deletes the row, provenance stays |
+| `collection_global_exclusion` | `film_id` | exclusion from every collection |
+| `collection_import` | `import_key` | collection, source, content digest, state `open` / `processed` / `closed` |
+| `collection_import_item` | `import_key, item_key` | what was supplied (`supplied_film_id`, `tmdb_id`, external identity, title, year), the resolved `film_id`, `outcome`, `source_is_new`, `reason` |
+| `collection_baseline` | `collection_id` | revision, 50% and 75% emitted, completion outstanding, any import processed |
+| `collection_baseline_member` | `collection_id, film_id` | the members of the last successful evaluation with their watched mark; not the membership |
+| `collection_evaluation_cursor` | `id = 1` | where the hourly evaluation continues |
+
+Item outcomes map to ADR 0321 decision 6: `pending` (not yet processed), `added`, `already_member` (with `source_is_new`), `excluded_local`, `excluded_global`, `hidden_removed`, `unresolved` and `refused` (with `reason`).
+
+Rules the schema enforces:
+
+- Every reference to `film` has no cascade: a Film merge that forgets a Collections row fails on the delete of the retired Film. The merge handling itself is not written yet.
+- Rows a collection owns cascade from `collection` (import items through their import, baseline members through the baseline). Sources and global exclusions stay.
+- Triggers fix the collection, source and time of a recommendation (only `film_id` may move), the key, target, digest and start of an import, and the supplied facts of an item; a `processed` or `closed` import keeps its state.
+
+The schema does not forbid deleting a recommendation (a merge unites duplicates and a collection deletion removes its rows) or replacing a row with `INSERT OR REPLACE`. Append-only imports are the domain writer's contract.
+
+Indexed reads: members of a collection by the primary keys of the recommendation, addition and exclusion tables; collections of a Film by the `*_by_film` indexes; global exclusions by primary key; open imports by `collection_import_by_collection`; unprocessed and unresolved items by `collection_import_item_by_outcome`.
+
 ## Release facts of a Film (migration 0120, not applied)
 
 [`migrations/0120_film_release.sql`](../../../migrations/0120_film_release.sql) ([ADR 0321](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5) follows a complete version 119. It is inert: it seeds and backfills nothing, and no code reads or writes the new objects yet. Procedure: [apply runbook](../../runbooks/film-release-apply.md).

@@ -3,7 +3,7 @@
 -- The Controller applies the whole file as one batch (docs/runbooks/film-release-apply.md). Inert: it seeds nothing, backfills
 -- nothing, has no trigger and no writer. It follows a complete version 119 and refuses anything else before it changes an
 -- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, unless the contract is
--- exactly version 119, the no-downgrade trigger exists, catalog_enrichment_state has exactly its 27 columns, its five named
+-- exactly version 119, the no-downgrade trigger and Collections tables of 0119 exist, catalog_enrichment_state has exactly its 27 columns, its five named
 -- indexes and its primary key index and no trigger, its part list has no 'release', and no object with a new name exists.
 -- The version becomes 120 and never goes back.
 -- Elevated: catalog_enrichment_state is REBUILT, because SQLite cannot alter a CHECK. The rows (with their rowid) are copied
@@ -16,6 +16,7 @@ WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 119)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('collection', 'collection_import_item', 'collection_baseline_member')) = 3
  AND (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_state')) = 27
  AND (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_state') WHERE name IN (
   'film_id', 'part', 'source', 'slot', 'status', 'reason', 'cohort', 'held', 'anchor', 'source_version', 'refresh_epoch', 'plan_epoch', 'failures', 'transport_streak',

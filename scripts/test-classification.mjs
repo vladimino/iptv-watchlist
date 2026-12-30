@@ -45,6 +45,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
  },
+ "migration-0119-collections.mjs": {
+  "suite": "core",
+  "note": "ADR 0321. Numbered 0119 Collections schema: refusals, keys, foreign keys, merge and delete paths, indexed reads."
+ },
  "migration-0120-film-release.mjs": {
   "suite": "core",
   "note": "AIR-1266. Numbered 0120 release facts: refusals, state rebuild keeps rows and objects, same work and plans on 119 and 120, D1 engine."

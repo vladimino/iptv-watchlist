@@ -20,7 +20,6 @@ const columns = file => sql(file, "SELECT name, type, \"notnull\" AS nn, dflt_va
 const stateRows = file => sql(file, 'SELECT rowid AS state_rowid, ' + OLD_COLUMNS + ' FROM catalog_enrichment_state ORDER BY rowid');
 const predecessor = () => {
   const file = migrated(119);
-  if (version(file) === 118) sql(file, 'UPDATE schema_contract SET version=119 WHERE id=1'); //TEMP0119
   assert.equal(version(file), 119, 'the real chain reaches version 119');
   return file;
 };
@@ -36,6 +35,7 @@ for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['version 120 already', 'UPDATE schema_contract SET version=120 WHERE id=1;'],
   ['no-downgrade trigger missing', 'DROP TRIGGER schema_contract_no_downgrade;'],
+  ['0119 table missing', 'DROP TABLE collection_baseline_member;'],
   ['unexpected column', 'ALTER TABLE catalog_enrichment_state ADD COLUMN later TEXT;'],
   ['unexpected index', 'CREATE INDEX later_index ON catalog_enrichment_state (status);'],
   ['missing index', 'DROP INDEX catalog_enrichment_state_attention;'],

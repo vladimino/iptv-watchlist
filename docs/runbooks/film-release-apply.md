@@ -5,7 +5,7 @@
 ## Scope and pins
 
 - Target: production D1 `iptv`. Predecessor: a complete, applied and accepted version 119.
-- File [`migrations/0120_film_release.sql`](../../migrations/0120_film_release.sql): SHA-256 `bda5581e18b424fa7dc36af7a1e5464b910f92671a461e42d14c8fd71eae8081`, git blob `15ed112422aacff53b8cf18dcaa8b44a1a823cec`.
+- File [`migrations/0120_film_release.sql`](../../migrations/0120_film_release.sql): SHA-256 `abf85978cdef7672012e8d1c240a358d570e25ff79f254c909eee738e39e3a92`, git blob `fc29088384bac19ab5d065291ca91279a8cd2d03`.
 - 14 statements: the version guard, the rebuild of `catalog_enrichment_state` (copy aside, drop, create, copy back, drop the copy, six indexes), `CREATE TABLE film_release`, the version raise. Apply the whole file as one batch. Never run the statements one by one.
 - Accountable Controller and execution actor: the Controller of the stream that delivers this file.
 - Risk class: **elevated** (rebuild of a live table). Inert: no seed, no backfill, no trigger, no writer. No Worker change is needed before or after.
