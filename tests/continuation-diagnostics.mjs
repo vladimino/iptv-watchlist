@@ -284,18 +284,18 @@ assert.equal(rejected.discovery,null);
 assert.deepEqual(rejected.diagnostic,{},'nothing reached advanceDiscovery');
 assertSanitized('http mismatch');
 
-// 10. A metadata step is logged but not persisted: the ring buffer is for the continuation boundary.
+// 10. A metadata step (retired by AIR-820: a run left at `metadata` only advances to `epg`) is logged but not persisted: the ring buffer is for the continuation boundary.
 seed({runStage:'metadata'});
 const metadata=await http('/api/sync/metadata','POST',{runId:RUN});
-assert.equal(metadata.status,502,'the fixture has no Letterboxd, so the batch fails');
+assert.equal(metadata.status,200,'the fixture has no Letterboxd and the retired stage asks it nothing');
 assert.equal(diag(),undefined);
 assert.equal(logged().length,2);
 assert.equal(logged()[0].phase,'entered');
 assert.equal(logged()[1].route,'/api/sync/metadata');
 assert.equal(logged()[1].branch,'metadata');
-assert.equal(logged()[1].phase,'failed');
+assert.equal(logged()[1].phase,'completed');
 assert.deepEqual(logged()[1].recorded,{entered:null,outcome:null},'not persisted, by design');
-assert.ok(['storage','upstream','timeout','publish_conflict','resolver_busy','invalid_input','unknown'].includes(logged()[1].error.code));
+assert.equal(logged()[1].error,null);
 assertSanitized('metadata step');
 
 // 11. The ring keeps the newest 20 entries, newest first, each with its own id.

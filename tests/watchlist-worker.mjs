@@ -103,10 +103,10 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  assert.deepEqual(fetches,[],'a failing Letterboxd is never reached');
  assert.equal(started.stage,'epg','members with a not-fresh cache do not send the pinned run to the metadata stage');
  assert.equal(started.remaining,0);assert.deepEqual(plain(records.get('sync.json').pending),[]);assert.equal(records.get('sync.json').watchlist.length,2);
- // the legacy branch is unchanged: pending members still start at `metadata`
+ // AIR-820: an unpinned run starts at `epg` too, whatever the cache would call pending
  const legacy=database('');const legacyEnv={DB:legacy.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();context.__pending=true;stubs();
  const old=await run('beginSync')(step(legacyEnv));
- assert.equal(old.stage,'metadata');assert.equal(old.remaining,2);assert.ok(fetches.length>0);
+ assert.equal(old.stage,'epg');assert.equal(old.remaining,0);assert.ok(fetches.length>0);
  context.__pending=false;
 }
 

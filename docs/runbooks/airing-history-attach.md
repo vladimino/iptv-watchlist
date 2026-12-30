@@ -1,6 +1,6 @@
 # Airing history: attach unattached rows (AIR-1132 follow-up, one-off)
 
-**Status: run once on 25 December 2026 under the owner approval** ([evidence](../evidence/d1-migration/air-1132-attach-2026-12-25.md)): 124,324 rows attached with `--include-other-titles`, 6,379 left NULL. Another run is a new production write under its own owner operation approval. A merge or a deploy does not run it. The [`--from-key` mode](#--from-key-mode-air-1278) for those remaining rows has **not been run**.
+**Status: run once on 25 December 2026 under the owner approval** ([evidence](../evidence/d1-migration/air-1132-attach-2026-12-25.md)): 124,324 rows attached with `--include-other-titles`, 6,379 left NULL. Another run is a new production write under its own owner operation approval. A merge or a deploy does not run it. The [`--from-key` mode](#--from-key-mode-air-1278) for those remaining rows was run once on 29 December 2026 under the owner approval ([evidence](../evidence/d1-migration/air-1278-attach-2026-12-29.md)): 6,379 rows attached, none left NULL.
 
 ## What it does
 

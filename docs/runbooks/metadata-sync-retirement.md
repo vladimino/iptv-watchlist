@@ -1,10 +1,10 @@
 # `metadata_sync` and R2 mirror writes retirement (AIR-820, ADR 0244 D8d2)
 
-**State:** prepared, not performed. `METADATA_SYNC_RETIRED` in `src/worker.js` ships `false`. It is a code constant, not a feature flag: the retirement is a separate change whose merge and deploy are the activation, so it needs its own owner GO.
+**State:** `METADATA_SYNC_RETIRED` in `src/worker.js` is `true`, under the owner GO of 29 December 2026 ([evidence](../evidence/catalog-enrichment/air-820-metadata-sync-retirement-2026-12-29.md)). It is a code constant, not a feature flag: the merge and deploy of that change are the activation. Deploy and the two-run acceptance (operation steps 2 and 3) are not recorded here yet.
 
 ## What the flip changes
 
-| Path | With `true` |
+| Path | With `true` (current) |
 | --- | --- |
 | `beginSync` | No member is `pending`, so a new run starts at `epg`. An unpinned run builds its members from canonical D1 like a pinned one and never reads the cache or rewrites the mirror |
 | `POST /api/sync/metadata` | A run left at `metadata` moves to `epg`. No Letterboxd or Wikidata request, no cache, mirror or canonical write |
@@ -17,7 +17,7 @@ Unchanged: the Watchlist, Ratings, EPG scan and publication, Person enrichment, 
 
 No ordinary run reads it. A run pinned to a Watchlist snapshot (every run at the `d1` Watchlist marker) takes identity, titles, facts, credits and search titles from canonical D1 (`epgMemberRecords`); `letterboxdTmdbOf` and `describeWatchlistChanges` read canonical D1 too. The poster fallback of `catalogAvailable` works on the canonical metadata records of the request; its `metadata_cache` source label is historical.
 
-What still reads it, only while the constant is `false` and only for an unpinned run (Watchlist marker off `d1`, a rollback): `beginSync` (`mergeWatchlistFilm`) and `metadataSyncStep`. Both are the live stage's own working set and become unreachable at the flip. `useAuthoritativeMetadata` in `src/metadata-cache.js` has no caller.
+What still reads it, only if the constant is reverted to `false`, and only for an unpinned run (Watchlist marker off `d1`, a rollback): `beginSync` (`mergeWatchlistFilm`) and `metadataSyncStep`. Both are the stage's own working set and are unreachable with the constant at `true`. `useAuthoritativeMetadata` in `src/metadata-cache.js` has no caller.
 
 **Accepted loss (census of 27 December 2026):** no facts, credits, original title or Russian title existed only in the cache for current members. 22 cache aliases (21 films) that had matched a programme showing were copied to `film_alias` (kind `title`) that day with owner approval. The other cache-only aliases are deliberately dropped and are no longer EPG search keys; a same-day `SELECT` count, by exact string against `film_alias`, localization sources and the original title, gave about 12,000 alias strings across 363 current members.
 

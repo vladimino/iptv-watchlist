@@ -5,9 +5,9 @@ import {pathToFileURL} from 'node:url';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {scrubTarget,withoutTarget,cleanFacts} from '../src/prediction-executor-prompt.js';
+import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
+import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
@@ -23,6 +23,33 @@ async function searchCases(){
  assert.deepEqual(warnings.map(row=>[row.event,row.reason]),[['prediction_search_empty','unknown_shape'],['prediction_search_empty','no_text']]);
 }
 
+// AIR-1280/AIR-1281: every claim names what it really rests on, and the optional genre dimensions do not move confidence.
+function provenanceCases(){
+ assert.equal(Object.keys(DIMENSIONS).length,21);assert.equal(Object.keys(GENRE_DIMENSIONS).length,8);
+ const metadata={title:'A',synopsis:'A crew plans a heist.'},wiki='https://en.wikipedia.org/wiki/A',web='https://example.test/a';
+ const sources={wiki,wikiChars:12000,wikiPartial:true,web:[web],webChars:100};
+ const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown','own']]));
+ Object.assign(execution,{plot_engine:['strong','wiki'],pace:['slow',1],stakes:['high','own'],payoff:['strong','meta'],ending_quality:['strong',9],
+  action_readability:['high',1],hero_vulnerability:['unknown',1],comedy_gross_out:['not_applicable',1]});
+ const facts=cleanFacts({plotMechanics:[['heist','meta'],['scam','own'],['mystery','wiki'],['nope','wiki']],execution,moodLabels:[]}),built=buildFingerprint(facts,sources,metadata);
+ const of=items=>[items[0].basis,items[0].refs[0]],claim=key=>of(built.evidence.execution[key]);
+ assert.deepEqual(Object.entries(built.evidence.plotMechanics).map(([key,items])=>[key,...of(items)]),[['heist','metadata','metadata:synopsis'],['scam','model_knowledge','model_knowledge'],['mystery','web_research',wiki]]);
+ assert.deepEqual([claim('plot_engine'),claim('pace'),claim('stakes'),claim('ending_quality')],[['web_research',wiki],['web_research',web],['model_knowledge','model_knowledge'],['model_knowledge','model_knowledge']]);
+ assert.deepEqual([built.execution.payoff,built.execution.action_readability],['unknown','strong'],'metadata proves no execution quality; a genre value is normalised');
+ assert.ok(!('hero_vulnerability' in built.execution)&&!('comedy_gross_out' in built.execution),'a genre dimension without a value is omitted');
+ const known=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map((key,at)=>[key,at<4?['unknown','own']:[GENERAL_DIMENSIONS[key][1],'wiki']]));
+ assert.equal(buildFingerprint({execution:known},sources,metadata).confidence,'high','absent genre dimensions are not unknowns');
+ assert.equal(buildFingerprint({execution:Object.fromEntries(Object.entries(known).map(([key,[value]])=>[key,[value,'own']]))},sources,metadata).confidence,'low','model knowledge alone is not high');
+ const answer={predictedRating:4,probability4Plus:.5},access=extra=>buildPrediction(answer,{facts,sources:{...sources,...extra},confidence:'low',model:'m',metadata}).assessment.sources.map(source=>[source.kind,source.access??null]);
+ assert.deepEqual(access({}),[['metadata',null],['web_research','partial_text'],['web_research','search_snippet'],['model_knowledge',null]]);
+ assert.deepEqual(access({wikiPartial:false})[1],['web_research','full_text']);
+ const empty=buildFingerprint({execution:{}},sources,metadata);
+ assert.deepEqual([empty.evidence,empty.sourceBasis,empty.confidence],[undefined,'web_research','low']);
+ const long=n=>'https://example.test/'+n+'x'.repeat(470),all=Object.fromEntries(Object.entries(DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
+ const big=buildFingerprint({execution:all,plotMechanics:['heist','scam','mystery','siege'],strengths:Array(3).fill('s'.repeat(300)),risks:Array(3).fill('r'.repeat(300))},{wiki:null,wikiChars:0,web:[long(1)],webChars:5000},metadata);
+ assert.ok(JSON.stringify(big).length<12000,String(JSON.stringify(big).length));
+}
+
 export async function executorCase({file,profileHash}){
  // the target's own anchor is dropped however it is written; stored facts keep only known, clipped fields
  const anchors=['Ёлки (2010)','ELKI','Die Hard / Крепкий орешек','Other','Same id'].map(title=>({title,rating:5,...(title==='Same id'?{filmId:'film:1'}:{})}));
@@ -31,6 +58,7 @@ export async function executorCase({file,profileHash}){
  const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
  assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
  await searchCases();
+ provenanceCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env})=>{
   readyFilms(copy);
@@ -38,7 +66,7 @@ export async function executorCase({file,profileHash}){
   const step={do:async(name,config,work)=>work()},waits=[];
   const prompts=[];let searches=0,creditsEmpty=false;
   const facts={setup:'A heist',goals:'Steal',events:['plan'],scenes:['vault'],ending:'They escape',tone:'tense',plotMechanics:['heist','not_a_mechanic'],
-   execution:{plot_engine:['strong',1],decision_logic:['medium',0],opposition_competence:['none',1],pace:['nonsense',1]},moodLabels:['напряжённый'],strengths:['план'],risks:[],confidence:'high'};
+   execution:{plot_engine:['strong',1],decision_logic:['medium','wiki'],opposition_competence:['none',1],pace:['nonsense',1],stakes:['high','own'],action_readability:['strong',1],horror_rule_consistency:['weak','meta']},moodLabels:['напряжённый'],strengths:['план'],risks:[],confidence:'high'};
   const prediction={ratingBasis:'Хороший план',probability4PlusBasis:'Вероятно',probability4Plus:1.4,predictedRating:3.8,matchSignals:['heist'],mainRisk:'',moodLabels:[],tasteSignals:[{direction:'supports',signal:'план'}],risks:[],uncertainties:[]};
   env.AI={
    websearch:async()=>{searches++;if(creditsEmpty)return new Response('',{status:402});return Response.json({items:[{url:'https://example.test/a',title:'A',description:'The crew plans a heist.'}],metadata:{query:'q'}});},
@@ -119,6 +147,12 @@ export async function executorCase({file,profileHash}){
    for(const [text,name] of [['Toy Story 2=4.0.','Toy Story'],['Уровень M важен.','M'],['Здесь игра актёров важна.','Игра']])assert.equal(left(text,name),text,text);
    assert.equal(left('Money Train 3.5 и Black Dog 4.0.','Black Dog'),'Money Train 3.5 и');
    assert.deepEqual(scrubTarget({ratings:{'Black Dog':4,Other:3},anchorFilms:[{title:'Black Dog',rating:4},{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения. Как в Black Dog.']},['Black Dog']),{ratings:{Other:3},anchorFilms:[{title:'Alien: Covenant',rating:3}],hardSkips:['Глупые решения.']});
+
+   // a reused fingerprint keeps its own confidence, not the one of this run's research
+   for(const confidence of ['high','medium']){
+    const reused=await computeFilm(env,{film:{filmId:'film--1',plan:'prediction_only',fingerprint:{confidence,execution:{},plotMechanics:[]},modelMetadata:{title:'A',synopsis:'A heist.'}},profile:{body:{}},filmId:'film:1',write:false,now:()=>new Date().toISOString()});
+    assert.deepEqual([reused.item.prediction.confidence,'fingerprint' in reused.item],[confidence,false]);
+   }
 
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;

@@ -1,6 +1,7 @@
 // AIR-604 (UC1 acceptance, review of PR #1021, P1-1): the REAL metadata sync step with an active Wikidata cooldown. A skipped Wikidata request is an INCOMPLETE localization, not a completed one:
 // no request is sent, the films are not marked `peopleNamesVersion` 2 / `peopleLocalizedAt`, no failure is recorded, the run carries the bounded evidence counters, and after the cooldown has
 // expired the next metadata step asks Wikidata and completes the marker. Offline: one scripted fetch, a sqlite D1 stand-in only for the cooldown tables, no network, no production.
+// AIR-820 retired that step: the Worker is loaded with METADATA_SYNC_RETIRED reverted, so this guards the rollback until the stage code is removed.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  }});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),context);vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);
 vm.runInContext(scoped('src/upstream-cooldown.js','UpstreamCooldown'),context);// in scope before any call, as in the bundle
-for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('const METADATA_SYNC_RETIRED=true;','const METADATA_SYNC_RETIRED=false;').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 installViewIndexFixture(context);context.RatingsD1=new Proxy({projectView:async(env,records)=>({owned:true,changed:records.length}),ratingsMutableKey:()=>false},{get:(t,n)=>n in t?t[n]:async()=>({owned:false,handled:false,changed:0})});
 const worker=context.worker;
 

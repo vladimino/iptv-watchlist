@@ -232,7 +232,7 @@ flowchart TD
 
 The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 **parity**, each by its own owner-gated slice (D8c / [AIR-818](https://trello.com/c/FRFgtI1w); ADR 0244 unchanged). The credits input retires after C1 **lifecycle coverage** under [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**), not pair-parity. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); the one `observed` census is [AIR-897](https://trello.com/c/vdnOqIlv) **O2 with gaps**, not pair-parity PASS.
 
-[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) makes Catalog Enrichment the sole automatic Film-credits writer. Occupancy resolution (Decision 4) is current C1 runtime: mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` is not emitted and is not in `epg_commit.requires` (`EPG_FILM_CREDITS_RETIRED` in `src/canonical-producer-required-children.js`, not a feature flag). Person units stay. Stored extras stay add-only. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w): its retirement form of `filmFactsOf` is in code behind `EPG_FILM_METADATA_RETIRED=false` (not current behavior; [runbook](../runbooks/epg-film-metadata-retirement.md)). The `metadata_sync` stage and the R2 mirror writes ([AIR-820](https://trello.com/c/TYmbu7i0)) are likewise prepared behind `METADATA_SYNC_RETIRED=false` in `src/worker.js` ([runbook](../runbooks/metadata-sync-retirement.md)).
+[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) makes Catalog Enrichment the sole automatic Film-credits writer. Occupancy resolution (Decision 4) is current C1 runtime: mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` is not emitted and is not in `epg_commit.requires` (`EPG_FILM_CREDITS_RETIRED` in `src/canonical-producer-required-children.js`, not a feature flag). Person units stay. Stored extras stay add-only. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w): its retirement form of `filmFactsOf` is in code behind `EPG_FILM_METADATA_RETIRED=false` (not current behavior; [runbook](../runbooks/epg-film-metadata-retirement.md)). The `metadata_sync` stage and the R2 mirror writes ([AIR-820](https://trello.com/c/TYmbu7i0)) are retired in code by `METADATA_SYNC_RETIRED=true` in `src/worker.js`: an unpinned run also starts at `epg`, and a run left at `metadata` advances without a fetch or a cache write ([runbook](../runbooks/metadata-sync-retirement.md)). Object deletion is AIR-821.
 
 ```mermaid
 flowchart TD
@@ -322,3 +322,32 @@ A consumer of the published window by `film.id`, not a second producer or availa
 Accepted limit (Product Owner, 24 December 2026, [AIR-1071 evidence](../evidence/air-1071-notification-pass-measurement-2026-12-24.md)): after a pause over 48 hours, a Film attached only after the silent rebaseline, to a show published during the pause, can still notify.
 
 An availability episode opens when the earliest current show starts after the latest known one, no accepted stored show of the Film (or of a Film merged into it) lies between, and at least 14 Madrid days between them are **covered** (3 for a Film with an active «Особо жду» subscription, [amendment 4](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-4-2026-12-25-air-1153-a-shorter-gap-for-a-subscribed-film), AIR-1153; for such a Film the gap may also lie between known starts, while an earlier show is still in the window). A `published` and Discovery-replayed generation covers every day from that of `published_at − 72 h` to that of its latest show start; a [pruned generation](#pruning-old-generations-adr-0314) counts its publication time instead of its latest show start. The stored shows are the rows of `published_epg_show` and `airing_history`. A stored row whose source reference the Film does not hold (a stale attachment) does not count. It states "no known show", never absence. The [feed](../reference/api/notifications.md) shows current availability from the by-film reader; the UI is not implemented.
+
+## Accepted design (not implemented): airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted)
+
+A derived projection per canonical Film over the airing history. It owns no fact, and publication and Discovery neither call it nor wait for it.
+
+```mermaid
+flowchart LR
+    hist["airing_history"] --> step["Hourly maintenance step (not implemented)"]
+    pin["Pinned run: started shows"] --> step
+    redir["film_redirect"] --> step
+    ep["film_show_episode"] --> step
+    head["Generation headers: days covered from the first replay mark"] --> read["Finds and Watchlist reads"]
+    head --> step
+    win["Published current and future shows"] --> step
+    win --> read
+    ep --> read
+    redir --> read
+    step --> proj[("film_airing_rarity (not implemented)")]
+    proj --> read
+    proj --> note["Notification reconciling step"]
+    note -->|writes episodes| ep
+    step -->|earlier covered days from history| state[("Rarity state: reliability, repair (not implemented)")]
+    repair["History repair writers"] --> state
+    state --> read
+    note --> pass["Notification pass last_success_at"]
+    pass --> read
+```
+
+The step recomputes only Films whose airing days, identity or episode changed. A reader answers `unknown` while the projection is not reliable.

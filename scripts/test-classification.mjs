@@ -14,6 +14,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1250: the owner read of TMDB titles of one Film; refusals ask TMDB nothing."
  },
+ "discovery-resolver-replay.mjs": {
+  "suite": "core",
+  "note": "AIR-1277: the offline resolver replay over a synthetic pinned dataset; false positives, regressions and coverage gaps hold a rule."
+ },
  "country-filter.mjs": {
   "suite": "core"
  },
@@ -44,6 +48,10 @@ export const FILES={
  "cast-facts-statement.mjs": {
   "suite": "core",
   "note": "AIR-764 read cost: the set-based cast name facts equal the shared subqueries and read about half the rows on local D1."
+ },
+ "migration-0119-collections.mjs": {
+  "suite": "core",
+  "note": "ADR 0321. Numbered 0119 Collections schema: refusals, keys, foreign keys, merge and delete paths, indexed reads."
  },
  "migration-0118-person-alias-original-index.mjs": {
   "suite": "core",

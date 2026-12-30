@@ -24,7 +24,7 @@ flowchart TD
     archive --> importer --> local
     local -.-> gate
     r2 -->|one-off export| snapshot --> reload -->|one-off load, no live flow| d1
-    worker -.->|current metadata cache: schema v6 marker d1, anything else refused| d1
+    worker -.->|frozen metadata cache: no ordinary reader or writer since AIR-820| d1
     worker -.->|current prediction authority: schema v7 marker d1| d1
     worker -.->|current published EPG and watchlist: schema v8, marker d1/open| d1
     worker -.->|current owner reviews: schema v9 marker d1| d1
@@ -105,7 +105,7 @@ Authority is per domain, not per database. A domain is D1-authoritative only whi
 | Domain | Marker | Authoritative store | R2 still holds |
 | --- | --- | --- | --- |
 | Canonical Film/Person | `film_person_authority` `d1`/`open` | D1, fenced adapters (the retired projector was compare-only; removed in AIR-537 slice 3) | Immutable sources, frozen `titles.json` / `people.json` mirrors (not a fallback; no ordinary runtime reader since AIR-819); recovery artifacts of the one-off localization repair under `film-localization-repair/air-664/` (immutable intent and outcome objects of [ADR 0225](../adr/0225-one-off-localization-repair-checkpoint-in-r2.md), never read as Film values) |
-| Metadata cache | `metadata_cache_authority` `d1` | D1 working set | `metadata.json` mirror (read back only by its own writer; no ordinary runtime reader since AIR-819). The D1 rows themselves are read only by the legacy `metadata` stage of an unpinned run ([readers](../runbooks/metadata-sync-retirement.md#readers-of-the-frozen-d1-metadata_cache)) |
+| Metadata cache | `metadata_cache_authority` `d1` | D1 working set | Frozen: no writer since the retirement of `metadata_sync` (AIR-820). `metadata.json` mirror has no ordinary runtime reader (AIR-819). The D1 rows themselves are read only by the retired `metadata` stage, reachable again only by a code revert ([readers](../runbooks/metadata-sync-retirement.md#readers-of-the-frozen-d1-metadata_cache)) |
 | Mutable predictions | `prediction_domain_authority` `d1` | D1 queue, lease, profile and current/history pointers | Immutable fingerprint, prediction and profile version bodies |
 | Published EPG and watchlist | `published_epg_authority` `d1`/`open` | D1 generation | Compatibility mirrors, raw XMLTV inputs, seal payloads and receipts |
 | Letterboxd admission coordination | `letterboxd_admission_authority` `d1` generation 2 since the AIR-608 flip ([flip evidence](../evidence/d1-migration/air-608-a2-flip-2026-11-28.md); still `d1`/generation 2 on 30 November 2026). The `r2` reading in the [28 November window note](../evidence/d1-migration/air-603-window-apply-2026-11-28.md) is before that flip | D1 admission coordinator. Rated candidates and chunk intent, receipt and candidates documents are `ratings_document` ([ADR 0222](../adr/0222-letterboxd-import-coordination-documents-in-d1.md)). An R2 put of those keys runs only after a fresh legacy proof | `verified-films.json` is frozen evidence (freeze ETag in the re-audit). Raw archives, preview objects, import receipts and admin issuance records stay R2 |
@@ -137,6 +137,10 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 ## Film countries and characters
 
 Production countries and played or voiced characters of a Film are relations of their own (`film_production_country`, `film_character`, queue `film_tmdb_detail`; [ADR 0244 amendment](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), [schema](../reference/data/d1-schema.md#production-countries-and-characters-migration-0116-not-applied)), owned by Catalog Enrichment.
+
+## Collections (schema 0119, not applied)
+
+Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md)): it owns collections, sources, provenance of additions, exclusions, import results and a milestone baseline. Membership, progress and filters are computed at read time from these rows and the owning domains; no membership or progress copy is stored. It has no authority marker and no R2 form. The schema is delivered and inert: no writer or reader exists yet ([schema](../reference/data/d1-schema.md#collections-migration-0119-not-applied)).
 
 ## Display count summary
 
@@ -373,3 +377,6 @@ The five additive D1 tables of migration 0099 ([schema](../reference/data/d1-sch
 
 **Person name check storage (AIR-1115, migration 0108, applied 25 Dec 2026; accepted 26 Dec 2026).** [ADR 0296](../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) stores only what cannot be computed: `person_name_check` (one verdict or unfinished check per Person) and `person_duplicate_dismissal` (pairs the owner declared different). A verdict is not a name and grants no owner authority. The name check pass of AIR-1117 ([`src/person-name-check.js`](../../src/person-name-check.js)) is the only runtime user: it reads and writes `person_name_check` only with `PERSON_NAME_CHECK` on (delivered off). `person_duplicate_dismissal` is used by the «Возможные дубли» read and its «Это разные люди» command (AIR-1119); see the [schema contract](../reference/data/d1-schema.md#person-name-check-migration-0108).
 
+## Accepted state (not implemented): airing rarity ([ADR 0322](../adr/0322-airing-rarity-is-a-derived-per-film-projection.md), Accepted)
+
+No table exists and no migration number is assigned. The design adds `film_airing_rarity` (one derived row per Film with history, keyed by `film.id`) and one control row for the fill cursor, activation, last successful pass and the covered days before the first replay mark. The authorities stay `airing_history`, the published EPG, `film_redirect` and `film_show_episode`; the tables can be refilled from them. Schema apply, the fill and the notification activation are separate owner approvals.

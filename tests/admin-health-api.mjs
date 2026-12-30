@@ -54,15 +54,15 @@ const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null',context);
 
 const POINTER='epg/published-generation.json',G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222';
 const programmeKey=run=>'epg/generations/'+run+'/programme.json';
-const VIEW_INDEX=constant('ENRICHMENT_KEY')+'view-index.json',PROFILE=constant('profileKey'),QUEUE=constant('predictionQueueKey'),CONTINUATION=constant('CONTINUATION_KEY');
+const VIEW_INDEX=constant('ENRICHMENT_KEY')+'view-index.json',PROFILE=constant('profileKey'),QUEUE='enrichment/prediction-queue.json',CONTINUATION=constant('CONTINUATION_KEY');
 const H=3600000,D=86400000,NOW=Date.now();
 const ago=ms=>new Date(NOW-ms).toISOString(),ahead=ms=>new Date(NOW+ms).toISOString();
 // AIR-598: the Discovery continuation is read through the shared Discovery reader (one snapshot of the small records; outside D1 authority the five small R2
 // objects below), named `discovery_records` in the answer, never the frozen R2 continuation alone.
 const DISCOVERY_STATUS='epg/discovery-status.json',WORKFLOW='epg/discovery-workflow.json',LEASE='epg/resolver-lease.json';
-const HEALTH_READS=['published_epg_authority','published_epg_member','film_facts',VIEW_INDEX,PROFILE,QUEUE,'discovery_records','film_metadata'];
+const HEALTH_READS=['published_epg_authority','published_epg_member','film_facts',VIEW_INDEX,PROFILE,'computed_queue','discovery_records','film_metadata'];
 // AIR-558: the view index is still a named source of the answer but no R2 read: R2 gets are the same list without it.
-const HEALTH_KEYS=[PROFILE,QUEUE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER];
+const HEALTH_KEYS=[PROFILE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER];
 // AIR-816: the canonical poster coverage is D1 (`CanonicalPosterRead`, proven on the real schema by tests/canonical-poster-read.mjs). Here it is the seam: the coverage object and the posters of the programme's Letterboxd ids.
 const coverageOf=(over={})=>({contract:'canonical-poster-coverage/v1',complete:true,problems:[],films:10,withPoster:6,withoutPoster:4,awaitingCore:2,noPosterAtSource:1,unproved:1,reasons:{},sample:{awaitingCore:[{filmId:'film:q2',reason:'core_due'},{filmId:'film:z',reason:'core_due'}],noPosterAtSource:[{filmId:'film:n',reason:'typed_absence'}],unproved:[{filmId:'film:u',reason:'null_unproved'}]},...over});
 const unreadCoverage=problem=>({contract:'canonical-poster-coverage/v1',complete:false,problems:[problem],films:null,withPoster:null,withoutPoster:null,awaitingCore:null,noPosterAtSource:null,unproved:null,reasons:{awaitingCore:null,noPosterAtSource:null,unproved:null},sample:{awaitingCore:[],noPosterAtSource:[],unproved:[]}});
@@ -82,6 +82,11 @@ context.AdminLiveReader={readAdminLiveProgramme:async(readEnv,options)=>{
  return {kind:'film',runId:pointer.programmeRunId,readAt:new Date().toISOString(),publishedAt:pointer.publishedAt??null,unavailable:liveUnavailable,items:records.get(programmeKey(pointer.programmeRunId)).films.map(liveFilm)};
 }};
 context.CanonicalPosterRead={canonicalPosterCoverage:async()=>({coverage:posterWorld.coverage,gaps:posterWorld.gaps}),readLetterboxdPosters:async()=>{if(posterWorld.films instanceof Error)throw posterWorld.films;return posterWorld.films;}};
+// ADR 0245 P12: the queue facts come from computed diagnostics only (the real reader is proven by tests/film-prediction-computed-diagnostics.mjs). Its page-load overlay is the seam
+// here, keyed by record id, with no census. The stored queue document is present in the bucket and must never be read.
+let computed=null,computedAsked=null;
+const overlayOf=(over={})=>({computed:true,census:'not_read',membership:{},retries:{},counts:{provenEligible:null,eligible:null,unclassified:null,deferred:1,exhausted:0,recoveryWaiting:0,staged:0},frontier:null,sample:[],sampleFrontier:[],sampleDeferred:[],sampleExhausted:[],programmeRunId:null,lastCheckAt:null,lastBatch:null,refreshedAt:null,...over});
+context.PredictionComputedDiagnostics={readerFor:()=>computed===undefined?null:{operation:async({filmId})=>filmId(),healthOverlay:async records=>{computedAsked=records;return computed;}}};
 const profile={version:1,profileHash:'p1'};
 const prediction=(extra={})=>({predictedRating:4.2,probability4Plus:.7,confidence:'high',matchSignals:['x'],mainRisk:'y',moodLabels:['мрачный'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:ago(2*D),...extra});
 const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
@@ -101,7 +106,9 @@ function seed(){
  records.set(programmeKey(G1),{runId:G1,updatedAt:ago(5*H),watchlistCount:films.length,films,people:{directors:[],actors:[]},stats:{}});etags.set(programmeKey(G1),'prog-1');
  records.set(VIEW_INDEX,{p00:current(),p01:current({tasteProfileHash:'old'}),q2:{actualRating:3}});etags.set(VIEW_INDEX,'view-1');
  records.set(PROFILE,profile);etags.set(PROFILE,'profile-1');
- records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:['q2'],coldPending:['b3','c4','d5'],pending:['q2'],retries:{c4:{attempts:2,retryAt:NOW+10*H,failedAt:ago(H),kind:'model'},d5:{attempts:1,retryAt:NOW+H,failedAt:ago(H),kind:'quota'}},lastCheckAt:ago(H),lastBatch:{finishedAt:ago(H),stage:'complete'},refreshedAt:ago(H)});etags.set(QUEUE,'queue-1');
+ records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:['p00'],coldPending:[],pending:['p00'],retries:{}});etags.set(QUEUE,'queue-1');
+ computed=overlayOf({membership:{'film:p00':false,'film:p01':false,'film:q2':true,'film:b3':true,'film:c4':true,'film:d5':true},
+  retries:{'film:c4':{attempts:2,retryAt:NOW+10*H,failedAt:ago(H),kind:'parse_error'},'film:d5':{attempts:1,retryAt:NOW+H,failedAt:ago(H),kind:'parse_error'}}});
  records.set(CONTINUATION,{stage:'paused',reason:'chunk_budget',at:ago(H),nextCatchUpAt:ahead(H),retryAt:null,remainingChunks:3,programmeRunId:G1,hopId:'hop-1'});etags.set(CONTINUATION,'cont-1');
  records.set('programme.json',{runId:'root',films:[]});
 }
@@ -140,7 +147,9 @@ assert.equal(health.subsystems.metadata.status,'attention');
 assert.equal(health.subsystems.prediction.status,'attention');
 assert.equal(health.subsystems.poster.status,'attention');
 assert.equal(health.subsystems.discovery.status,'attention');
-assert.equal(health.subsystems.prediction_queue.status,'attention');
+assert.deepEqual([health.subsystems.prediction_queue.status,health.subsystems.prediction_queue.evidence],['unknown','not_supplied'],'no census on a page load: unknown, never clear');
+assert.deepEqual([r.body.sources.predictionQueue.key,r.body.sources.predictionQueue.reason],['computed_queue','census_not_read_on_page_load']);
+assert.deepEqual(JSON.parse(JSON.stringify(computedAsked[0])),{recordId:'film:p00',storedId:'p00'});
 
 // 3. Groups: ranked, with counts, samples and the action as the model states it.
 const groups=health.groups;
@@ -174,7 +183,7 @@ assert.equal(posterCatalog.affected,3,'awaiting and unproved; the settled absenc
 const discovery=oneGroup(r.body,item=>item.subsystem==='discovery','discovery gate');
 assert.equal(discovery.reason,'retry_waiting');assert.equal(discovery.severity,'info');assert.equal(discovery.affected,3);
 const queueWhole=group(r.body,item=>item.subsystem==='prediction_queue');
-assert.equal(queueWhole.length,1);assert.equal(queueWhole[0].reason,'work_pending');
+assert.deepEqual(queueWhole.map(item=>item.reason),['progress_unknown']);
 const archive=oneGroup(r.body,item=>item.subsystem==='letterboxd_archive','archive coverage');
 assert.equal(archive.reason,'evidence_not_supplied');assert.equal(archive.subjectKind,'subsystem');assert.equal(archive.action.eligible,null);
 assert.deepEqual(health.issues.map(item=>item.subject.kind).sort(),['catalog','continuation','queue','subsystem','subsystem'],'whole-object issues are returned in full');
@@ -182,25 +191,30 @@ assert.ok(health.issues.every(item=>item.subject.kind!=='film'));
 for(const item of groups)assert.ok(item.sample.length<=10&&item.ids.length<=10);
 assert.equal(health.counts.bySeverity.critical,0);
 
-// 4. Missing sources: an absent view index or profile makes fingerprint and prediction unknown, not clear; an absent
-// queue is a warning and weakens every film issue that needs it; an absent continuation or catalog copy is reported.
+// 4. Missing sources: an absent view index or profile makes fingerprint and prediction unknown, not clear; without computed diagnostics (the `legacy` route, or no reader module) the
+// queue is not supplied, never read from the stored document and never clear; an unavailable reader fails the read; an absent continuation or catalog copy is reported.
 // AIR-558: an absent view-index object is no longer a state (the D1-derived index is always present, possibly empty), so the object_missing assertions were removed.
 seed();records.delete(PROFILE);
 r=await call('/api/admin/health');assert.equal(r.body.health.subsystems.prediction.status,'unknown');assert.equal(r.body.sources.profile.present,false);
-seed();records.delete(QUEUE);
-r=await call('/api/admin/health');
-const queueMissing=oneGroup(r.body,item=>item.subsystem==='prediction_queue','queue coverage');
-assert.equal(queueMissing.reason,'evidence_object_missing');assert.equal(queueMissing.severity,'warning');
-const weakened=oneGroup(r.body,item=>item.subsystem==='prediction'&&item.reason==='work_pending','pending without a queue');
-assert.ok(weakened.missing.predictionQueue>=1);assert.equal(weakened.action.eligible,null);assert.equal(weakened.action.reason,'evidence_incomplete');
+for(const route of ['legacy','no_module']){
+ const module=context.PredictionComputedDiagnostics;
+ if(route==='legacy')context.PredictionComputedDiagnostics={readerFor:()=>({operation:async({legacy})=>legacy()})};else delete context.PredictionComputedDiagnostics;
+ try{
+  seed();r=await call('/api/admin/health');assert.equal(r.status,200,route);
+  assert.equal(gets.includes(QUEUE),false,route+': the queue document is not read');
+  assert.deepEqual([r.body.sources.predictionQueue.present,r.body.sources.predictionQueue.evidence,r.body.health.scope.sources.predictionQueue],[false,'not_supplied','not_supplied'],route);
+  assert.equal(r.body.health.subsystems.prediction_queue.status,'unknown',route);
+  assert.equal(group(r.body,item=>item.reason==='work_queued').length,0,route+': no queued work is claimed');
+ }finally{context.PredictionComputedDiagnostics=module;}
+}
+seed();computed=undefined;r=await call('/api/admin/health');
+assert.deepEqual([r.status,r.body.error],[503,'storage_unavailable'],'an unavailable reader is not an empty queue');
+assert.equal(gets.includes(QUEUE),false);
 seed();records.delete(CONTINUATION);
 r=await call('/api/admin/health');
 assert.equal(oneGroup(r.body,item=>item.subsystem==='discovery','discovery coverage').reason,'evidence_object_missing');
 
-// 5. Generations and clocks: a queue of another generation, a stale programme, a future publication time.
-seed();records.set(QUEUE,{...records.get(QUEUE),programmeRunId:G2});
-r=await call('/api/admin/health');
-assert.equal(oneGroup(r.body,item=>item.subsystem==='prediction_queue'&&item.reason==='projection_generation_differs','queue generation').severity,'warning');
+// 5. Clocks: a stale programme, a future publication time.
 seed();records.set(POINTER,{phase:'published',programmeRunId:G1,publishedAt:ago(3*D)});
 r=await call('/api/admin/health');
 const staleProgramme=oneGroup(r.body,item=>item.subsystem==='programme','stale programme');
@@ -226,13 +240,13 @@ bucket.get=realGet;
 
 // 7. An empty programme: no film issue, the observed whole-object subsystems clear, the unread ones unknown.
 seed();records.set(programmeKey(G1),{runId:G1,updatedAt:ago(5*H),watchlistCount:0,films:[],people:{directors:[],actors:[]},stats:{}});
-records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:[],coldPending:[],pending:[],retries:{},lastCheckAt:ago(H),lastBatch:{finishedAt:ago(H),stage:'noop'},refreshedAt:ago(H)});
+computed=overlayOf({counts:{provenEligible:0,eligible:0,unclassified:0,deferred:0,exhausted:0,recoveryWaiting:0,staged:0}});
 records.set(CONTINUATION,{stage:'complete',reason:null,at:ago(H),remainingChunks:0,programmeRunId:G1,hopId:'hop-9'});
 records.set(DISCOVERY_STATUS,{stage:'complete',programmeRunId:G1,hopId:'hop-9',finishedAt:ago(H),remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
 posterWorld={coverage:coverageOf({films:7,withPoster:6,withoutPoster:1,awaitingCore:0,unproved:0}),gaps:new Map(),films:new Map()};
 r=await call('/api/admin/health');assert.equal(r.status,200);
 assert.deepEqual(r.body.health.groups.map(item=>item.reason).sort(),['evidence_not_supplied','metadata_age_unknown'],'only the unread archive and the unevaluated metadata age remain, as unknown');
-assert.equal(r.body.health.subsystems.prediction_queue.status,'clear');
+assert.equal(r.body.health.subsystems.prediction_queue.status,'unknown','a page load reads no census');
 assert.equal(r.body.health.subsystems.discovery.status,'clear');
 assert.equal(r.body.health.subsystems.poster.status,'clear');
 assert.equal(r.body.health.subsystems.identity.status,'clear_in_scope');

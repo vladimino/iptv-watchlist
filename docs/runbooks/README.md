@@ -122,7 +122,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Finds display-only title exclusion: build, placement and switch (owner approval required)](finds-display-exclusion.md)
 - [Immutable prediction versions: the writer and the completed historical materialization](prediction-versions.md)
 - [EPG Film metadata input retirement: prepared operation and rollback (AIR-818, ADR 0244 D8c; not performed, owner GO required)](epg-film-metadata-retirement.md)
-- [`metadata_sync` and R2 catalogue mirror writes retirement: prepared operation and rollback (AIR-820, ADR 0244 D8d2; not performed, owner GO required)](metadata-sync-retirement.md)
+- [`metadata_sync` and R2 catalogue mirror writes retirement: operation and rollback (AIR-820, ADR 0244 D8d2; owner GO 29 December 2026)](metadata-sync-retirement.md)
 - [Copy of the matched cache-only search titles](watchlist-cache-alias-copy.md)
 - [Catalog poster hydration (retired)](catalog-poster-hydration.md)
 - [D1 backfill execution and recovery (retired executor; historical procedure)](d1-backfill.md)
@@ -169,5 +169,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Display count summary: number, apply and read back (migration 0115, applied 26 Dec 2026)](display-count-summary-apply.md)
 - [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 - [Original-name index of the Person aliases: apply migration 0118 (applied)](person-alias-original-index-apply.md)
+- [Collections schema: apply migration 0119 (not applied)](collections-schema-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).
