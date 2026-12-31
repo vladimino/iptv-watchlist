@@ -101,6 +101,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1318 / ADR 0333 decisions 16 and 18. XMLTV context of title-matched showings: bounded, inert before 0125, changed rows only, expiry, a failed write never fails the publication."
  },
+ "airing-correction.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decisions 1-15, detach and undo through the built Worker: append-only evidence, immediate fix of the airing and history, publication and catch-up, completed read, Discovery's occupied airing, cache keys."
+ },
  "migration-0125-airing-correction.mjs": {
   "suite": "core",
   "note": "AIR-1318 / ADR 0333. Numbered 0125: refusals, existing objects unchanged, append-only press record, bounded context, D1 engine."

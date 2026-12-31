@@ -715,6 +715,25 @@ async function channelFavouritesRoute(request,env,url){
  try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
 }
+// ADR 0333: POST detaches the title match of ONE airing of «Программа», or undoes a detach. Both are idempotent by `requestId`; a refusal writes nothing.
+async function airingCorrectionRoute(request,env,url){
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ if(text.length>2048)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ const requestId=typeof body?.requestId==='string'&&/^[A-Za-z0-9-]{8,100}$/.test(body.requestId);
+ const detach=requestId&&body.action==='detach'&&keys==='action,channelId,filmId,requestId,startMs'&&typeof body.channelId==='string'&&body.channelId.length>0&&body.channelId.length<=100
+  &&Number.isSafeInteger(body.startMs)&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
+ const undo=requestId&&body.action==='undo'&&keys==='action,press,requestId'&&Number.isSafeInteger(body.press)&&body.press>0;
+ if(!detach&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId) or an undo (press), each with a requestId',code:'invalid_request'},400);
+ let answered;
+ try{answered=detach?await AiringCorrection.detachAiring(env,body):await AiringCorrection.undoPress(env,body);}
+ catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:body.action,message:String(error?.message??'').slice(0,200)}));answered={http:503,code:'unavailable'};}
+ return answered.code?json({error:'The airing was not changed',code:answered.code},answered.http):json({contract:AiringCorrection.AIRING_CORRECTION_CONTRACT,press:answered.press},answered.http);
+}
 // AIR-1072 (ADR 0291 section 9): the Notification Center API. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
 async function notificationRoute(request,env,url){
@@ -4344,6 +4363,7 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
   if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
+  if(url.pathname==='/api/airing-correction')return await airingCorrectionRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);

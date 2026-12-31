@@ -1960,8 +1960,10 @@ const tupleId=tuple=>JSON.stringify([tuple.lid??null,tuple.tmdb??null]);
 const slotStatementFits=(statement,binding)=>binding.statementBytes(statement)<=binding.ATTACH_STATEMENT_BYTES;
 const SLOT_BATCH=STATEMENT_CAP-2;
 // `key` is the observation key, `film` the STORAGE key of the row; `refs.decisionFilm` is the decision's film id for the decision guard.
-function slotInsert(run,film,key,tmdb,hash,slot,refs){
- return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs]];
+// ADR 0333 decision 13: `answers` (the guard of the owner's corrections, or null while there is none) makes the insert refuse when a press is newer than the one the slots were checked against.
+function slotInsert(run,film,key,tmdb,hash,slot,refs,answers){
+ const params=[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs];
+ return answers?[boundSlotInsertSql(refs.binding)+' AND NOT EXISTS (SELECT 1 FROM airing_press WHERE seq>?)',[...params,answers.newest]]:[boundSlotInsertSql(refs.binding),params];
 }
 // AIR-579. The rows an observation key holds in the published run, read at ITS OWN slot coordinates. The caller only ever looks up its own slots
 // (`channel:start`), so selecting by `start_ms` over the existing `(programme_run_id, start_ms)` index returns every row it can use, while the former
@@ -2021,6 +2023,9 @@ export async function assignSlotsMany(env,specs,context={}){
  const shows=await many(db,"SELECT observation_key, channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key IN (SELECT value FROM json_each(?)) ORDER BY observation_key, ordinal",[JSON.stringify(open().map(job=>job.key))]);
  for(const job of open())job.slots=shows.filter(item=>item.observation_key===job.key).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
  const held=await heldSlotRows(db,run,open().map(job=>job.key),open().flatMap(job=>job.slots));
+ // ADR 0333 decision 13: an airing with a live answer of the owner is occupied.
+ const corrections=context.airingCorrection||(typeof AiringCorrection!=='undefined'?AiringCorrection:null);
+ const answers=corrections?await corrections.discoveryGuard(db,open().map(job=>job.key)):null;
  for(const job of open()){
   let payload=null;try{payload=job.observation.payload_json?JSON.parse(job.observation.payload_json):null;}catch{payload=null;}
   const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:job.observation.confirmed_tmdb_id};
@@ -2031,6 +2036,7 @@ export async function assignSlotsMany(env,specs,context={}){
   for(const slot of job.slots){
    if(held.get(job.key+'|'+slot.channelId+':'+slot.startMs)===job.storage){job.result.outcomes.present++;continue;}
    if(!slotEligibility(job.decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){job.result.outcomes.evidence_drift++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
+   if(answers?.holds(job.key,slot)){job.result.outcomes.slot_taken++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
    job.pending.push(slot);
   }
   if(!job.pending.length)job.done=true;
@@ -2046,7 +2052,7 @@ export async function assignSlotsMany(env,specs,context={}){
   if(bound===null){job.result.outcomes.film_absent+=job.pending.length;for(const slot of job.pending)job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});stop(job,'film_absent',null);continue;}
   const refs={lid:job.tuple.lid,bound,binding,decisionFilm:job.film};
   for(const slot of job.pending){
-   const statement=slotInsert(run,job.storage,job.key,job.tmdb,job.hash,slot,refs);
+   const statement=slotInsert(run,job.storage,job.key,job.tmdb,job.hash,slot,refs,answers);
    if(!slotStatementFits(statement,binding)){job.result.outcomes.statement_deferred++;job.result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
    built.push(statement);writable.push({job,slot});
   }
@@ -2165,6 +2171,9 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   // ACTUAL programme membership gives the typed Letterboxd id and the storage key.
   for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
   const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
+  // ADR 0333 decision 13: the replay is the other writer of assigned rows, so it asks the same guard as the attachment, once per page.
+  const corrections=context.airingCorrection||(typeof AiringCorrection!=='undefined'?AiringCorrection:null);
+  const answers=corrections?await corrections.discoveryGuard(db,keys):null;
   const statements=[];
   for(const row of rows){
    result.observations++;
@@ -2179,7 +2188,8 @@ export async function replayUnassignedSlots(env,spec={},context={}){
     // Eligibility is the resolver's verdict alone; the row keeps the legacy storage key.
     const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=resolvedTuples.get(tupleId(tuple))||null;
     if(resolved===null){outcomes.film_absent++;continue;}
-    const statement=slotInsert(run,storageKeyOf(isMember,film,tmdb),key,tmdb,row.decision_hash,slot,{lid:tuple.lid,bound:resolved,binding,decisionFilm:film});
+    if(answers?.holds(key,slot)){outcomes.guard_skipped++;continue;}                    // the owner detached this airing: it is occupied
+    const statement=slotInsert(run,storageKeyOf(isMember,film,tmdb),key,tmdb,row.decision_hash,slot,{lid:tuple.lid,bound:resolved,binding,decisionFilm:film},answers);
     if(!slotStatementFits(statement,binding)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
     statements.push(statement);
    }

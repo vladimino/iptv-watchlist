@@ -10,7 +10,7 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
 // The index becomes one total order (start, channel, Film); a repeated Show key is one show.
 {
   const list = M.flatten({films: [['f2', 90], ['f1', null]], channels: [
-    {channelId: 'b', name: 'B', shows: [[sec(NOW), null, 0, {basis: 'title_duration', matchReason: 'x'}]]},
+    {channelId: 'b', name: 'B', shows: [[sec(NOW), null, 0, {basis: 'title_duration', matchReason: 'x', correct: 1}]]},
     {channelId: 'a', name: 'A', shows: [[sec(NOW), sec(NOW + HOUR), 0], [sec(NOW), sec(NOW + HOUR), 1], [sec(NOW), sec(NOW + HOUR), 1], [sec(NOW - HOUR), null, 1], [sec(NOW), null, 9]]},
   ]});
   assert.deepEqual(list.map(s => [s.start - NOW, s.channelId, s.filmId]), [[-HOUR, 'a', 'f1'], [0, 'a', 'f1'], [0, 'a', 'f2'], [0, 'b', 'f2']]);
