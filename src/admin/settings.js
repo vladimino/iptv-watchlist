@@ -125,7 +125,7 @@ async function catalogEnrichmentEffective(env){
  try{control=await first('SELECT state,generation,revision,updated_at,updated_by FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(catalogAbsentTable(error))return {configured:false,reason:'schema_missing',state:'inactive'};throw error;}
  const out={configured:true,control:control?{state:control.state,generation:Number(control.generation),revision:Number(control.revision),updatedAt:control.updated_at,updatedBy:control.updated_by}:{state:'inactive',generation:0,revision:0,updatedAt:null,updatedBy:null}};
- out.scopes=(await all('SELECT scope,activated,enabled,cutoff_at,bootstrap_state,revision FROM catalog_enrichment_scope ORDER BY scope')).map(row=>({scope:row.scope,activated:!!row.activated,enabled:!!row.enabled,cutoffAt:row.cutoff_at,bootstrapState:row.bootstrap_state,revision:Number(row.revision)}));
+ out.scopes=(await all("SELECT scope,activated,enabled,cutoff_at,bootstrap_state,revision FROM catalog_enrichment_scope WHERE scope='person'")).map(row=>({scope:row.scope,activated:!!row.activated,enabled:!!row.enabled,cutoffAt:row.cutoff_at,bootstrapState:row.bootstrap_state,revision:Number(row.revision)}));
  const tick=await first("SELECT tick_id,started_at,finished_at,state,counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
  // ADR 0290: the Person executor: its lease and newest run
  out.personExecutor=await (async()=>{

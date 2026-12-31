@@ -17,7 +17,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch} from './canonical-person-o2-production.mjs';
-import {emitStatement,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
+import {emitStatement,readControl} from '../src/catalog-enrichment-store.js';
 import {computeAnchors} from '../src/catalog-enrichment-plan.js';
 import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound} from '../src/title-source-carrier.js';
 
@@ -45,7 +45,6 @@ const FACTS="SELECT f.id AS film_id,f.original_title AS original_title,"+
  "EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) AS redirected,"+
  "EXISTS (SELECT 1 FROM catalog_enrichment_state x WHERE x.film_id=f.id AND x.part='film' AND x.status='identity_disagreement') AS disagreement,"+
  `EXISTS (SELECT 1 FROM catalog_enrichment_state x WHERE x.film_id=f.id AND x.part='core' AND x.source<>'tmdb' AND x.status IN ${TERMINAL}) AS other_core,`+
- "EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=f.id) AS scoped,"+
  "t.held AS held,t.film_json AS core_json,"+
  `(SELECT s.cause_digest FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_digest,`+
  `(SELECT s.state FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_state `+
@@ -59,7 +58,7 @@ const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=state
 const ANCHORS="SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1";
 
 // The include predicate of the AIR-933 evidence (Residual population). -> {reason} (not armed) or the facts of an eligible Film.
-export function classify(facts,anchorRows,{universal}){
+export function classify(facts,anchorRows){
  const strong=facts.identity_authority==='owner'?'owner_kept':facts.identity_status==='reviewed'?'reviewed_kept':null;
  if(Number(facts.redirected))return {reason:'core_tmdb_inapplicable'};
  const tmdb=computeAnchors(anchorRows.map(row=>({...row,otherOwner:!!row.other_owner,retired:!!row.retired}))).tmdb;
@@ -77,7 +76,6 @@ export function classify(facts,anchorRows,{universal}){
  if(Number(facts.held))return {reason:'held'};
  if(Number(facts.disagreement))return {reason:'identity_disagreement'};
  if(Number(facts.metadata_locked))return {reason:'metadata_locked'};
- if(!universal&&!Number(facts.scoped))return {reason:'no_enabled_scope'};
  return {filmId:facts.film_id,cyrillic:CYRILLIC.test(title),blank:!title.trim(),carrier:carrier?.source??null,otherCore:!!Number(facts.other_core)};
 }
 
@@ -98,8 +96,6 @@ export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n
 export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}){
  const control=await readControl({DB:db});
  if(control?.state!=='active')throw stop('catalog_enrichment_not_active',{state:control?.state??null});
- const capability=await readUniversal({DB:db});
- if(capability.schema==='malformed'||capability.schema==='unavailable')throw stop('universal_'+capability.schema);
  const before=await outstanding(db);
  // `terminal` is the population looked at, `residual` the unattested rows eligible now; the sub-counts describe the eligible ones
  const totals={terminal:0,eligible:0,armed:0,cyrillic:0,blank:0,legacyTmdbCarrier:0,withoutOtherCore:0},skipped={},list=[];
@@ -113,7 +109,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
   for(const filmId of ids){
    if(limit!==null&&totals.eligible>=limit){done=false;break;}
    const row=facts.get(filmId);
-   const found=row?classify(row,anchors.get(filmId)??[],{universal:capability.enabled}):{reason:'core_tmdb_inapplicable'};
+   const found=row?classify(row,anchors.get(filmId)??[]):{reason:'core_tmdb_inapplicable'};
    if(row)totals.terminal++;
    if(found.reason){skipped[found.reason]=(skipped[found.reason]||0)+1;if(films)list.push({filmId,reason:found.reason});cursor=filmId;continue;}
    totals.eligible++;
@@ -137,7 +133,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
   if(!stopped)armedThrough=cursor;
   if(stopped||!done)break;
  }
- return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{films:list}:{next:apply?armedThrough:cursor}),universal:capability.enabled,outstandingBefore:before,totals,skipped};
+ return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{films:list}:{next:apply?armedThrough:cursor}),outstandingBefore:before,totals,skipped};
 }
 
 // Closes the signals the drain has not consumed and frees their digest, so a later apply may arm them again. A consumed signal

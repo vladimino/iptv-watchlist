@@ -473,16 +473,9 @@ export function planReplacements(input){
 }
 
 // ---- priority and fairness (decision 5) ----
-// facts: {cohorts:Set of 'live'|'history', personal:true|false|null, available:true|false|null}; null is UNKNOWN. A positive live fact makes the Film live whatever its cohort; a history-only Film is background (unknown
-// facts do not promote it); a member of a live cohort is live unless BOTH facts are known false.
-export function priorityClass({cohorts,personal=null,available=null}){
- if(personal===true||available===true)return 'live';
- if(!cohorts.has('live'))return 'background';
- return personal===false&&available===false?'background':'live';
-}
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b; node D5a): the scope-independent class. personal / available are THREE-VALUED (true | false | null = unknown) and the stored cohort is NOT an input: it is a retained
-// historical index key, never membership and never a priority fact. A positive personal or availability fact is `live`; both authoritatively absent is `background`; any unknown fact is `live`.
-export function universalPriorityClass({personal=null,available=null}){
+// historical index key, never a priority fact. A positive personal or availability fact is `live`; both authoritatively absent is `background`; any unknown fact is `live`.
+export function priorityClass({personal=null,available=null}){
  if(personal===true||available===true)return 'live';
  return personal===false&&available===false?'background':'live';
 }
@@ -499,4 +492,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({TV_PREFIX,isTvAnchor,tvIdOf,tvAnchorSql,universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped,resumableChunk});
+export const Plan=Object.freeze({TV_PREFIX,isTvAnchor,tvIdOf,tvAnchorSql,priorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped,resumableChunk});

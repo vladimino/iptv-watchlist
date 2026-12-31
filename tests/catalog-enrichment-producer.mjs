@@ -33,7 +33,7 @@ async function world({lid='abc',tmdb='603',control=true,scope='rated'}={}){
  const env={DB:d1Standin(file)};
  let generation=0;
  if(control){
-  assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','${scope==='discovery'?'discovery':'rated'}','',1,'pending','${T}');`).status,0);
+  assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','${FILM}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).status,0);
   generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  }
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
@@ -675,8 +675,8 @@ for(const middle of ['off','hold']){
  const w={file,env,generation,leaseId:lease.leaseId};
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,'memberless: no membership registry row exists');
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1')[0].n,0,'and no enabled scope');
- const universalStep=(fetchImpl,now)=>PR.processFilm(env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env,universal:true});
- for(const signal of await S.runnableSignals(env,{now:at(1),universal:true}))assert.equal((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(1),universal:true})).consumed,true);
+ const universalStep=(fetchImpl,now)=>PR.processFilm(env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env});
+ for(const signal of await S.runnableSignals(env,{now:at(1)}))assert.equal((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(1)})).consumed,true);
  await universalStep(upstream({tm:noRuMovie()}),at(10));
  setMode(file,'enforce',2);setMode(file,'hold',3);
  await universalStep(upstream({tm:noRuMovie()}),at(11));
@@ -684,10 +684,10 @@ for(const middle of ['off','hold']){
  const observed=await universalStep(upstream({tm:ruMovie()}),at(12));
  assert.equal(observed.state,'done');
  assert.deepEqual(upgradeSignals(file).map(r=>[r.subject,r.state]),[[FILM,'pending']],'universal mode, no member: ONE deferred inbox signal records the waiting upgrade');
- assert.equal((await S.runnableSignals(env,{now:at(13),limit:50,universal:true})).filter(x=>x.digest).length,0,'held while the mode is hold');
+ assert.equal((await S.runnableSignals(env,{now:at(13),limit:50})).filter(x=>x.digest).length,0,'held while the mode is hold');
  setMode(file,'enforce',4);
  let consumed=0;
- for(const signal of await S.runnableSignals(env,{now:at(14),limit:50,universal:true}))if(signal.digest&&signal.part==='core'&&signal.source===''){if((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(14),universal:true})).consumed)consumed++;}
+ for(const signal of await S.runnableSignals(env,{now:at(14),limit:50}))if(signal.digest&&signal.part==='core'&&signal.source===''){if((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(14)})).consumed)consumed++;}
  assert.equal(consumed,1,'after enforce the memberless upgrade is runnable and consumed by the existing guarded effect');
  assert.deepEqual(coreStatus(file),['due','due'],'the core rows are due again with no new observer signal');
  const done=await universalStep(upstream({tm:ruMovie()}),at(15));
@@ -875,7 +875,7 @@ for(const scenario of ['unknown_observation','verified_ru','absence']){
  assert.ok(!pinned.report.written.includes('runtime'),'and a refused offer is not "written"');
 }
 {
- // the held language signal: not runnable before enforce, held by a disabled scope and by a redirect, read through the existing indexed inbox index (no scan of the state table)
+ // the held language signal: not runnable before enforce, refused after a redirect, read through the existing indexed inbox index (no scan of the state table)
  const w=await world();
  await step(w,upstream({tm:noRuMovie()}),at(10));await step(w,upstream({tm:noRuMovie()}),at(11));
  reopenCore(w.file);
@@ -883,14 +883,10 @@ for(const scenario of ['unknown_observation','verified_ru','absence']){
  assert.equal(upgradeSignals(w.file).length,1);
  assert.equal((await S.runnableSignals(w.env,{now:at(13),limit:50})).length,0,'not runnable at off');
  setMode(w.file,'enforce',2);
- sqlite(w.file,"UPDATE catalog_enrichment_scope SET enabled=0");
- assert.equal((await S.runnableSignals(w.env,{now:at(14),limit:50})).length,0,'held while the scope is disabled: the evidence is kept pending');
- assert.deepEqual(upgradeSignals(w.file).map(r=>r.state),['pending']);
- sqlite(w.file,"UPDATE catalog_enrichment_scope SET enabled=1");
- assert.equal((await S.runnableSignals(w.env,{now:at(15),limit:50})).length,1,'runnable once enforce and an enabled scope allow it');
+ assert.equal((await S.runnableSignals(w.env,{now:at(15),limit:50})).filter(x=>x.digest).length,1,'runnable once enforce allows it');
  assert.equal(sqlite(w.file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:other',2,NULL,'O','"+T+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FILM+"','film:other','"+T+"')").status,0);
- assert.equal((await S.runnableSignals(w.env,{now:at(16),limit:50})).length,0,'a redirected Film is not runnable');
- const plan=String(sqlite(w.file,"EXPLAIN QUERY PLAN SELECT s.kind FROM enrichment_signal s WHERE s.kind<>'admitted' AND s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<='x') AND (s.cause_ref IS NOT 'language_upgrade' OR 1=1) ORDER BY s.armed_at LIMIT 50").stdout);
+ assert.equal((await S.runnableSignals(w.env,{now:at(16),limit:50})).filter(x=>x.filmId===FILM).length,0,'a redirected Film is not runnable');
+ const plan=String(sqlite(w.file,"EXPLAIN QUERY PLAN SELECT s.kind FROM enrichment_signal s WHERE s.kind<>'present' AND s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<='x') AND (s.cause_ref IS NOT 'language_upgrade' OR 1=1) ORDER BY s.armed_at LIMIT 50").stdout);
  assert.match(plan,/enrichment_signal_by_state/,'the inbox read uses its (state, armed_at) index: '+plan);
  assert.doesNotMatch(plan,/SCAN catalog_enrichment_state/,'and never scans the Film state table');
 }

@@ -89,125 +89,86 @@ const lease=async(env,id='lease-aaaaaaaa',now=T)=>{const r=await S.acquireLease(
  assert.throws(()=>S.emitStatement({kind:'nope',subject:'x',at:T}),error=>error.code==='film_person_invalid');
 }
 
-// ---- consumption of `admitted`: guarded, membership and state row, replay ----
+// ---- consumption of `present`: guarded, state row, replay (ADR 0244: every Film; no scope and no member row) ----
+const present=(subject,armed=T)=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','${subject}','','',1,'pending','${armed}')`;
 {
  const {env,file}=world();
  const generation=active(file);
  const id=await lease(env);
- sql(file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}'),('admitted','tmdb:999','rated','',1,'pending','${T}'),('admitted','tmdb:20','watchlist','',1,'pending','${T}'),('admitted','tmdb:10','discovery','',1,'pending','${T}');`);
+ sql(file,present('film:a')+';'+present('film:gone')+`;INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}')`);
  const runnable=await S.runnableSignals(env,{now:at(1)});
- assert.deepEqual(runnable.map(item=>item.subject+':'+item.source),['tmdb:10:rated'],'unresolved (no Film for tmdb:999), held (watchlist and discovery scopes are not enabled) signals are not runnable');
- assert.equal(runnable[0].filmId,'film:a');
- const result=await S.consumeSignal(env,{signal:runnable[0],generation,leaseId:id,now:at(1)});
- assert.deepEqual(result,{consumed:true});
- assert.deepEqual(rows(file,'SELECT film_id,scope,signal_key FROM catalog_enrichment_member'),[{film_id:'film:a',scope:'rated',signal_key:'admitted|tmdb:10|rated|'}],'the retained membership');
+ assert.deepEqual(runnable.map(item=>item.subject),['film:a'],'a signal of no Film and an `admitted` signal are not work');
+ assert.deepEqual(await S.consumeSignal(env,{signal:runnable[0],generation,leaseId:id,now:at(1)}),{consumed:true});
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,'no membership is written');
  assert.deepEqual(rows(file,"SELECT part,source,status FROM catalog_enrichment_state"),[{part:'film',source:'*',status:'active'}]);
- const row=signalOf(file,'admitted','tmdb:10','rated');
+ const row=signalOf(file,'present','film:a');
  assert.deepEqual([row.state,row.acked_version],['consumed',1]);
- // a replay applies nothing and an unresolved retry is idempotent
- const replay=await S.consumeSignal(env,{signal:runnable[0],generation,leaseId:id,now:at(2)});
- assert.equal(replay.consumed,false);assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,1,'no second membership');
+ assert.equal((await S.consumeSignal(env,{signal:runnable[0],generation,leaseId:id,now:at(2)})).consumed,false,'a replay applies nothing');
  assert.deepEqual(await S.runnableSignals(env,{now:at(3)}),[],'a consumed signal is no longer runnable');
- // the same Film re-admitted coalesces to the same membership
- sql(file,"UPDATE enrichment_signal SET version=2,state='pending' WHERE subject='tmdb:10' AND source='rated'");
- await S.consumeSignal(env,{signal:{...runnable[0],version:2},generation,leaseId:id,now:at(4)});
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,1);
- assert.equal(rows(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE part='film'")[0].n,1,'one state row per Film whatever the scope');
- assert.deepEqual(await S.consumeSignal(env,{signal:{kind:'admitted',subject:'tmdb:10',source:'letterboxd',part:'',version:1,filmId:'film:a'},generation,leaseId:id,now:at(5)}),{consumed:false,reason:'no_scope'});
+ // `admitted` is closed as moot, without any effect
+ assert.equal(await S.mootPending(env),1);
+ assert.deepEqual(await S.mootSignals(env,{generation,leaseId:id,now:at(4)}),{closed:1,remaining:0});
+ assert.equal(signalOf(file,'admitted','tmdb:10','rated').state,'consumed');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_state')[0].n,1);
 }
 
 // ---- guarded consumption: every stale case applies NOTHING and keeps the newest version pending ----
 {
  const cases={
-  'a re-arm during consumption':{mutate:(file)=>sql(file,"UPDATE enrichment_signal SET version=2,state='pending' WHERE subject='tmdb:10'")},
-  'a control paused':{mutate:(file)=>sql(file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1")},
-  'a control generation moved (a scope change)':{mutate:(file)=>sql(file,"UPDATE catalog_enrichment_scope SET revision=revision+1")},
-  'the lease lost':{mutate:(file)=>sql(file,"UPDATE projection_run SET lease_id='lease-other000'")},
-  'the lease expired':{mutate:(file,)=>sql(file,"UPDATE projection_run SET lease_until='2020-01-01T00:00:00.000Z'")},
-  // the RESOLVED identity: the trusted claim moved to another Film, or the Film was merged, after the signal was read
-  'the trusted claim moved to another Film':{mutate:(file)=>sql(file,"UPDATE film_external_id SET film_id='film:c' WHERE scheme='tmdb' AND value='10'")},
-  'the claim became conflicting':{mutate:(file)=>sql(file,"UPDATE film_external_id SET conflicting=1 WHERE scheme='tmdb' AND value='10'")},
-  'the Film was merged (a redirect exists)':{mutate:(file)=>sql(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:a','film:c','${T}')`)},
+  'a re-arm during consumption':file=>sql(file,"UPDATE enrichment_signal SET version=2,state='pending' WHERE subject='film:a'"),
+  'a control paused':file=>sql(file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1"),
+  'a control generation moved':file=>sql(file,"UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1"),
+  'the lease lost':file=>sql(file,"UPDATE projection_run SET lease_id='lease-other000'"),
+  'the lease expired':file=>sql(file,"UPDATE projection_run SET lease_until='2020-01-01T00:00:00.000Z'"),
+  'the Film was merged (a redirect exists)':file=>sql(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:a','film:c','${T}')`),
  };
- for(const [name,{mutate}] of Object.entries(cases)){
+ for(const [name,mutate] of Object.entries(cases)){
   const {env,file}=world();
   const generation=active(file);
   const id=await lease(env);
-  sql(file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}');`);
+  sql(file,present('film:a'));
   const [signal]=await S.runnableSignals(env,{now:at(1)});
   mutate(file);
-  const result=await S.consumeSignal(env,{signal,generation,leaseId:id,now:at(1)});
-  assert.equal(result.consumed,false,name);
-  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,name+': no membership');
+  assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:id,now:at(1)})).consumed,false,name);
   assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_state')[0].n,0,name+': no state row');
-  const row=signalOf(file,'admitted','tmdb:10','rated');
+  const row=signalOf(file,'present','film:a');
   assert.deepEqual([row.state,row.acked_version],['pending',0],name+': no acknowledgement for a guarded-out effect, the signal stays pending');
  }
- // the scope disabled during consume: nothing applied
- const {env,file}=world();
- const generation=active(file);const id=await lease(env);
- sql(file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}');`);
- const [signal]=await S.runnableSignals(env,{now:at(1)});
- sql(file,"UPDATE catalog_enrichment_scope SET enabled=0,revision=revision+1");
- assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:id,now:at(1)})).consumed,false);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0);
- assert.deepEqual(await S.runnableSignals(env,{now:at(2)}),[],'a held (disabled) signal is not runnable');
- // enabling again catches the held signal up: nothing was lost
- sql(file,"UPDATE catalog_enrichment_scope SET enabled=1,revision=revision+1");
- const generation2=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
- const [again]=await S.runnableSignals(env,{now:at(3)});
- assert.equal((await S.consumeSignal(env,{signal:again,generation:generation2,leaseId:id,now:at(3)})).consumed,true,'catch-up on re-enable');
  // a failed consumption stays pending, records the failure and backs off; another signal is not blocked
  const w=world();
  const g=active(w.file);const lid=await lease(w.env);
- sql(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}'),('admitted','tmdb:20','rated','',1,'pending','${at(1)}');`);
+ sql(w.file,present('film:a')+';'+present('film:b',at(1)));
  const both=await S.runnableSignals(w.env,{now:at(2)});
  assert.equal(both.length,2);
- let fail=true;
- const flaky={DB:{prepare:s=>w.env.DB.prepare(s),batch:async statements=>{if(fail&&/enrichment_signal/.test(statements[statements.length-1]?.text||'')&&/tmdb:10/.test(statements[statements.length-1]?.text||''))throw new Error('D1_ERROR: boom');return w.env.DB.batch(statements);}}};
- const first=await S.consumeSignal(flaky,{signal:both[0],generation:g,leaseId:lid,now:at(2)});
- assert.deepEqual(first,{consumed:false,reason:'batch_failed'});
- const failedRow=signalOf(w.file,'admitted','tmdb:10','rated');
+ let failed=false;
+ const flaky={DB:{prepare:s=>w.env.DB.prepare(s),batch:async statements=>{if(!failed){failed=true;throw new Error('D1_ERROR: boom');}return w.env.DB.batch(statements);}}};
+ assert.deepEqual(await S.consumeSignal(flaky,{signal:both[0],generation:g,leaseId:lid,now:at(2)}),{consumed:false,reason:'batch_failed'});
+ const failedRow=signalOf(w.file,'present','film:a');
  assert.deepEqual([failedRow.state,failedRow.attempts,failedRow.retry_at],['pending',1,at(2+60)],'attempts and the next retry (one minute) are recorded');
  assert.equal((await S.consumeSignal(flaky,{signal:both[1],generation:g,leaseId:lid,now:at(2)})).consumed,true,'one failing signal never blocks the others');
  assert.deepEqual((await S.runnableSignals(w.env,{now:at(3)})).map(item=>item.subject),[],'a backed-off signal is not runnable before its retry');
- assert.deepEqual((await S.runnableSignals(w.env,{now:at(70)})).map(item=>item.subject),['tmdb:10'],'and is runnable when due');
- fail=false;
+ assert.deepEqual((await S.runnableSignals(w.env,{now:at(70)})).map(item=>item.subject),['film:a'],'and is runnable when due');
 }
 
 // ---- a stale failure never backs off a fresher event ----
 {
  const {env,file}=world();
- const generation=active(file);const id=await lease(env);
- sql(file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','rated','',1,'pending','${T}');`);
+ active(file);
+ sql(file,present('film:a'));
  const [signal]=await S.runnableSignals(env,{now:at(1)});
- sql(file,"UPDATE enrichment_signal SET version=2,attempts=0,retry_at=NULL,state='pending' WHERE subject='tmdb:10'"); // a re-arm after the signal was read
+ sql(file,"UPDATE enrichment_signal SET version=2,attempts=0,retry_at=NULL,state='pending' WHERE subject='film:a'"); // a re-arm after the signal was read
  await S.recordFailure(env,{signal,now:at(1),error:{code:'boom'}});
- const row=signalOf(file,'admitted','tmdb:10','rated');
+ const row=signalOf(file,'present','film:a');
  assert.deepEqual([row.attempts,row.retry_at,row.last_error],[0,null,null],'the failure of version 1 does not touch version 2');
- void generation;void id;
  await S.recordFailure(env,{signal:{...signal,version:2},now:at(1),error:{code:'boom'}});
- assert.equal(signalOf(file,'admitted','tmdb:10','rated').attempts,1,'the failure of the observed version is recorded');
-}
-
-// ---- eligibility is decided BEFORE the window: held heads cannot hide runnable signals ----
-{
- const {env,file}=world();
- // the rated scope is held (disabled); the discovery scope is enabled
- sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,0,1,'${T}'),('discovery',1,1,1,'${T}');`);
- const films=Array.from({length:12},(_,i)=>`('film:h${i}',2,NULL,'H${i}','${T}')`).join(',');
- sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ${films};`+Array.from({length:12},(_,i)=>`INSERT INTO film_external_id VALUES ('film:h${i}','tmdb','${100+i}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${100+i}','rated','',1,'pending','2026-11-25T00:00:0${i%10}.000Z');`).join('')
-  +`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','discovery','',1,'pending','${T}');`);
- const runnable=await S.runnableSignals(env,{now:at(1),limit:5});
- assert.deepEqual(runnable.map(item=>item.subject),['tmdb:10'],'12 older held heads do not fill the window; the one runnable signal is returned');
+ assert.equal(signalOf(file,'present','film:a').attempts,1,'the failure of the observed version is recorded');
 }
 
 // ---- consumption of the reopening kinds ----
 {
  const {env,file}=world();
  const generation=active(file);const id=await lease(env);
- sql(file,`INSERT INTO catalog_enrichment_member VALUES ('film:a','rated','${T}','k');
-  INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,plan_epoch,due_since,updated_at) VALUES ('film:a','film','*',0,'active',4,'${T}','${T}');
+ sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,plan_epoch,due_since,updated_at) VALUES ('film:a','film','*',0,'active',4,'${T}','${T}');
   INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,refresh_epoch,source_version,due_since,updated_at) VALUES
    ('film:a','core','tmdb',0,'complete',1,'v1','${T}','${T}'),('film:a','core','letterboxd',0,'complete_with_gaps',0,'v2','${T}','${T}'),
    ('film:a','credits','tmdb',0,'needs_attention',0,NULL,'${T}','${T}'),('film:a','localization','tmdb',0,'complete',0,'v3','${T}','${T}');
@@ -215,7 +176,7 @@ const lease=async(env,id='lease-aaaaaaaa',now=T)=>{const r=await S.acquireLease(
   INSERT INTO enrichment_signal (kind,subject,source,part,version,state,cause_digest,armed_at) VALUES ('source_changed','film:a','tmdb','core',1,'pending','${'1'.repeat(64)}','${T}');`);
  const state=()=>Object.fromEntries(rows(file,"SELECT part||':'||source AS k,status,refresh_epoch,plan_epoch FROM catalog_enrichment_state").map(r=>[r.k,[r.status,r.refresh_epoch,r.plan_epoch]]));
  const bySig=Object.fromEntries((await S.runnableSignals(env,{now:at(1)})).map(item=>[item.kind,item]));
- assert.deepEqual(Object.keys(bySig).sort(),['anchor_changed','protection_released','source_changed'],'a Film with an enabled membership has runnable signals');
+ assert.deepEqual(Object.keys(bySig).sort(),['anchor_changed','protection_released','source_changed'],'every Film has runnable signals');
  await S.consumeSignal(env,{signal:bySig.protection_released,generation,leaseId:id,now:at(1)});
  assert.deepEqual([state()['core:tmdb'],state()['core:letterboxd'],state()['credits:tmdb'],state()['localization:tmdb'],state()['film:*']],[['due',2,0],['due',1,0],['needs_attention',0,0],['complete',0,0],['active',0,5]],'a protection release wakes only the part it held (core), once, and raises the plan epoch');
  // source_changed with the same digest the part applied, complete: dropped without a fetch
@@ -245,9 +206,6 @@ const lease=async(env,id='lease-aaaaaaaa',now=T)=>{const r=await S.acquireLease(
  assert.equal(state()['film:*'][0],'active','the disagreement is lifted');
  assert.equal(state()['localization:tmdb'][0],'complete','a complete part is not fetched again on a schedule');
  assert.equal(state()['credits:tmdb'][0],'due','a held part is reopened');
- // no membership at all: the signal is not runnable
- sql(file,"DELETE FROM catalog_enrichment_member;INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('anchor_changed','film:b','','',1,'pending','"+T+"')");
- assert.deepEqual((await S.runnableSignals(env,{now:at(5)})).filter(item=>item.subject==='film:b'),[],'a Film in no enabled scope is ignored');
 }
 assert.ok(fs.existsSync('src/catalog-enrichment-store.js'));
 console.log('catalog enrichment store: ok');

@@ -33,10 +33,10 @@ async function world({lid=null,tmdb='603'}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');`+(tmdb?`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','${tmdb}',1,0,NULL);`:'')+(lid?`INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','${lid}',1,0,NULL);`:'')+"DELETE FROM enrichment_signal;").status,0);
  const env={DB:d1Standin(file)};
- assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','rated','',1,'pending','${T}');`).status,0);
+ assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','${FILM}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).status,0);
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
- if(tmdb){const [signal]=await S.runnableSignals(env,{now:at(1),universal:true});assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1),universal:true})).consumed,true);}
+ if(tmdb){const [signal]=await S.runnableSignals(env,{now:at(1)});assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1)})).consumed,true);}
  // ADR 0269 amendment 2026-12-24: a movie with a TMDB id takes Letterboxd credits only where Letterboxd already holds them; a Letterboxd world here stands for that
  if(lid&&tmdb)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('${FILM}','credits','letterboxd',0,'due','name_link_pending','${T}','${T}')`).status,0);
  return {file,env,generation,leaseId:lease.leaseId};
@@ -47,7 +47,7 @@ const filmJson=file=>JSON.parse(rows(file,`SELECT film_json AS j FROM catalog_en
 const immediatelyDue=(file,now)=>rows(file,`SELECT part,source,status,retry_at,pending_since FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='credits' AND status IN ('due','deferred_repair') AND (retry_at IS NULL OR retry_at<='${now}')`);
 const dueHead=async(w,now)=>{
  assert.equal(rows(w.file,'SELECT universal_enabled AS u FROM catalog_enrichment_control WHERE id=1')[0].u,1,'due-head checks use the universal selection path');
- const due=await D.dueFilms(w.env,{now,universal:true});
+ const due=await D.dueFilms(w.env,{now});
  return [...due.addressed,...due.live,...due.background].map(item=>item.filmId);
 };
 const assertOnHead=async(w,now,why)=>{

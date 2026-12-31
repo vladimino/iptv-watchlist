@@ -213,11 +213,11 @@ assert.equal(filmCount(), filmsBeforeD + 4, 'one Film per recovered id, no dupli
 }
 
 // E. Enrichment eligibility and wake of a fresh Watchlist admission (AIR-697 third slice). Production has the Catalog Enrichment control active with the `rated` scope. A Watchlist admission writes the same
-// `film_rated_admission` receipt as a rated one, so the Film is covered by the active scope: an `admitted` signal (source `rated`) is armed in the admission commit, it is RUNNABLE, and the post-commit causal wake
+// `film_rated_admission` receipt as a rated one, so the Film is covered by the active scope: the Film signals are armed in the admission commit, it is RUNNABLE, and the post-commit causal wake
 // (`wakeEnrichment` -> `hasRunnable` -> `kick`) requests the drainer instance in the SAME slot. The claim is bounded to eligibility and the wake REQUEST: the enrichment itself is not run. Only the Workflow binding is a recorder.
 {
   const at = '2026-11-29T20:50:00.000Z';
-  const sql = `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${at}','air-697-test');INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,revision,updated_at) VALUES ('rated',1,1,'2026-11-28T00:00:00.000Z','done',1,'${at}');`;
+  const sql = `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',1,1,'${at}','air-697-test');INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,revision,updated_at) VALUES ('rated',1,1,'2026-11-28T00:00:00.000Z','done',1,'${at}');DELETE FROM enrichment_signal;`;
   const r = sqliteSync(['-bail', file], {input: sql}); assert.equal(r.status, 0, r.stderr);
 }
 const enrichmentWf = {created: [], instances: new Map(), async create({id, params}) { this.created.push({id, params}); this.instances.set(id, true); }, async get(id) { if (!this.instances.has(id)) throw new Error('not found'); return {sendEvent: async () => {}}; }};
@@ -237,7 +237,7 @@ assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE l
 assert.deepEqual(rows("SELECT film_id,tmdb,source_code FROM film_rated_admission WHERE source_code='N1'"), [{film_id: 'film:tmdb:8001', tmdb: '8001', source_code: 'N1'}], 'the verified admission record names the new Film');
 assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'abandoned'}, {operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'the common lid operation key ends applied (the first unified attempt is abandoned by the coordinator retry)');
 // The real runnable selector returns exactly the new subject and Film, and nothing else.
-assert.deepEqual((await runnable()).map(({kind, subject, source, cause, filmId}) => ({kind, subject, source, cause, filmId})), [{kind: 'admitted', subject: 'tmdb:8001', source: 'rated', cause: 'film_rated_admission', filmId: 'film:tmdb:8001'}], 'the selector returns the new Film only');
+assert.deepEqual((await runnable()).map(({kind, subject, source, cause, filmId}) => ({kind, subject, source, cause, filmId})), [{kind: 'anchor_changed', subject: 'film:tmdb:8001', source: '', cause: 'film_external_id', filmId: 'film:tmdb:8001'}], 'the selector returns the new Film only');
 // The causal wake: exactly one instance was requested, and the run record names that very instance.
 assert.equal(enrichmentWf.created.length, 1, 'one drainer instance requested in the slot');
 const runRecord = JSON.parse(rows("SELECT summary_json AS s FROM projection_run WHERE projection='catalog_enrichment_run'")[0].s);

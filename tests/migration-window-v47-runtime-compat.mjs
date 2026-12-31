@@ -72,11 +72,12 @@ assert.equal(rows('SELECT COUNT(*) n FROM film_identity_evidence')[0].n,1,'the e
 const signals=rows("SELECT kind,subject,source,state FROM enrichment_signal WHERE kind='admitted'");
 assert.deepEqual(signals,[{kind:'admitted',subject:'tmdb:603',source:'rated',state:'pending'}],'the admission emits one pending rated `admitted` signal');
 
-// 4. C2: the producer consumes that signal and processes the rated unit with provenance ABSENT (no provenance table is needed or written)
+// 4. C2: the producer processes the rated unit with provenance ABSENT (no provenance table is needed or written)
 const lease=await S.acquireLease(env,{leaseId:'lease-603-aaaaaaaa',now:T});
-const [signal]=await S.runnableSignals(env,{now:at(1)});
-assert.ok(signal,'the signal is runnable');
-assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1)})).consumed,true);
+assert.equal((await S.runnableSignals(env,{now:at(1)})).filter(x=>x.kind==='admitted').length,0,'the `admitted` signal is not work of the pick');
+assert.equal((await S.mootSignals(env,{generation,leaseId:lease.leaseId,now:at(1)})).closed,1,'it is closed without an effect');
+// at v47 there is no `present` carrier: the state row it would create is seeded here
+rows("INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) VALUES ('film:tmdb:603','film','*',0,'active','check_anchors','"+T+"','"+T+"',0)");
 const up=upstream({});
 const step=(now,extra={})=>PR.processFilm(env,{filmId:'film:tmdb:603',leaseId:lease.leaseId,generation,now,tools,fetchImpl:up,env,...extra});
 assert.equal((await step(at(10))).state,'replan','a new Film is first anchor-checked');

@@ -39,7 +39,7 @@ function world({films=0,active=true,from=template,universal=false}={}){
  if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
  if(universal)assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
  const w={file,created:[],events:[],sendFails:false};
- w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join('')).status,0);
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
  w.bucket={objects:new Map(),async put(key,body,options){if(options?.onlyIf?.etagDoesNotMatch==='*'&&this.objects.has(key))throw new Error('precondition failed (412)');this.objects.set(key,body);}};
  w.env={DB:d1Standin(file),BUCKET:w.bucket,CATALOG_ENRICHMENT_WORKFLOW:{
@@ -450,11 +450,10 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
  assert.ok(eligible.length<=5,'an eligible dispatch adds only the claim and its readback');
  assert.equal(idleGrace.filter(sql=>!/^SELECT/i.test(sql)).length+eligible.filter(sql=>/^(INSERT|DELETE)/i.test(sql)).length,0);
 }
-// ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
+// ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (a FAILED attempt-generation read) ----
 {
  const afterRetire=/^UPDATE projection_run SET summary_json/;
  const cases=[
-  {name:'unreadable capability',rule:{when:sql=>/SELECT state,universal_enabled FROM catalog_enrichment_control/.test(sql),mode:'before',times:1,armOn:afterRetire}},
   {name:'failed generation read',rule:{when:sql=>/attempt_gen/.test(sql)&&/^SELECT/i.test(sql.trim()),mode:'before',times:1,armOn:afterRetire}},
  ];
  for(const item of cases){

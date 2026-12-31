@@ -12,7 +12,7 @@ import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Settle from '../src/watchlist-discovery-settle.js';
 import * as Serving from '../src/watchlist-discovery-serving.js';
 import * as Drain from '../src/catalog-enrichment-drain.js';
-import {nextClass,universalPriorityClass} from '../src/catalog-enrichment-plan.js';
+import {nextClass,priorityClass} from '../src/catalog-enrichment-plan.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {migratedCopy} from './schema-template.mjs';
@@ -165,8 +165,8 @@ async function world({capture=true}={}){
  assert.equal(stateOf(file,'lb1').reason,'coverage_pending','availability-only waits; it is not a core obligation');
  const addressed=await Drain.addressedFilms(db,{now:CLOSED,occurrences:{state:'present',ordered:[{filmId:'film:tmdb_1',dueAt:CLOSED},{filmId:'film:tmdb_2',dueAt:CLOSED}]}});
  assert.deepEqual(addressed.map(item=>item.filmId),['film:tmdb_2']);
- assert.equal(universalPriorityClass({personal:false,available:false}),'background');
- assert.equal(universalPriorityClass({personal:null,available:false}),'live','unknown is live, never a silent background');
+ assert.equal(priorityClass({personal:false,available:false}),'background');
+ assert.equal(priorityClass({personal:null,available:false}),'live','unknown is live, never a silent background');
 }
 
 // ---- E. Typed absence is not SLA success; unknown is not absent ----

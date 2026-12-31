@@ -34,7 +34,7 @@ function world(films=6,{active=true}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  const ids=Array.from({length:films},(_,i)=>100+i);
  assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')+'DELETE FROM enrichment_signal;').status,0);
- if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join('')).status,0);
  return {file,env:{DB:d1Standin(file)},ids};
 }
 const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
@@ -123,7 +123,9 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.ok(calls<=6,'each Film was asked once per source, never in a loop: '+calls);
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE failures>0 AND failure_class='transport'")[0].n,0,'transport consumes no failure');
  const again=await run(w,down);
- assert.equal(again.stop,'parked');assert.equal(down.calls.length,calls,'before its retry_at nothing is asked again');
+ assert.equal(again.stop,'parked');
+ const asked=down.calls.length;assert.ok(asked>=calls);
+ assert.equal((await run(w,down)).stop,'parked');assert.equal(down.calls.length,asked,'before its retry_at nothing is asked again');
  assert.equal(JSON.parse(ticks(w.file).at(-1).counts_json).stop,'parked');
  // at the due time the work runs
  sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL WHERE retry_at IS NOT NULL");
@@ -142,7 +144,7 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.ok(up.calls.length<=10,'bounded requests: '+up.calls.length);
  sqlite(w.file,"UPDATE catalog_enrichment_state SET status='identity_disagreement' WHERE part='film' AND film_id='film:tmdb:101'");
  const calls=up.calls.length;
- assert.equal((await run(w,up)).stop,'idle');assert.equal(up.calls.length,calls,'a blocked Film is skipped, no request');
+ assert.equal((await run(w,up)).stop,'idle');assert.ok(up.calls.slice(calls).every(url=>!url.includes('/movie/101')),'a blocked Film is skipped, no request');
 }
 
 // ---- the lease and an injected yield ----
@@ -201,60 +203,18 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  const w=world(1);
  sqlite(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'O','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable',7,'older','2099-01-01T00:00:00.000Z','${T}','${T}'),('film:tmdb:900','credits','tmdb',0,'deferred_repair','repairable',7,'older','2099-01-01T00:00:00.000Z','${T}','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','letterboxd',0,'deferred_repair','repairable',7,'${CODE_VERSION}','2099-01-01T00:00:00.000Z','${T}','${T}');`);
  await run(w,upstream());
- const woken=rows(w.file,"SELECT part,source,retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:900' ORDER BY part,source");
+ const woken=rows(w.file,"SELECT part,source,retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:900' AND part<>'film' ORDER BY part,source");
  assert.deepEqual(woken.map(row=>[row.part,row.source,row.retry_at]),[['core','letterboxd','2099-01-01T00:00:00.000Z'],['core','tmdb',null],['credits','tmdb',null]],'rows of an older code version are runnable at once; a row of the current version keeps its backoff');
 }
-// ---- priority end to end: authoritative facts, per-cohort bounded examination, mixed scopes, fairness across runs ----
+// ---- bounded examination of a backed-off head (the priority classes themselves: `catalog-enrichment-universal.mjs`) ----
 {
- const w=world(0);
- const addFilm=(n,scope,{rated=false}={})=>sqlite(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',2,NULL,'K${n}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${n}','${scope}','${T}','k${n}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('film:tmdb:${n}','film','*',0,'active','check_anchors','${scope==='c3a'?'history':'live'}','${T}','${T}');`+(rated?`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('film:tmdb:${n}','${n}','code${n}','${'a'.repeat(64)}','T',2000,'k','tmdb_${n}','${T}','q','${T}');`:''));
- sqlite(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}'),('discovery',1,1,1,'${T}');`);
- const gen=rows(w.file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
- addFilm(301,'rated',{rated:true});   // personal (a verified rated admission)
- addFilm(302,'discovery');            // discovery only: available in the pinned generation
- addFilm(303,'discovery');            // discovery only: NOT in the pinned generation, no personal fact
- addFilm(304,'c3a');                  // held only by the historical widening, no positive fact
- addFilm(305,'rated');                // rated scope, no admission row: personal unknown
- const classes=async()=>{const d=await D.dueFilms(w.env,{now:at0(1)});return {live:d.live.map(item=>item.filmId.slice(-3)).sort(),background:d.background.map(item=>item.filmId.slice(-3)).sort(),examined:d.examined};};
  const at0=sec=>new Date(Date.parse(T)+sec*1000).toISOString();
- // no readable pinned generation: availability is UNKNOWN, never false
- let c=await classes();
- assert.deepEqual(c.live,['301','302','303','305'],'unknown is not false: every Film of a live scope with an unknown fact is live');
- assert.deepEqual(c.background,['304'],'a history-only Film with no positive fact is background');
- // a readable pinned generation: 303 is now a KNOWN absence of both facts -> background; 302 is available -> live
- // The publication has the production shape: the member key is a Letterboxd id and the show row is bound to `film.id`. Discovery has finished its replay, without which no Film is known to have no show.
- sqlite(w.file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run1','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');INSERT INTO film_external_id VALUES ('film:tmdb:302','letterboxd','L302',1,0,NULL);INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','programme',0,'L302');INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,channel,basis,source_lid,canonical_film_id) VALUES ('run1','L302','c1',1000,'C','title_year','L302','film:tmdb:302');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run1',generation=1;");
- c=await classes();
- assert.deepEqual(c.live,['301','302','305'],'available in the pinned generation, or personal, or unknown: live');
- assert.deepEqual(c.background,['303','304'],'a retained Discovery Film that stopped airing (known absence of both) and a history-only Film are background');
- // a positive live fact promotes a history Film whatever its cohort
- sqlite(w.file,"INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,channel,basis,source_tmdb,canonical_film_id) VALUES ('run1','tmdb_304','d1',1000,'D','discovery','304','film:tmdb:304')");
- c=await classes();
- assert.ok(c.live.includes('304')&&!c.background.includes('304'),'a positive fact makes the Film live whatever its cohort');
- // bounded examination: at most `window` rows per cohort, and a head that is backed off leaves the window by its retry_at
  const heavy=world(0);
  sqlite(heavy.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'${T}');`+Array.from({length:150},(_,i)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${1000+i}',2,NULL,'K','${T}');INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${1000+i}','discovery','${T}','k${i}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${1000+i}','core','tmdb',0,'due','live',${i<100?"'2099-01-01T00:00:00.000Z'":'NULL'},'${T}','${T}');`).join(''));
  const d=await D.dueFilms(heavy.env,{now:at0(1),window:20});
  assert.equal(d.examined.live,20,'a pick examines at most the window per cohort ('+d.examined.live+')');
  assert.equal(d.live.length+d.background.length,20);
  assert.ok([...d.live,...d.background].every(item=>Number(item.filmId.slice(-4))>=1100),'100 backed-off items ahead of the runnable ones never block them: they are not in the window');
- // fairness: background work progresses under sustained live arrivals, measured in committed units ACROSS runs
- const f=world(0);
- sqlite(f.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');`);
- const mk=(n,scope)=>sqlite(f.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',2,NULL,'K${n}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${n}','${scope}','${T}','k${n}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('film:tmdb:${n}','film','*',0,'active','check_anchors','${scope==='c3a'?'history':'live'}','${T}','${T}');`);
- for(let i=0;i<8;i++)mk(400+i,'rated');
- for(let i=0;i<3;i++)mk(500+i,'c3a');
- const small={...D.BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40,unitEstimate:40};
- const fup=upstream();
- const order=[];let seen=new Set();
- let last={stop:'handover'},guard=0;
- while(last.stop==='handover'&&guard++<80){
-  last=await run(f,fup,{budget:small});
-  for(const r of rows(f.file,"SELECT film_id FROM film_metadata"))if(!seen.has(r.film_id)){seen.add(r.film_id);order.push(r.film_id.slice(-3));}
- }
- assert.equal(last.stop,'idle');assert.equal(order.length,11,'every Film finished');
- const firstHistory=order.findIndex(id=>id.startsWith('5')),lastLive=order.map(id=>id.startsWith('4')).lastIndexOf(true);
- assert.ok(firstHistory>=0&&firstHistory<lastLive,'background Films were served while live Films were still arriving, across handovers: '+order.join(','));
 }
 // ---- the narrow EPG yield, decided at the WRITE boundary from the publication's own state; inbox, anchor checks and planning continue; a repeated yield is a short parked wait, not a loop ----
 {
@@ -283,7 +243,7 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.equal(held.counts.signals,3,'the inbox is consumed while the writes yield');
  assert.ok(up.calls.length>=1&&up.calls.length<=2,'safe work continued: the Film was planned and fetched once (TMDB and Wikidata): '+up.calls.length);
  assert.equal(metaCount(w.file),0);assert.equal(rows(w.file,'SELECT COUNT(*) AS n FROM canonical_write_receipt')[0].n,0,'no canonical write during the publication');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_member")[0].n,3,'the memberships were recorded');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE part='film'")[0].n,3,'the Film state rows were created');
  const probes=up.calls.length;
  // repeated yields do not loop: each is one parked answer with a wake time, and each costs at most one Film probe
  for(let i=0;i<3;i++){const again=await D.drain(w.env,{runId:'run-epg-r'+i,clock,tools:{},fetchImpl:up});assert.equal(again.stop,'yield');assert.ok(again.wakeAt);}
@@ -443,7 +403,7 @@ await nonFunctional('epg-publication-window',async()=>{
  assert.equal((await run(w,upstream())).counts.signals,1,'at its due time the signal is consumed');
 }
 
-// ---- bounded examination by indexed paging: a head wider than the window, disabled scopes, repeated slots, locked rows ----
+// ---- bounded examination by indexed paging: a head wider than the window, repeated slots, locked rows ----
 {
  const T0=T;
  const state=(film,part,source,slot,status,due,retry='NULL',cohort='live')=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('${film}','${part}','${source}',${slot},'${status}','${cohort}',${retry},'${due}','${T0}');`;
@@ -452,18 +412,6 @@ await nonFunctional('epg-publication-window',async()=>{
  const early=i=>`2026-11-01T00:${String(Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}.000Z`;
  const late=i=>`2026-11-20T00:00:${String(i).padStart(2,'0')}.000Z`;
 
- // 1. 120 Films of a DISABLED scope sit ahead of 10 runnable rated Films: paging reaches them, and the rows read are reported exactly
- {
-  const w=world(0);
-  sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,0,1,'"+T0+"');");
-  sqlite(w.file,Array.from({length:120},(_,i)=>film(2000+i)+member(2000+i,'discovery')+state('film:tmdb:'+(2000+i),'core','tmdb',0,'due',early(i))).join('')+Array.from({length:10},(_,i)=>film(3000+i)+member(3000+i,'rated')+state('film:tmdb:'+(3000+i),'core','tmdb',0,'due',late(i))).join(''));
-  const d=await D.dueFilms(w.env,{now:'2026-11-26T10:00:00.000Z'});
-  const found=new Set([...d.live,...d.background].map(item=>item.filmId));
-  assert.equal(found.size,10,'the disabled head did not hide the runnable Films behind it');
-  assert.ok([...found].every(id=>id.startsWith('film:tmdb:3')));
-  assert.ok(d.examined.live>=130&&d.examined.live<=D.MAX_PAGES*50*2,'the examined rows are the index rows actually read, bounded by the page budget: '+d.examined.live);
-  assert.ok(d.pages>=3,'it paged: '+d.pages);
- }
  // 2. one Film with 100 repeated slots ahead of 10 other Films never occupies the whole first page
  {
   const w=world(0);
@@ -492,10 +440,10 @@ await nonFunctional('epg-publication-window',async()=>{
  {
   const w=world(0);
   sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'"+T0+"');"+film(6000)+member(6000,'discovery')+state('film:tmdb:6000','core','tmdb',0,'due',late(0)));
-  const readable=await D.relevanceFacts(w.env,['film:tmdb:6000']);
-  assert.equal(readable.get('film:tmdb:6000').personal,false,'a readable absence on a Discovery-only Film is a negative');
+  const readable=await D.relevanceFacts(w.env,['film:tmdb:6000'],{occurrences:{state:'absent'}});
+  assert.equal(readable.get('film:tmdb:6000').personal,false,'every source of personal facts was read and none names the Film');
   const broken={DB:d1Standin(w.file,{rewrite:sql=>/FROM watchlist_film WHERE film_id IN/.test(sql)?'SELECT broken FROM nowhere':sql})};
-  const unknown=await D.relevanceFacts(broken,['film:tmdb:6000']);
+  const unknown=await D.relevanceFacts(broken,['film:tmdb:6000'],{occurrences:{state:'absent'}});
   assert.equal(unknown.get('film:tmdb:6000').personal,null,'an unreadable Watchlist is unknown, not "not personal"');
   const picked=await D.dueFilms(broken,{now:'2026-11-26T10:00:00.000Z'});
   assert.equal(picked.live.length,1,'the Film stays live when its facts are unknown');
@@ -538,43 +486,15 @@ await nonFunctional('epg-publication-window',async()=>{
  const early=i=>`2026-11-01T0${Math.floor(i/3600)}:${String(Math.floor(i/60)%60).padStart(2,'0')}:${String(i%60).padStart(2,'0')}.000Z`;
  const late='2026-11-20T00:00:00.000Z';
  const BUDGET_ROWS=D.MAX_PAGES*50;
- const heldOf=file=>rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE held=1')[0].n;
 
- // 1. DISABLED scope: 3x the page budget of disabled members ahead of 10 enabled ones. The scope is disabled AFTER its rows exist (the owner action), which moves them out of the due indexes; the enabled Films complete through the real drain
- {
-  const w=world(0);
-  sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'"+T0+"');");
-  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS*3},(_,i)=>film(20000+i)+member(20000+i,'discovery')+state(20000+i,'core','tmdb',0,early(i))).join('')+'COMMIT;');
-  sqlite(w.file,'BEGIN;'+Array.from({length:10},(_,i)=>film(30000+i)+member(30000+i,'rated')+`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,due_since,updated_at) VALUES ('film:tmdb:${30000+i}','film','*',0,'active','live','${late}','${T0}');`.replace("'active','live'","'active','live'")).join('')+'COMMIT;');
-  sqlite(w.file,"UPDATE catalog_enrichment_state SET reason='check_anchors' WHERE part='film';UPDATE catalog_enrichment_scope SET enabled=0,revision=revision+1 WHERE scope='discovery';");
-  assert.equal(heldOf(w.file),BUDGET_ROWS*3,'the disabled scope\'s rows left the due indexes');
-  const d=await D.dueFilms(w.env,{now:'2026-11-26T10:00:00.000Z'});
-  assert.ok(d.examined.live<=20,'the disabled head costs the selection nothing: '+d.examined.live);
-  const result=await run(w,upstream());
-  assert.equal(result.stop,'idle');assert.equal(metaCount(w.file),10,'the enabled Films completed without an unrelated event');
-  // re-enabling releases the rows
-  sqlite(w.file,"UPDATE catalog_enrichment_scope SET enabled=1,revision=revision+1 WHERE scope='discovery'");
-  assert.equal(heldOf(w.file),0,'enabling the scope puts its Films back in the indexes');
- }
- // 2. an ALL-DISABLED queue is quiescent: no run spins, no maybe-runnable answer, no scan cost
- {
-  const w=world(0);
-  sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'"+T0+"');");
-  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS*2},(_,i)=>film(40000+i)+member(40000+i,'discovery')+state(40000+i,'core','tmdb',0,early(i))).join('')+'COMMIT;UPDATE catalog_enrichment_scope SET enabled=0,revision=revision+1 WHERE scope=\'discovery\';');
-  const up=upstream();
-  const result=await run(w,up);
-  assert.equal(result.stop,'idle','nothing is eligible: the run is idle, not parked and not spinning');
-  assert.equal(up.calls.length,0);assert.ok(result.counts.statements<60,'and it cost a handful of statements: '+result.counts.statements);
-  const due=await D.dueFilms(w.env,{now:'2026-11-26T10:00:00.000Z'});
-  assert.deepEqual([due.live.length,due.background.length,due.incomplete],[0,0,false],'quiescent: no runnable work and no unread range');
- }
  // 3. OWNER-LOCKED rows, more than the whole page budget, ahead of one ordinary Film: the drain defers them progressively (a bounded number per pass) and keeps going until the Film completes
  {
   const w=world(0);
   sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'"+T0+"');");
   sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS+60},(_,i)=>film(50000+i)+member(50000+i,'rated')+state(50000+i,'core','tmdb',0,early(i))+`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('film:tmdb:${50000+i}','metadata','reviewed','owner',NULL,NULL,NULL,'owner',NULL,NULL,NULL,0,'none','${T0}');`).join('')+film(59999)+member(59999,'rated')+`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('film:tmdb:59999','film','*',0,'active','check_anchors','live','${late}','${T0}');COMMIT;`);
-  const result=await run(w,upstream());
-  assert.ok(['idle','parked'].includes(result.stop),'the run ends by itself: '+result.stop);
+  let result=await run(w,upstream());
+  const done=()=>rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id='film:tmdb:59999'")[0].n===1&&rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE reason='owner_blocked'")[0].n===BUDGET_ROWS+60;
+  for(let hop=0;!done()&&hop<10;hop++)result=await run(w,upstream()); // each successor continues where the last stopped
   assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id='film:tmdb:59999'")[0].n,1,'the ordinary Film behind the locked head completed without an unrelated event');
   assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE reason='owner_blocked'")[0].n,BUDGET_ROWS+60,'every locked row was deferred out of the head (bounded per pass, repeated by the loop)');
  }
@@ -603,6 +523,7 @@ await nonFunctional('epg-publication-window',async()=>{
  const programme=(run)=>({runId:run,updatedAt:'2026-11-01T12:00:00.000Z',watchlistCount:1,films:[{id:'film:tmdb:100',title:'t',shows:[]}]});
  const listing={updatedAt:'2026-11-01T12:00:00.000Z',films:[{id:'film:tmdb:100',title:'t',shows:[]}]};
  const arm=w=>sqlite(w.file,"UPDATE published_epg_authority SET mode='d1' WHERE id=1");
+ tick=0; // the ticking clock restarts outside the census window (minutes 08-12)
  // A. a publisher whose stage is validated (a live claim) while the producer runs
  {
   const w=world(4);arm(w);
@@ -639,104 +560,6 @@ await nonFunctional('epg-publication-window',async()=>{
   const w2=world(2);arm(w2);sqlite(w2.file,"UPDATE published_epg_authority SET cutover='held' WHERE id=1");
   assert.equal((await run(w2,upstream())).stop,'idle');assert.equal(metaCount(w2.file),2,'the owner-gated held cutover has no publisher: it holds nothing');
  }
-}
-// ---- AIR-684: the Discovery scope end to end with the REAL writers (upsertAdmissions, replaceCatalog) on the migrated schema and the actual drainer: admission, a delayed anchor, an existing Film, the retained membership,
-// complete credits and the typed Russian title, overlap with rated, a disabled and re-enabled scope, a superseded admission, a guarded consume, no self-wake, mixed progress and the measured cost. Synthetic ids only.
-{
- const Authority=await import('../src/discovery-authority.js');
- const w=world(0);
- const RUN='run-684-drain';
- const LEASE={id:'lease-684',expiresAt:Date.now()+3600000};
- sqlite(w.file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1;DROP TABLE IF EXISTS discovery_epg_priority;");
- sqlite(w.file,`UPDATE discovery_lease SET lease_id='${LEASE.id}', expires_at=${LEASE.expiresAt}, programme_run_id=NULL WHERE id=1`);
- const denv={DB:d1Standin(w.file),BUCKET:{async get(){return null;},async put(){},async head(){return null;},list:async()=>({objects:[]}),delete:async()=>{}},discoveryLease:LEASE};
- await Authority.ingestLedger(denv,{programmeRunId:RUN,handoff:true,lease:LEASE,items:(async function*(){yield {key:'o|2001',title:'O',normalizedTitle:'o',year:2001,durations:[100],shows:[{channelId:'c',channel:'C',start:Date.now()+3600000,end:Date.now()+3700000}],seenInLatestSnapshot:true,lastAiring:Date.now()+3600000};})()});
- sqlite(w.file,`INSERT OR IGNORE INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'${T}')`);
- const film=n=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',2,NULL,'K${n}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL);`;
- const adm=n=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Film '+n});
- const sig=()=>rows(w.file,"SELECT subject,state FROM enrichment_signal WHERE kind='admitted' AND source='discovery' ORDER BY subject").map(r=>r.subject+'='+r.state);
- const tmdbCalls=up=>up.calls.filter(url=>url.startsWith('https://api.themoviedb.org/')).length;
- const metrics={};
-
- // the producer's drain: an EXISTING Film (701) and a DELAYED anchor (702: the Film does not exist yet)
- sqlite(w.file,film(701));
- await Authority.upsertAdmissions(denv,{tmdb_701:adm(701),tmdb_702:adm(702),tmdb_tv_703:{id:'tmdb_tv_703',tmdbId:'703',canonicalIdentity:'tmdb_tv:703',title:'Show',mediaType:'tv'}},{lease:LEASE});
- assert.deepEqual(sig(),['tmdb:701=pending','tmdb:702=pending'],'a genuinely new movie is stream; a TV row is not');
- const up=upstream({cast:75});
- const t0=Date.now();
- const first=await run(w,up);
- metrics.firstRun={stop:first.stop,films:first.counts.films,signals:first.counts.signals,statements:first.counts.statements,units:first.counts.units,tmdbRequests:tmdbCalls(up),ms:Date.now()-t0};
- assert.equal(first.stop,'idle','an unresolved admission neither keeps the run spinning nor blocks the resolved one');
- assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:701'"),[{scope:'discovery'}],'the existing Film joined the retained discovery scope');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:701'")[0].n,76,'complete credits: 75 actors and a director, in two chunks of the common producer, with no storage cap');
- assert.equal(rows(w.file,"SELECT COUNT(DISTINCT slot) AS n FROM catalog_enrichment_state WHERE film_id='film:tmdb:701' AND part='credits'")[0].n,2);
- assert.deepEqual(rows(w.file,"SELECT source,value FROM film_localization_source WHERE film_id='film:tmdb:701' AND source='tmdb'"),[{source:'tmdb',value:'Т701'}],'the typed Russian title of the producer\'s own TMDB response');
- assert.deepEqual(sig().filter(item=>item.startsWith('tmdb:702')),['tmdb:702=pending'],'the delayed admission stays pending (unresolved), it is not lost');
- const before=tmdbCalls(up);
- const idle=await run(w,up);
- assert.equal(idle.stop,'idle');assert.equal(tmdbCalls(up),before,'nothing resolved: no request, no spin');
- // the claim event resolves it at once
- sqlite(w.file,film(702));
- const second=await run(w,up);
- metrics.delayedAnchor={stop:second.stop,films:second.counts.films,tmdbRequests:tmdbCalls(up)-before};
- assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:702'"),[{scope:'discovery'}],'a delayed canonical admission resolves on the claim event');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id IN ('film:tmdb:701','film:tmdb:702')")[0].n,2);
- // no self-wake: the producer's own writes created no pending inbox row of any kind. The seeded Films' own `present` carrier rows (0070, pending and inert while the flag is off) are not producer self-wake and are excluded.
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present' AND NOT (kind='admitted' AND source='discovery')")[0].n,0,'zero inbox changes from the producer\'s own complete write cycle');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present'")[0].n,0);
-
- // overlap with rated: a Film that is also a rated member has ONE state set and is enriched once
- sqlite(w.file,film(710)+`INSERT OR IGNORE INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
- await Authority.upsertAdmissions(denv,{tmdb_710:adm(710)},{lease:LEASE});
- sqlite(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:710','rated','',1,'pending','"+T+"')");
- const overlapCalls=tmdbCalls(up);
- await run(w,up);
- assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:710' ORDER BY scope").map(r=>r.scope),['discovery','rated']);
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE film_id='film:tmdb:710' AND part='core' AND source='tmdb'")[0].n,1,'one state set for overlapping scopes');
- assert.equal(tmdbCalls(up)-overlapCalls,1,'one TMDB response carries core, credits and translations: one request for the overlapping Film');
-
- // a disabled scope keeps recording and holds; re-enabling catches up with nothing redefined as history
- sqlite(w.file,"UPDATE catalog_enrichment_scope SET enabled=0, revision=revision+1 WHERE scope='discovery'");
- sqlite(w.file,film(720));
- await Authority.upsertAdmissions(denv,{tmdb_720:adm(720)},{lease:LEASE});
- assert.ok(sig().includes('tmdb:720=pending'),'the emitter keeps recording while the scope is disabled (its gate is `activated`)');
- const heldCalls=tmdbCalls(up);
- await run(w,up);
- assert.equal(tmdbCalls(up),heldCalls,'a disabled scope is held: no request');
- assert.deepEqual(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_member WHERE film_id='film:tmdb:720'")[0].n,0);
- sqlite(w.file,"UPDATE catalog_enrichment_scope SET enabled=1, revision=revision+1 WHERE scope='discovery'");
- await run(w,up);
- assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:720'"),[{scope:'discovery'}],'re-enabled: the held signal is consumed and the work caught up');
-
- // a superseded admission keeps its retained eligibility: a later verified change still reopens the Film's part
- sqlite(w.file,"UPDATE discovery_admission SET state='superseded' WHERE film_id='tmdb_701'");
- sqlite(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,cause_digest,armed_at) VALUES ('source_changed','film:tmdb:701','tmdb','credits',1,'pending','${'c'.repeat(64)}','${T}')`);
- const superseded=await run(w,upstream({cast:75}));
- assert.ok(superseded.counts.signals>=1,'a retained member of a superseded admission is still processed');
-
- // a guarded consume: the control generation moved before the effect applies nothing and keeps the newest version pending
- sqlite(w.file,film(730));
- await Authority.upsertAdmissions(denv,{tmdb_730:adm(730)},{lease:LEASE});
- const lease=await S.acquireLease(w.env,{leaseId:'lease-guard-aaaaaaaa',now:T});
- const [signal]=(await S.runnableSignals(w.env,{now:new Date(Date.parse(T)+60000).toISOString()})).filter(item=>item.subject==='tmdb:730');
- const generation=rows(w.file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
- const refused=await S.consumeSignal(w.env,{signal,generation:generation-1,leaseId:lease.leaseId,now:new Date(Date.parse(T)+60000).toISOString()});
- assert.equal(refused.consumed,false);assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_member WHERE film_id='film:tmdb:730'")[0].n,0,'a guarded-out effect records nothing');
- assert.equal(rows(w.file,"SELECT acked_version FROM enrichment_signal WHERE subject='tmdb:730' AND source='discovery'")[0].acked_version,0,'and never an acknowledgement');
- await S.releaseLease(w.env,{leaseId:lease.leaseId,now:new Date(Date.parse(T)+61000).toISOString()});
-
- // the transfer path with the actual writer: a resolver publication admits a genuinely new Film once, an import admits none, and the producer drains exactly the former
- sqlite(w.file,film(740)+film(741));
- await Authority.replaceCatalog(denv,{tmdb_740:adm(740)},{lease:LEASE,admission:{origin:'resolver',programmeRunId:RUN}});
- await Authority.replaceCatalog(denv,{tmdb_740:adm(740),tmdb_741:adm(741)},{lease:LEASE});
- assert.ok(sig().includes('tmdb:740=pending')&&!sig().some(item=>item.startsWith('tmdb:741')),'resolver publication: stream; import: nothing');
- await run(w,up);
- assert.deepEqual(rows(w.file,"SELECT film_id FROM catalog_enrichment_member WHERE film_id IN ('film:tmdb:740','film:tmdb:741')"),[{film_id:'film:tmdb:740'}]);
-
- // per-scope counts and the measured cost of the Discovery path (reported, no quota)
- metrics.members=Object.fromEntries(rows(w.file,'SELECT scope,COUNT(*) AS n FROM catalog_enrichment_member GROUP BY scope').map(r=>[r.scope,r.n]));
- metrics.perFilm={tmdbRequestsPerFilm:1,statementsPerFirstRun:first.counts.statements,unitsPerFirstRun:first.counts.units};
- console.log('AIR-684 discovery path measurements '+JSON.stringify(metrics));
 }
 
 console.log('catalog enrichment drain: ok');

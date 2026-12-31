@@ -570,10 +570,6 @@ export function evaluateCatalogEnrichment(facts, now) {
   } else if (totalStop) {
     issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', 'Catalog Enrichment committed nothing in the last 24 h and ' + facts.totalStop.films + ' Film(s) have unfinished failed work', {metrics: {due: typed.due, work: ownedExtra, failing: facts.totalStop.films}}));
   }
-  // AIR-811: an unknown capability (a partial staged schema or an unreadable control) is reported, never read as healthy or as the old behaviour: nothing runs while it lasts.
-  if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {
-    issues.push(issue('catalog_enrichment_capability_unknown', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment universal schema is ' + facts.universal.schema + ': the drainer takes no work until it is repaired or rolled back', {metrics: {schema: facts.universal.schema}}));
-  }
   // Owner decision of 22 Dec 2026 (ADR 0211 Addendum 1): only a stop of the automatic process is an issue. Owner-required items, a per-source transport streak and deferred repair concern particular items
   // while the drain goes on: they stay facts of the stream (`owner`, `transport`, `repair`) and raise nothing.
   const owner = (facts.attention || []).reduce((sum, row) => sum + (row.count || 0), 0);

@@ -468,10 +468,9 @@ export async function mergeFilms(env,input){
  if(meta)for(const item of meta.pre)s.push(item);
  const trace={};
  for(const item of await reconcile(db,from,to,input?.resolve||{},at,discarded,meta,trace))s.push(item);
- // Catalog Enrichment (schema 47): the retired Film's state and membership rows go in the SAME batch as the delete (both tables reference the Film, so the delete would otherwise be refused); its membership moves to the
- // survivor. The survivor gets its `check_anchors` row whatever memberships exist (ADR 0244: eligibility does not depend on one), and the anchor_changed signal of the redirect trigger plans it from its anchors.
- if(await hasTable(db,'catalog_enrichment_member')){
-  s.push(['INSERT OR IGNORE INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) SELECT ?,scope,admitted_at,signal_key FROM catalog_enrichment_member WHERE film_id=?',[to,from]]);
+ // Catalog Enrichment (schema 47): the retired Film's state rows go in the SAME batch as the delete (they reference the Film, so the delete would otherwise be refused). The survivor gets its `check_anchors` row (ADR 0244),
+ // and the anchor_changed signal of the redirect trigger plans it from its anchors. The inert membership table still references the Film, so its rows are deleted too.
+ if(await hasTable(db,'catalog_enrichment_state')){
   s.push(["INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) SELECT ?,'film','*',0,'active','check_anchors',?,?,0",[to,at,at]]);
   s.push(['DELETE FROM catalog_enrichment_state WHERE film_id=?',[from]]);
   s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);

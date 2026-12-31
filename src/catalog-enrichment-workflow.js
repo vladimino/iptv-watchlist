@@ -10,7 +10,7 @@
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
 import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
-import {readControl,readUniversal} from './catalog-enrichment-store.js';
+import {readControl} from './catalog-enrichment-store.js';
 import {raisedPace,timerSleep} from './d1-pacing.js';
 import {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked} from './catalog-enrichment-episode-d1.js';
 
@@ -50,11 +50,9 @@ export async function recheckVerdict(env,{clock,requireRetired}){
 }
 // The boolean form the reconcile and the offline callers use: only 'runnable' is runnable.
 async function recheckRunnable(env,opts){return await recheckVerdict(env,opts)==='runnable';}
-// Runnable work with the capability distinguished: an unreadable or malformed capability is 'unknown' (`hasRunnableWork` answers false for it, which a park or an idle answer must not take for "nothing runnable").
+// The verdict form of the same question.
 async function runnableVerdict(env,{now}){
- const state=await readUniversal(env);
- if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
- return await hasRunnableWork(env,{now,state})?'runnable':'idle';
+ return await hasRunnableWork(env,{now})?'runnable':'idle';
 }
 
 export const RUN_PROJECTION='catalog_enrichment_run';
@@ -145,7 +143,7 @@ async function sendKick(env,id,now){
  catch{return false;} // the instance is not running: no live owner
 }
 
-// Is there RUNNABLE work now? ONE definition shared with the drain pick (`hasRunnableWork`): a runnable signal, a merged-away `present` row, a due catch-up page, a due Film (the universal predicate while the flag is on), an addressed
+// Is there RUNNABLE work now? ONE definition shared with the drain pick (`hasRunnableWork`): a runnable signal, moot signals, a due catch-up page, a due Film, an addressed
 // obligation or a code-version repair wake. Held, unresolved, backed-off and deferred items are not runnable, so they can neither keep a run spinning nor cancel a park. A stream that stopped at its page budget is "maybe runnable":
 // the run it starts laps the range. `reader` overrides the registered occurrence reader (offline tests only).
 export async function hasRunnable(env,{now,reader}){
