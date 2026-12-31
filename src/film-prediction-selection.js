@@ -336,8 +336,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // ---- the keyset page: one statement, bounded rows -------------------------------------------------------------------------------------------------------------------------------------------------
  // kind 'ordinary': ready, possibly needs work, not recovery-denied (the anti-join of decision 6), ordered by the common key. kind 'recovery': ready and denied, ordered by (cohort, common key).
  const SEGMENTS={
-  hot:{driver:'hot',filter:'tier=0'},member:{driver:'member',filter:'tier=1'},all:{driver:'all',filter:'1=1'},
-  recovery:{driver:'recovery',filter:'1=1'},recoveryAll:{driver:'all',filter:'1=1'},
+  hot:{driver:'hot',filter:'tier=0'},member:{driver:'member',filter:'tier=1'},members:{driver:'member',filter:'member=1'},all:{driver:'all',filter:'1=1'},
+  recovery:{driver:'recovery',filter:'1=1'},memberRecovery:{driver:'recovery',filter:'member=1'},recoveryAll:{driver:'all',filter:'1=1'},
  };
  async function page(active,kind,after,limit,segment=null){
   const recovery=kind==='recovery';
@@ -425,10 +425,12 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   };
  };
  const partitionCursor=part=>row=>part.known?[row.k6,row.discovered_ms,row.film_id]:[row.discovered_ms,row.film_id];
- async function* stream(active,kind,counters,retain){
+ async function* stream(active,kind,counters,retain,only){
   // the units of one stream, in strict category order; a unit whose driver provider is not configured is empty by definition and costs no statement
   const keyset=segment=>({read:(after,limit)=>page(active,kind,after,limit,segment),cursor:row=>cursorOf(row,kind)});
-  const units=kind==='recovery'?(P.recovery?[keyset(SEGMENTS.recovery)]:[]):[...(P.hot?[keyset(SEGMENTS.hot)]:[]),...(P.membership?[keyset(SEGMENTS.member)]:[]),...coldPartitions().map(part=>({read:partitionFetch(active,part),cursor:partitionCursor(part)}))];
+  // `only:'watchlist'`: current members alone, Hot ones first by the common key; without a membership relation nothing is selected
+  const units=only==='watchlist'?(!P.membership||kind==='recovery'&&!P.recovery?[]:[keyset(kind==='recovery'?SEGMENTS.memberRecovery:SEGMENTS.members)])
+   :kind==='recovery'?(P.recovery?[keyset(SEGMENTS.recovery)]:[]):[...(P.hot?[keyset(SEGMENTS.hot)]:[]),...(P.membership?[keyset(SEGMENTS.member)]:[]),...coldPartitions().map(part=>({read:partitionFetch(active,part),cursor:partitionCursor(part)}))];
   const groupOf=row=>JSON.stringify([kind==='recovery'?row.cohort_ms:null,row.tier,row.k2,row.k3,row.k4,row.k5]);
   let group=null,held=[];
   const release=function*(){for(const item of held)yield item;held=[];};
@@ -473,7 +475,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  const newCounters=()=>({pages:0,examined:0,rejected:0,unknown:0,peakHeld:0,heldDropped:0,frontierEmpty:false,candidateUnknown:[]});
 
  // ---- composition (decision 6, R2 and M2) -----------------------------------------------------------------------------------------------------------------------------------------------------------
- async function select({size,context,budget:allowance={}}={}){
+ async function select({size,context,budget:allowance={},only=null}={}){
+  if(only!==null&&only!=='watchlist')throw new SelectionError('invalid_scope');
   const active=activeOf(context);
   if(!Number.isInteger(size)||size<1)throw new SelectionError('invalid_size');
   stats.statements=0;stats.rows=0;budget.statements=Number.isInteger(allowance.statements)?allowance.statements:Infinity;
@@ -483,7 +486,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   // a Film appears at most once in a manifest (decision 6, rule 4): a repeat from a key or category that moved between pages is an inconsistent read, not something to drop and call exhausted
   const claimed=new Set();
   const claim=id=>{if(claimed.has(id))throw new SelectionError('inconsistent_read',id+' appeared twice in one traversal');claimed.add(id);};
-  const recoveryStream=stream(active,'recovery',recoveryCounters,size);
+  const recoveryStream=stream(active,'recovery',recoveryCounters,size,only);
   // an unprovable migration class inside the recovery order ends the traversal unknown, exactly as in the ordinary order
   const recoveryNext=async()=>{
    const next=await recoveryStream.next();
@@ -500,7 +503,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   }catch(error){limited=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   const slots=size-takenRecovery.length,cap=migrationShare(slots);
   let migration=0;
-  const ordinaryStream=stream(active,'ordinary',ordinaryCounters,size);
+  const ordinaryStream=stream(active,'ordinary',ordinaryCounters,size,only);
   if(!limited){
    try{
     // 2. one ranked ordinary fill, migration and non-migration together, the migration share limiting only competition.
@@ -529,7 +532,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   // Holder mode: a Film whose current credits/input are unproven is not ready, and the frontier is not exhausted while one exists.
   const holderUnprovenCurrent=async()=>{
    if(creditsCompare!=='holder'||!P.basis)return [];
-   const {text,binds}=factsCte(active);
+   if(only&&!P.membership)return [];
+   const {text,binds}=factsCte(active,only?'member':'all');
    return (await run(`${text}\nSELECT film_id FROM r WHERE eligible=1 AND model_input_ready=0 AND (cb_credits_state IS NULL OR cb_credits_state NOT IN ('present','missing')) ORDER BY film_id LIMIT ?`,[...binds,Math.max(size,1)])).map(row=>row.film_id);
   };
   if(frontierEmpty&&limited)outcome=limited;
@@ -548,7 +552,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   // typed unknown ELIGIBILITY (ADR 0245 decision 4): a Film whose eligibility the provider cannot yet decide is not a known exclusion, so a traversal that found nothing more is NOT exhausted while one exists.
   // It withholds that claim only: such a Film is never ready, the ids already selected are unaffected, and `blockedBy` tells the caller so.
   let blockedBy=null;
-  if(outcome==='exhausted'&&/eligibility_unknown/.test(P.admission.sql)){
+  // a bounded selection answers for its own Films only: an undecided Film outside them is not its concern
+  if(outcome==='exhausted'&&!only&&/eligibility_unknown/.test(P.admission.sql)){
    try{
     const unknownRows=await run(`SELECT film_id FROM (${P.admission.sql}) WHERE eligibility_unknown=1 ORDER BY film_id LIMIT ?`,[...P.admission.binds,Math.max(size,1)]);
     if(unknownRows.length){outcome='unknown';blockedBy='eligibility';for(const item of unknownRows)unknownFilms.push(item.film_id);reasons.push('eligibility_unknown: '+unknownRows[0].film_id);}

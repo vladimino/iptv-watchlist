@@ -2634,6 +2634,8 @@ function resolveManifestSize(body){
 function validateBatchStartBody(body){
  if(!isObject(body)||body.scope!=='watchlist_all'||(body.mode!==undefined&&body.mode!=='queued'))return json({error:'Invalid scope or mode'},400);
  if(body.trigger!==undefined&&body.trigger!=='scheduled'&&body.trigger!=='manual')return json({error:'Invalid trigger'},400);
+ // the executor's temporary first-pass bound (PREDICTION_EXECUTOR_SCOPE); the scope name stays `watchlist_all`, which bounds nothing
+ if(body.only!==undefined&&body.only!=='watchlist')return json({error:'Invalid only'},400);
  if(body.capacity!==undefined&&(!isObject(body.capacity)||body.capacity.remainingPercent!==undefined&&(!Number.isFinite(body.capacity.remainingPercent)||body.capacity.remainingPercent<0||body.capacity.remainingPercent>100)))return json({error:'Invalid capacity'},400);
  if(body.dryRun!==undefined&&typeof body.dryRun!=='boolean')return json({error:'Invalid dryRun'},400);
  if(body.invocationKey!==undefined&&(typeof body.invocationKey!=='string'||!INVOCATION_KEY_PATTERN.test(body.invocationKey)))return json({error:'Invalid invocationKey'},400);
@@ -2677,7 +2679,7 @@ function batchStartAnswer(fields){
 const batchBytes=value=>new TextEncoder().encode(JSON.stringify(batchStartAnswer(value))).length;
 // ADR 0188. A keyed real start (invocationKey present, not a dry run) claims the runner lease before its heavy preflights and joins its own live run when the same invocation repeats the
 // start. A start without a key, and every dry run, takes the unchanged path. The key is reduced to a hash here and never travels further: no log, row or diagnostic carries it.
-const startArgsOf=body=>({scope:body.scope,mode:body.mode||'queued',trigger:body.trigger==='scheduled'?'scheduled':'manual',manifestSize:resolveManifestSize(body).size,capacity:body.capacity||null});
+const startArgsOf=body=>({scope:body.scope,mode:body.mode||'queued',trigger:body.trigger==='scheduled'?'scheduled':'manual',manifestSize:resolveManifestSize(body).size,capacity:body.capacity||null,...(body.only?{only:body.only}:{})});
 const claimConverted=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old,now)=>old.phase==='claim'?{value:{...old,phase:'run',heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL}}:{refuse:{status:'owned'}});
 // ADR 0193 retired (AIR-835 / P14, ADR 0245 decision 10). The deferred start, its receipts and its Workflow preparation no longer exist: nothing creates an instance of
 // `iptv-prediction-start`. The Workflow class and binding stay only because deleting a Cloudflare Workflow definition is a separate owner-gated operation; this entry is an inert tombstone with no
@@ -2906,7 +2908,7 @@ async function filmBatchStart(env,body,requestId){
  const runId=crypto.randomUUID(),runtime=await filmRuntime(env),{runner,repository,context,profile}=runtime;
  const pin={hash:profile.profileHash,version:profile.version};
  const invocation={task:body.taskId??'manual',argumentHash:await contentHash(startArgsOf(body)),parts:{index:1,total:1},readiness:'ready'};
- const args={runId,size:sized.size,context,profile:pin,trigger,invocation};
+ const args={runId,size:sized.size,context,profile:pin,trigger,invocation,...(body.only?{only:body.only}:{})};
  if(dryRun){
   const out=await runner.start({...args,dryRun:true});
   if(!out.ok)return filmRefusalAnswer(out);
@@ -3069,11 +3071,11 @@ function predictionExecutorPorts(env){
   const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
   return response.json();
  };
- const shadowPlan=async(size,offset=0)=>{
+ const shadowPlan=async(size,offset=0,only=null)=>{
   const serving=await filmServing(env);
   if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
   const runtime=await filmRuntime(env),{runner,context,profile}=runtime;
-  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
+  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true,...(only?{only}:{})});
   if(!out.ok)return {status:'blocked',reason:out.refusal};
   const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.slice(offset,offset+size).map(entry=>part(out.manifest,'film',entry.filmId)));
   return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};

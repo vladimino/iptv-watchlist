@@ -125,6 +125,28 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.deepEqual(unmap((await w.planner.select({size:5,context:w.context})).ids),['h3','cold']);
 }
 
+// 9a. AIR-1282: `only:'watchlist'` takes current members alone, Hot members first; a Hot or cold non-member is never taken, and an exhausted bound stays exhausted.
+{
+ const rows=[R('hotOther',{cat:'hot'}),{...R('hotMember',{cat:'hot'}),membership:'watchlist'},R('w1',{cat:'watchlist'}),R('done',{cat:'watchlist',need:null}),R('cold',{cat:'not_watched'}),
+  R('recOther',{cat:'not_watched',need:null,recovery:{cohortAt:T-DAY}}),R('recMember',{cat:'watchlist',need:null,recovery:{cohortAt:T-DAY}})];
+ const w=world(rows),all=unmap((await w.planner.select({size:10,context:w.context})).ids);
+ assert.ok(all.includes('hotOther')&&all.indexOf('hotOther')<all.indexOf('w1'),'without the bound Watchlist is not first: '+all);
+ const out=await w.planner.select({size:10,context:w.context,only:'watchlist'});
+ assert.deepEqual([unmap(out.ids),out.outcome,unmap(out.recovery)],[['recMember','hotMember','w1'],'exhausted',['recMember']]);
+ assert.deepEqual(unmap((await w.planner.select({size:2,context:w.context,only:'watchlist'})).ids),['recMember','hotMember']);
+ assert.equal(w.calls.writes,0);
+ await assert.rejects(w.planner.select({size:1,context:w.context,only:'hot'}),{code:'invalid_scope'});
+ // no membership relation: nothing is taken, never the whole catalog
+ const {membership,...providers}=PROVIDERS,blind=world(rows,P0.CTX,{providers});
+ assert.deepEqual((await blind.planner.select({size:10,context:blind.context,only:'watchlist'})).ids,[]);
+}
+// 9b. A bounded selection of migration Films beyond the share cap still drains every member, and a non-member never fills the free share.
+{
+ const rows=[...[1,2,3,4,5].map(n=>R('m'+n,{cat:'watchlist',migration:true,need:'refresh'})),R('other',{cat:'not_watched'})];
+ const w=world(rows),out=await w.planner.select({size:5,context:w.context,only:'watchlist'});
+ assert.deepEqual([unmap(out.ids).sort(),out.outcome],[['m1','m2','m3','m4','m5'],'filled']);
+}
+
 // 10. The module is reachable only through the P17e bundle wiring and the runtime assembly, and it contains no write statement and no R2 or network call.
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
