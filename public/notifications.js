@@ -54,7 +54,7 @@ const Notifications=(()=>{
  }
  // The permanent Film page by film.id; a Person page by its canonical id (ADR 0271 decision 1: never by name).
  const filmHref=id=>/^film:[\x21-\x7e]{1,200}$/.test(String(id))?ReturnHome.filmPath(id):null;
- const personHref=id=>/^person:.{1,300}$/.test(String(id))?ReturnHome.personPath(id):null;
+ const personHref=person=>/^person:.{1,300}$/.test(String(person?.id))?ReturnHome.personPath(person.id,person.path):null;
  const personName=person=>typeof person?.name==='string'&&person.name.trim()?person.name.trim():'Имя неизвестно';
 
  // ADR 0322: a number of days only between two known ends with every day between them covered; a first known airing is not «never shown before».
@@ -69,7 +69,7 @@ const Notifications=(()=>{
  const GROUP_TITLES={anticipated:'Особо жду',find:'Исключительные находки',rare:'Редкий гость',rare_find:'Редкие находки'};
  const groupTitle=group=>group.kind==='person'?personName(group.person):GROUP_TITLES[group.kind]||GROUP_TITLES.find;
  function groupNameHtml(group){
-  const href=group.kind==='person'?personHref(group.person?.id):null,text=escape(groupTitle(group));
+  const href=group.kind==='person'?personHref(group.person):null,text=escape(groupTitle(group));
   return icon(group.kind)+(href?`<a href="${escape(href)}">${text}</a>`:`<span>${text}</span>`);
  }
  // What a row says beyond its group: the other reasons of the Film, the predicted rating of a find, and that a reason came later (ADR 0291 decision 4).
@@ -80,7 +80,7 @@ const Notifications=(()=>{
   if(group.kind==='rare'||group.kind==='rare_find')parts.push(rareText(item.rare));
   const also=(item.also||[]).map(reason=>{
    if(reason.kind==='anticipated')return 'Особо жду';
-   if(reason.kind==='person'){const href=personHref(reason.person?.id),name=escape(personName(reason.person));return href?`<a href="${escape(href)}">${name}</a>`:name;}
+   if(reason.kind==='person'){const href=personHref(reason.person),name=escape(personName(reason.person));return href?`<a href="${escape(href)}">${name}</a>`:name;}
    if(reason.kind==='rare'||reason.kind==='rare_find')return 'редкий гость ('+rareText(item.rare)+')';
    return reason.kind==='find'?'исключительная находка'+(typeof item.find?.predictedRating==='number'?` (прогноз ${item.find.predictedRating.toFixed(1)})`:''):'';
   }).filter(Boolean);

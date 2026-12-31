@@ -248,4 +248,29 @@ film('film:gone', 5); claim('film:gone', 'tmdb', '77', 1, 0); sql(file, "INSERT 
   assert.deepEqual([rows['film:gone'].eligible, rows['film:gone'].eligibility_unknown], [0, 0]);
   assert.equal(rows['film:ok'].eligibility_unknown, 1);
 }
+// Owner decision 31.12: a Film that is not released is not eligible until its release day; missing facts hold back only a Film whose year is still to come.
+sql(file, 'CREATE TABLE film_release (film_id TEXT PRIMARY KEY, source TEXT, source_id TEXT, release_date TEXT, release_status TEXT, observed_at TEXT)');
+{
+  const thisYear = 2026, today = '2026-12-31';
+  const cases = [
+    // [id, date, status, year, unreleased, source_id the Film holds]
+    ['future', '2027-01-01', 'Post Production', 2027, true], ['today', today, 'Planned', thisYear, false], ['past', '2020-01-01', 'Planned', 2020, false],
+    ['planned', null, 'Planned', thisYear, true], ['production', null, 'In Production', null, true], ['released', null, 'Released', 2027, false],
+    ['canceled', null, 'Canceled', thisYear, false], ['norow', undefined, undefined, thisYear, false], ['noyear', undefined, undefined, null, false],
+    ['nextyear', undefined, undefined, 2027, true], ['otherid', '2099-01-01', 'Planned', 2001, false, '999999'],
+  ];
+  cases.forEach(([name, date, status, year, , sourceId], i) => {
+    const id = `film:rel-${name}`, tmdb = String(880000 + i);
+    film(id, 1); claim(id, 'tmdb', tmdb, 1, 0);
+    sql(file, `INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${id}',1,${year ?? 'NULL'},'[]','{}','t')`);
+    if (date !== undefined) sql(file, `INSERT INTO film_release VALUES ('${id}','tmdb_movie','${sourceId ?? tmdb}',${date ? `'${date}'` : 'NULL'},'${status}','t')`);
+    sql(file, `INSERT INTO policy_fixture VALUES ('${id}','clear')`);
+  });
+  const rows = run(admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, releaseToday: today}));
+  for (const [name, , , , unreleased] of cases) {
+    const row = rows[`film:rel-${name}`];
+    assert.deepEqual([row.eligible, row.eligibility_unknown], [unreleased ? 0 : 1, 0], name);
+  }
+  assert.equal(run(admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}))['film:rel-future'].eligible, 1, 'without the release facts nothing is excluded');
+}
 console.log('film-prediction-admission-provider: ok');

@@ -226,6 +226,8 @@ function paintEmbeddedCast(films,cast){
 // The canonical cast was one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
 // In canonical mode a catalog entry therefore carries no cast at all, never the stored legacy one.
 function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
+// AIR-1317: each credited person of the shown Films carries its page address; a failed read leaves the answer as it is.
+async function attachCastPaths(env,films){if(typeof PersonPath!=='undefined')await PersonPath.addCastPaths(env,films);}
 async function applyEmbeddedCast(env,data){
  if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
  const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,data.films||[],{keep:env.BUCKET});
@@ -1239,6 +1241,7 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
   }
   if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
  }
+ await attachCastPaths(env,answer.films);
  let response;
  logFindsStage('close','start');
  try{response=(titled.gate||castProof)?await titleReadFinish(env,titled.gate,json(answer),castProof):json(answer);}
@@ -1942,7 +1945,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);if(typeof PersonPath!=='undefined')await PersonPath.addStuckPersonPaths(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
@@ -4207,6 +4210,7 @@ async function routeRequest(request,env,execution){
    try{
     const at=Date.now(),data={films:ids.map(id=>({id}))};
     const castProof=await applyEmbeddedCast(env,data);
+    await attachCastPaths(env,data.films);
     const answer=await titleReadFinish(env,null,json({films:data.films,...(castProof?.kind==='fenced'?{personReader:{mode:castProof.mode,generation:castProof.generation}}:{})}),castProof);
     try{console.log(JSON.stringify({event:'programme_cast',cast:Date.now()-at,films:ids.length}));}catch{/* a log line is never part of the answer */}
     return answer;
@@ -4254,6 +4258,7 @@ async function routeRequest(request,env,execution){
     let castProof=await applyEmbeddedCast(env,defer?{films:[],catalogFilms:presented.catalogFilms}:presented);
     if(defer&&castProof?.mode==='canonical'){dropCatalogCast(presented.films);delete presented.people;presented.castDeferred=true;}
     else if(defer)castProof=await applyEmbeddedCast(env,presented);
+    await attachCastPaths(env,presented.films);
     stageDone('cast');
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     await watchlistStill(env,wbox);
@@ -4285,6 +4290,7 @@ async function routeRequest(request,env,execution){
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,{},reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
+    await attachCastPaths(env,presented.films);
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     await attachAiringRarity(env,presented.films,Date.now());
     await watchlistStill(env,wbox);

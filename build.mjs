@@ -367,6 +367,9 @@ writeAtomic('dist/server/index.js',[
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
   'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
   'const reconcileDiscoveryMovies=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovies(...args);'),
+ scopedImports('src/person-path.js','PersonPath','const {database,many,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {holderSql}=PersonKeys;\n'+
+  'const {originalName,foldName}=CanonicalPersonReadModel;'),
  scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
@@ -442,6 +445,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {replacedMovieSuccessor}=FilmFormerIds;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
   'const {database,many,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
+  'const {filmPersonPathSpecs,withPersonPaths}=PersonPath;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
  scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+
   'const {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
@@ -521,6 +525,7 @@ writeAtomic('dist/server/index.js',[
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {readCountriesByFilm,readPersonCharacters}=FilmTmdbDetail;\n'+
   'const {holderSql}=PersonKeys;\n'+
+  'const {latinNameOf,nameSlug,personAddresses,personPaths,withPersonPaths}=PersonPath;\n'+
   'const {listAnticipated}=FilmAnticipation;\n'+
   'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
@@ -533,6 +538,7 @@ writeAtomic('dist/server/index.js',[
  // AIR-1135 (ADR 0291 stage 2): the Person bell storage; unused while its table is absent.
  scopedImports('src/person-subscriptions.js','PersonSubscriptions','const {database,many,one}=FilmPersonAuthority;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {personPaths}=PersonPath;\n'+
   'const {database}=FilmPersonAuthority;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
@@ -565,7 +571,7 @@ writeAtomic('dist/server/index.js',[
   'const {rarityTablesPresent,RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_MIN_COVERED_DAYS,RARITY_WINDOW_DAYS,RARITY_REFILL_AFTER_MS,RARITY_REDIRECT_HOPS,RARITY_MARKED_SQL,addDays,coveredRarityDays,dayStartMs,parseDays,windowFirstDay}=AiringRarity;\n'+
   'const {madridDayKey}=OrchestrationPolicy;'),
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
- scopedImports('src/notification-api.js','NotificationApi','const {isPersonId}=PersonIdRule;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-api.js','NotificationApi','const {personPaths}=PersonPath;\n'+'const {isPersonId}=PersonIdRule;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
