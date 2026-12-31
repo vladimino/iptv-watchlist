@@ -24,10 +24,11 @@ function filmPredictionReason(row){
 
 // Whether selection would take this Film, for which the caller has found no prediction and no retry that holds it back: admitted and eligible by the planner's own admission relation and not held by a run. Keyed reads of one
 // Film only, never the planner (AIR-1298: its cost grows with the catalogue). Anything not proven is `false`: the card never says «в очереди» on an unknown.
-async function filmPredictionQueued(db,filmId){
+async function filmPredictionQueued(env,db,filmId){
  const {one}=FilmPersonAuthority;
  try{
-  const row=await FilmRemoval.removalAware(sql=>one(db,sql(FilmPredictionAdmissionProvider.admissionByFilmSql()),[filmId,filmId]));
+  const releaseToday=await FilmRelease.releaseReady(env)?FilmRelease.madridToday(Date.now()):null;
+  const row=await FilmRemoval.removalAware(sql=>one(db,sql(FilmPredictionAdmissionProvider.admissionByFilmSql({releaseToday})),[filmId,filmId]));
   return row?.eligible===1&&!await one(db,'SELECT 1 AS x FROM prediction_batch_stage WHERE film_id=?',[filmId]);
  }catch(error){console.error(JSON.stringify({event:'film_prediction_queue_unread',code:error?.code??null}));return false;}
 }
@@ -44,7 +45,7 @@ async function filmPredictionRead(env,filmId,nowMs){
  const failure=row?{stuck,attempts:row.attempts,failedAt:row.failed_at,retryAt:row.retry_at,reason:filmPredictionReason(row),version:row.updated_at}:null;
  // «в очереди» is claimed only for a Film without a prediction: nothing stored at all, or a retry whose time has come.
  const due=!!row&&!stuck&&!(row.retry_at&&Date.parse(row.retry_at)>nowMs);
- const queued=!prediction&&(!row||due)?await filmPredictionQueued(db,filmId):false;
+ const queued=!prediction&&(!row||due)?await filmPredictionQueued(env,db,filmId):false;
  return {state:'ready',prediction,failure,queued};
 }
 
@@ -70,7 +71,7 @@ async function filmPredictionRequeue(env,filmId,command){
  if(row.attempts!==command.attempts||row.updated_at!==command.version)return {result:'changed'};
  const removed=await db.prepare('DELETE FROM film_prediction_retry WHERE film_id=? AND attempts=? AND attempts>=? AND updated_at=? RETURNING film_id').bind(filmId,command.attempts,budget,command.version).all();
  if(!removed.results?.length)return {result:await one(db,FILM_PREDICTION_ROW_SQL,[filmId])?'changed':'not_stuck'};
- const queued=!await one(db,FILM_PREDICTION_ROW_SQL,[filmId])&&!await one(db,'SELECT 1 AS x FROM film_prediction_pointer WHERE film_id=?',[filmId])&&await filmPredictionQueued(db,filmId);
+ const queued=!await one(db,FILM_PREDICTION_ROW_SQL,[filmId])&&!await one(db,'SELECT 1 AS x FROM film_prediction_pointer WHERE film_id=?',[filmId])&&await filmPredictionQueued(env,db,filmId);
  return {result:'requeued',queued};
 }
 

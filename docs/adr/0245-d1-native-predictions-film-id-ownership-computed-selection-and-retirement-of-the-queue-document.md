@@ -77,6 +77,7 @@ Every admitted Film is eligible for a prediction and for its refresh (INV-9). Me
 | Admitted Film with a proven-absent TMDB id (lid-only, ADR 0217) | The current exclusion is **temporary**. It stays in force until a separately gated activation, and this record activates nothing. The required inputs for the exit are fixed here so the exit is not an open-ended exception: a trusted identity claim (a verified Letterboxd claim), model input available from canonical metadata (year is optional for a lid-only Film), and the typed state `proven_absent` for TMDB under [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), which is modeled there but has no enabled proof rule today, so the exit stays closed until its own owner-approved card enables one. When these hold and the gate is opened by its own owner-approved card, the Film is an ordinary Film for this domain |
 | Retry exhausted | [ADR 0152](0152-prediction-retry-attempt-budget.md) is preserved unchanged: ten saved retryable attempts exclude the Film from automatic selection, a rebuild or an EPG generation never resets it, and owner recovery stays the only lift ([ADR 0165](0165-scoped-prediction-recovery-intent.md)). Only the key changes to `film.id`. ADR 0237 decision 6 says exhaustion "must clear on refresh"; the sentence is clarified, not applied literally (decision 13) |
 | Model input unavailable (canonical metadata not yet complete enough for the contract) | Not ready: skipped without a retry attempt and without failing the run; it becomes ready when the metadata is. A missing upstream fact is not fabricated |
+| Not yet released (Amendment 4) | Temporarily not eligible until the release day (Europe/Madrid). Release facts decide (date, else status); without them only a metadata year after the current one excludes. Nothing is persisted |
 
 ### 5. Canonical model input
 
@@ -398,6 +399,14 @@ The rule is deterministic, uses no model call and no new stored state (`src/pred
 - **(b) Coverage.** P11 proceeds although original title provenance and cast completeness are not proven for every Film. A missing fact stays unknown and is never fabricated; ordinary metadata and credits enrichment closes the gaps afterwards, and a material change then selects the Film for ordinary refresh (decision 7). X2 is not a cutover blocker for these two gaps. Every other prerequisite of decision 16 is unchanged.
 
 **Serving marker (implementation of the flip).** The marker of decision 16 is the single row of migration 0109. The flip is one batch: the completion proof, the marker change to `film_id` and the reopen of the writers. The return to the legacy key scheme is possible only until the first relational prediction write under `film_id`, which the database itself records; after it the rollback boundary applies unchanged.
+
+## Amendment 4 (2026-12-31): a Film is not eligible before its release
+
+**Decision date:** 2026-12-31 (Product Owner; selected option: no prediction until release. The alternative, predicting every admitted Film including unreleased ones, is rejected).
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2657#issuecomment-8254675057
+**Amends:** decision 4 (the eligibility table and the sentence "Every admitted Film is eligible").
+
+A release date after today (Europe/Madrid) excludes the Film; a date today or earlier does not, whatever the status says. Without a date the status decides. With neither, only a metadata year after the current one excludes. Eligibility is computed at read time, so the Film becomes eligible on its release day with no write. Release by itself does not refresh a prediction saved before it.
 
 ## Alternatives considered
 

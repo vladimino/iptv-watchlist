@@ -22,6 +22,7 @@ moodLabels — массив из двух–четырёх разных слов
 strengths — массив строк, не больше трёх конкретных сильных сторон; risks — массив строк, не больше трёх конкретных слабых мест;
 confidence — одно слово: low, medium или high.
 Числа и названия ключей из этой инструкции в значения не переписывай. Если писать в массив нечего, оставь его пустым, а строку — пустой.
+Все тексты пиши по-русски, обычными словами: без английских слов и без внутренних названий полей и значений этих данных. Названия фильмов и имена людей можно оставить как есть. Это относится к строкам с описаниями; ключи JSON, значения execution, названия механик и источники пиши точно так, как заданы.
 Три механики plotMechanics ставь, только если на этом держится сюжет:
 world_discovery — открытие мира: герои постепенно узнают, как устроен незнакомый мир или закрытая система и по каким правилам он живёт, и это движет действие (просто путешествие или поиск — это expedition_discovery);
 causal_mosaic — причинная мозаика: отдельные линии, эпизоды или времена, причинная связь между которыми проясняется по ходу и складывается в целое;
@@ -49,7 +50,8 @@ moodLabels — массив из двух–четырёх разных слов
 tasteSignals — массив объектов с ключами direction (supports, against или neutral) и signal (само наблюдение);
 risks — массив объектов с ключами risk (что именно) и severity (low, medium или high);
 uncertainties — массив строк, не больше двух: чего о фильме не известно.
-Числа и названия ключей из этой инструкции в значения не переписывай. Если писать в массив нечего, оставь его пустым.`;
+Числа и названия ключей из этой инструкции в значения не переписывай. Если писать в массив нечего, оставь его пустым.
+Все тексты пиши по-русски, обычными словами: без английских слов и без внутренних названий полей и значений этих данных. Названия фильмов и имена людей можно оставить как есть. Это относится к строкам с описаниями; ключи JSON и значения direction и severity пиши точно так, как заданы.`;
 
 // An answer that only repeats the shape of a request («до 3», «2-4 по-русски», a bare number, `unknown`) says nothing and is dropped from every field.
 const TEMPLATE=/^[\s«"']*(?:(?:(?:до|от)\s*)?\d+(?:[.,]\d+)?(?:\s*[-–—]\s*\d+(?:[.,]\d+)?)?(?:\s*(?:по-русски|из:.*))?|по-русски|источник|unknown|low\|medium\|high)[\s.»"']*$/iu;
@@ -149,9 +151,13 @@ export function scrubTarget(profile,names){
  return walk(prune(profile));
 }
 
+// Labels that differ only by case, ё/е or the word form («напряжённый», «напряженная», «напряжение») are one mood; the first spelling is kept.
+const moodKey=label=>label.toLowerCase().replaceAll('ё','е').split(/\s+/).map(word=>{const stem=word.replace(/(?:ость|ый|ий|ой|ая|яя|ое|ее|ые|ие)$/,'').replace(/нн$/,'н');return stem.length<3?word:stem;}).join(' ');
 // Two to four distinct mood labels are required by both contracts; the second source and then placeholders fill a short list.
 function moods(first,second){
- const out=[...new Set([...list(first,4,45),...list(second,4,45)])].slice(0,4);
+ const seen=new Map();
+ for(const label of [...list(first,4,45),...list(second,4,45)])if(!seen.has(moodKey(label)))seen.set(moodKey(label),label);
+ const out=[...seen.values()].slice(0,4);
  for(const filler of ['без ярлыка','не определено'])if(out.length<2&&!out.includes(filler))out.push(filler);
  return out;
 }

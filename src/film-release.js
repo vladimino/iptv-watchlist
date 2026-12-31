@@ -6,14 +6,13 @@ import {Plan} from './catalog-enrichment-plan.js';
 import {readSchemaFact} from './schema-fact.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {fetchTmdbRelease} from './catalog-enrichment-sources.js';
+import {HELD_RELEASE_SQL,PRE_RELEASE_STATUSES,RELEASED_STATUSES} from './film-release-sql.js';
 
 const HOUR=3600000,DAY=24*HOUR;
 export const RELEASE_BATCH=10;
 export const UPCOMING_RECHECK_MS=7*DAY,UNDATED_RECHECK_MS=30*DAY,STALE_RECHECK_MS=180*DAY,STALE_AFTER_MS=180*DAY;
-const RELEASED=Object.freeze({tmdb_movie:new Set(['Released']),tmdb_tv:new Set(['Returning Series','Ended'])});
 // A canceled series is not released by its status alone, but with a date that has passed there is nothing left to wait for.
-const SETTLED=Object.freeze({tmdb_movie:RELEASED.tmdb_movie,tmdb_tv:new Set(['Returning Series','Ended','Canceled'])});
-const PRE_RELEASE=new Set(['Rumored','Planned','In Production','Post Production','Pilot']);
+const SETTLED=Object.freeze({tmdb_movie:RELEASED_STATUSES.tmdb_movie,tmdb_tv:new Set(['Returning Series','Ended','Canceled'])});
 
 export function madridToday(now){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(now)).map(item=>[item.type,item.value]));
@@ -22,8 +21,8 @@ export function madridToday(now){
 // The one reading of the facts (ADR 0321 decision 5): a date decides; without one the status does; otherwise unknown. -> 'released'|'unreleased'|'unknown'
 export function releaseState(facts,today){
  if(facts?.date)return facts.date<=today?'released':'unreleased';
- if(RELEASED[facts?.source]?.has(facts.status))return 'released';
- return PRE_RELEASE.has(facts?.status)?'unreleased':'unknown';
+ if(RELEASED_STATUSES[facts?.source]?.has(facts.status))return 'released';
+ return PRE_RELEASE_STATUSES.has(facts?.status)?'unreleased':'unknown';
 }
 const nextHour=ms=>new Date((Math.floor(ms/HOUR)+1)*HOUR).toISOString();
 // -> the ISO time of the next question, or null once TMDB reports the work released with a date that has passed.
@@ -46,7 +45,7 @@ export async function readFilmReleaseStates(env,filmIds,{now=new Date().toISOStr
  const ids=[...new Set((filmIds||[]).filter(Boolean))],today=madridToday(Date.parse(now));
  const out=new Map(ids.map(id=>[id,{state:'unknown',date:null,status:null,source:null,observedAt:null}]));
  if(!ids.length||!await releaseReady(env))return out;
- for(const row of await many(database(env),"SELECT r.film_id,r.source,r.release_date,r.release_status,r.observed_at FROM film_release r WHERE r.film_id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=r.film_id AND e.scheme=CASE r.source WHEN 'tmdb_tv' THEN 'tmdb_tv' ELSE 'tmdb' END AND e.value=r.source_id AND e.trusted=1 AND e.conflicting=0)",[JSON.stringify(ids)])){
+ for(const row of await many(database(env),"SELECT r.film_id,r.source,r.release_date,r.release_status,r.observed_at FROM film_release r WHERE r.film_id IN (SELECT value FROM json_each(?)) AND "+HELD_RELEASE_SQL,[JSON.stringify(ids)])){
   const facts={date:row.release_date??null,status:row.release_status??null,source:row.source};
   out.set(row.film_id,{state:releaseState(facts,today),...facts,observedAt:row.observed_at});
  }

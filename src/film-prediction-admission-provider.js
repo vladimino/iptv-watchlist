@@ -12,6 +12,7 @@
 // a durable fact. One receipt is read per Film (the earliest applied revision, then request id): a later settlement or a second receipt of the same pair is never the creation, and only the Film's own receipts are read, so a
 // merge survivor never inherits a loser's time. Unknown age never changes `eligible`. The composed `admission` relation carries this nullable `admitted_ms` so the planner can age missing work from it.
 import {notRemoved} from './film-removal-sql.js';
+import {unreleasedSql} from './film-release-sql.js';
 import {TMDB_GENRES} from './catalog-enrichment-plan.js';
 const CLEAR_CLASSES=new Set(['clear','ambiguous','unclassified']);
 const EXCLUDED_CLASSES=['documentary','concert'];
@@ -31,7 +32,7 @@ export function admissionClockSql({discriminators=[]}={}){
  return {sql:`SELECT f.id AS film_id, (SELECT CASE WHEN ${proof} THEN CAST(ROUND((julianday(w.settled_at)-2440587.5)*86400000) AS INTEGER) END FROM canonical_write_receipt w WHERE w.target_kind='film' AND w.target_id=f.id AND w.operation='film_admission' AND w.state='applied' ORDER BY w.applied_revision, w.request_id LIMIT 1) AS admitted_ms FROM film f`,binds:[]};
 }
 
-export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inputAvailableMs='NULL',discriminators=[]}={}){
+export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inputAvailableMs='NULL',discriminators=[],releaseToday=null}={}){
  if(typeof orderExpr!=='string'||!orderExpr.trim())throw new Error('admission_order_expression_required');
  if(policy!==null&&(!policy||typeof policy.sql!=='string'))throw new Error('admission_policy_relation_shape');
  const clock=admissionClockSql({discriminators});
@@ -41,9 +42,11 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
  const verdict=policy?of(0,1,'NULL'):'NULL',undecided=policy?of(0,0,1):'1';
  // with no discriminator the clock is NULL for every Film: no join, and no read for it
  const timed=discriminators.length>0;
+ // A Film that is not released yet is not eligible until its release day; `releaseToday` null: the release facts are not installed.
+ const eligible=releaseToday===null?STRUCTURAL:`${STRUCTURAL} AND NOT (${unreleasedSql('f.id',releaseToday)})`;
  const sql=`SELECT f.id AS film_id, ${orderExpr} AS discovered_ms,
-  CASE WHEN NOT (${STRUCTURAL}) THEN 0 ELSE ${verdict} END AS eligible,
-  CASE WHEN (${STRUCTURAL}) THEN ${undecided} ELSE 0 END AS eligibility_unknown,
+  CASE WHEN NOT (${eligible}) THEN 0 ELSE ${verdict} END AS eligible,
+  CASE WHEN (${eligible}) THEN ${undecided} ELSE 0 END AS eligibility_unknown,
   ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms, ${timed?'clk.admitted_ms':'NULL'} AS admitted_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''}${timed?` LEFT JOIN (${clock.sql}) clk ON clk.film_id=f.id`:''}`;
  // the census walks `keys` to cut its ranges (AIR-1295)
  return {sql,binds:[...(policy?.binds||[]),...(timed?clock.binds:[])],keys:{sql:'SELECT id AS film_id FROM film',binds:[]},noInputClock:inputAvailableMs==='NULL'};
@@ -111,7 +114,7 @@ export function canonicalPolicyRelation(){
 
 // AIR-1298: the SAME admission relation for ONE Film, for the owner's card. Both predicates are written where each table is read (`film` and the policy's `film_metadata`), so the cost does not depend on SQLite pushing a
 // restriction into a subquery and does not grow with the catalogue. Binds: filmId, filmId.
-export function admissionByFilmSql(){
+export function admissionByFilmSql({releaseToday=null}={}){
  const policy=canonicalPolicyRelation();
- return admissionProvider({orderExpr:'0',policy:{sql:policy.sql+' WHERE a.film_id=?',binds:[]}}).sql+' WHERE f.id=?';
+ return admissionProvider({orderExpr:'0',policy:{sql:policy.sql+' WHERE a.film_id=?',binds:[]},releaseToday}).sql+' WHERE f.id=?';
 }
