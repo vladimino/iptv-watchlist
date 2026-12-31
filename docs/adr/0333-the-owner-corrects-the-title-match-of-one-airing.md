@@ -1,11 +1,11 @@
 # ADR 0333: The owner corrects the title match of one airing, and every press is kept as evidence
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-31  
 **Recorded at:** 2026-12-31  
-**Approval source:** not documented  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2648#issuecomment-8251945096  
 **Related work:** [AIR-1318](https://trello.com/c/ZkTiqyef); measurement [AIR-1229](https://trello.com/c/qvObf3jD)  
-**Supersedes:** None. Amends in part, on acceptance: [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md) decisions 2 to 4 (a new row provenance, a new writer of show rows, an occupied airing), [ADR 0298](0298-airing-history-is-one-compact-row-per-broadcast-slot.md) decision 5 (history rows may be removed or replaced by this owner action), [ADR 0322](0322-airing-rarity-is-a-derived-per-film-projection.md) section 5 (a single-batch history writer), [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) decisions 3 and 8 (adding and undoing a missing Film without an observation), [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md) (the guide says which shows the owner can correct)  
+**Supersedes:** None. Amends in part: [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md) decisions 2 to 4 (a new row provenance, a new writer of show rows, an occupied airing), [ADR 0298](0298-airing-history-is-one-compact-row-per-broadcast-slot.md) decision 5 (history rows may be removed or replaced by this owner action), [ADR 0322](0322-airing-rarity-is-a-derived-per-film-projection.md) section 5 (a single-batch history writer), [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) decisions 3 and 8 (adding and undoing a missing Film without an observation), [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md) (the guide says which shows the owner can correct)  
 **Superseded by:** None
 
 ## Context
@@ -75,7 +75,7 @@ One new numbered migration (two tables; number not reserved) whose apply needs a
 
 ## Evidence
 
-- **Original decision:** owner answers of 31 December 2026 (card AIR-1318); acceptance not recorded
+- **Original decision:** owner answers of 31 December 2026 (card AIR-1318); [acceptance](https://github.com/vladimino/iptv-watchlist/pull/2648#issuecomment-8251945096)
 - **Implementation:** none; design only
 - **Dated verification:** not recorded
 - **Uncertainty:** provider start shifts and title edits, the XMLTV fields sent, and whether admission without an observation needs a change of the admission entry were not verified
