@@ -9,7 +9,7 @@ import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch,latinNameOf} from '../src/person-page-route.js';
-import {addStuckPersonPaths,personPaths} from '../src/person-path.js';
+import {addStuckPersonPaths,personPaths,PERSON_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,filmPersonPathSpecs} from '../src/person-path.js';
 import {projectAliases} from '../src/domain/canonical-person-read-model.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
@@ -614,6 +614,11 @@ for(const mark of [/CROSS JOIN person_record_external_id e ON e.record_id/,/AS f
   assert.equal(spelled.get(chosen[at]),body.person.path,'the same choice as the page: '+number);
   assert.equal(body.person.path,'/person/'+number+(slug?'-'+slug:''),'case '+number);
  }
+ // D1 refuses a LIKE or GLOB pattern over 50 bytes (error 7500); the local SQLite has no such limit, so the SQL of the reader is checked as text.
+ const statements=[PERSON_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,...filmPersonPathSpecs('film:x').map(spec=>spec[0])];
+ const patterns=statements.flatMap(sql=>[...sql.matchAll(/\b(?:GLOB|LIKE)\s+'((?:[^']|'')*)'/g)].map(match=>match[1]));
+ assert.equal(patterns.length,statements.join(' ').match(/\b(?:GLOB|LIKE)\b/g).length,'every pattern of the reader is a literal this check sees');
+ assert.deepEqual(patterns.filter(pattern=>Buffer.byteLength(pattern)>50),[]);
  // A failed read is no reason to refuse an answer: no paths, and the page builds its own address.
  const warn=console.warn;console.warn=()=>{};
  try{assert.equal((await personPaths(broken(file,'person_record'),people)).size,0);}finally{console.warn=warn;}

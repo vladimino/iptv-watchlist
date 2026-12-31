@@ -26,7 +26,8 @@ export const PERSON_RECORDS_SQL='SELECT r.person_id AS person_id,r.record_id AS 
 // Only for an original name that is not Latin: what the Person page picks its Latin name from, cut to the values that can decide it. A display name of another script cannot be
 // the answer nor, having another key, hide one, so only values with a Latin letter are sent (a superset of latinText: JS decides). Provenance is left out: only an owner's
 // reviewed fact makes a Latin value a name. The 400 cap of the Person page applies before the filter.
-const HAS_LATIN=column=>column+" GLOB '*[A-Za-zªºÀ-ʸᴀ-ᵿḀ-ỿⁱⁿₐ-ₜKÅℲⅎⅠ-ↈⱠ-ⱿꜢ-ꟿﬀ-ﬆＡ-Ｚａ-ｚ]*'";
+// D1 refuses a LIKE or GLOB pattern over 50 bytes (error 7500, migrations/0021), which the local SQLite does not: the class is split.
+const HAS_LATIN=column=>'('+['A-Za-zªºÀ-ʸ','ᴀ-ᵿḀ-ỿⁱⁿₐ-ₜ','KÅℲⅎⅠ-ↈⱠ-Ɀ','Ꜣ-ꟿﬀ-ﬆＡ-Ｚａ-ｚ'].map(letters=>column+" GLOB '*["+letters+"]*'").join(' OR ')+')';
 const latinSql=people=>'SELECT j.value AS person_id,(SELECT json_group_array(json_array(f.record_id,f.source,f.value,f.owner)) FROM (SELECT d.person_id AS record_id,d.source AS source,d.value AS value,(d.status=\'reviewed\' AND d.authority=\'owner\') AS owner FROM person_record m INNER JOIN person_dimension d ON d.person_id=m.record_id AND d.dimension=\'localization\' WHERE m.person_id=j.value UNION ALL SELECT s.person_id,s.source,s.value,0 FROM person_record m INNER JOIN person_localization_source s ON s.person_id=m.record_id WHERE m.person_id=j.value) f WHERE '+HAS_LATIN('f.value')+') AS facts,(SELECT json_group_array(json_array(t.record_id,t.kind,t.value,t.source,t.type)) FROM (SELECT a.record_id,a.kind,a.value,a.source,a.type FROM person_record m INNER JOIN person_record_alias a ON a.record_id=m.record_id WHERE m.person_id=j.value ORDER BY a.record_id,a.kind,a.value,a.source LIMIT 400) t WHERE '+HAS_LATIN('t.value')+') AS aliases FROM '+people;
 export const PERSON_LATIN_SQL=latinSql('json_each(?) j');
 // Both reads keyed by a Film (its directors and actors), so the Film page sends them in its one batch. The second takes the Persons with no name in a record or with a
@@ -40,7 +41,7 @@ export const filmPersonPathSpecs=filmId=>[
 // latinNameOf(spelled, projectAliases(...)) in one pass: the projection keeps one item per folded value (an accepted one, then by record, source, value) and lists them by
 // that key, so only those two orders are needed here. The full projection (journal times, marks) costs several times as much for a large answer.
 const byText=(a,b)=>a<b?-1:a>b?1:0;
-const precedes=(a,b)=>(b.accepted-a.accepted||byText(a.recordId,b.recordId)||byText(a.source,b.source)||byText(a.value,b.value))<0;
+const precedes=(a,b)=>(b.accepted-a.accepted||byText(a.recordId||'',b.recordId||'')||byText(a.source||'',b.source||'')||byText(a.value,b.value))<0;
 function latinOf(original,row){
  const first=original===null?null:JSON.parse(original),spelled=first?originalName([{kind:'name',value:first[0],type:first[1],recordId:first[2]}]):null;
  if(latinText(spelled))return spelled;
