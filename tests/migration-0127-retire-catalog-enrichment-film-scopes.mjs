@@ -1,6 +1,7 @@
 // AIR-822 part 3: 0127, the retirement of the Catalog Enrichment Film membership and Film emitters. Offline scratch sqlite. Assignment is not an apply GO.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -85,4 +86,28 @@ for (const schema of [126, 127]) {
   if (schema === 126) assert.equal(sql(db, 'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n, 0);
 }
 
-console.log('migration 0127 retire catalog enrichment Film scopes: refusals, the retired objects only, no downgrade, merge before and after');
+// The runbook names this file, its pins and the apply command, and its read-only SQL runs on both sides with the stated answers.
+const runbook = fs.readFileSync('docs/runbooks/catalog-enrichment-film-scope-retirement-0127-apply.md', 'utf8');
+const NAME = 'migrations/0127_retire_catalog_enrichment_film_scopes.sql';
+assert.ok(runbook.includes('npx wrangler d1 execute iptv --remote --file=' + NAME));
+assert.ok(runbook.includes(createHash('sha256').update(M127).digest('hex')), 'SHA-256 pin');
+assert.ok(runbook.includes(createHash('sha1').update('blob ' + Buffer.byteLength(M127) + '\0' + M127).digest('hex')), 'git blob pin');
+const block = heading => runbook.split('\n## ' + heading + '\n')[1].split('\n## ')[0].split('```sql\n')[1].split('```')[0];
+const statements = heading => block(heading).split('\n').filter(Boolean).map(line => line.slice(0, line.indexOf(';') + 1));
+const answers = (db, heading) => statements(heading).map(text => sql(db, text.slice(0, -1)));
+const live = at126();
+exec(live, seed);
+const pre = answers(live, 'Preflight (read-only)');
+assert.equal(pre[0][0].version, 126);
+assert.deepEqual(pre[1], [{state: 'active', universal_enabled: 1}]);
+assert.deepEqual([Object.values(pre[2][0])[0], Object.values(pre[3][0])[0]], [0, 9]);
+assert.ok(pre[4].every(row => GONE.includes(row.name)));
+assert.equal(answers(live, 'Before-image')[0].length, 1, 'the membership is in the before-image');
+exec(live, M127);
+const post = answers(live, 'Readback');
+assert.equal(post[0][0].version, 127);
+assert.deepEqual([Object.values(post[1][0])[0], Object.values(post[2][0])[0], Object.values(post[4][0])[0]], [0, 0, 0]);
+assert.equal(post[3].length, 3);
+assert.deepEqual(post[5], []);
+
+console.log('migration 0127 retire catalog enrichment Film scopes: refusals, the retired objects only, no downgrade, merge before and after, runbook pins and SQL');

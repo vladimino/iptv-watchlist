@@ -4,15 +4,28 @@
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, accepted version 126 ([0126](person-display-name.md)).
+- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 126 ([0126](person-display-name.md)). The registry records 0126 as applied with Controller acceptance not yet independently reviewed: **this migration does not merge until that acceptance is recorded.**
 - File [`migrations/0127_retire_catalog_enrichment_film_scopes.sql`](../../migrations/0127_retire_catalog_enrichment_film_scopes.sql): SHA-256 `d7ed6670f7d8d8e9378cf8d3e9302f64a55d8bcca7fec5f323ac83e330e4b42f`, git blob `ec540a1d1e11fff3366aa6c3d00ccace616d6951`.
-- **Apply path: to be fixed before the merge of this migration.** The shared window operator has no v126 window yet; the Controller names the operator or command and the executor in the GO. It must be one atomic batch with no retry.
+- Apply path: the named command of [Apply](#apply), the whole file in one attempt, never statement by statement. The shared window operator is not used (no window after v108).
+- Execution actor: the coordinating session of the AIR-822 stream, after the owner GO; an explicit owner assignment of another actor replaces it.
+- Accountable Controller: the Controller of that stream, who accepts the readback independently of the session that ran the apply.
+- Risk class: destructive (one table with its rows, nine triggers).
+
+## Expected write set
+
+- Dropped: the table `catalog_enrichment_member` with all its rows, its indexes and the trigger `catalog_enrichment_member_released`.
+- Dropped triggers: `catalog_enrichment_scope_enabled`, `catalog_enrichment_scope_inserted_enabled`, `catalog_enrichment_scope_disabled`, `catalog_enrichment_rated_admitted`, `discovery_enrichment_staged`, `discovery_enrichment_admitted`, `discovery_enrichment_loading`, `discovery_enrichment_settle`.
+- Deleted rows: `enrichment_signal` with `kind='admitted'` and `state='staged'`.
+- One existing row changes: `schema_contract` id 1 (`version` 126 to 127, `note`).
+- Nothing else, no R2 object.
 
 ## Code order
 
 The code of AIR-822 works on both sides of the apply: it reads no membership, and the Film merge deletes membership rows only while the table exists. Deploy that code first. Code older than AIR-822 reads the membership table and must not run after the apply: the code rollback floor is the AIR-822 release.
 
 ## Preflight (read-only)
+
+Also check the SHA-256 of the file in the merged checkout and that the deployed Worker version contains AIR-822, and record the D1 Time Travel bookmark (`npx wrangler d1 time-travel info iptv`).
 
 ```sql
 SELECT version FROM schema_contract WHERE id=1;                                   -- 126
@@ -32,6 +45,14 @@ SELECT film_id, scope, admitted_at, signal_key FROM catalog_enrichment_member OR
 SELECT * FROM enrichment_signal WHERE kind='admitted' AND state='staged' ORDER BY source, subject;
 SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name IN ('catalog_enrichment_member','catalog_enrichment_member_by_scope','catalog_enrichment_member_released','catalog_enrichment_scope_enabled','catalog_enrichment_scope_inserted_enabled','catalog_enrichment_scope_disabled','catalog_enrichment_rated_admitted','discovery_enrichment_staged','discovery_enrichment_admitted','discovery_enrichment_loading','discovery_enrichment_settle');
 ```
+
+## Apply
+
+```sh
+npx wrangler d1 execute iptv --remote --file=migrations/0127_retire_catalog_enrichment_film_scopes.sql
+```
+
+One attempt. A failed, lost or ambiguous answer stops the operation: run the preflight again and report before any retry. No restore and no downgrade.
 
 ## Readback
 
