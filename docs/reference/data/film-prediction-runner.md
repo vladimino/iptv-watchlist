@@ -2,7 +2,7 @@
 
 Module: `src/film-prediction-runner.js` ([AIR-886](https://trello.com/c/vkjZoEgb), [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decisions 7, 8, 10, 14, 15 and 16, Accepted). Built on the relational repository of [P2](film-prediction-repository.md), the computed selection planner of [P5](film-prediction-selection.md), the canonical material-input adapter of P3 (`src/prediction-model-input.js`) and the existing lease, migration-control, marker, stage, manifest and outbox builders. Offline proof: `tests/film-prediction-runner.mjs`; evidence: [AIR-886](../../evidence/prediction/air-886-p6-runner-submit-2026-12-10.md).
 
-**Status: wired behind the serving marker.** `src/film-prediction-runtime.js` composes the runner and the Worker reaches it only while the persisted serving marker says `film_id`; read the marker live. It names no table of the 0064 schema (it reaches them only through the repository) and has no R2 or network call. While the marker is absent or `legacy`, the legacy runner (`src/enrichment.js`, the queue document) is the live path; P12 retires it.
+**Status: wired behind the serving marker.** `src/film-prediction-runtime.js` composes the runner and the Worker reaches it only while the persisted serving marker says `film_id`; read the marker live. It names no table of the 0064 schema (it reaches them only through the repository) and has no R2 or network call. The legacy runner and its queue document are removed (AIR-892), so an absent or `legacy` marker has no runner behind it.
 
 ## What it is and is not
 

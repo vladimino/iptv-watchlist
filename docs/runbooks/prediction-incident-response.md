@@ -4,6 +4,8 @@ Use this runbook when the Predictions pipeline stops making durable progress, re
 
 **Operator entry point:** "Follow the prediction incident runbook" means execute the read-only triage below, maintain the active incident card, propose the smallest discriminating next experiment and report its outcome. It does not grant permission to create, run, edit, pause or resume a Task, execute a model producer, reset a lease or mutate production. Read [authorization and escalation](../process/authorization-and-escalation.md), [MCP safe probes](mcp-connectivity.md), the [runner contract](../reference/api/prediction-runner.md), [Scheduled Tasks](../reference/scheduled-tasks.md) and the live incident card. Use the current deployed contract and saved prompts, not the configuration in historical evidence.
 
+**Producer in scope.** Predictions are computed by the [Worker executor](prediction-operations.md#current-operating-model); the ChatGPT prediction Tasks are switched off. Where the steps below read the Task registry, prompts or saved Task reports, read instead the executor flags (`feature_flags`), the `iptv-prediction-executor` Workflow instances and their output, the Worker logs and the run record. The Task-specific steps apply only to an incident from the Task period, or if the owner re-enables a Task.
+
 ## 1. Establish the incident and its boundary
 
 1. Locate the active incident card (or register a new one if appropriate). Record the user-visible symptom, first observed time, affected domain and current impact. Keep the investigation in that card; do not require the owner to reconstruct earlier chats. Check [monitoring](monitoring.md), but do not treat a green footer or successful notification delivery as proof of predictions being committed.
