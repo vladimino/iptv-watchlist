@@ -2,7 +2,7 @@
 
 MCP `programme_search` (AIR-1087) reuses this window read through `guideProgrammeSearch`: the shows that start in a time range, filtered by channel, title match, watched and Watchlist marks, keyset-paged by `(start, channel, Film)`, at most 24 with their card facts. It adds no HTTP route. See [MCP](mcp.md#mcpsite-programme-watchlist-finds-and-events-air-1087).
 
-The section has two read routes and, for the owner's correction of a title match, one [write route](#post-apiairing-correction) with its [title search](#get-apiairing-correctionfilmsq). Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither of the two writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
+The section has two read routes and, for the owner's correction of a title match, one [write route](#post-apiairing-correction) with its [title search](#get-apiairing-correctionfilmsq) and [TMDB search](#post-apiairing-correctiontmdb). Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither of the two writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
 
 ## `GET /api/guide/index[?channel=<channel_id>]`
 
@@ -61,17 +61,17 @@ Errors: `400 {"state": "invalid", "reason": "invalid_film"}` for no id, a malfor
 
 ## `POST /api/airing-correction`
 
-The owner's «Не тот фильм» on one title-matched or chosen show, the choice of another Film of the catalogue for it, and the immediate «Отменить» of either press ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), `src/airing-correction.js`, `src/airing-choice.js`). Choosing a film that is not in the catalogue is not implemented. Same-origin `Origin`, `Content-Type: application/json`, at most 2048 characters. `requestId` (8 to 100 letters, digits or `-`) makes each request idempotent: a repeat answers the same press and appends nothing.
+The owner's «Не тот фильм» on one title-matched or chosen show, the choice of another Film for it (of the catalogue or from TMDB), and the immediate «Отменить» of either press ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), `src/airing-correction.js`, `src/airing-choice.js`). Same-origin `Origin`, `Content-Type: application/json`, at most 2048 characters. `requestId` (8 to 100 letters, digits or `-`) makes each request idempotent: a repeat answers the same press and appends nothing.
 
 | Request | Effect |
 | --- | --- |
 | `{"action": "detach", "requestId", "channelId", "startMs", "filmId"}` | `filmId` is the survivor `film:` id of the index, `startMs` the show start in milliseconds. One D1 batch appends the press record, removes this Film's title-matched or chosen rows of the airing from every retained generation and from `airing_history`, and marks its rarity row stale |
-| `{"action": "choose", "requestId", "press", "filmId"}` | `press` is the live detach of the airing, its newest press; `filmId` is the chosen Film. One batch appends the `choose` record, replaces what title matching holds at the airing with one `basis = 'owner'` row (member id for a Watchlist member, else `tmdb_<n>`), puts that Film into `airing_history` where a history row was removed, and marks both Films' rarity rows stale |
-| `{"action": "undo", "requestId", "press"}` | `press` is the number a detach or a choice answered. One batch appends the undo record and puts the recorded rows back into the served run and the history where the airing is free. Undoing a choice removes its `owner` row everywhere and leaves the airing detached. Older generations are not refilled |
+| `{"action": "choose", "requestId", "press", "filmId"}` or `{…, "press", "tmdbId"}` | `press` is the live detach of the airing, its newest press; `filmId` is the chosen Film, `tmdbId` a TMDB movie id. A Film without a current catalogue record is [added first](#adding-the-chosen-film). One batch appends the `choose` record, replaces what title matching holds at the airing with one `basis = 'owner'` row (member id for a Watchlist member, else `tmdb_<n>`), puts that Film into `airing_history` where a history row was removed, and marks both Films' rarity rows stale |
+| `{"action": "undo", "requestId", "press"}` | `press` is the number a detach or a choice answered. One batch appends the undo record and puts the recorded rows back into the served run and the history where the airing is free. Undoing a choice removes its `owner` row everywhere and leaves the airing detached. Older generations are not refilled. When the undone choice added its Film, that Film is then removed |
 
 The page offers no action on a superseded press. When the reply of a `choose` is lost, it offers only «Повторить», which sends the same `requestId` and learns the outcome.
 
-Success: `200 {"contract": "airing-correction/1", "press": <number>}`. A refusal writes nothing and answers `{"error", "code"}`:
+Success: `200 {"contract": "airing-correction/1", "press": <number>}`. An undo of a press that added its Film also answers `film`: `{"removed": true}` or `{"removed": false, "reason", "reasons"?}`. A refusal writes no press and answers `{"error", "code"}`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
@@ -82,14 +82,27 @@ Success: `200 {"contract": "airing-correction/1", "press": <number>}`. A refusal
 | 409 | `press_superseded` | `choose` after a detach that is no longer the newest press of the airing |
 | 409 | `film_not_offered` | The chosen Film is not offered (see the title search) |
 | 409 | `airing_gone` | `detach`: the served run no longer holds a title match or choice of this Film at that channel and start. `choose`: the airing ended more than 72 hours ago, or another row took its slot |
-| 409 | `request_conflict` | The `requestId` already recorded another press |
+| 409 | `request_conflict` | The `requestId` already recorded another press, or an intent for another movie or airing |
+| 409 | `film_removed`, `film_excluded`, `tmdb_retired`, `policy_excluded`, `tmdb_not_found`, `tmdb_unavailable`, `writer_closed`, `removal_unavailable`, `catalogue_unread` | A Film that has to be added: the refusals of [ADR 0313](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md) decision 4. Nothing is written |
+| 409 | `lease_held` | A Film that has to be added: the Discovery lease is held. Nothing is written |
+| 409 | `add_unstored`, `admission_refused`, `film_unresolved` | The addition did not complete. No press is written; after `admission_refused` or `film_unresolved` the intent (and possibly the catalogue row) stays, and a repeat completes it |
 | 409 | `repair_in_progress` | An airing-history repair holds the rarity state |
 | 503 | `unavailable` | The tables are absent, the published authority is not `d1` / `open`, or a read or write failed |
 
 An unreadable or non-JSON request answers `403` (origin), `415` (type) or `405` (method) as the other owner writes do.
 
+### Adding the chosen Film
+
+A choice whose Film is neither a Watchlist member of the served programme nor has a current movie admission uses the admission of ADR 0313 without an observation or an identity decision (`addFilmForAiring`, `src/admin/limb-add-film.js`). One TMDB movie read; then, under the Discovery lease: the refusals again, an [`airing_press_intent`](../data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026) row (`film_added = 1` when no Film holds the movie id, or an unfinished earlier intent of this airing and movie says so), `upsertAdmissions` and `reconcileDiscoveryMovie`. The entry carries TMDB titles only; the EPG title is not learned. A repeat of the request reads the intent and does not recompute it; a new request for the same airing and movie keeps `film_added` from an intent that has no press, also when the Film is meanwhile in the catalogue. The airing is checked (`press_superseded`, `airing_gone`) before the addition; a press that lands during it still supersedes the choice, and the added Film then stays until a later choice of it or «Убрать из каталога».
+
+The undo of such a choice then removes the Film ([ADR 0311](../../adr/0311-a-film-removed-from-the-catalogue-is-hidden-not-deleted.md)) under the Discovery lease, unless another live airing answer chooses it or an owner «Лимб» assign holds its movie id (`other_answer`) or a removal condition applies (`refused` with `reasons`). `lease_held`, `storage_unavailable` and `changed` pass: a repeat of the same undo request removes it. A removal the press already recorded is not repeated, also after the Film is restored.
+
 ## `GET /api/airing-correction/films?q=`
 
-The choice's title search: the [catalogue title search](catalog.md) (`q` of 2 to 100 characters), cut to the Films that can be chosen now. It writes nothing. A Film is offered when it has a trusted TMDB **movie** id (a television work has none), is not removed from the catalogue, and is a Watchlist member of the served programme or has a current movie admission. Its genre does not matter: the admission refusals of [ADR 0313](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md) apply to a Film that still has to be admitted. The server applies the same rule to `choose`.
+The choice's title search: the [catalogue title search](catalog.md) (`q` of 2 to 100 characters), cut to the Films that can be chosen. It writes nothing. A Film is offered when it has a trusted TMDB **movie** id (a television work has none) and is not removed from the catalogue. One that is neither a Watchlist member of the served programme nor has a current movie admission has `adds: true`: the choice adds it first, and only then do the [ADR 0313](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md) refusals apply (documentaries and concerts among them). A Film that needs no addition is chosen whatever its genre.
 
-`200 {"contract": "airing-correction-films/1", "films": [{"filmId", "title", "originalTitle", "year"}], "more"}`: at most 20 Films; a few search pages are read until 10 are offered, and `more: true` means others may match. `400 invalid_query`; `503 unavailable` (or the search's own status and code).
+`200 {"contract": "airing-correction-films/1", "films": [{"filmId", "title", "originalTitle", "year", "adds"?}], "more"}`: at most 20 Films; a few search pages are read until 10 are found, and `more: true` means others may match. `400 invalid_query`; `503 unavailable` (or the search's own status and code).
+
+## `POST /api/airing-correction/tmdb`
+
+TMDB movies for the choice, asked for only by the owner's button «Искать в TMDB», body `{"query"}`, with the `Origin` and type checks of the write route. It is a `POST` because it calls the provider ([ADR 0107](../../adr/0107-get-head-read-side-effect-boundary.md) lets no new `GET` do that unregistered). One `search/movie` request of the «Лимб» search (two when a typed year finds nothing), no television work, no D1 or R2 write beyond what that search already does. `200 {"contract": "airing-correction-tmdb/1", "movies": [{"tmdbId", "title", "originalTitle", "year"}], "more"}`, at most 20. `400 invalid_query`; `503 unavailable`.

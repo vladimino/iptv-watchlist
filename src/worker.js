@@ -716,7 +716,7 @@ async function channelFavouritesRoute(request,env,url){
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
 }
 // ADR 0333: POST detaches the title match of ONE airing of «Программа», chooses another Film for a detached one, or undoes either press. All are idempotent by `requestId`; a refusal writes nothing.
-// GET /films is the choice's title search over the offered Films; it writes nothing (ADR 0107).
+// GET /films is the choice's title search over the catalogue; it writes nothing (ADR 0107). POST /tmdb is the same over TMDB, asked only when the owner asks: it calls the provider, so it is no GET.
 async function airingCorrectionRoute(request,env,url){
  if(url.pathname==='/api/airing-correction/films'){
   if(request.method!=='GET')return json({error:'Method not allowed'},405);
@@ -730,17 +730,23 @@ async function airingCorrectionRoute(request,env,url){
  if(text.length>2048)return json({error:'Request too large'},400);
  let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ if(url.pathname==='/api/airing-correction/tmdb'){
+  if(keys!=='query'||typeof body.query!=='string')return json({error:'Expected exactly query',code:'invalid_request'},400);
+  try{const answered=await AiringChoice.searchTmdbChoices(env,body.query);return json(answered.body,answered.http);}
+  catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:'tmdb_search',message:String(error?.message??'').slice(0,200)}));return json({error:'The search failed',code:'unavailable'},503);}
+ }
  const requestId=typeof body?.requestId==='string'&&/^[A-Za-z0-9-]{8,100}$/.test(body.requestId);
  const detach=requestId&&body.action==='detach'&&keys==='action,channelId,filmId,requestId,startMs'&&typeof body.channelId==='string'&&body.channelId.length>0&&body.channelId.length<=100
   &&Number.isSafeInteger(body.startMs)&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
  const press=Number.isSafeInteger(body?.press)&&body.press>0;
- const choose=requestId&&body.action==='choose'&&keys==='action,filmId,press,requestId'&&press&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
+ const choose=requestId&&body.action==='choose'&&press&&(keys==='action,filmId,press,requestId'&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId)
+  ||keys==='action,press,requestId,tmdbId'&&typeof body.tmdbId==='string'&&/^[1-9]\d{0,11}$/.test(body.tmdbId));
  const undo=requestId&&body.action==='undo'&&keys==='action,press,requestId'&&press;
- if(!detach&&!choose&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId), a choose (press, filmId) or an undo (press), each with a requestId',code:'invalid_request'},400);
+ if(!detach&&!choose&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId), a choose (press, filmId or tmdbId) or an undo (press), each with a requestId',code:'invalid_request'},400);
  let answered;
  try{answered=detach?await AiringCorrection.detachAiring(env,body):choose?await AiringCorrection.chooseFilm(env,body):await AiringCorrection.undoPress(env,body);}
  catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:body.action,message:String(error?.message??'').slice(0,200)}));answered={http:503,code:'unavailable'};}
- return answered.code?json({error:'The airing was not changed',code:answered.code},answered.http):json({contract:AiringCorrection.AIRING_CORRECTION_CONTRACT,press:answered.press},answered.http);
+ return answered.code?json({error:'The airing was not changed',code:answered.code},answered.http):json({contract:AiringCorrection.AIRING_CORRECTION_CONTRACT,press:answered.press,...(answered.film?{film:answered.film}:{})},answered.http);
 }
 // AIR-1072 (ADR 0291 section 9): the Notification Center API. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
@@ -4375,6 +4381,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
   if(url.pathname==='/api/airing-correction')return await airingCorrectionRoute(request,env,url);
   if(url.pathname==='/api/airing-correction/films')return await airingCorrectionRoute(request,env,url);
+  if(url.pathname==='/api/airing-correction/tmdb')return await airingCorrectionRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);

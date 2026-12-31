@@ -141,8 +141,8 @@ const GuidePage = (() => {
   const expanded = new Set();
   let scenarios = null, applying = 0;
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
-  // ADR 0333: the one press «Не тот фильм» that can still be undone, and the Film chosen after it: {show, title, requestId, state, press, undoId, focus, query, found, choice}.
-  // `choice` is {filmId, title, requestId, press, undoId}. No list of past answers.
+  // ADR 0333: the one press «Не тот фильм» that can still be undone, and the Film chosen after it: {show, title, requestId, state, press, undoId, focus, query, found, tmdb, choice, kept}.
+  // `choice` is {key, named, title, requestId, press, undoId}, `named` the {filmId} or {tmdbId} sent; `kept` says why a Film the choice added stayed. No list of past answers.
   const CORRECTION_URL = '/api/airing-correction', PICK_MIN = 2, PICK_DELAY_MS = 300;
   let correction = null, pickTimer = null, pickTurn = 0;
   // ADR 0294: `favourites` is meaningful only while `favouritesState` is 'ready'. `choosing` is true while the default channel waits for the first answer.
@@ -560,7 +560,7 @@ const GuidePage = (() => {
     try {
       const response = await fetch(CORRECTION_URL, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body)});
       const answer = await response.json();
-      return response.ok && Number.isInteger(answer.press) ? {press: answer.press} : {code: answer.code || 'failed'};
+      return response.ok && Number.isInteger(answer.press) ? {press: answer.press, film: answer.film} : {code: answer.code || 'failed'};
     } catch {return {code: 'failed'};}
   }
   // A read started before the press does not show it.
@@ -606,9 +606,26 @@ const GuidePage = (() => {
     press.found = found;
     dress();
   }
+  // TMDB is asked only on the owner's button, for the title typed now.
+  async function searchTmdb(press) {
+    const turn = pickTurn, query = press.query.trim();
+    if (query.length < PICK_MIN || press.tmdb?.searching) return;
+    press.tmdb = {searching: true};
+    dress();
+    let found;
+    try {
+      const response = await fetch(CORRECTION_URL + '/tmdb', {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify({query})});
+      const answer = await response.json();
+      found = response.ok && Array.isArray(answer.movies) ? {movies: answer.movies, more: !!answer.more} : {failed: true};
+    } catch {found = {failed: true};}
+    if (turn !== pickTurn || correction !== press) return;
+    press.tmdb = found;
+    dress();
+  }
   function type(press, value) {
     press.query = value;
     press.error = null;
+    press.tmdb = null;
     clearTimeout(pickTimer);
     pickTurn++;
     const enough = value.trim().length >= PICK_MIN;
@@ -618,16 +635,24 @@ const GuidePage = (() => {
   }
   // The refusals that wrote nothing and leave the detach the newest press, so it can still be undone. After `STALE` it cannot; any other answer leaves the outcome unknown.
   const REFUSED = {film_not_offered: 'Этот фильм выбрать нельзя.', airing_gone: 'Программа уже изменилась: фильм не выбран.',
-    repair_in_progress: 'Идёт восстановление истории эфиров: фильм не выбран.'};
+    repair_in_progress: 'Идёт восстановление истории эфиров: фильм не выбран.',
+    film_removed: 'Этот фильм убран из каталога: сначала верните его.', film_excluded: 'Этот фильм исключён из каталога: добавить нельзя.',
+    policy_excluded: 'Документальные фильмы и концерты не добавляются.', tmdb_retired: 'TMDB больше не использует этот фильм.',
+    tmdb_not_found: 'Фильм не найден в TMDB.', tmdb_unavailable: 'TMDB не отвечает: фильм не выбран, попробуйте ещё раз.',
+    writer_closed: 'Добавление фильмов сейчас недоступно.', removal_unavailable: 'Добавление фильмов сейчас недоступно.',
+    catalogue_unread: 'Каталог сейчас не читается: фильм не выбран.', lease_held: 'Идёт поиск фильмов: нажмите ещё раз чуть позже.',
+    admission_refused: 'Не удалось добавить фильм в каталог.', add_unstored: 'Не удалось добавить фильм: попробуйте ещё раз.',
+    film_unresolved: 'Фильм не добавился до конца: нажмите на него ещё раз.'};
   const STALE = new Set(['press_superseded', 'press_undone', 'press_not_found']);
   // One tap, no confirmation. A repeat of the same Film keeps its request id, so it learns the outcome of a lost reply and appends nothing.
-  async function choose(press, filmId, title) {
+  async function choose(press, named, title) {
     if (press.state !== 'picking' && press.state !== 'choose_unknown') return;
-    if (press.choice?.filmId !== filmId) press.choice = {filmId, title, requestId: crypto.randomUUID()};
+    const key = named.filmId || 'tmdb:' + named.tmdbId;
+    if (press.choice?.key !== key) press.choice = {key, named, title, requestId: crypto.randomUUID()};
     press.state = 'choosing';
     press.error = null;
     paint();
-    const answer = await postCorrection({action: 'choose', requestId: press.choice.requestId, press: press.press, filmId});
+    const answer = await postCorrection({action: 'choose', requestId: press.choice.requestId, press: press.press, ...named});
     if (correction !== press) return reread();
     if (answer.press) {press.state = 'chosen'; press.choice.press = answer.press;}
     else if (REFUSED[answer.code]) {press.state = 'picking'; press.error = REFUSED[answer.code];}
@@ -636,6 +661,9 @@ const GuidePage = (() => {
     paint();
     if (press.state !== 'picking') await reread();
   }
+  // Why the Film the choice added stayed in the catalogue; a passing cause is offered again with the same request.
+  const KEPT = {other_answer: 'его выбрали и для другого показа', lease_held: 'идёт поиск фильмов', storage_unavailable: 'каталог сейчас не отвечает', changed: 'фильм изменился в этот момент'};
+  const PASSING = new Set(['lease_held', 'storage_unavailable', 'changed']);
   // Back to the detached airing: it can be given another Film, or the detach undone.
   async function unchoose(press) {
     press.state = 'unchoosing';
@@ -643,7 +671,10 @@ const GuidePage = (() => {
     paint();
     const answer = await postCorrection({action: 'undo', requestId: press.choice.undoId, press: press.choice.press});
     if (correction === press) {
-      if (answer.press) {press.state = 'done'; press.choice = null;}
+      if (answer.press) {
+        press.kept = answer.film && !answer.film.removed ? {reason: answer.film.reason, retry: PASSING.has(answer.film.reason) ? press.choice : null} : null;
+        press.state = 'done'; press.choice = null;
+      }
       else press.state = STALE.has(answer.code) ? 'stale' : 'unchoose_failed';
       press.focus = true;
       paint();
@@ -651,17 +682,24 @@ const GuidePage = (() => {
     if (answer.press || STALE.has(answer.code)) await reread();
   }
   function pickResults() {
-    const {found, error, query} = correction, note = text => `<p class="guide-pick-note">${text}</p>`;
+    const {found, error, query, tmdb} = correction, note = text => `<p class="guide-pick-note">${text}</p>`;
     const failed = error ? note(escape(error)) : '';
-    if (!found) return failed + note('Введите название фильма из каталога');
+    if (!found) return failed + note('Введите название фильма');
     if (found.searching) return failed + note('Ищем…');
-    if (found.failed) return failed + note('Поиск не удался');
-    if (!found.films.length) return failed + note(found.more ? 'Уточните название' : `В каталоге нет подходящего фильма по запросу «${escape(query.trim())}»`);
     const busy = correction.state === 'choosing' ? ' disabled' : '';
-    return failed + found.films.map(film => {
-      const facts = [film.year, film.originalTitle !== film.title ? film.originalTitle : null].filter(Boolean).join(' · ');
-      return `<button type="button" class="guide-pick-film" data-guide-film="${escape(film.filmId)}" data-title="${escape(film.year ? `${film.title} (${film.year})` : film.title)}"${busy}><b>${escape(film.title)}</b>${facts ? ` <span>${escape(facts)}</span>` : ''}</button>`;
-    }).join('') + (found.more ? note('Показаны не все совпадения: уточните название') : '');
+    const offer = (film, id, extra) => {
+      const facts = [film.year, film.originalTitle !== film.title ? film.originalTitle : null, extra].filter(Boolean).join(' · ');
+      return `<button type="button" class="guide-pick-film" ${id} data-title="${escape(film.year ? `${film.title} (${film.year})` : film.title)}"${busy}><b>${escape(film.title)}</b>${facts ? ` <span>${escape(facts)}</span>` : ''}</button>`;
+    };
+    const catalogue = found.failed ? note('Поиск не удался')
+      : !found.films.length ? note(found.more ? 'Уточните название' : `В каталоге нет подходящего фильма по запросу «${escape(query.trim())}»`)
+      : found.films.map(film => offer(film, `data-guide-film="${escape(film.filmId)}"`, film.adds ? 'будет добавлен' : null)).join('') + (found.more ? note('Показаны не все совпадения: уточните название') : '');
+    const beyond = !tmdb ? `<button type="button" class="catalog-button" data-guide-tmdb${busy}>Искать в TMDB</button>`
+      : tmdb.searching ? note('Ищем в TMDB…')
+      : tmdb.failed ? note('TMDB не отвечает') + `<button type="button" class="catalog-button" data-guide-tmdb${busy}>Повторить поиск в TMDB</button>`
+      : !tmdb.movies.length ? note('В TMDB такого фильма нет')
+      : note('Из TMDB') + tmdb.movies.map(movie => offer(movie, `data-guide-tmdb-film="${escape(movie.tmdbId)}"`, null)).join('') + (tmdb.more ? note('Показаны не все совпадения: уточните название') : '');
+    return failed + catalogue + beyond;
   }
   function correctionBlock() {
     if (!correction || correction.state === 'sending' || correction.show.channelId !== channel) return null;
@@ -669,11 +707,13 @@ const GuidePage = (() => {
     const time = madrid(show.start, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     const of = `${time}${title ? ` от фильма «${title}»` : ''}`, to = choice?.title ? ` фильма «${choice.title}»` : ' выбранного фильма';
     const picking = state === 'picking' || state === 'choosing';
-    const text = {done: `Показ ${of} отвязан.`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
+    const kept = state === 'done' && correction.kept ? correction.kept : null;
+    const stayed = kept ? ` Фильм остался в каталоге: ${KEPT[kept.reason] || 'он уже используется (оценка, просмотр или список)'}.` : '';
+    const text = {done: `Показ ${of} отвязан.${stayed}`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
       undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`, picking: `Показ ${of} отвязан. Какой это фильм?`,
       choosing: `Привязываем показ ${time}…`, choose_unknown: `Не удалось узнать, выбран ли фильм${choice?.title ? ` «${choice.title}»` : ''} для показа ${time}.`, stale: `Программа уже изменилась: нажатие для показа ${time} отменить нельзя.`, chosen: `Показ ${time} теперь у${to}.`, unchoosing: `Отменяем выбор${to}…`, unchoose_failed: `Не удалось отменить выбор${to}.`}[state];
     const button = (name, label) => `<button type="button" class="catalog-button" ${name}>${label}</button>`;
-    const actions = state === 'done' ? button('data-guide-pick', 'Выбрать фильм') + button('data-guide-undo', 'Отменить')
+    const actions = state === 'done' ? button('data-guide-pick', 'Выбрать фильм') + button('data-guide-undo', 'Отменить') + (kept?.retry ? button('data-guide-unadd', 'Убрать фильм из каталога') : '')
       : state === 'undo_failed' || state === 'picking' ? button('data-guide-undo', 'Отменить')
       : state === 'chosen' || state === 'unchoose_failed' ? button('data-guide-unchoose', 'Отменить')
       : state === 'failed' ? button('data-guide-resend', 'Повторить') : state === 'choose_unknown' ? button('data-guide-rechoose', 'Повторить') : '';
@@ -873,11 +913,16 @@ const GuidePage = (() => {
       return;
     }
     if (target.closest?.('[data-guide-undo]')) {undo(correction); return;}
-    if (target.closest?.('[data-guide-pick]')) {release(); Object.assign(correction, {state: 'picking', query: '', found: null, error: null, focus: true}); paint(); return;}
+    if (target.closest?.('[data-guide-pick]')) {release(); Object.assign(correction, {state: 'picking', query: '', found: null, tmdb: null, error: null, kept: null, focus: true}); paint(); return;}
+    if (target.closest?.('[data-guide-tmdb]')) {searchTmdb(correction); return;}
+    const movie = target.closest?.('[data-guide-tmdb-film]');
+    if (movie) {choose(correction, {tmdbId: movie.dataset.guideTmdbFilm}, movie.dataset.title); return;}
+    // The repeat of the same undo removes the Film a passing cause left.
+    if (target.closest?.('[data-guide-unadd]')) {correction.choice = correction.kept.retry; unchoose(correction); return;}
     const picked = target.closest?.('[data-guide-film]');
-    if (picked) {choose(correction, picked.dataset.guideFilm, picked.dataset.title); return;}
+    if (picked) {choose(correction, {filmId: picked.dataset.guideFilm}, picked.dataset.title); return;}
     if (target.closest?.('[data-guide-unchoose]')) {unchoose(correction); return;}
-    if (target.closest?.('[data-guide-rechoose]')) {choose(correction, correction.choice.filmId, correction.choice.title); return;}
+    if (target.closest?.('[data-guide-rechoose]')) {choose(correction, correction.choice.named, correction.choice.title); return;}
     if (target.closest?.('[data-guide-resend]')) {detach(correction); return;}
     if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}

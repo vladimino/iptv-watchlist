@@ -1,9 +1,10 @@
-// ADR 0333 (with Amendment 1): the owner detaches the title match of ONE airing in «Программа», may then choose another Film of the catalogue for it, and can undo either press.
+// ADR 0333 (with Amendment 1): the owner detaches the title match of ONE airing in «Программа», may then choose another Film for it (of the catalogue or from TMDB), and can undo either press.
 // `airing_press` is the evidence of every press and undo, append-only; the answer of an airing is computed from it, never stored again, and only the showing itself reads it: no resolver,
 // matching rule or other airing does (decision 2). A choice is a row with `basis = 'owner'`, never `discovery` (decision 7).
 // Writers: the press and the undo (decisions 10 and 11), the publication statements and the catch-up (decision 12). Readers: the sealed programme (decision 14), the EPG scan (decision 8),
 // Discovery's insert (decision 13) and the cache keys (decision 15). While the tables of migration 0125 are absent everything here answers nothing (decision 18).
-// Adding a Film to the catalogue is a later slice: no press here adds one.
+// A choice that needs a Film added uses the admission of ADR 0313 (`addFilmForAiring`, a global of the Worker bundle); `airing_press_intent` records under the Discovery lease,
+// before the admission, that the press adds it, so a repeat or a new request for the airing keeps it and the undo can remove the Film (`addFilmRemoveAdded`).
 import {memberLids,offeredFilms,presentableFilms} from './airing-choice.js';
 import {airingTablesPresent} from './airing-context.js';
 import {rarityTablesPresent} from './airing-rarity.js';
@@ -355,7 +356,7 @@ const UNDONE_SQL='SELECT seq FROM airing_press WHERE undoes_seq=?';
 const SLOT_TAKEN_SQL='SELECT 1 AS ok FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND start_ms=? AND channel_id=? LIMIT 1';
 const INSERT_COLUMNS=['request_id','kind','undoes_seq','pressed_at','channel_id','channel','start_ms','end_ms','anchor_start_ms','epg_title','basis','match_reason','refused_film_key','refused_film_id','chosen_film_id','film_added','context_json','removed_shows_json','removed_history_json'];
 const INSERT_SQL='INSERT INTO airing_press ('+INSERT_COLUMNS.join(',')+') VALUES ('+INSERT_COLUMNS.map(()=>'?').join(',')+')';
-const insert=record=>[INSERT_SQL,INSERT_COLUMNS.map(column=>column==='film_added'?0:record[column]??null)];
+const insert=record=>[INSERT_SQL,INSERT_COLUMNS.map(column=>column==='film_added'?record.film_added??0:record[column]??null)];
 // The batch stands only while the run is still the served one (and, for a press, still holds the addressed row) and no history repair is open. A false assertion trips CHECK (ok = 1).
 function guard(pinned,row,rarity,newest=null){
  const conditions=["EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?)"],params=[pinned];
@@ -429,14 +430,23 @@ export async function detachAiring(env,{requestId,channelId,startMs,filmId},{now
  });
 }
 
+const HOLDER_SQL="SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0";
+const INTENT_SQL='SELECT channel_id,anchor_start_ms,tmdb_id,film_added FROM airing_press_intent WHERE request_id=?';
+// An unfinished earlier request of this airing and movie that adds the Film (Amendment 1).
+const CARRIED_SQL='SELECT 1 AS ok FROM airing_press_intent i INDEXED BY airing_press_intent_by_airing WHERE i.channel_id=? AND i.tmdb_id=? AND i.anchor_start_ms>=? AND i.anchor_start_ms<=? AND i.film_added=1 AND NOT EXISTS (SELECT 1 FROM airing_press p WHERE p.request_id=i.request_id) LIMIT 1';
+const INTENT_INSERT_SQL='INSERT INTO airing_press_intent (request_id,channel_id,anchor_start_ms,tmdb_id,film_added,recorded_at) VALUES (?,?,?,?,?,?)';
+
 // Decision 10, the choice: it follows the detach of the airing (`press`), which stays refused. One batch appends the record, replaces whatever title matching holds there now with the
 // `owner` row, puts the chosen Film where a history row was removed and marks both Films `stale`. The choice is the newest answer of the airing or nothing is written.
-export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),titleParts=scanTitleParts,readProgramme=servedProgramme}={}){
+// The Film is named by `filmId` (the catalogue) or `tmdbId` (a TMDB movie). One without a current catalogue record is added first; a refusal of the admission writes no press.
+export async function chooseFilm(env,{requestId,press,filmId=null,tmdbId=null},{now=Date.now(),titleParts=scanTitleParts,readProgramme=servedProgramme}={}){
  const db=database(env);
  if(!db||!await correctionTablesPresent(db))return refused(503,'unavailable');
  const samePress=async prior=>{
   const original=await one(db,PRESS_SQL,[press]);
-  return prior.kind==='choose'&&prior.channel_id===original?.channel_id&&prior.anchor_start_ms===original.anchor_start_ms&&(await familiesOf(db,[filmId])).get(filmId).films.has(prior.chosen_film_id);
+  if(prior.kind!=='choose'||prior.channel_id!==original?.channel_id||prior.anchor_start_ms!==original.anchor_start_ms)return false;
+  const named=filmId??prior.chosen_film_id,family=(await familiesOf(db,[named])).get(named);
+  return filmId?family.films.has(prior.chosen_film_id):family.keys.has('tmdb_'+tmdbId);
  };
  return attempted(db,requestId,samePress,async()=>{
   const original=await one(db,PRESS_SQL,[press]);
@@ -448,17 +458,40 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   if(held.seq!==press)return refused(409,'press_superseded');
   const gate=await writable(db);
   if(gate.code)return gate;
-  const film=(await offeredFilms(db,[filmId],gate.run)).get(filmId);
-  if(!film)return refused(409,'film_not_offered');
-  const answer={...held,shown:film},members=film.members;
-  const rows=(await many(db,RUN_ROWS_SQL,[windows([answer]),gate.run])).map(rowOf);
+  const presentable=filmId?await presentableFilms(db,[filmId]):null;
+  const movie=tmdbId??presentable.get(filmId)?.tmdb;
+  if(!movie)return refused(409,'film_not_offered');
+  const named=filmId?[filmId]:(await many(db,HOLDER_SQL,[movie])).map(row=>row.film_id);
+  let film=[...(await offeredFilms(db,named,gate.run,presentable)).values()][0];
+  const intent=await one(db,INTENT_SQL,[requestId]);
+  if(intent&&(intent.channel_id!==original.channel_id||Number(intent.anchor_start_ms)!==Number(original.anchor_start_ms)||intent.tmdb_id!==movie))return refused(409,'request_conflict');
+  const rows=(await many(db,RUN_ROWS_SQL,[windows([held]),gate.run])).map(rowOf);
   // The slot: the showing the served run holds for this airing now, else the one its scan read for it, else the detached one; the last two only while nothing else took it.
-  let slot=claimed(answer,rows,[],titleParts);
+  // Read before any admission, so an airing that is gone adds nothing.
+  let slot=claimed(held,rows,[],titleParts);
   if(!slot){
-   slot=claimed(answer,[],slotsOf((await readProgramme(env,gate.run))?.correctionSlots),titleParts)
+   slot=claimed(held,[],slotsOf((await readProgramme(env,gate.run))?.correctionSlots),titleParts)
     ??{channelId:original.channel_id,channel:original.channel,start:Number(original.start_ms),end:Number(original.end_ms),title:original.epg_title};
    if(await one(db,SLOT_TAKEN_SQL,[gate.run,slot.start,slot.channelId]))return refused(409,'airing_gone');
   }
+  const anchor=Number(original.anchor_start_ms);
+  const carried=async()=>!!await one(db,CARRIED_SQL,[original.channel_id,movie,anchor-SAME_AIRING_SHIFT_MS,anchor+SAME_AIRING_SHIFT_MS]);
+  // A repeat reads what its first attempt recorded and does not recompute it.
+  let filmAdded=intent?!!intent.film_added:await carried();
+  if(!film){
+   const added=await addFilmForAiring(env,{tmdbId:movie,record:async isNew=>{
+    const recorded=await one(db,INTENT_SQL,[requestId]);
+    if(recorded)return !!recorded.film_added;
+    const adds=isNew||await carried();
+    await db.prepare(INTENT_INSERT_SQL).bind(requestId,original.channel_id,anchor,movie,adds?1:0,new Date(now).toISOString()).run();
+    return adds;
+   }});
+   if(added.refused)return refused(409,added.refused);
+   filmAdded=added.filmAdded;
+   film=(await offeredFilms(db,[added.filmId],gate.run)).get(added.filmId);
+   if(!film)return refused(409,'film_unresolved');
+  }
+  const answer={...held,shown:film},members=film.members;
   const desired=ownerRow(slot,film,members);
   const replaced=removableAiring(answer,rows,titleParts).filter(row=>row.start===desired.start&&takes(answer,row,members));
   const generations=await generationsOf(db,answer,gate.run);
@@ -470,7 +503,7 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   const gone=hasHistory&&(dropped.length>0||parsed(original.removed_history_json).length>0);
   const kept=removableAiring(answer,stored,titleParts).some(row=>!dropped.includes(row)&&row.basis==='owner');
   const record=insert({...original,request_id:requestId,kind:'choose',undoes_seq:null,pressed_at:new Date(now).toISOString(),channel:desired.channel,start_ms:desired.start,end_ms:desired.end??desired.start,
-   chosen_film_id:film.survivor,removed_shows_json:json(replaced.map(row=>row.stored)),removed_history_json:json(dropped.map(row=>row.stored))});
+   chosen_film_id:film.survivor,film_added:filmAdded?1:0,removed_shows_json:json(replaced.map(row=>row.stored)),removed_history_json:json(dropped.map(row=>row.stored))});
   await run(db,[guard(gate.run,null,gate.rarity,live.newest),record,
    ...showDelete([...replaced.map(row=>showKey(gate.run,row)),...older]),...showInsert(gate.run,[desired]),
    ...historyDelete(dropped.map(historyKey)),...historyInsert(gone&&!kept&&desired.start<=now?[desired]:[]),
@@ -479,10 +512,11 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
  });
 }
 
+// The undo of a press that added its Film then removes the Film, also on a repeat (a lost reply, a busy lease); `film` says whether it went and why not.
 export async function undoPress(env,{requestId,press},{now=Date.now(),titleParts=scanTitleParts}={}){
  const db=database(env);
  if(!db||!await correctionTablesPresent(db))return refused(503,'unavailable');
- return attempted(db,requestId,prior=>prior.kind==='undo'&&Number(prior.undoes_seq)===press,async()=>{
+ const answered=await attempted(db,requestId,prior=>prior.kind==='undo'&&Number(prior.undoes_seq)===press,async()=>{
   const original=await one(db,PRESS_SQL,[press]);
   if(!original||original.kind==='undo')return refused(404,'press_not_found');
   const done=await one(db,UNDONE_SQL,[press]);
@@ -506,11 +540,19 @@ export async function undoPress(env,{requestId,press},{now=Date.now(),titleParts
   const storedHistory=await historyPresent(db)?(await many(db,HISTORY_ROWS_SQL,[windows([airing])])).map(rowOf):null;
   const backHistory=storedHistory&&!storedHistory.some(row=>!chosenRow(row)&&sameAiring(airing,row,titleParts))?history.filter(stored=>!refusedElsewhere(stored)):[];
   const families=await familiesOf(db,[original.refused_film_id,original.chosen_film_id].filter(Boolean));
-  const record=insert({...original,request_id:requestId,kind:'undo',undoes_seq:press,pressed_at:new Date(now).toISOString(),chosen_film_id:null,context_json:null,removed_shows_json:'[]',removed_history_json:'[]'});
+  const record=insert({...original,request_id:requestId,kind:'undo',undoes_seq:press,pressed_at:new Date(now).toISOString(),chosen_film_id:null,film_added:0,context_json:null,removed_shows_json:'[]',removed_history_json:'[]'});
   await run(db,[guard(gate.run,null,gate.rarity,live.newest),record,
    ...showDelete(chosenShows),...historyDelete((storedHistory??[]).filter(chosenRow).map(historyKey)),
    ...showInsert(gate.run,back.map(rowOf)),...historyInsert(backHistory.map(rowOf)),
    ...rarityStatements(gate.rarity,[...new Set([...families.values()].map(family=>family.survivor))])]);
   return {http:200,press:Number((await one(db,PRIOR_SQL,[requestId])).seq)};
  });
+ if(answered.http!==200)return answered;
+ const original=await one(db,PRESS_SQL,[press]);
+ if(!original.film_added)return answered;
+ const otherAnswer=async()=>{
+  const {answers}=await readAnswers(db,{now,titleParts}),films=(await familiesOf(db,[original.chosen_film_id])).get(original.chosen_film_id).films;
+  return answers.some(answer=>answer.choice&&films.has(answer.choice));
+ };
+ return {...answered,film:await addFilmRemoveAdded(env,{filmId:original.chosen_film_id,requestId:'airing-press-'+press+'-undo',otherAnswer})};
 }

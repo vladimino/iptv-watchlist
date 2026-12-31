@@ -100,20 +100,20 @@ const two = async () => {
   return file;
 };
 
-// ---- the picker offers only Films that can be chosen now ----
+// ---- the picker offers the Films that can be chosen (adding one is tests/airing-addition.mjs) ----
 {
   const file = await two();
   const search = async query => { const response = await fetchWorker(file, '/api/airing-correction/films?q=' + encodeURIComponent(query)); return {status: response.status, body: await response.json()}; };
   const found = await search('heat');
   assert.equal(found.status, 200, JSON.stringify(found.body));
-  assert.deepEqual(found.body.films.map(film => film.filmId).sort(), ['A', 'B', 'D', 'E'].map(filmId), 'the member and the admitted Films, a Documentary and a concert among them (ADR 0333 decision 9); no television work, removed or unadmitted Film');
+  assert.deepEqual(found.body.films.map(film => film.filmId).sort(), ['A', 'B', 'D', 'E', 'N'].map(filmId), 'the member, the admitted Films, a Documentary and a concert among them (ADR 0333 decision 9), and a Film to be admitted; no television work or removed Film');
   assert.deepEqual(found.body.films.find(film => film.filmId === filmId('B')), {filmId: filmId('B'), title: 'Heat', originalTitle: 'Heat', year: 2020});
   assert.equal((await search('h')).status, 400);
   assert.equal((await fetchWorker(file, '/api/airing-correction/films?q=heat', {method: 'POST'})).status, 405);
 
   // The server refuses what the picker does not offer.
   const press = (await detach(file, 'A', 'c1', 2)).body.press;
-  for (const film of ['T', 'R', 'N']) assert.equal((await choose(file, press, film)).body.code, 'film_not_offered', film);
+  for (const film of ['T', 'R']) assert.equal((await choose(file, press, film)).body.code, 'film_not_offered', film);
   assert.equal(presses(file).length, 1);
   assert.equal((await choose(file, press, 'D')).status, 200, 'a Documentary the catalogue already holds can be chosen');
 }

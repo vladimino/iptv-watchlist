@@ -1459,7 +1459,7 @@ The only writer is the Person Enrichment writer, in the fenced batch of the name
 
 Writer: the EPG scan step, after the scan (`writeAiringContext`): a new or changed row only, in chunks of 200, then one delete of rows whose airing ended more than 72 hours ago, which runs even when a chunk failed. It is not part of the publication batch; a failure is logged (`airing_context_write_failed`) and skipped. A success logs `airing_context_write` (`rows`, `changed`, `expired`).
 
-`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. Writers: `detachAiring`, `chooseFilm` and `undoPress` (`src/airing-correction.js`, `POST /api/airing-correction`), which write `kind` `detach`, `choose` and `undo`; `film_added` is always 0 (no press adds a Film yet). Readers: the same module, for the live answers (the EPG scan, publication, the programme reads, Discovery's insert) and the newest `seq` in the cache keys. No matching rule reads it. A choice is a `published_epg_show` and `airing_history` row with `basis = 'owner'`: the scan's `epg_title`, no `match_reason`, the chosen Film's storage key, trusted references and `canonical_film_id`.
+`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. Writers: `detachAiring`, `chooseFilm` and `undoPress` (`src/airing-correction.js`, `POST /api/airing-correction`), which write `kind` `detach`, `choose` and `undo`; `film_added` is 1 only on a `choose` that added its Film. Readers: the same module, for the live answers (the EPG scan, publication, the programme reads, Discovery's insert) and the newest `seq` in the cache keys. No matching rule reads it. A choice is a `published_epg_show` and `airing_history` row with `basis = 'owner'`: the scan's `epg_title`, no `match_reason`, the chosen Film's storage key, trusted references and `canonical_film_id`.
 
 | Column | Meaning |
 | --- | --- |
@@ -1475,17 +1475,17 @@ Writer: the EPG scan step, after the scan (`writeAiringContext`): a new or chang
 
 Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no foreign key to `film`: a Film merge deletes film rows.
 
-`airing_press_intent`, primary key `request_id`, `WITHOUT ROWID`, append-only like `airing_press` (ADR 0333 Amendment 1). **No writer or reader yet.** A press that may add a Film records it here before the admission; its press row has the same `request_id`.
+`airing_press_intent`, primary key `request_id`, `WITHOUT ROWID`, append-only like `airing_press` (ADR 0333 Amendment 1). Writer and reader: `chooseFilm` (`src/airing-correction.js`), under the Discovery lease, for a choice that has to add its Film. A press that may add a Film records it here before the admission; its press row has the same `request_id`.
 
 | Column | Meaning |
 | --- | --- |
 | `request_id` | the request of the press |
 | `channel_id`, `anchor_start_ms` | the answer anchor of the airing |
 | `tmdb_id` | the TMDB movie being added |
-| `film_added` | 1 when no Film held that movie id |
+| `film_added` | 1 when no Film held that movie id, or an earlier intent of the airing and movie without a press says so |
 | `recorded_at` | when it was recorded |
 
-Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing and movie find an intent with `film_added = 1` and no press, and keep it.
+Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing (anchor within 30 minutes) and movie find an intent with `film_added = 1` and no press, and keep it.
 
 ## Stored Person names (migration 0126, applied 31 Dec 2026)
 

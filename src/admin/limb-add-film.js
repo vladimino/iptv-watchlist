@@ -1,6 +1,7 @@
 // AIR-1200 (ADR 0313): «Это он» for a movie that is not in the catalogue, and its undo. No admission path of its own: the entry is the resolver's movie entry
 // (`catalogFilmFromDetail`), written by `upsertAdmissions`, settled by `reconcileDiscoveryMovie`; the owner decision is the ordinary one.
 //  POST /api/admin/discovery-recovery/added-film-remove {key, requestId}   owner only; the second half of undo, after the revoke of `requestId`.
+// ADR 0333 decision 9 uses the same admission and removal for one airing, without an observation (`addFilmForAiring`, `addFilmRemoveAdded`).
 const ADD_FILM_MOVIE_QUERY='?language=ru-RU&append_to_response=credits,translations,alternative_titles';
 const addFilmRows=(env,sql,params)=>FilmPersonAuthority.many(FilmPersonAuthority.database(env),sql,params);
 
@@ -45,7 +46,8 @@ async function addFilmStoredRefusal(env,tmdbId){
  return ownerPolicyExcludedTmdb(tmdbId)?'policy_excluded':null;
 }
 // All the refusals and, when none applies, the entry to write. One TMDB read, no write. -> {entry} | {refused}
-async function addFilmEntry(env,{tmdbId,key,observation}){
+// Without an observation (ADR 0333) no EPG title is learned: the entry carries the movie's own titles only.
+async function addFilmEntry(env,{tmdbId,key=null,observation=null}){
  const refused=await addFilmStoredRefusal(env,tmdbId);
  if(refused)return {refused};
  let movie;
@@ -57,7 +59,8 @@ async function addFilmEntry(env,{tmdbId,key,observation}){
  catch(error){return {refused:error?.message==='TMDB HTTP 404'?'tmdb_not_found':'tmdb_unavailable'};}
  if(!movie||String(movie.id)!==tmdbId||!movie.title&&!movie.original_title)return {refused:'tmdb_not_found'};
  const pointer=await publishedPointer(env);
- const entry={...catalogFilmFromDetail(movie,{...observation,key},undefined,pointer.programmeRunId,'tmdb_'+tmdbId,pointer.authority!=='d1'),observationKey:key};
+ const candidate=key===null?{title:movie.title||movie.original_title}:{...observation,key};
+ const entry={...catalogFilmFromDetail(movie,candidate,undefined,pointer.programmeRunId,'tmdb_'+tmdbId,pointer.authority!=='d1'),...(key===null?{}:{observationKey:key})};
  if(policyExcludedPresentedFilm(entry))return {refused:'policy_excluded'};
  return {entry};
 }
@@ -101,31 +104,82 @@ async function addFilmApplyMany(env,list,lease){
    const prepared=await addFilmPrepare(env,row);
    if(prepared.refused)results[row.index]=prepared;else ready.push({...row,...prepared});
   }catch(error){results[row.index]={error};}
-  const absent=ready.filter(row=>row.entry);
-  if(absent.length){
-   const refuse=(row,reason)=>{results[row.index]={refused:reason};};
-   if(!await renewDiscoveryLease(env,lease))for(const row of absent)refuse(row,'lease_held');
-   else{
-    const admit=async rows=>{
-     const wrote=await DiscoveryAuthority.upsertAdmissions(env,Object.fromEntries(rows.map(row=>['tmdb_'+row.tmdbId,row.entry])),{lease,ownFilmsOnly:true});
-     for(const row of rows)if(!wrote.written.includes('tmdb_'+row.tmdbId))refuse(row,'admission_refused');
-    };
-    try{await admit(absent);}
-    catch{
-     if(absent.length===1)refuse(absent[0],'admission_refused');
-     else for(const row of absent)try{await admit([row]);}catch{refuse(row,'admission_refused');}
-    }
-   }
-  }
-  for(const row of ready){
-   if(results[row.index])continue;
-   try{
-    await DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(env,row.tmdbId);
-    results[row.index]=(await FilmAdmissionUnified.resolveOwners(env,{tmdb:row.tmdbId})).schemes.tmdb.resolved?{filmAdded:row.filmAdded}:{refused:'film_unresolved'};
-   }catch{results[row.index]={refused:'film_unresolved'};}
-  }
+  await addFilmAdmit(env,ready,lease,results);
  }
  return results;
+}
+// Writes the admission rows of the prepared answers under the caller's lease and settles their canonical Films. `ready` rows: {index, tmdbId, entry, filmAdded};
+// an entry is null when the catalogue already has the movie. Sets `results[index]` to {filmAdded} | {refused}.
+async function addFilmAdmit(env,ready,lease,results){
+ const absent=ready.filter(row=>row.entry);
+ if(absent.length){
+  const refuse=(row,reason)=>{results[row.index]={refused:reason};};
+  if(!await renewDiscoveryLease(env,lease))for(const row of absent)refuse(row,'lease_held');
+  else{
+   const admit=async rows=>{
+    const wrote=await DiscoveryAuthority.upsertAdmissions(env,Object.fromEntries(rows.map(row=>['tmdb_'+row.tmdbId,row.entry])),{lease,ownFilmsOnly:true});
+    for(const row of rows)if(!wrote.written.includes('tmdb_'+row.tmdbId))refuse(row,'admission_refused');
+   };
+   try{await admit(absent);}
+   catch{
+    if(absent.length===1)refuse(absent[0],'admission_refused');
+    else for(const row of absent)try{await admit([row]);}catch{refuse(row,'admission_refused');}
+   }
+  }
+ }
+ for(const row of ready){
+  if(results[row.index])continue;
+  try{
+   await DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(env,row.tmdbId);
+   results[row.index]=(await FilmAdmissionUnified.resolveOwners(env,{tmdb:row.tmdbId})).schemes.tmdb.resolved?{filmAdded:row.filmAdded}:{refused:'film_unresolved'};
+  }catch{results[row.index]={refused:'film_unresolved'};}
+ }
+}
+// ADR 0333 decision 9 (with Amendment 1): a movie that has no current catalogue record gets one for one airing, with no observation and no identity decision.
+// `record(isNew)` stores, under the lease and before anything else is written, whether this press adds the Film, and answers it; `isNew` says no Film holds the movie yet.
+// -> {filmId, filmAdded} | {refused}
+async function addFilmForAiring(env,{tmdbId,record}){
+ if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
+ const built=await addFilmEntry(env,{tmdbId});
+ if(built.refused)return built;
+ const lease=await acquireOwnerDiscoveryLease(env);
+ if(!lease)return {refused:'lease_held'};
+ try{
+  if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
+  // The movie's own admission row only: a television record with the same number is another work.
+  const current=await DiscoveryAuthority.readAdmissionsById(env,['tmdb_'+tmdbId]);
+  if(!current.handled)return {refused:'catalogue_unread'};
+  const admitted=current.films.has('tmdb_'+tmdbId);
+  const refused=admitted?null:await addFilmStoredRefusal(env,tmdbId);
+  if(refused)return {refused};
+  let filmAdded;
+  try{filmAdded=await record(!(await addFilmHolders(env,tmdbId)).length);}
+  catch(error){console.error(JSON.stringify({event:'airing_add_unstored',message:String(error?.message??'').slice(0,200)}));return {refused:'add_unstored'};}
+  const results=[null];
+  await addFilmAdmit(env,[{index:0,tmdbId,entry:admitted?null:built.entry,filmAdded}],lease,results);
+  if(results[0].refused)return results[0];
+  return {filmId:(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved,filmAdded};
+ }finally{await releaseDiscoveryLease(env,lease);}
+}
+// ADR 0333 decision 11: the Film an undone press added is removed (ADR 0311) under the conditions of ADR 0313 decision 8; `otherAnswer()` says another live airing
+// answer chooses it. A removal this press already recorded is not repeated, also after the owner restored the Film. -> {removed:true} | {removed:false, reason, reasons?}
+async function addFilmRemoveAdded(env,{filmId,requestId,otherAnswer}){
+ const kept=(reason,extra={})=>({removed:false,reason,...extra});
+ try{
+  if((await addFilmRows(env,'SELECT 1 AS x FROM film_catalog_removal_decision WHERE request_id=?',[requestId])).length)return {removed:true};
+  const lease=await acquireOwnerDiscoveryLease(env);
+  if(!lease)return kept('lease_held');
+  try{
+   if(await otherAnswer())return kept('other_answer');
+   const claims=await addFilmRows(env,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0",[filmId]);
+   for(const claim of claims)if((await DiscoveryAuthority.readOwnerAssignKeys(env,claim.value)).length)return kept('other_answer');
+   const done=await FilmRemovalOwner.removeFilm(env,filmId,{origin:'site',requestId});
+   return done.result==='removed'?{removed:true}:kept(done.result,done.reasons?{reasons:done.reasons}:{});
+  }finally{await releaseDiscoveryLease(env,lease);}
+ }catch(error){
+  console.error(JSON.stringify({event:'airing_added_film_remove_failed',code:error?.code??null,message:String(error?.message??'').slice(0,200)}));
+  return kept('storage_unavailable');
+ }
 }
 // The second half of undo (ADR 0313 decision 8): the Film this answer added is removed (ADR 0311) unless another observation's current owner answer holds the movie.
 async function addFilmRemoveRoute(request,env,url){
