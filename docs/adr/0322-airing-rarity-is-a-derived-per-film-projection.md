@@ -8,6 +8,8 @@
 **Supersedes:** None (amends ADR 0291 sections 4 and 8)  
 **Superseded by:** None
 
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends section 5: the owner answer writes history in one batch that raises `repair_epoch` and marks rows `stale`, and is refused while `repair_run` is set.
+
 ## Context
 
 The owner wants a "rare guest" property of a Film: it is scheduled seldom. It applies to the whole catalogue, filters the Watchlist and the Finds, and is a reason for a notification. ADR 0291 section 8 designed the notification reason and left its thresholds and data source open.

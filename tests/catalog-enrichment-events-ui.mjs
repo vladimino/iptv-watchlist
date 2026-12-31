@@ -123,7 +123,7 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   const listed=html({...stuck,stuck:25,stuckItems:items});
   const details=listed.slice(listed.indexOf('<details'));
   assert.match(details,/<li><a href="\/film\/tmdb:1">Схватка<\/a> — актёры и режиссёры, перевод названия · попыток: 5<\/li>/);
-  assert.match(details,/<a href="\/person\/person%3Aactor%2Fal">&lt;Al&gt;<\/a> — имя, портрет · попыток: 4/);
+  assert.match(details,/<a href="\/person\/al">&lt;Al&gt;<\/a> — имя, портрет · попыток: 4/);
   assert.match(details,/>Heat, исходное название<\/a> — сведения о фильме, проверка идентификаторов/);
   assert.match(details,/>Названия расходятся<\/a>/);
   assert.match(details,/>Имя неизвестно<\/a>/);

@@ -1670,6 +1670,9 @@ export const FILES={
  "person-key-claim-plan.mjs": {
   "suite": "core"
  },
+ "person-name-link-backlog-plan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },

@@ -5,7 +5,7 @@
  "person": {
   "personId": "person:actor/9",
   "name": null,
-  "originalName": null, "latinName": null,
+  "originalName": null, "path":"/person/person%3Aactor%2F9","latinName": null,
   "roles": [
    "actor"
   ],

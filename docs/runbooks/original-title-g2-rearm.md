@@ -2,7 +2,7 @@
 
 Operator: [`scripts/original-title-g2-rearm-production.mjs`](../../scripts/original-title-g2-rearm-production.mjs). Selection rule: the [AIR-933 evidence, Residual population](../evidence/catalog-enrichment/air-933-g2-original-title-tmdb-core-2026-12-12.md#residual-population-not-closed-by-this-card). Contract: [Catalog Enrichment](../reference/domain/catalog-enrichment.md).
 
-**Dormant.** Merging authorizes nothing. `--apply` and `--withdraw` need the owner's operation-specific GO; `--dry-run` is SELECT-only and makes no TMDB request. No flag, Task, migration or scheduler is involved: the deployed drain consumes the signal.
+**Run once, 24–25 Dec 2026.** The residual is closed: see the [after-run readback](../evidence/catalog-enrichment/air-1101-g2-residual-after-run-2026-12-31.md). The operator stays dormant; merging authorizes nothing. `--apply` and `--withdraw` need the owner's operation-specific GO; `--dry-run` is SELECT-only and makes no TMDB request. No flag, Task, migration or scheduler is involved: the deployed drain consumes the signal.
 
 ## What it writes and what happens next
 
@@ -27,7 +27,7 @@ Environment: `D1_BACKFILL_ACCOUNT_ID`, `D1_BACKFILL_API_TOKEN` (behind a proxy a
 
 - **It goes ahead of other Film work.** A Film whose only core source is TMDB (the large majority) counts as "lacking core" while its row is due: it is picked before credits and localization backlog, which keeps about one committed unit in eight. The row keeps its old `due_since`, so it is also ahead of newly arrived Films waiting for first core. Watchlist occurrences, recent Watchlist adds and Diary Films stay ahead. **Arm in batches** (a canary of 200, then up to 2,000) to bound that delay.
 - **Signals first.** The drain consumes pending signals (50 per iteration) before it picks Films; a large batch spends the first minutes on that.
-- **Duration is an estimate, not measured.** The drain did about 100–150 Films an hour on its 23–24 Dec 2026 mix, which is dominated by heavier credits work, and about 11,600 on 18 Dec. A core-only refresh is light, so the whole residual is expected to take between half a day and two days. Measure the canary and restate.
+- **Duration was not measured.** The 24 Dec 2026 canary was slow while the [ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) front queue was long (AIR-1101 card), so do not rely on the ordering above while that queue has work. Measure a canary before estimating another run.
 - **Cost.** One TMDB request and a few dozen D1 statements per Film; no paid-plan allowance is near.
 
 ## Readback, stop, undo

@@ -190,7 +190,7 @@ function adminFilmFacts(metadata, credits) {
       if (!name) return '';
       const text = adminEscape(name.trim());
       // Only a canonical Person id makes a link; a name is never matched to an identity.
-      return typeof person.personId === 'string' && person.personId ? `<a href="/person/${adminEscape(encodeURIComponent(person.personId))}">${text}</a>` : text;
+      return typeof person.personId === 'string' && person.personId ? `<a href="${adminEscape(ReturnHome.personPath(person.personId))}">${text}</a>` : text;
     }).filter(Boolean);
     const label = role === 'actor' ? 'В ролях' : (names.length > 1 ? 'Режиссёры' : 'Режиссёр');
     const rest = role === 'actor' && names.length > ADMIN_CAST_SHOWN ? ` и ещё ${names.length - ADMIN_CAST_SHOWN}` : '';
