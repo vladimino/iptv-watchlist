@@ -195,6 +195,13 @@ for(const [body,options,name,reload] of [
  assert.equal(page.text('name'),'Персона не найдена');assert.equal(page.pending.length,0,'a malformed address is not sent');
 }
 
+// AIR-1317: the address opened by any form becomes the canonical one the header names; the reads keep using the Person id.
+{
+ const page=open();page.show('/person/park-chan-wook?order=old');
+ await page.answer(/park-chan-wook$/,{...found,person:{...found.person,path:'/person/10099-park-chan-wook'}});
+ assert.deepEqual(page.replaced,['/person/10099-park-chan-wook?order=old']);
+}
+
 // ---- redirect: the address is replaced, filters kept ---------------------------------------------------------------------------------------
 {
  const page=open();page.show('/person/person%3Aactor%2F7?order=old');
@@ -214,7 +221,7 @@ for(const [body,options,name,reload] of [
  page.action('reload').fire('click');page.action('reload').fire('click');
  const [first,second]=page.pending.filter(item=>!item.path.includes('/filmography'));
  const reply=async(request,body)=>{request.resolve({status:200,json:async()=>body});await settle();};
- await reply(second,{...found,personId:'person:actor/7'});await reply(first,fixture('detail-absent'));
+ await reply(second,{...found,personId:'person:actor/7',person:{...found.person,path:'/person/person%3Aactor%2F7'}});await reply(first,fixture('detail-absent'));
  assert.equal(page.text('name'),'Анна Пример','the older read of the same page is dropped');
  page.Page.hide();page.pending.length=0;page.show('/person/person%3Aactor%2F7');
  const [left]=page.pending;page.Page.hide();page.show('/person/person%3Aactor%2F3','push');

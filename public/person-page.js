@@ -37,7 +37,8 @@ const PersonPage=(()=>{
  }
  const FILTER_NAMES=['role','status',...FLAGS,'prediction','genre'];
  const isFiltered=filters=>FILTER_NAMES.some(name=>!!filters[name]);
- const pageHref=(personId,filters)=>PersonCard.href(personId)+query(filters);
+ // `path` is the address of the Person on screen: the one opened, then the canonical one the header names.
+ const pageHref=(path,filters)=>path+query(filters);
  const detailPath=personId=>PATH+encodeURIComponent(personId);
  const filmographyPath=(personId,filters,cursor)=>detailPath(personId)+'/filmography'+query(filters,cursor);
  // The typed body, or null for anything else (a network fault, a page instead of JSON, another contract).
@@ -303,7 +304,9 @@ const PersonPage=(()=>{
    // A role left in the address of a Person with one role would only repeat the list or empty it: it is dropped.
    const stale=!!current.filters.role&&oneRole(body.person);
    if(stale)current.filters={...current.filters,role:''};
-   if(stale||body.personId!==current.personId){current.personId=body.personId;current.context.replace(pageHref(current.personId,current.filters));}
+   const path=body.person.path||PersonCard.href(body.personId);
+   if(stale||path!==current.path){current.path=path;current.context.replace(pageHref(path,current.filters));}
+   current.personId=body.personId;
   }else current.state=body?.verdict==='absent'||body?.verdict==='invalid'?body.verdict:'unavailable';
   paintHeader();
   if(current.state==='found')loadStats(current,page);
@@ -375,7 +378,7 @@ const PersonPage=(()=>{
  }
  function setFilters(change){
   model.filters={...model.filters,...change};
-  model.context.replace(pageHref(model.personId,model.filters));
+  model.context.replace(pageHref(model.path,model.filters));
   remember(change);
   paintFilters();
   loadFilms();
@@ -411,11 +414,12 @@ const PersonPage=(()=>{
   }
   const personId=text(context.personId)?context.personId:null;
   // AIR-1204: one remembered state for every Person page, shown when the address names no filter.
+  const path=personId===null?'':PersonCard.href(personId);
   const saved=context.navigation==='pop'||personId===null||typeof FilterMemory==='undefined'?'':FilterMemory.recall('person',context.url.search);
   const filters=readFilters(saved||context.url.search);
-  if(saved&&query(filters))context.replace(pageHref(personId,filters));
-  const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(personId,filters)):null;
-  model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
+  if(saved&&query(filters))context.replace(pageHref(path,filters));
+  const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(path,filters)):null;
+  model={root,context,personId,path,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;
   model.side=bindSidebar(context.filters);
   if(typeof PersonCatalog!=='undefined')root.querySelector('[data-person-back]').setAttribute('href',PersonCatalog.lastHref());
@@ -438,7 +442,7 @@ const PersonPage=(()=>{
  function hide(){
   if(!model)return;
   if(model.state==='found'&&model.list.loaded&&model.loading!=='first'){
-   const key=pageHref(model.personId,model.filters),active=document.activeElement;
+   const key=pageHref(model.path,model.filters),active=document.activeElement;
    remembered.delete(key);
    remembered.set(key,{person:model.person,list:model.list,stats:model.stats,toWatch:model.toWatch,scroll:model.scroll,focus:model.root.contains(active)?active.dataset?.filmId:undefined});
    if(remembered.size>REMEMBERED_MAX)remembered.delete(remembered.keys().next().value);

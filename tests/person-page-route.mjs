@@ -56,7 +56,7 @@ const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='$
 canonize(file);
 
 // The documented cost of the `/person/<id>` document (docs/reference/api/catalog.md): [statements, sequential round trips].
-const DOCUMENT={found:[8,5],redirected:[9,6],absent:[9,6]};
+const DOCUMENT={found:[10,7],redirected:[10,7],absent:[9,6]};
 const seg=encodeURIComponent,copy=(name,sql='')=>{const next=file.replace(/\.sqlite$/,'-'+name+'.sqlite');fs.copyFileSync(file,next);if(sql)exec(next,sql);return next;};
 const detail=async(env,person)=>{const answer=await personPageDetail(env,seg(person));Shape.detail(answer.body);return answer;};
 const list=async(env,person,params={},deps={})=>{const answer=await personPageFilmography(env,seg(person),new URLSearchParams(params),{nowMs:NOW,...deps});Shape.filmography(answer.body);return answer;};
@@ -377,7 +377,13 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  const legacy={DB:d1Standin(copy('doc-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))},held={DB:d1Standin(copy('doc-held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
  for(const world of [{},legacy,held,broken(file,'person_redirect'),broken(file,'person_record')])for(const person of [ABSENT,SOURCE])assert.deepEqual(await status(world,person),shell,'unknown is never absence or a redirect');
  // Its cost for each outcome: [statements, sequential round trips].
- for(const [person,code,expected] of [[SURVIVOR,200,DOCUMENT.found],[SOURCE,302,DOCUMENT.redirected],[ABSENT,404,DOCUMENT.absent]]){
+ // The addresses (AIR-1317): the TMDB number decides and the name after it is free; every other form is sent to `/person/<number>`, which the page names.
+ for(const person of ['190','190-any-name'])assert.deepEqual(await status(env,person),shell,person);
+ for(const person of [SURVIVOR,SOURCE,'tmdb:190'])assert.deepEqual(await status(env,person),{status:302,location:'/person/190?a=1'},person);
+ for(const person of ['424242','nobody-at-all'])assert.deepEqual(await status(env,person),{status:404,location:null},person);
+ assert.equal((await detail(env,'190-any-name')).body.person.path.split('-')[0],'/person/190');
+ assert.equal((await detail(env,'190')).body.verdict,'found','a number is an address, not a retired id');
+ for(const [person,code,expected] of [['190',200,DOCUMENT.found],[SOURCE,302,DOCUMENT.redirected],[ABSENT,404,DOCUMENT.absent]]){
   const measured=counting(file),trips=rounds(file);
   assert.equal((await status(measured.env,person)).status,code);await status(trips.env,person);
   assert.deepEqual([measured.seen.statements.length,trips.seen.rounds],expected,String(code));
@@ -405,10 +411,11 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  for(const [suffix,check] of [['/stats',Shape.stats],['/to-watch',Shape.toWatch]]){const answer=await ask(base+suffix),read=await answer.json();check(read);assert.deepEqual([answer.status,answer.headers.get('cache-control')],[200,'no-store'],suffix);assert.equal((await ask(base+suffix,'HEAD')).status,200);}
  const head=await ask(base,'HEAD');assert.deepEqual([head.status,await head.text()],[200,'']);
  const doc=await ask('/person/'+seg(SOURCE)+'?role=actor&order=old');
- assert.deepEqual([doc.status,doc.headers.get('location'),doc.headers.get('cache-control')],[302,'/person/'+seg(SURVIVOR)+'?role=actor&order=old','no-store']);
+ assert.deepEqual([doc.status,doc.headers.get('location'),doc.headers.get('cache-control')],[302,'/person/190?role=actor&order=old','no-store']);
  const shell=await (await ask('/')).text(),missing=await ask('/person/person%3Atmdb_actor%2F424242');
  assert.deepEqual([missing.status,await missing.text()===shell],[404,true],'a proven absence is a 404 of the same shell');
- for(const path of [seg(SURVIVOR),seg(BARE),'bad%zz'])assert.equal((await ask('/person/'+path)).status,200,path);
+ for(const path of ['190','700','700-some-name','bad%zz'])assert.equal((await ask('/person/'+path)).status,200,path);
+ assert.deepEqual([(await ask('/person/'+seg(BARE))).headers.get('location'),(await ask('/api/catalog/person/700')).status],['/person/700',200]);
  assert.equal((await ask('/person/'+seg(SOURCE),'HEAD')).status,302);
 }
 
