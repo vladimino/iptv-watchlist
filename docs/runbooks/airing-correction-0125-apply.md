@@ -4,7 +4,7 @@
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 124 ([0124](v1-prediction-tables-retirement-0124-apply.md), applied 31 December 2026: [evidence](../evidence/d1-migration/air-893-0124-apply-2026-12-31.md)). The pull request of this file must not merge before its acceptance.
+- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 124 ([0124](v1-prediction-tables-retirement-0124-apply.md), applied 31 December 2026: [evidence](../evidence/d1-migration/air-893-0124-apply-2026-12-31.md)). The owner accepted 0124 on 31 December 2026 after a live read showing schema 124; the precheck below still reads the version again.
 - File [`migrations/0125_airing_correction.sql`](../../migrations/0125_airing_correction.sql): SHA-256 `cbd5824d15aea49215c7aca1f27474af53ba7c0477b9b9bef069527213196bdf`, git blob `cb18447d9df35437f68763cdb36607e10c78509c`.
 - The guard, three new STRICT tables, two indexes, six triggers and the version raise (expected write set below). Apply the whole file as one batch; never statement by statement.
 - Execution actor: the coordinating Claude Code session of the AIR-1318 delivery stream, after the owner GO; an explicit owner assignment of another actor replaces it.
