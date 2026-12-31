@@ -8,7 +8,7 @@
 **Supersedes:** None (it would amend, not rewrite, the single-writer boundary of ADR 0056 once Accepted)  
 **Superseded by:** None (section 6 recovery and mirror policy refined in part by [ADR 0117](0117-film-person-d1-handoff-owner-decisions.md), 2026-11-11)
 **Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Person units resolve identity first and the Person writers gain merge, split and external-id lookup; the marker fence is unchanged.  
-**Amendment (2026-12-31):** **Accepted** 2026-12-31 (AIR-821; [Approval source](PR_APPROVAL_COMMENT_URL)); see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
+**Amendment (2026-12-31):** **Accepted** 2026-12-31 (AIR-821; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2675#issuecomment-8263309868)); see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
 
 ## Context
 
@@ -61,7 +61,7 @@ The approved architectural decomposition (C1, C2, C3a, C3b, C4, C5, C6a, C6b) is
 
 ## Amendment (2026-12-31): the former R2 mirrors are removed
 
-**Status:** Accepted on 2026-12-31 by the Product Owner, who accepted all three AIR-821 amendments. **Approval source:** PR_APPROVAL_COMMENT_URL. Card: [AIR-821](https://trello.com/c/9dvgSlVo).
+**Status:** Accepted on 2026-12-31 by the Product Owner, who accepted all three AIR-821 amendments. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2675#issuecomment-8263309868. Card: [AIR-821](https://trello.com/c/9dvgSlVo).
 
 **Change.** It replaces, in section 6 and in «Recovery and migration boundary», that `titles.json` and `people.json` are frozen at activation and kept as archive snapshots. No Worker code reads or writes them, they are to be deleted, and no archive copy is kept. Immutable source inputs, receipts, the published programme and watchlist mirrors, the view-index retention flag and the marker and fence rules are unchanged.
 

@@ -7,7 +7,7 @@
 **Related work:** [AIR-313](https://trello.com/c/jjjp0FhK), [ADR 0072](0072-owner-reviewed-localization-overlay.md), [ADR 0070](0070-metadatasync-freshness-clocks.md), [ADR 0056](0056-d1-enrichment-write-through.md), [ADR 0051](0051-d1-domain-r2-blobs.md)
 **Supersedes:** [ADR 0070](0070-metadatasync-freshness-clocks.md) decision 6 in part, and only while `metadata_cache_authority.mode` is `d1`: `beginSync` and `metadataSync` may use D1 as the working set. The four clocks and `film_sync_state` stay. [ADR 0056](0056-d1-enrichment-write-through.md) decision 1 in part, for metadata records only, in that same mode: the projector reads those records from D1 and still does not write R2. [ADR 0051](0051-d1-domain-r2-blobs.md) names this kind of per-domain flip; this record is that flip for the metadata cache alone. The rest of each record stands.  
 **Superseded by:** [Accepted ADR 0079](0079-d1-authoritative-published-epg.md); in part [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md): the `r2` mode, the implicit R2 working set below version 6 or without a binding, and the load, activate and revert procedures are retired; the tables, fence, mirror and authority decision stay in part, for decisions 3 and 5 only. A contract version of 6 or later, with the cache tables present, follows this marker. The decision text below stays as accepted. Version 8 does not mean the cache tables are absent, and it does not by itself change `metadata_cache_authority.mode`.
-**Amendment (2026-12-31):** **Accepted** 2026-12-31 (AIR-821; [Approval source](PR_APPROVAL_COMMENT_URL)); see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
+**Amendment (2026-12-31):** **Accepted** 2026-12-31 (AIR-821; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2675#issuecomment-8263309868)); see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
 
 ## Context
 
@@ -63,7 +63,7 @@ Applying migration `0006`, the fenced import, and the marker activation are sepa
 
 ## Amendment (2026-12-31): the former R2 mirrors are removed
 
-**Status:** Accepted on 2026-12-31 by the Product Owner, who accepted all three AIR-821 amendments. **Approval source:** PR_APPROVAL_COMMENT_URL. Card: [AIR-821](https://trello.com/c/9dvgSlVo).
+**Status:** Accepted on 2026-12-31 by the Product Owner, who accepted all three AIR-821 amendments. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2675#issuecomment-8263309868. Card: [AIR-821](https://trello.com/c/9dvgSlVo).
 
 **Change.** It retires decisions 3 to 5: no Worker code reads or writes the metadata working set or its `metadata.json` mirror, after [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) retired the `metadata_sync` stage. The mirror object is to be deleted with no copy. The tables `metadata_cache`, `metadata_cache_authority` and `metadata_cache_cas`, their rows, the marker and migration `0006` stay; dropping them would be a separate decision.
 
