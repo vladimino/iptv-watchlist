@@ -149,7 +149,7 @@ for(const key of ['enrichment/profile/current.json','enrichment/view-index.json'
 
 // ---- 4. R2 mode (Discovery and the published EPG still on R2): fail-closed gaps the first review found ----
 const r2=worldFor({d1:false});
-const pred=(id,rating)=>({fingerprintHash:'fp-'+id,impactFeatures:{fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,fingerprintPromptVersion:1},prediction:{predictedRating:rating,probability4Plus:.9,confidence:'high',tasteProfileVersion:7,tasteProfileHash:'profile-7',fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,predictionPromptVersion:1}});
+const pred=(id,rating)=>({fingerprintHash:'fp-'+id,impactFeatures:{fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,fingerprintPromptVersion:1},prediction:{predictedRating:rating,probability4Plus:.9,confidence:'high',tasteProfileVersion:7,tasteProfileHash:'profile-7',fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,predictionPromptVersion:3}});
 const verified=(id,tmdb)=>({id,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title:id,original:id,year:2020,genres:[],actors:[],directors:[],shows:[]});
 const r2Files=(over={})=>{
  const files=new Map([

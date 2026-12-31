@@ -190,7 +190,7 @@ const CatalogSearch=(()=>{
 
  // ---- card facts (AIR-1035) --------------------------------------------------------------------------------------------------------
  // `film-cards/1`, read after a search page is painted, keyed by its film ids. An unread answer is shown as «нет данных», never as a zero or an absence.
- const UNREAD_FACTS=Object.freeze({directors:null,directorIds:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
+ const UNREAD_FACTS=Object.freeze({directors:null,directorIds:null,directorPaths:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
  const cardsPath=ids=>CARDS_PATH+'?'+new URLSearchParams(ids.map(id=>['id',id])).toString();
 
  // ---- markup ---------------------------------------------------------------------------------------------------------------------

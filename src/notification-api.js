@@ -11,6 +11,7 @@
 // AIR-1150 and AIR-1251 (ADR 0291 amendments 2 and 6): an unread notification is shown and counted for 14 days after it was created, and one with an «Особо жду»
 // reason until it is read. A read one is shown for 24 hours after `read_at`, and only if it was still shown when it was read. The rule is derived at read time from
 // `created_at`, `read_at` and the reasons. Rows are never deleted: the reconciling step needs them to not notify again.
+import {personPaths} from './person-path.js';
 import {isPersonId} from './domain/person-id-rule.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one} from './film-person-authority.js';
@@ -213,7 +214,8 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
   if(id&&!nameOf.get(id)&&typeof details.name==='string'&&details.name)nameOf.set(id,details.name);
   reasonsOf.get(row.notification_id)?.push({...row,details,personId:id});
  }
- const person=id=>({id,name:nameOf.get(id)??null});
+ const paths=await personPaths(env,[...personIds,...persons.values()]);
+ const person=id=>({id,name:nameOf.get(id)??null,...(paths.has(id)?{path:paths.get(id)}:{})});
  const item=(row,group)=>{
   const filmId=redirects.get(row.film_id)??row.film_id,film=filmOf.get(filmId);
   const out={id:row.id,filmId,createdAt:row.created_at,readAt:row.read_at??null,

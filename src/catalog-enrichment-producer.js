@@ -10,9 +10,10 @@ import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
 import {mutateFilm} from './canonical-mutations.js';
 import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
-import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
+import {fetchLetterboxd,fetchTmdb,fetchTmdbEnglishCredits,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
 import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
+import {needsEnglishNames,withEnglishNames} from './domain/person-name-link.js';
 import {staleTmdbCredits} from './catalog-enrichment-credit-removal.js';
 import {nativeKeyOf,readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -171,7 +172,7 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // `budget` (optional): {canStart:()=>boolean}, the resource-bounded drainer's own answer to "does the remaining statement budget cover one more unit group plus the finalize-and-successor reserve". It is asked before EVERY unit
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
 // `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; `fetchTmdbTv` is read by the name link alone, ADR 0283; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
-const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata});
+const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbEnglishCredits,fetchTmdbTv,fetchWikidata});
 // AIR-1013 (ADR 0276): the pairs one Film step writes at most. A new claim is about 35 D1 statements, a pair with a merge about 100. The statement budget is the working bound (`canWrite` stops before a batch and keeps the written
 // pairs); this limit only caps a step that runs without a tight budget. The rest are returned as deferred, keep the Film due and are written by its next steps.
 export const NAME_LINK_LIMIT=50;
@@ -896,11 +897,26 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       }
       // a series detail already in hand carries the aggregate credits of ADR 0283
       let answer=tv&&answers.tmdb?.tvCredits?{...answers.tmdb,credits:answers.tmdb.tvCredits}:answers.tmdb;
+      // the `en-US` answer that could not be had: the original names are still linked, and the link stays due for it
+      let englishMissing=null;
       if(!answer){
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
        report.fetched.push('tmdb');
        if(tv&&answer.status==='ok')await captureRelease(releaseId,answer.release);
+      }
+      // AIR-1311, only when switched on: an `original_name` without Latin letters is compared by the `en-US` name too. The extra request is made only for a Film that still has an unmatched Letterboxd name.
+      if(env?.PERSON_NAME_LINK_ENGLISH==='on'&&lbList&&answer.status==='ok'&&answer.credits?.status==='ok'&&needsEnglishNames({letterboxd:lbList,tmdb:answer.credits.items})){
+       // the series request without a language (`fetchTmdbTv`) already answers in English; a series detail in hand is Russian first
+       const inEnglish=tv&&!answers.tmdb?.tvCredits;
+       let english=inEnglish?answer:null;
+       if(!english){
+        try{english=await (tv?sources.fetchTmdbTv:sources.fetchTmdbEnglishCredits)(env,{id:linkTarget.id,coordinator,fetchImpl});}
+        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});english={status:'transport',reason:'network_error'};}
+        report.fetched.push('tmdb');
+       }
+       if(english.status==='ok'&&english.credits?.status==='ok')answer={...answer,credits:{...answer.credits,items:withEnglishNames(answer.credits.items,english.credits.items)}};
+       else englishMissing=english;
       }
       const result=lbList&&answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:lbList,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);
@@ -927,6 +943,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       else if(result.failed.length)await settle('name_link_failed');
       else if(result.deferred.length)await settle('name_link_no_progress');
       else if(namesLeft)await settle('name_link_failed');
+      else if(englishMissing?.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:englishMissing.cooldownUntil});
+      else if(englishMissing)await settle('name_link_failed');
       else{await saveLink(null);await putRow(env,ctx,linkRow);}
      }
     }

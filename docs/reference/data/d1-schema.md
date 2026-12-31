@@ -61,6 +61,10 @@ This table describes the historical **offline baseline/importer mapping**, not t
 
 [`migrations/0121_retire_v1_show_tables.sql`](../../../migrations/0121_retire_v1_show_tables.sql) (AIR-860; [ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decision 14) follows a complete version 120. It drops the view `published_film_show` and the tables `film_show` (with `film_show_by_generation`), `film_generation` and `film_epg_last_airing`, **with their rows and no archive**. No runtime statement names them, so the code works before and after the apply. `programme_generation`, `published_generation`, the candidate tables and every `stage_*` table stay. Applied 30 December 2026 ([evidence](../../evidence/d1-migration/air-860-0121-apply-2026-12-30.md)). Procedure: [apply runbook](../../runbooks/v1-show-tables-retirement-0121-apply.md).
 
+## Retired prediction tables (migration 0124)
+
+[`migrations/0124_retire_v1_prediction_tables.sql`](../../../migrations/0124_retire_v1_prediction_tables.sql) (AIR-893; [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decisions 10 and 12) follows a complete version 123 and was applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-893-0124-apply-2026-12-31.md), [runbook](../../runbooks/v1-prediction-tables-retirement-0124-apply.md)); do not re-apply. It dropped `prediction_current`, `prediction_history` and `prediction_queue` (with the three `0109` closing triggers of the queue), **with their rows and no archive**. No runtime statement reads or writes them; do not roll the Worker back past the code that no longer requires `prediction_queue`. Descriptions of these tables elsewhere on this page are the history of the earlier versions.
+
 ## EPG repository
 
 The offline EPG repository of AIR-71 (`src/epg-repository.js`), which wrote the v1 generation tables and was never bundled into the Worker, is removed (AIR-860).
@@ -267,7 +271,7 @@ These tables are not `profile_version`, `fingerprint_payload`, `prediction_curre
 | `prediction_fingerprint` | One pointer per stored film id. The body stays at `fingerprints/<hash>.json`. `features_json` holds the fields the derived view index uses. |
 | `prediction_pointer` | The current prediction pointer for one film id. `display_json` is the record the derived view index shows. |
 | `prediction_lineage` | Replaced predictions for that film, keyed by `film_id` and `replaced_at`. At most 80 rows are written for one film. |
-| `prediction_queue` | Frozen ordered chunks of the retired queue document. The Worker neither reads nor writes this table since AIR-892; rows stay where the retired writers left them, and deleting them needs a separate owner decision. |
+| `prediction_queue` | Frozen ordered chunks of the retired queue document. The Worker neither reads nor writes this table since AIR-892; rows stay where the retired writers left them, until [migration 0124](#retired-prediction-tables-migration-0124) dropped the table on 31 December 2026. |
 | `prediction_lease` | The runner lease and the writer lease. The compare-and-swap is the row token. The runner lease document may carry, for a keyed batch start ([ADR 0188](../../adr/0188-idempotent-keyed-batch-start-and-early-start-claim.md)), `phase` (`claim` while the start prepares its run, `run` after conversion under the same `epoch`), `keyHash` and `argsHash` (SHA-256 only, never the key) and `clientSubmitAt` (set once by the first client `batch_submit`; it closes the same-key join window). Every renewal, heartbeat and gate write preserves these fields; only a release drops them. |
 | `prediction_run` | Run checkpoints. One row has `latest` 1. Since AIR-893 (ADR 0245 section 11) no R2 copy `enrichment/runs/<runId>.json` or `enrichment/latest-run.json` is written; objects written earlier are unread leftovers. The same holds for `fingerprint.json`, `predictions.json`, `profile/current.json` and the two lease objects. A write that carries the commit guard of a batch run (ADR 0188) is fenced in D1. |
 
@@ -1230,7 +1234,7 @@ There is no foreign key to `person`: a later reader resolves merges through `per
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
-| `airing_history` | `(channel_id, start_ms)` | `end_ms`, `channel`, `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id` (NULL is "not attached") | Indefinite: nothing deletes from it |
+| `airing_history` | `(channel_id, start_ms)` | `end_ms`, `channel`, `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id` (NULL is "not attached") | Indefinite: deleted only by the owner's [airing correction](#airing-correction-record-and-context-migration-0125-applied-31-dec-2026), which keeps the row in its press record |
 
 Indexes: `airing_history_by_film` `(canonical_film_id, start_ms)` and `airing_history_by_start` `(start_ms)`. There is no foreign key: a reader resolves `canonical_film_id` through `film_redirect`. There is no `CHECK` constraint, so a refused history row is never classified as a refused publication fence.
 
@@ -1246,9 +1250,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Person name check (migration 0108)
 
-[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); accepted 26 December 2026. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
+[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); accepted 26 December 2026. **`person_name_check` is unused:** the name check that read and wrote it (AIR-1117) was withdrawn and removed (AIR-1312, [ADR 0296 amendment 5](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-5-accepted-air-1312-the-name-check-is-withdrawn)). No runtime code reads or writes it; it is not dropped. The column notes below record the schema as applied. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
 
-`person_name_check` holds one row per checked Person, key `person_id`.
+`person_name_check` was designed to hold one row per checked Person, key `person_id`.
 
 | Column | Meaning |
 | --- | --- |
@@ -1442,3 +1446,58 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 
 The only writer is the Person Enrichment writer, in the fenced batch of the name or portrait effect whose response stated the gender. The effective gender is computed at read time ([canonical Person](../domain/canonical-person.md#gender)).
 
+## Airing correction record and context (migration 0125, applied 31 Dec 2026)
+
+[`migrations/0125_airing_correction.sql`](../../../migrations/0125_airing_correction.sql) (AIR-1318; [ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), Accepted) follows a complete version 124 and adds three STRICT tables, no row ([apply runbook](../../runbooks/airing-correction-0125-apply.md)). Applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md)); read the live version for the present state. The three are probed by `airingTablesPresent` (`src/airing-context.js`); while any is absent the feature does nothing.
+
+`airing_context`, primary key `(channel_id, start_ms)`, `WITHOUT ROWID`:
+
+| Column | Meaning |
+| --- | --- |
+| `channel_id`, `start_ms`, `end_ms` | the title-matched showing |
+| `context_json` | at most 2048 bytes: `title`, and when the XMLTV record carries them `subTitle`, `description` (at most 700 characters, cut first), `categories`, `date`, `episodeNum` (`system`, `value`), and `candidates` (same-title Films, the matched one first: `id`, `tmdbId`, `title`, `year`) |
+
+Writer: the EPG scan step, after the scan (`writeAiringContext`): a new or changed row only, in chunks of 200, then one delete of rows whose airing ended more than 72 hours ago, which runs even when a chunk failed. It is not part of the publication batch; a failure is logged (`airing_context_write_failed`) and skipped. A success logs `airing_context_write` (`rows`, `changed`, `expired`).
+
+`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. Writers: `detachAiring` and `undoPress` (`src/airing-correction.js`, `POST /api/airing-correction`), which write `kind` `detach` and `undo`; `choose` has no writer yet. Readers: the same module, for the live answers (publication, the completed programme read, Discovery's insert) and the newest `seq` in the cache keys. No matching rule reads it.
+
+| Column | Meaning |
+| --- | --- |
+| `seq` | press number, never reused |
+| `request_id` | unique; a retry of the same press must add nothing |
+| `kind`, `undoes_seq` | `choose`, `detach` or `undo`; an `undo` names the one press it undoes |
+| `pressed_at`, `channel_id`, `channel`, `start_ms`, `end_ms`, `anchor_start_ms` | when, which airing, and the first answered start (the answer anchor with the channel) |
+| `epg_title`, `basis`, `match_reason` | what the refused row said |
+| `refused_film_key`, `refused_film_id` | the refused row's `film_id` storage key and its canonical `film.id`, NULL when the row had none |
+| `chosen_film_id`, `film_added` | the chosen `film.id` (only for `choose`) and whether this press added the Film |
+| `context_json` | a copy of the airing context, NULL when none was available |
+| `removed_shows_json`, `removed_history_json` | the show rows of the pinned run and the history rows the press removed |
+
+Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no foreign key to `film`: a Film merge deletes film rows.
+
+`airing_press_intent`, primary key `request_id`, `WITHOUT ROWID`, append-only like `airing_press` (ADR 0333 Amendment 1). **No writer or reader yet.** A press that may add a Film records it here before the admission; its press row has the same `request_id`.
+
+| Column | Meaning |
+| --- | --- |
+| `request_id` | the request of the press |
+| `channel_id`, `anchor_start_ms` | the answer anchor of the airing |
+| `tmdb_id` | the TMDB movie being added |
+| `film_added` | 1 when no Film held that movie id |
+| `recorded_at` | when it was recorded |
+
+Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing and movie find an intent with `film_added = 1` and no press, and keep it.
+
+## Stored Person names (migration 0126, applied 31 Dec 2026)
+
+[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. Applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-1319-0126-apply-2026-12-31.md)); read the live version for the present state. `person_display_name` is a projection of the shared name policy, never an authority.
+
+| Column | Meaning |
+| --- | --- |
+| `person_id` | the holder Person; primary key |
+| `preferred_name` | the policy's preferred name, or NULL |
+| `original_name` | the original-alphabet name, or NULL; a reader shows `preferred_name ?? original_name` |
+| `name_status` | `owner`, `external`, `provisional` or `missing` |
+| `conflicts_json` | the policy's conflicting values |
+| `rules_version` | `PERSON_NAME_RULES_VERSION` of the writer; a reader ignores any other value |
+
+The only writers are the Person maintenance seam (`src/person-search-index-writer.js`, in the fenced batch of the Person write) and the owner-approved backfill (`scripts/person-display-name.mjs`). The triggers `person_display_name_*` delete the row of every affected holder on an insert, delete or real value change of `person_record` membership, a `localization` row of `person_dimension`, `person_localization_source`, or a `name` alias in `person_record_alias` (not its observation time or provenance). A rebuild of one of these tables recreates the triggers and empties the table.

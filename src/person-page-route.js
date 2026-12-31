@@ -12,7 +12,7 @@
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,fillCreditNames,personNameTablePresent,storedCreditSelection} from './film-person-authority.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
@@ -25,6 +25,9 @@ import {normalizeFilmSearchText} from './domain/film-search.js';
 import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReaderMode} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
+import {holderSql} from './canonical-person-key.js';
+import {latinNameOf,nameSlug,personAddresses,personPaths,withPersonPaths} from './person-path.js';
+export {latinNameOf};
 import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
 import {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 
@@ -52,11 +55,32 @@ async function opening(rawEnv){
 }
 // The closing fence: one Person authority and one Film/Person marker through the whole answer.
 async function still(gate){if(!await gate.unmoved())throw refuse('unavailable','person_authority_moved');}
+// ---- addresses (AIR-1317) ----
+// Canonical: `/person/<tmdb number>-<name>` (the number decides, the name is decoration), `/person/<tmdb number>` without a Latin name, and the Letterboxd slug for a Person with no TMDB number.
+// Also accepted: `tmdb:<number>`, a slug, and the former encoded Person or role id.
+const NUMBER_SEGMENT=/^(?:tmdb:)?([1-9]\d{0,11})(?:-[a-z0-9-]*)?$/,SLUG_SEGMENT=/^[a-z0-9_-]+$/,SLUG_RECORD=/^person:(?:actor|director)\/([a-z0-9_-]+)$/;
+const tmdbEntry=value=>({form:'tmdb_person',input:'tmdb_person:'+value,scheme:'tmdb_person',value});
+// The Person holding a TMDB number, by the one holder rule (ADR 0242), in one statement; null when nobody or several do.
+const HOLDER_SQL='SELECT '+holderSql('k')+" AS person_id FROM (SELECT 'tmdb_person' AS scheme,? AS value) k";
+// The address without a name: `/person/<number>`, else the slug of a record, else the encoded id (src/person-path.js, shared with every link of the site).
+const addressOf=async(env,personId)=>(await personAddresses(env,[personId],{names:false})).get(personId);
+async function identifyAlias(env,segment){
+ let decoded;try{decoded=decodeURIComponent(segment);}catch{return null;}
+ const number=NUMBER_SEGMENT.exec(decoded)?.[1];
+ if(number){const holder=(await one(database(env),HOLDER_SQL,[number]))?.person_id;return {entry:holder?{form:'person_id',input:holder}:tmdbEntry(number)};}
+ if(!SLUG_SEGMENT.test(decoded))return null;
+ const rows=await many(database(env),'SELECT DISTINCT person_id FROM person_record WHERE record_id IN (?,?) LIMIT 2',['person:actor/'+decoded,'person:director/'+decoded]);
+ if(!rows.length)throw refuse('absent','person_has_no_record');
+ if(rows.length>1)throw refuse('invalid','ambiguous_person_segment');
+ return {entry:{form:'person_id',input:rows[0].person_id}};
+}
 // Segment -> {personId, requestedId, redirected}. A role id is a record id: it answers `redirected` when another Person id holds that record now.
 async function identify(env,segment){
- const parsed=personDetailEntry(segment);
- if(parsed.invalid||parsed.entry.form!=='person_id')throw refuse('invalid','invalid_person_segment');
- const requestedId=parsed.entry.input,found=await resolvePersonInput(env,parsed.entry);
+ const alias=typeof segment==='string'&&segment.length<=1024?await identifyAlias(env,segment):null,parsed=alias??personDetailEntry(segment);
+ if(parsed.invalid||(!alias&&parsed.entry.form!=='person_id'))throw refuse('invalid','invalid_person_segment');
+ const found=await resolvePersonInput(env,parsed.entry);
+ // A number or a slug is an address, not an id: it answers `found`, never `redirected`.
+ const requestedId=parsed.entry.form==='person_id'?parsed.entry.input:found.personId;
  if(found.verdict==='resolved'||found.verdict==='redirected')return {personId:found.personId,requestedId,redirected:found.personId!==requestedId};
  if(found.verdict==='unknown')throw refuse('absent','person_has_no_record');
  throw refuse(found.verdict==='invalid'?'invalid':'unavailable',found.reason||'person_read_unavailable');
@@ -67,7 +91,12 @@ export async function personPageIdentity(rawEnv,segment){
  try{
   const gate=await opening(rawEnv),env=gate.env;
   let answer;
-  try{const who=await identify(env,segment);answer={verdict:who.redirected?'redirected':'found',requestedId:who.requestedId,personId:who.personId};}
+  try{
+   const who=await identify(env,segment),{number,path}=await addressOf(env,who.personId);
+   // The name part is not read here: an address with the right number (or the right slug) is already this Person's, and the page rewrites it.
+   const canonical=number?NUMBER_SEGMENT.exec(segment)?.[1]===number&&!segment.startsWith('tmdb'):path==='/person/'+segment;
+   answer={verdict:who.redirected?'redirected':'found',requestedId:who.requestedId,personId:who.personId,path,canonical};
+  }
   catch(error){if(!(error instanceof Refusal))throw error;answer={verdict:error.verdict,reason:error.reason};}
   await still(gate);
   return answer;
@@ -88,27 +117,28 @@ export async function readPersonCounters(env,personId){
  if(watched)watched=sameFactAuthorities({personal:before.personal},{personal:(await readFactAuthorities(env)).personal});
  return {films:Number(row.films),watched:watched?Number(row.watched??0):null};
 }
+// The same film count for a page of People (AIR-1310, the Admin search rows): one indexed statement over their credits. -> Map(personId -> films); a count a retired Film makes unknown, or unread, is absent.
+export async function readPersonFilmCounts(env,ids){
+ if(!ids.length)return new Map();
+ const db=database(env),sql='SELECT j.value AS id,COUNT(DISTINCT c.film_id) AS films,SUM(EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id)) AS retired FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value WHERE '+notRemoved('c.film_id')+' GROUP BY j.value';
+ const rows=await removalAware(text=>many(db,text(sql),[JSON.stringify(ids)]));
+ return new Map(rows.filter(row=>!Number(row.retired)).map(row=>[row.id,Number(row.films)]));
+}
 const UNREAD_PORTRAIT=Object.freeze({status:'unavailable',reference:null,source:null,license:null,attribution:null,licenseUrl:null});
 function portraitOf(portrait){
  if(!portrait)return {...UNREAD_PORTRAIT};
  return {status:portrait.status,reference:portrait.reference??null,source:portrait.source??null,license:text(portrait.license),attribution:text(portrait.attribution),licenseUrl:text(portrait.licenseUrl)};
 }
 // The Latin spelling of the header, the Admin card rule: some Persons keep a Russian spelling as the original, then a stored Latin name is taken (not an aka if there is another).
-const CYRILLIC=/\p{Script=Cyrillic}/u,LATIN=/\p{Script=Latin}/u;
-const latinText=value=>typeof value==='string'&&LATIN.test(value)&&!CYRILLIC.test(value);
-export function latinNameOf(original,aliases){
- if(latinText(original))return original;
- const latin=(aliases||[]).filter(item=>item&&item.type!=='unverified'&&(item.kind||'name')==='name'&&latinText(item.value));
- return (latin.find(item=>item.type!=='aka')||latin[0])?.value??null;
-}
 export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
   const gate=await opening(rawEnv),env=gate.env,who=await identify(env,segment);
-  const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),readPersonCounters(env,who.personId)]);
+  const [person,counts,address]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),readPersonCounters(env,who.personId),addressOf(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
+  const latinName=latinNameOf(person.name.original,person.aliases),slug=address.number?nameSlug(latinName):'';
   await still(gate);
-  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),latinName:latinNameOf(person.name.original,person.aliases),roles:person.roles,...(person.gender?{gender:person.gender}:{}),counters:counts,portrait:portraitOf(person.portrait)}}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,path:slug?address.path+'-'+slug:address.path,name:text(person.name.value),originalName:text(person.name.original),latinName,roles:person.roles,...(person.gender?{gender:person.gender}:{}),counters:counts,portrait:portraitOf(person.portrait)}}));
  }catch(error){return refusalOf(contract,error);}
 }
 
@@ -172,14 +202,25 @@ const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(lis
 export const PERSON_PAGE_DIRECTOR_CAP=3;
 const CREDIT_ORDER="CASE WHEN c.source='legacy' THEN 0 ELSE 1 END,c.source_ordinal,c.record_id,c.source";
 const creditsSql=(role,cap)=>`SELECT u.film_id,u.person_id,NULL AS name,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='${role}' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${cap} ORDER BY u.film_id,u.ordinal`;
-const DIRECTORS_SQL=creditsSql('director',PERSON_PAGE_DIRECTOR_CAP);
+// ADR 0334: the same holders with their stored names; a second read derives only the holders without a row.
+const storedCreditsSql=(role,cap)=>storedCreditSelection(`SELECT u.film_id,u.person_id,u.ordinal,NULL AS name,NULL AS name_facts,NULL AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='${role}' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${cap}`)+' ORDER BY c.film_id,c.ordinal';
+const roleCredits=(role,cap)=>({sql:creditsSql(role,cap),stored:storedCreditsSql(role,cap)});
+const DIRECTORS=roleCredits('director',PERSON_PAGE_DIRECTOR_CAP);
 // Map(filmId -> {credited, people:[{holder,name,originalName}]}): `credited` counts holders with and without a usable name, `people` only the named ones.
-async function creditsOf(env,ids,sql){
+async function creditRows(db,ids,{sql,stored}){
+ const list=JSON.stringify(ids);
+ if(!await personNameTablePresent(db))return many(db,sql,[list]);
+ // The canonical credit table is the only representation this page reads.
+ const complete=await fillCreditNames((text,params)=>many(db,text,params),(await many(db,stored,[list])).map(row=>({...row,canon:1})));
+ if(complete.moved)throw new Error('person_names_moved');
+ return complete.rows;
+}
+async function creditsOf(env,ids,credits){
  const found=new Map(ids.map(id=>[id,{credited:0,people:[]}]));
- for(const row of await many(database(env),sql,[JSON.stringify(ids)])){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.original)});}
+ for(const row of await creditRows(database(env),ids,credits)){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(credit.original)});}
  return found;
 }
-const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people]));
+const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS)].map(([id,entry])=>[id,entry.people]));
 // The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
 const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
 async function linksOf(env,ids){
@@ -197,13 +238,16 @@ const orNull=promise=>promise.catch(()=>null);
 // The facts of a page of Films, shared by the filmography and the /films cards: Map-free `of(filmId)` in the order of the public row, and the programme set the marks came from.
 // `rows` is the FILM_ROWS_SQL read of the same ids; `directors` is false where no canonical Person read is allowed.
 async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,directors=true}){
- const [byId,personal,listed,marks,forecast,named,links,countries]=await Promise.all([rows,
+ const directed=directors?orNull(directorsOf(env,ids)):null;
+ const [byId,personal,listed,marks,forecast,named,links,countries,paths]=await Promise.all([rows,
   readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
   predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
-  directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),orNull(readCountriesByFilm(env,ids)),
+  directed,orNull(linksOf(env,ids)),orNull(readCountriesByFilm(env,ids)),
+  // The addresses of those directors, read beside the other facts.
+  Promise.resolve(directed).then(found=>personPaths(env,[...found?.values()??[]].flatMap(list=>list.map(person=>person.holder)))),
  ]);
- // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
- const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
+ // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity. `directorPaths[i]` is its address.
+ const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,directorPaths:named?.get(filmId)?.map(person=>paths.get(person.holder)??null)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null,...(countries?.has(filmId)?{countries:countries.get(filmId)}:{}),...(byId.get(filmId)?.runtime>0?{runtime:byId.get(filmId).runtime}:{})});
  return {programme:marks,of,linksRead:!!links};
 }
@@ -457,7 +501,7 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentat
 // `predictions` is the dependency of the other card reads: ([{filmId,genres}]) -> Map(filmId -> mark) | null.
 export const GUIDE_CARDS_MAX=24;
 export const GUIDE_CARD_ACTOR_CAP=10;
-const ACTORS_SQL=creditsSql('actor',GUIDE_CARD_ACTOR_CAP);
+const ACTORS=roleCredits('actor',GUIDE_CARD_ACTOR_CAP);
 const CARD_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.year,m.runtime,m.synopsis,m.film_id AS metadata_id FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) AND '+notRemoved('f.id');
 const UNREAD=Object.freeze({state:'unavailable'});
 function cardTitle(titled,filmId){
@@ -515,13 +559,17 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
   const [facts,titled,directors,actors,started]=await Promise.all([
    factsOf(env,found,Promise.resolve(rows),{authorities,programme:{state:'complete',marks:new Map()},predictions,directors:false}),
    orNull(canonicalDisplayTitles(env,found)),
-   gate?orNull(creditsOf(env,found,DIRECTORS_SQL)):null,gate?orNull(creditsOf(env,found,ACTORS_SQL)):null,
+   gate?orNull(creditsOf(env,found,DIRECTORS)):null,gate?orNull(creditsOf(env,found,ACTORS)):null,
    orNull(startedOf(env,found)),
   ]);
   // Closing fences: a moved authority makes its own sections unavailable, never the whole answer.
   const [factsNow,same]=await Promise.all([readFactAuthorities(env),gate?orNull(gate.unmoved()):false]);
   const steady=name=>sameFactAuthorities({[name]:authorities[name]},{[name]:factsNow[name]});
   const personalSteady=steady('personal'),watchlistSteady=steady('watchlist');
+  // One path read for the people of the whole page of cards.
+  const flat=await withPersonPaths(env,[directors,actors].flatMap(map=>map?[...map.values()].map(entry=>entry.people):[]));
+  let next=0;
+  for(const map of [directors,actors])for(const entry of map?.values()??[])entry.people=flat[next++];
   cards=new Map(found.map(filmId=>{
    const row=rows.get(filmId),{prediction:answered,watched,rating,watchlist,letterboxdLid,tmdbId,genres,countries}=facts.of(filmId),{presentation,...mark}=answered;
    const stored=row.metadata_id!==null||text(row.original_title)!==null;

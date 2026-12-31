@@ -20,7 +20,9 @@ const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw 
 const rows=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=String(result.stdout).trim();return out?JSON.parse(out):[];};
 const version=file=>Number(rows(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const objects=file=>rows(file,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").map(item=>item.type+':'+item.name);
-const RETIRED=['table:identity_assertion','table:identity_rule_version','table:identity_application',// retired by 0054 (AIR-625), empty in production
+const RETIRED=['table:prediction_current','table:prediction_history','table:prediction_queue',// retired by 0124 (AIR-893)
+ 'trigger:prediction_serving_closes_prediction_queue_insert','trigger:prediction_serving_closes_prediction_queue_update','trigger:prediction_serving_closes_prediction_queue_delete',
+ 'table:identity_assertion','table:identity_rule_version','table:identity_application',// retired by 0054 (AIR-625), empty in production
  'table:ratings_view','table:ratings_document','index:ratings_view_fact_key',// retired by 0103 (AIR-1040), empty in production
  'table:projector_window','table:projection_state','table:projection_fence',// retired by 0104 (AIR-1065)
  'table:film_show','index:film_show_by_generation','table:film_generation','table:film_epg_last_airing','view:published_film_show'];// retired by 0121 (AIR-860), no runtime reader or writer

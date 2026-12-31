@@ -15,6 +15,8 @@ import {assertBatchInput} from './prediction-model-input.js';
 import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {sha256Hex} from './sha256-sync.js';
+import {madridDayKey} from './domain/orchestration-policy.js';
+import {readSchemaFact} from './schema-fact.js';
 import {ACTIVE_PROFILE_SQL} from './prediction-profile-store.js';
 
 export class FilmRuntimeError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='FilmRuntimeError';this.code=code;}}
@@ -30,15 +32,25 @@ const DENIALS_SQL=nowIso=>`SELECT i.canonical_film_id AS film_id, i.mode AS mode
 const STORED_DIGEST=`CASE f.field ${['year','runtime','synopsis','genres'].map(name=>`WHEN '${name}' THEN b.${name}_digest`).join(' ')} END`;
 const MATERIAL_SQL=`SELECT p.film_id AS film_id, p.version_id AS version_id, f.field AS field, ${STORED_DIGEST} AS stored, f.value_digest AS current FROM film_prediction_pointer p CROSS JOIN film_prediction_basis b ON b.id=(SELECT b2.id FROM film_prediction_basis b2 WHERE b2.film_id=p.film_id AND b2.version_id=p.version_id ORDER BY CASE b2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1) CROSS JOIN film_metadata_field f ON f.film_id=p.film_id AND f.field IN ('year','runtime','synopsis','genres') WHERE p.state='present' AND b.basis_version=1 AND ${STORED_DIGEST}<>f.value_digest`;
 
-export async function canonicalRecoveryProvider(db,{nowMs=Date.now()}={}){
+// AIR-1313: page reads keep the outcome of the pass over every predicted Film for a short time in the ISOLATE (owner decision: a prediction may be hidden up to a minute after a material change).
+// Only a finished result is kept, never a pending read: one request must not wait on another request's I/O. A failed pass is not kept. The revision and the denials are always read.
+export const MATERIAL_READ_TTL_MS=60000;
+const materialMemo=new WeakMap();
+async function materiallyStaleVersions(rows){
+ const differing=await rows(MATERIAL_SQL);
+ const synopsis=differing.filter(row=>row.field==='synopsis');
+ const excused=synopsis.length?await synopsisLanguageOnlyMany(rows,synopsis.map(row=>({filmId:row.film_id,storedDigest:row.stored,currentDigest:row.current}))):[];
+ return new Map(differing.filter(row=>row.field!=='synopsis').concat(synopsis.filter((row,at)=>!excused[at])).map(row=>[row.film_id,row.version_id]));
+}
+
+export async function canonicalRecoveryProvider(db,{nowMs=Date.now(),materialTtlMs=0}={}){
  const rows=rowsOf(db),revisionOf=async()=>{const [row]=await rows(REVISION_SQL);if(!Number.isInteger(row?.revision))throw new FilmRuntimeError('recovery_revision_unreadable');return 'recovery:'+row.revision;};
  const revision=await revisionOf();
  const denied=new Map();
  for(const row of await rows(DENIALS_SQL(new Date(nowMs).toISOString())))denied.set(row.film_id,row);
- const differing=await rows(MATERIAL_SQL);
- const synopsis=differing.filter(row=>row.field==='synopsis');
- const excused=synopsis.length?await synopsisLanguageOnlyMany(rows,synopsis.map(row=>({filmId:row.film_id,storedDigest:row.stored,currentDigest:row.current}))):[];
- const stale=new Map(differing.filter(row=>row.field!=='synopsis').concat(synopsis.filter((row,at)=>!excused[at])).map(row=>[row.film_id,row.version_id]));
+ const binding=db?.[Symbol.for('iptv.d1.binding')]??db,kept=materialTtlMs>0?materialMemo.get(binding):null;
+ let stale=kept&&nowMs>=kept.at&&nowMs-kept.at<materialTtlMs?kept.stale:null;
+ if(!stale){stale=await materiallyStaleVersions(rows);if(materialTtlMs>0)materialMemo.set(binding,{at:nowMs,stale});}
  const observed={coverage:'canonical',ready:true,revision};
  return Object.freeze({...observed,size:denied.size,
   deniesPrediction:({filmId,versionId})=>denied.get(filmId)?.version_id===versionId,
@@ -118,12 +130,14 @@ export function plannerVerdicts(db,rule){
  };
 }
 
+// Before migration 0120 there are no release facts to read.
+const releaseInstalled=db=>readSchemaFact(db,'film_release',async()=>!!await db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_release'").bind().first());
 export async function buildPlanner(db,{context,rule,now,censusSlice}){
  const nowMs=context.now,priority=await readAvailabilityPriority(db,{nowMs});
  // an unavailable publication never reads as "nobody is Hot"
  if(priority.status==='unavailable')throw new FilmRuntimeError('availability_unavailable',priority.reason);
  return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),censusSlice,now:now??(()=>nowMs),providers:{
-  admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation()}),...(priority.providers||{}),
+  admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation(),releaseToday:await releaseInstalled(db)?madridDayKey(nowMs):null}),...(priority.providers||{}),
   membership:membershipProvider(),watched:watchedProvider(),recovery:recoveryProvider({nowMs}),basis:basisProvider(),need:needProvider({nowMs,context})}});
 }
 
@@ -192,5 +206,5 @@ export function seamProviders({profileOf,ruleOf,targetOf,now=()=>Date.now()}){
   };
   return Object.freeze(Object.fromEntries(['diagnostics','inspect','page'].map(name=>[name,call(name)])));
  };
- return {planner,context,recovery:env=>canonicalRecoveryProvider(env.DB,{nowMs:now()})};
+ return {planner,context,recovery:env=>canonicalRecoveryProvider(env.DB,{nowMs:now(),materialTtlMs:env.MATERIAL_READ==='fresh'?0:MATERIAL_READ_TTL_MS})};
 }

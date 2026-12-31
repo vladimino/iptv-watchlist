@@ -6,7 +6,7 @@
 **Approval source:** [owner decision recorded on PR 2472](https://github.com/vladimino/iptv-watchlist/pull/2472#issuecomment-8150925678)  
 **Related work:** [AIR-1226](https://trello.com/c/q4zjHDRt), [AIR-874](https://trello.com/c/9VGQ0IGF)  
 **Supersedes:** in part [ADR 0005](0005-external-chatgpt-tasks.md) (prediction orchestration only) and the rejected alternative "the Worker generates predictions" of [ADR 0122](0122-batch-prediction-runner-v2.md)  
-**Superseded by:** None
+**Superseded by:** None (decision 8 amended in part by the [amendment of 2026-12-31](#amendment-of-2026-12-31-usd-50-also-in-january))
 
 ## Context
 
@@ -64,3 +64,17 @@ Code and activation are reversible: pausing the executor stops new work, and the
 ## Follow-ups
 
 Delivery cards are registered under AIR-1226.
+
+## Amendment of 2026-12-31: USD 50 also in January
+
+**Status:** Accepted 2026-12-31  
+**Approval source:** [owner decision recorded on PR 2670](https://github.com/vladimino/iptv-watchlist/pull/2670#issuecomment-8262011516) (Product Owner, option "USD 50 also in January")
+
+The USD 50 of decision 8 was the budget of the first run over the whole catalogue, which the owner expected to fit in December 2026. That run continues into January.
+
+This replaces the amounts of decision 8 only:
+
+- **Limit per calendar month (UTC), search and model together:** USD 50 for December 2026 and for January 2027, then USD 20 a month from February 2027.
+- **Rule.** The first two calendar months of the spend ledger, the first being December 2026, have the USD 50 limit. Each month counts its own spend; an unused amount is not carried over.
+
+The rest of decision 8 stands. This amendment authorises no activation, flag change or paid run.

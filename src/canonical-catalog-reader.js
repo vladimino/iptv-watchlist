@@ -14,7 +14,7 @@
 //   ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace. The movie route stays movie-only.
 import {notRemoved,removalAware} from './film-removal-sql.js';
 import {replacedMovieSuccessor} from './film-former-ids.js';
-import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,CREDIT_SELECTION_NAMELESS_SQL,PERSON_STORED_HOLDERS_SQL,fillCreditNames,personNameTablePresent,storedCreditSelection,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
@@ -123,6 +123,7 @@ const CREDIT_READ_CAP=200;// per role: a large director range never hides every 
 const PAGE_FILM_SQL=`SELECT f.canonical_identity AS canonical_identity,f.original_title AS original_title,m.year AS year,m.runtime AS runtime,m.poster AS poster,m.url AS url,m.genres_json AS genres_json,m.synopsis AS synopsis,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id=?`;
 // The credit selection is the shared bounded one (film-person-authority.js): per-role indexed probes, no sort of the whole stored cast.
 const PAGE_CREDIT_SQL=CREDIT_SELECTION_SQL;
+const PAGE_STORED_CREDIT_SQL=storedCreditSelection(CREDIT_SELECTION_NAMELESS_SQL)+' ORDER BY c.rank,c.ordinal,c.person_id';
 // The full catalog entry of one owner Film (the shape of a Discovery film payload, no shows: the Worker adds shows only from the pinned EPG generation).
 async function canonicalFilmPage(env,db,owner,tmdbId,options={},scheme='tmdb'){
  const identity=(scheme==='tmdb_tv'?'tmdb_tv:':'tmdb:')+tmdbId;
@@ -137,7 +138,14 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={},scheme='tmdb'){
  let personBefore;
  try{personBefore=await personMark();}catch(error){throw failed('canonical_read_unavailable',error);}
  const canonicalPerson=personBefore?.mode==='canonical';
- const read=await many(db,PAGE_CREDIT_SQL,[owner,CREDIT_READ_CAP+1,owner,CREDIT_READ_CAP+1]);
+ // ADR 0334: with the stored names the selection carries no facts; a second read derives only the Persons without a row.
+ const bound=[owner,CREDIT_READ_CAP+1,owner,CREDIT_READ_CAP+1];
+ let read;
+ if(await personNameTablePresent(db)){
+  const complete=await fillCreditNames((sql,params)=>many(db,sql,params),await many(db,PAGE_STORED_CREDIT_SQL,bound));
+  if(complete.moved)throw failed('canonical_read_unavailable');
+  read=complete.rows;
+ }else read=await many(db,PAGE_CREDIT_SQL,bound);
  const credits=[];let creditsPartial=false;
  for(const role of ['director','actor']){
   const rows=read.filter(item=>item.role===role);
@@ -1040,7 +1048,21 @@ export async function catalogEmbeddedCast(env,films,{keep=null}={}){
   const current=await personRevisions(kept);
   for(const id of kept){const entry=memory.holders.get(id);if((current.get(id)??null)===entry.revision)holders.set(id,entry);}
  }
- const missing=holderIds.filter(id=>!holders.has(id));
+ let missing=holderIds.filter(id=>!holders.has(id));
+ // ADR 0334: a stored name answers for its Person; the rest is derived from the facts below.
+ if(missing.length&&await personNameTablePresent(db)){
+  for(let from=0;from<missing.length;from+=CAST_HOLDERS_CHUNK){
+   let rows;
+   try{[rows]=await readBatch(db,[[PERSON_STORED_HOLDERS_SQL,[JSON.stringify(missing.slice(from,from+CAST_HOLDERS_CHUNK))],'many']]);}
+   catch(error){throw failed('canonical_read_unavailable',error);}
+   for(const row of rows){
+    let display;try{display=canonicalCreditName(row,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
+    const entry={at,revision:row.holder_revision==null?null:Number(row.holder_revision),role_id:row.role_id,display:{name:display.name,original:display.original}};
+    holders.set(row.person_id,entry);readHolders.set(row.person_id,entry);memory.holders.set(row.person_id,entry);
+   }
+  }
+  missing=missing.filter(id=>!holders.has(id));
+ }
  for(let from=0;from<missing.length;from+=CAST_HOLDERS_CHUNK){
   let rows;
   try{[rows]=await readBatch(db,[[CANONICAL_CAST_FACTS_SQL,[JSON.stringify(missing.slice(from,from+CAST_HOLDERS_CHUNK))],'many']]);rows=canonicalCastFacts(rows);}

@@ -74,7 +74,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Canonical Person historical reconciliation (O2): baseline, causal delta, validation and rollback contract (offline proof delivered by AIR-754; the operation itself needs its own owner-approved L3 plan)](canonical-person-reconciliation.md)
 - [Canonical Person name link: the retired AIR-1013 backlog run (ADR 0276; operators removed; readback and per-link rollback)](canonical-person-name-link.md)
 - [TMDB credits re-read for Persons without a name (AIR-1194): dormant re-arm operator, also the second pass of a listed set for stale credits (AIR-1287); a run needs its own owner GO](person-credit-names-rearm.md)
-- [Original title re-read from TMDB for settled Films (AIR-933 G2 residual, AIR-1101): dormant re-arm operator; a run needs its own owner GO](original-title-g2-rearm.md)
+- [Original title re-read from TMDB for settled Films (AIR-933 G2 residual, AIR-1101): run 24–25 Dec 2026, residual closed; the dormant operator needs a new owner GO to run again](original-title-g2-rearm.md)
 - [Person dictionary retirement: S9 code retirement of the static Person-name dictionary, the AIR-980 retirement of the historical name bridge and of the O5 demotion operator ([ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9/O5; code only, no production operation)](person-dictionary-retirement.md)
 - [Film redirect target index, migration 0043: prerequisites, window, readback and forward-only rollback (**applied 28 Nov 2026** within the AIR-603 window, see [the evidence](../evidence/d1-migration/air-603-window-apply-2026-11-28.md); the page below keeps the preparation; any further apply needed its own owner GO)](film-redirect-target-index-0043-apply.md)
 - [Lid-only admission row, migration 0048: prerequisites, window, readback and forward-only rollback (prepared, not applied; applied together with the other approved pending migrations, needs its own owner GO)](film-lid-admission-0048-apply.md)
@@ -155,6 +155,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Film Russian-first policy transition: delivery approach and operating envelope (option A)](film-russian-first-transition-envelope.md) (Film selector `film_russian_first/v1`; stored-row convergence remains separately gated)
 - [Canonical Film search measurement (S5b): the actual-D1 measurement procedure, phases W and R](film-search-measurement.md) (AIR-878 W1/W2 Done; AIR-899 R1 executed 12 Dec 2026; R2 attempt 7 ordered parity 14 Dec 2026; per-class work counters still owed by AIR-934)
 - [Person search index: schema apply, backfill and readiness marker (AIR-982 S3, offline, not a GO)](person-search-index-backfill.md)
+- [Stored Person names: migration 0126, backfill and comparison (AIR-1319, ADR 0334; 0126 applied 31 Dec 2026, backfill not run)](person-display-name.md)
 - [Canonical Person in Admin: production activation plan (AIR-982 S7, offline, no GO)](person-admin-activation-plan.md): ordered owner-GO steps (schema apply, backfill, marker; the code is already deployed by merge and the Person scope is already on) with preconditions, readbacks and rollback; the [0092 apply is done](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md), the backfill finished and the readiness marker was opened on 23 December 2026 ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md))
 - [Canonical Film search and detail read-contract rollout (AIR-934, offline, not a GO)](film-search-read-activation.md)
 - [Film dimension retirement: guarded deletion of legacy `film_dimension` copies with a pre-image (code only) and its operation holdpoint](film-dimension-retirement.md) (AIR-666, ADR 0218 stage 6; dormant, no production invocation)
@@ -178,5 +179,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Airing Rarity fill and calibration (run 30 December 2026)](airing-rarity-backfill.md)
 - [Airing Rarity activation of the rare notifications (activated 30 December 2026)](airing-rarity-activation.md)
 - [Unused v1 show tables: apply migration 0121 (applied)](v1-show-tables-retirement-0121-apply.md)
+- [Unread prediction tables: apply migration 0124 (applied 31 Dec 2026)](v1-prediction-tables-retirement-0124-apply.md)
+- [Airing correction tables: apply migration 0125 (applied 31 Dec 2026)](airing-correction-0125-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

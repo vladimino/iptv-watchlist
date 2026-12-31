@@ -590,18 +590,18 @@ const coverageOf=out=>out.body.predictions.coverage;
  assert.equal(out.body.sectionsUnavailable,undefined,'no section_read_failed: the resolver\'s generic fallback is not reached');
  assert.ok(e.calls.queries<=REQUEST_STATEMENT_BUDGET);
  // A display processing failure (a malformed result column): display unavailable, the rest intact.
- const display=env(file,{rewrite:sql=>sql.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
+ const display=env(file,{rewrite:sql=>sql.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const d=await readFilmAggregate(display,'tmdb_5');
  assert.deepEqual([d.http,d.body.display.status,d.body.display.reason],[200,'unavailable','display_unavailable']);
  assert.deepEqual([d.body.predictions.status,d.body.watchlist.status,d.body.availability.status],['present','present','present']);
  // Both at once, plus an identity movement during the failure: the whole answer is 503 with no section.
  let moved=false;
- const both=env(file,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits"),onQuery:text=>{if(!moved&&text.includes('FROM published_epg_show')){moved=true;claim(file,'film:tmdb:5','letterboxd','late9');}}});
+ const both=env(file,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits"),onQuery:text=>{if(!moved&&text.includes('FROM published_epg_show')){moved=true;claim(file,'film:tmdb:5','letterboxd','late9');}}});
  const b=await readFilmAggregate(both,'tmdb_5');
  assert.deepEqual([b.http,b.body.identity.reason,Object.keys(b.body).sort()],[503,'identity_moved',['contract','identity']]);
  // With both failing and nothing moved the identity fence still runs and the budget holds.
  const calm=world();
- const bothCalm=env(calm,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
+ const bothCalm=env(calm,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const c=await readFilmAggregate(bothCalm,'tmdb_5');
  assert.deepEqual([c.http,c.body.personal.status,c.body.display.reason,c.body.availability.status],[200,'unavailable','display_unavailable','present']);
  assert.ok(bothCalm.calls.queries<=REQUEST_STATEMENT_BUDGET);
@@ -1147,7 +1147,7 @@ const bundled=loadBundledFilmScopes();
 {
  const domain=vm.runInNewContext(['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(name=>fs.readFileSync(name,'utf8')).join('\n')+'\n;({predictionTransitionCompatibility,profileDeclarationText})',{});
  const BASE=JSON.parse(fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=','').replace(/;\s*$/,''));
- const TARGET={fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1},STRICT={fingerprint:'strict',prompt:'strict',profile:'strict'};
+ const TARGET={fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3},STRICT={fingerprint:'strict',prompt:'strict',profile:'strict'};
  const verdictWith=(modes,digest)=>({pointer,fingerprint,genres,profile})=>domain.predictionTransitionCompatibility(
   {tasteProfileVersion:pointer.taste_profile_version,tasteProfileHash:pointer.taste_profile_hash,fingerprintHash:pointer.fingerprint_hash,fingerprintSchemaVersion:pointer.fingerprint_schema_version,predictionPromptVersion:pointer.prediction_prompt_version},
   {fingerprintHash:fingerprint.fingerprint_hash,fingerprintSchemaVersion:fingerprint.schema_version,fingerprintPromptVersion:fingerprint.prompt_version,invalidatedAt:fingerprint.invalidated_at,...(fingerprint.features||{})},
@@ -1161,7 +1161,7 @@ const bundled=loadBundledFilmScopes();
  const resolutionOf=(body,over={})=>{const claims=body.identity.claims;return {verdict:'found',filmId:body.identity.filmId,token:body.identity.token,claims,authorized:{tmdb_movie:claims.filter(c=>c.scheme==='tmdb').map(c=>c.value).sort(),tmdb_tv:[],letterboxd_lid:claims.filter(c=>c.scheme==='letterboxd').map(c=>c.value).sort()},aliasOverflow:[],...over};};
  const setProfile=(file,version,hash,generation=1)=>sqlite(file,`DELETE FROM prediction_profile;INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (${version},${q(hash)},1,${q(AT)},'enrichment/profile.json',${q('d'.repeat(64))},NULL);UPDATE prediction_domain_authority SET profile_generation=${generation} WHERE id=1;`);
  const setFingerprint=(file,id,{hash='fh1',schema=2,prompt=1,invalidated=null,features='{}'}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},${q(hash)},${schema},${prompt},${q(AT)},${q(invalidated)},${q('enrichment/films/'+id+'/fingerprint.json')},${q('e'.repeat(64))},${q(features)})`);
- const setPointer=(file,id,{version=4,hash='p4',fingerprint='fh1',sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},${version},${q(hash)},${q(fingerprint)},2,1,3.5,${q('enrichment/films/'+id+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
+ const setPointer=(file,id,{version=4,hash='p4',fingerprint='fh1',sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},${version},${q(hash)},${q(fingerprint)},2,3,3.5,${q('enrichment/films/'+id+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
  const setLineage=(file,lineage)=>sqlite(file,`UPDATE prediction_profile SET lineage_json=${q(lineage==null?null:typeof lineage==='string'?lineage:JSON.stringify(lineage))} WHERE active=1`);
  // A profile 4 whose only change over 3 is an approved SELECTIVE impact on the given canonical genres (the approval digest is bound to the declaration, as the real rule demands).
  const selectiveLineage=values=>{
@@ -1324,7 +1324,7 @@ const bundled=loadBundledFilmScopes();
 
   // (the aggregate does not read every verdict input: a verdict input only the capture reads, such as the prediction prompt version, is fenced by A against B)
  {
-  const out=await movedBoth(f=>sqlite(f,"UPDATE prediction_pointer SET prediction_prompt_version=2 WHERE film_id='l5'"));
+  const out=await movedBoth(f=>sqlite(f,"UPDATE prediction_pointer SET prediction_prompt_version=4 WHERE film_id='l5'"));
   assert.deepEqual(verdictOf(out),['unknown','P7','prediction_evidence_fingerprint_changed'],'a verdict input that moves between the captures');
  }
  // 9d. P1-B: the prediction authority GENERATION and the pointers' whole provenance are bound to A, to B and to the aggregate's own predictions token. A change that the aggregate
@@ -1472,7 +1472,7 @@ const bundled=loadBundledFilmScopes();
    assert.equal(token,(await bundled.fingerprintRegistryDigests()).registry,'the bundle\'s own registry digest');
    const f=readySelective(['драма']);
    const profile={version:4,profileHash:'p4',lineage:selectiveLineage(['horror'])};
-   const pointer=version=>({film_id:'l5',taste_profile_version:version,taste_profile_hash:version===4?'p4':'p3',fingerprint_hash:'fh1',fingerprint_schema_version:2,prediction_prompt_version:1});
+   const pointer=version=>({film_id:'l5',taste_profile_version:version,taste_profile_hash:version===4?'p4':'p3',fingerprint_hash:'fh1',fingerprint_schema_version:2,prediction_prompt_version:3});
    const fingerprint=(over={})=>({film_id:'l5',fingerprint_hash:'fh1',schema_version:2,prompt_version:1,invalidated_at:null,features:null,...over});
    const freshness=await bundled.predictionFreshness(env(f),profile);
    for(const [label,args] of [

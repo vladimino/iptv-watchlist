@@ -592,6 +592,23 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  assert.equal(count(w.file,'film_prediction_version'),0);
 }
 
+{
+ // AIR-1282: under the Watchlist bound a start commits the held results of member Films only; the other held result stays staged
+ const w=world();
+ const {manifest}=await started(w);
+ await w.runner.hold({runId:'run1',lease:LEASE,items:[submitOf(manifest,'film:1'),submitOf(manifest,'film:2')]});
+ leaseRow(w.file,{runId:'run2',epoch:2,token:'tok2'});w.selected=[];
+ const inspect=w.planner.inspect;
+ w.planner.inspect=async ids=>(await inspect(ids)).map(row=>({...row,member:row.filmId==='film:1'}));
+ const bounded=await w.runner.start({runId:'run2',size:3,context:CONTEXT,profile:PROFILE,lease:LEASE2,only:'watchlist'});
+ assert.equal(bounded.ok,true,JSON.stringify(bounded));
+ const drained=await w.runner.submit({runId:'run2',lease:LEASE2,useHeld:true});
+ assert.equal(drained.ok,true,JSON.stringify(drained));
+ assert.deepEqual(Object.keys(drained.results),['film:1']);
+ assert.equal(count(w.file,'film_prediction_version'),1);
+ assert.equal(count(w.file,'prediction_batch_stage'),1);
+}
+
 // ---- 14. old marker: nothing is reachable --------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const old=path.join(dir,'old-marker.sqlite');
@@ -676,7 +693,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
 {
  const spec=JSON.parse(fs.readFileSync('tests/fixtures/fingerprint-compatibility/cases.json','utf8')),profileSpec=JSON.parse(fs.readFileSync('tests/fixtures/profile-compatibility/cases.json','utf8'));
  const OPTIONS={vocabulary:{...plain(legacy('FINGERPRINT_SCHEMA_BASE')),domains:profileSpec.vocabulary.genreDomains},digest:sha256Hex};
- const REGISTRY=[...plain(legacy('FINGERPRINT_TRANSITIONS')),...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
+ const REGISTRY=[...plain(legacy('FINGERPRINT_TRANSITIONS')).filter(t=>t.axis!=='prediction_prompt'),...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
  const rule=vm.runInContext('predictionTransitionCompatibility',vmContext);
  const registryIssue=vm.runInContext('fingerprintRegistryIssue',vmContext)(REGISTRY,OPTIONS);
  assert.equal(registryIssue,null,'the approved registry of the specification is valid');

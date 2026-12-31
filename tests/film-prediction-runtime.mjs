@@ -22,6 +22,7 @@ import {heldRecovery} from './film-prediction-held-recovery-lib.mjs';
 import {taskOwnership} from './film-prediction-task-ownership-lib.mjs';
 import {recoveryAtFilmId} from './film-prediction-recovery-lib.mjs';
 import {submitContract} from './film-prediction-submit-contract-lib.mjs';
+import {submitCost} from './film-prediction-submit-cost-lib.mjs';
 
 const T='2026-12-15T10:00:00.000Z';
 const PROFILE='a'.repeat(64);
@@ -47,11 +48,11 @@ await run(db,MC.fenceStatements(0));
 sql(file,"UPDATE prediction_serving SET key_scheme='film_id', generation=1 WHERE id=1");
 await run(db,MC.reopenStatements(1));
 assert.deepEqual(await readServing(db),{installed:true,keyScheme:'film_id',generation:1,newCommits:0});
-// new writers are admitted, every legacy queue / pointer / lineage / fingerprint write is refused
+// new writers are admitted, every legacy pointer / lineage / fingerprint write is refused
 await db.batch([db.prepare(MC.writerGuardStatement(true)[0]).bind()]);
 await requireAuxD1(db,{DB:db,PREDICTION_DB_REQUIRED:'on'});
 for(const text of ['UPDATE prediction_pointer SET updated_at=updated_at','DELETE FROM prediction_pointer','DELETE FROM prediction_fingerprint',
- "INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (999,'x',1)","INSERT INTO prediction_lineage (film_id) VALUES ('x')"])
+ "INSERT INTO prediction_lineage (film_id) VALUES ('x')"])
  assert.throws(()=>sql(file,text),/legacy_prediction_writes_closed/,text);
 assert.equal((await readServing(db)).newCommits,0,'a refused legacy write is not a new commit');
 const cutover=createServingCutover(db);
@@ -87,7 +88,7 @@ assert.throws(()=>sql(file,"UPDATE prediction_serving SET key_scheme='legacy', g
 assert.equal((await readServing(db)).keyScheme,'film_id');
 
 // ---- the runtime suite: every entry works on copies of the world; the end-to-end run and its consumers use the world itself, last. -----------------------------------------------------------
-for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId,contractFence,submitContract]){
+for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId,contractFence,submitContract,submitCost]){
  await entry({file,profileHash:PROFILE});
  console.log('runtime entry done: '+entry.name);
 }

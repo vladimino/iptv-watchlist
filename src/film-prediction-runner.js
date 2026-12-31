@@ -420,7 +420,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(readiness!=='ready'&&readiness!=='not_ready')return 'invocation';
   return readiness==='ready'?null:'invocation_not_ready';
  }
- async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null}){
+ async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null,only=null}){
   if(!RUN_ID.test(runId||'')||!integer(size,1)||!context||typeof context!=='object')return refuse('invalid_input','start');
   if(!dryRun&&!(profile&&/^[0-9a-f]{64}$/.test(profile.hash||'')&&integer(profile.version,1)))return refuse('invalid_input','profile');
   if(profile&&(profile.hash!==context.profileHash||profile.version!==context.profileVersion))return refuse('invalid_input','profile_context_mismatch');
@@ -455,7 +455,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const stage=dryRun?{kept:[],transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
   // a drop is an auxiliary write: with the change journal on it moves the auxiliary generation, so every later write of this start is fenced on the generation read again (the drop is not this start's conflict)
   if(stage.wrote){tally.wrote=true;authority=await requireAuxD1(db,env);}
-  const selection=await planner.select({size,context});
+  const selection=await planner.select({size,context,...(only?{only}:{})});
   // Unknown eligibility alone does not block the batch: those Films are left out and reported, the ready ones run. Any other unknown ending refuses.
   if(!selection||(selection.outcome==='unknown'&&selection.blockedBy!=='eligibility')||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
   const unknownEligibility=selection.blockedBy==='eligibility'?{unknownEligibility:selection.unknownFilms??[]}:{};
@@ -501,7 +501,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   // The valid held results of dead runs (every pin re-proven above): the planner leaves a staged Film out of the selection, so this run takes them as its own to commit from the stage (`useHeld`), without a new
   // generation. They join `selectedIds` but not `films`: nothing about them is asked of the model. A Film the planner no longer finds eligible or ready stays held.
   const standing=new Map((kept.length?await planner.inspect(kept.map(item=>item.filmId),context):[]).map(r=>[r.filmId,r]));
-  const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true;}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
+  // a bounded start commits only the held results of current members; the others stay held
+  const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true&&(!only||view.member===true);}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
   const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)]),...(pinnedStates?{recoveryStates:pinnedStates}:{})});
   const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,...(pinnedStates?{recoveryStates:pinnedStates}:{}),lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,...unknownEligibility,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
@@ -658,52 +659,60 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const gateOf={condition:gate.condition,binds:gate.binds};
   // a validation failure consumes a retry attempt only when the film is still the film it was prepared for: a stale, retired, moved or ineligible film is reported and records nothing
   const candidateFailures={};
-  for(const {entry,failure} of pendingFailures){
-   const id=entry.filmId,problem=await pinProblem({filmId:id,inputDigest:entry.inputDigest,basis:entry.basis,expected:entry.expected},inputs.get(id),pointers[id]),view=inspected.get(id);
+  // AIR-1294: the per-Film checks below only read. They run concurrently, so reads of the same turn travel as one D1 batch and the call costs round trips by the depth of one Film's chain, not by the number of Films.
+  // The outcomes are then applied in request order, and every write (the drop of a stage row) stays sequential.
+  const failureProblems=await inOrder(pendingFailures,({entry})=>pinProblem({filmId:entry.filmId,inputDigest:entry.inputDigest,basis:entry.basis,expected:entry.expected},inputs.get(entry.filmId),pointers[entry.filmId]));
+  for(const [at,{entry,failure}] of pendingFailures.entries()){
+   const id=entry.filmId,problem=failureProblems[at],view=inspected.get(id);
    if(problem){results[id]={status:problem==='unavailable'||problem==='input_unavailable'?'input_unavailable':problem,inputDigest:entry.inputDigest};continue;}
    if(!view||view.eligible!==true||view.modelInputReady!==true){results[id]={status:'refused',refusal:'not_eligible',inputDigest:entry.inputDigest};continue;}
    candidateFailures[id]={kind:failure.kind,itemDigest:failure.itemDigest,inputDigest:entry.inputDigest,expected:entry.expected,failedAt:iso(now()),validation:failure.validation,healed:false};
   }
   // ---- prepare: every item is re-pinned against the live input, owner, pointer, eligibility, authorized reuse and the current compatibility verdict BEFORE anything is recorded
   const prepared=[];
-  for(const {item,staged} of work){
+  const unavailable=(item,error)=>({status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest});   // per-film exception isolation
+  // one Film's verdict: {result} to report, {drop} for a held row that can never pass, {prepared} for the commit phase
+  const judge=async({item,staged})=>{
    const id=item.filmId;
    try{
     const pointer=pointers[id];
     // a replay after a lost response: the pointer names a version THIS run committed for exactly this content (payload.runId, the same version id rebuilt from the stored generatedAt)
     let replayOf=null,generatedAt=item.generatedAt;
     if(pointer?.state==='present'&&pointer.versionId!==item.expected.versionId){
-     const stored=await repository.readVersion(id,pointer.versionId);
+     const stored=await readRepository.readVersion(id,pointer.versionId);
      if(stored.state==='present'&&stored.payload.runId===runId){
       generatedAt=stored.payload.generatedAt;
       const rebuilt=buildCommit(item,{runId,trigger:run.trigger||'manual',generatedAt});
       if(rebuilt.version.versionId===pointer.versionId&&(stored.assessment===null?rebuilt.assessment===null:rebuilt.assessment!==null&&canonicalJson(stored.assessment)===canonicalJson(JSON.parse(rebuilt.assessment))))replayOf=pointer;
-      else{results[id]={status:'refused',refusal:'idempotency_collision',detail:'stored_version_differs',inputDigest:item.inputDigest};continue;}
+      else return {result:{status:'refused',refusal:'idempotency_collision',detail:'stored_version_differs',inputDigest:item.inputDigest}};
      }
     }
     if(!replayOf&&item.reuse){
      // the exact reuse is re-proven now: the authorized stored occurrence AND the current ADR 0035 verdict for this film and context
-     const generation=await repository.readGeneration(id,item.reuse.eventId);
+     const generation=await readRepository.readGeneration(id,item.reuse.eventId);
      let verdict=null;try{verdict=await compat({filmId:id,pointer,record:inputs.get(id),context:contextNow,profile:manifest.profile});}catch{verdict=null;}
-     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){const weak=verdict?.reason==='weak_fingerprint';results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:weak?'reuse_weak':'reuse_moved'};
+     if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){const weak=verdict?.reason==='weak_fingerprint';
      // a held row over a thin fingerprint would never pass: it is dropped, so the planner can select the Film again
-     if(weak&&staged){await drop(item);}
-     continue;}
+     return {result:{status:'stale_input',inputDigest:item.inputDigest,detail:weak?'reuse_weak':'reuse_moved'},drop:weak&&staged};}
     }
     const pinned=replayOf?null:await pinProblem(item,inputs.get(id),pointer);
-    if(pinned){
-     results[id]={status:pinned==='unavailable'?'refused':pinned,...(pinned==='unavailable'?{refusal:'unavailable'}:{}),inputDigest:item.inputDigest};
-     if(staged&&['stale_input','stale_owner','pointer_moved'].includes(pinned)){await drop(item);}
-     continue;
-    }
+    if(pinned)return {result:{status:pinned==='unavailable'?'refused':pinned,...(pinned==='unavailable'?{refusal:'unavailable'}:{}),inputDigest:item.inputDigest},drop:staged&&['stale_input','stale_owner','pointer_moved'].includes(pinned)};
     const view=inspected.get(id);
-    if(!replayOf&&(!view||view.eligible!==true||view.modelInputReady!==true)){results[id]={status:'refused',refusal:'not_eligible',inputDigest:item.inputDigest};continue;}
+    if(!replayOf&&(!view||view.eligible!==true||view.modelInputReady!==true))return {result:{status:'refused',refusal:'not_eligible',inputDigest:item.inputDigest}};
     const built=buildCommit(item,{runId,trigger:run.trigger||'manual',generatedAt});
-    prepared.push({item,staged,id,replayOf,built,kind:item.expected.state==='present'?'recalculated':'created'});
+    return {prepared:{item,staged,id,replayOf,built,kind:item.expected.state==='present'?'recalculated':'created'}};
    }catch(error){
     if(error instanceof Refusal)throw error;
-    results[id]={status:'refused',refusal:'unavailable',detail:String(error?.code||error?.message||error).slice(0,100),inputDigest:item.inputDigest};   // per-film exception isolation
+    return {result:unavailable(item,error)};
    }
+  };
+  const verdicts=await inOrder(work,judge);
+  for(const [at,{item}] of work.entries()){
+   const verdict=verdicts[at];
+   if(verdict.result)results[item.filmId]=verdict.result;
+   if(verdict.prepared)prepared.push(verdict.prepared);
+   if(!verdict.drop)continue;
+   try{await drop(item);}catch(error){if(error instanceof Refusal)throw error;results[item.filmId]=unavailable(item,error);}
   }
   if(!prepared.length&&!Object.keys(candidateFailures).length){
    if(Object.keys(results).length||!terminal)return {ok:true,wrote:tally.wrote,results};

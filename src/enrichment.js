@@ -20,12 +20,16 @@ function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
 const FINGERPRINT_SCHEMA_VERSION=2;
 const FINGERPRINT_PROMPT_VERSION=1;
-const PREDICTION_PROMPT_VERSION=1;
+const PREDICTION_PROMPT_VERSION=3;
 // ADR-0035 section 3: the append-only transition registry, one contiguous chain per axis from version 1. A version constant
 // above changes only together with its declaration here.
 const FINGERPRINT_TRANSITIONS=[
  // ADR 0324: three plot mechanics; `global`, so every schema 1 fingerprint is generated again.
- {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]}
+ {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]},
+ // The Worker executor's prompt showed placeholder values that the model copied into saved predictions; `global`, fingerprints are kept.
+ {transitionSchemaVersion:1,axis:'prediction_prompt',from:1,to:2,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]},
+ // AIR-1285: the executor's prediction call also reads the strengths and risks of the stored facts; `global`, fingerprints and research are kept.
+ {transitionSchemaVersion:1,axis:'prediction_prompt',from:2,to:3,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]}
 ];
 // The fingerprint vocabulary of schema version 1, frozen: the base the evaluator derives every later schema from by applying
 // the registry. MECHANICS, EXECUTION, GENERAL_EXECUTION and PROFILE_GENRE_DOMAINS below stay the live contract of the
@@ -2422,17 +2426,29 @@ async function storedFooterIndex(env){
  return {...answer,summary:known?{computedAt:stored.computedAt,stale:stored.stale,profileVersion:stored.profileVersion,previousProfile:Number.isInteger(profile?.version)&&Number.isInteger(stored.profileVersion)?profile.version!==stored.profileVersion:null}:{computedAt:null,stale:null,profileVersion:null,previousProfile:null}};
 }
 // ADR 0315 decision 3: the only writer of the summary, run by the scheduled handler. It counts with the footer's own `part=index` computation; anything unread keeps the previous row and its time.
-async function refreshDisplayCounts(env,{now=Date.now()}={}){
+// AIR-1315: an unread or failed computation is made once more after a pause: it starts right after the heavy queue census and met an overloaded D1.
+async function refreshDisplayCounts(env,{now=Date.now(),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  if(typeof DisplayCounts==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return {written:false,reason:'table_absent'};
- const tally={},report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ const report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ for(let retried=false;;retried=true){
+ const tally={},again=result=>{report({...result,...(retried?{}:{retry:true})});return !retried;};
  try{
   const {collection,coverage,degraded}=await footerStatus(env,'index',false,{tally});
-  if(degraded?.length||collection?.state!=='ok'||!Number.isInteger(coverage?.confirmedFilmsTotal))return report({written:false,reason:'unread',...(degraded?.length?{degraded}:{})});
+  if(degraded?.length||collection?.state!=='ok'||!Number.isInteger(coverage?.confirmedFilmsTotal)){
+   const unread={written:false,reason:'unread',...(degraded?.length?{degraded}:{})};
+   if(!again(unread))return unread;
+  }else{
   await DisplayCounts.writeCatalogueCounts(env,{computedAt:new Date(now).toISOString(),profileVersion:tally.profileVersion,counts:{total:collection.total,watched:collection.watched,rated:collection.rated,watchlist:collection.watchlist,
    confirmedFilms:coverage.confirmedFilmsTotal,currentPredictions:coverage.currentPredictionsTotal,stalePredictions:tally.stalePredictions,noPrediction:coverage.confirmedFilmsTotal-coverage.currentPredictionsTotal-tally.stalePredictions,
    windowTotal:coverage.windowFilmsTotal,windowWithoutPrediction:coverage.windowFilmsTotal-coverage.windowCurrentPredictions,offWindowTotal:coverage.cacheOffWindowTotal,offWindowPending:coverage.pendingOffWindowTotal}});
   return report({written:true});
- }catch(error){return report({written:false,reason:'failed',error:String(error?.code||error?.message||'error').slice(0,80)});}
+  }
+ }catch(error){
+  const failed={written:false,reason:'failed',error:String(error?.code||error?.message||'error').slice(0,80)};
+  if(!again(failed))return failed;
+ }
+ await pause(DISPLAY_CENSUS_RETRY_PAUSE_MS);
+ }
 }
 // `compute` is the summary writer: it forces the computation on read and collects what only the summary stores.
 async function footerStatus(env,part=null,backlogCapped=false,compute=null){
@@ -2474,7 +2490,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
  const completedOnly=pinned?.epgPin?.authority==='d1';
- const viewScope=!indexRead||typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(env));
+ const viewScope=!indexRead||typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(compute?Object.freeze({...env,MATERIAL_READ:'fresh'}):env));
  const canonicalIndex=!!viewScope&&!viewScope.legacy;
  if(indexRead&&!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.
@@ -2634,6 +2650,8 @@ function resolveManifestSize(body){
 function validateBatchStartBody(body){
  if(!isObject(body)||body.scope!=='watchlist_all'||(body.mode!==undefined&&body.mode!=='queued'))return json({error:'Invalid scope or mode'},400);
  if(body.trigger!==undefined&&body.trigger!=='scheduled'&&body.trigger!=='manual')return json({error:'Invalid trigger'},400);
+ // the executor's temporary first-pass bound (PREDICTION_EXECUTOR_SCOPE); the scope name stays `watchlist_all`, which bounds nothing
+ if(body.only!==undefined&&body.only!=='watchlist')return json({error:'Invalid only'},400);
  if(body.capacity!==undefined&&(!isObject(body.capacity)||body.capacity.remainingPercent!==undefined&&(!Number.isFinite(body.capacity.remainingPercent)||body.capacity.remainingPercent<0||body.capacity.remainingPercent>100)))return json({error:'Invalid capacity'},400);
  if(body.dryRun!==undefined&&typeof body.dryRun!=='boolean')return json({error:'Invalid dryRun'},400);
  if(body.invocationKey!==undefined&&(typeof body.invocationKey!=='string'||!INVOCATION_KEY_PATTERN.test(body.invocationKey)))return json({error:'Invalid invocationKey'},400);
@@ -2677,7 +2695,7 @@ function batchStartAnswer(fields){
 const batchBytes=value=>new TextEncoder().encode(JSON.stringify(batchStartAnswer(value))).length;
 // ADR 0188. A keyed real start (invocationKey present, not a dry run) claims the runner lease before its heavy preflights and joins its own live run when the same invocation repeats the
 // start. A start without a key, and every dry run, takes the unchanged path. The key is reduced to a hash here and never travels further: no log, row or diagnostic carries it.
-const startArgsOf=body=>({scope:body.scope,mode:body.mode||'queued',trigger:body.trigger==='scheduled'?'scheduled':'manual',manifestSize:resolveManifestSize(body).size,capacity:body.capacity||null});
+const startArgsOf=body=>({scope:body.scope,mode:body.mode||'queued',trigger:body.trigger==='scheduled'?'scheduled':'manual',manifestSize:resolveManifestSize(body).size,capacity:body.capacity||null,...(body.only?{only:body.only}:{})});
 const claimConverted=(env,claim)=>runnerLeaseEdit(env,claim.runId,claim.epoch,(old,now)=>old.phase==='claim'?{value:{...old,phase:'run',heartbeatAt:new Date(now).toISOString(),expiresAt:now+RUNNER_LEASE_TTL}}:{refuse:{status:'owned'}});
 // ADR 0193 retired (AIR-835 / P14, ADR 0245 decision 10). The deferred start, its receipts and its Workflow preparation no longer exist: nothing creates an instance of
 // `iptv-prediction-start`. The Workflow class and binding stay only because deleting a Cloudflare Workflow definition is a separate owner-gated operation; this entry is an inert tombstone with no
@@ -2906,7 +2924,7 @@ async function filmBatchStart(env,body,requestId){
  const runId=crypto.randomUUID(),runtime=await filmRuntime(env),{runner,repository,context,profile}=runtime;
  const pin={hash:profile.profileHash,version:profile.version};
  const invocation={task:body.taskId??'manual',argumentHash:await contentHash(startArgsOf(body)),parts:{index:1,total:1},readiness:'ready'};
- const args={runId,size:sized.size,context,profile:pin,trigger,invocation};
+ const args={runId,size:sized.size,context,profile:pin,trigger,invocation,...(body.only?{only:body.only}:{})};
  if(dryRun){
   const out=await runner.start({...args,dryRun:true});
   if(!out.ok)return filmRefusalAnswer(out);
@@ -3069,11 +3087,11 @@ function predictionExecutorPorts(env){
   const url=new URL('https://executor.internal'+path),response=await enrichmentRoute(new Request(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env,url);
   return response.json();
  };
- const shadowPlan=async(size,offset=0)=>{
+ const shadowPlan=async(size,offset=0,only=null)=>{
   const serving=await filmServing(env);
   if(!serving||serving.refused)return {status:'blocked',reason:'route_unavailable'};
   const runtime=await filmRuntime(env),{runner,context,profile}=runtime;
-  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true});
+  const out=await runner.start({runId:crypto.randomUUID(),size:offset+size,context,profile:{hash:profile.profileHash,version:profile.version},trigger:'scheduled',invocation:{task:'manual',argumentHash:await contentHash({shadow:size,offset}),parts:{index:1,total:1},readiness:'ready'},dryRun:true,...(only?{only}:{})});
   if(!out.ok)return {status:'blocked',reason:out.refusal};
   const part=await filmModelView(runtime),parts=await Promise.all(out.manifest.films.slice(offset,offset+size).map(entry=>part(out.manifest,'film',entry.filmId)));
   return {status:'dry_run',profile:{version:profile.version,hash:profile.profileHash,body:profile.profile},films:parts.filter(entry=>entry.ok).map(entry=>entry.part.film)};
@@ -3702,6 +3720,13 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    return json({exportedAt:new Date().toISOString(),group,records});
   }catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
+  // AIR-893: the relational film predictions live in D1 (ADR 0245), not in R2 objects. Only a D1 prediction domain answers; the local stand-in has none.
+  if(group==='predictions'){
+   const served=typeof PredictionD1!=='undefined'&&typeof FilmPredictionExport!=='undefined'&&await PredictionD1.servesD1(env);
+   const page=served?await FilmPredictionExport.exportFilmPredictions(env,{cursor:url.searchParams.get('cursor')||null,limit:24}):{records:[],nextCursor:null};
+   if(page.invalidCursor)return json({error:'Invalid export group or cursor'},400);
+   return json({exportedAt:new Date().toISOString(),group,records:page.records,nextCursor:page.nextCursor});
+  }
   const prefixes={films:'enrichment/films/',sources:'enrichment/sources/',profiles:'enrichment/profile/versions/',runs:'enrichment/runs/'},prefix=prefixes[group],cursor=url.searchParams.get('cursor')||undefined;
   if(!prefix||cursor&&cursor.length>4000)return json({error:'Invalid export group or cursor'},400);
   // AIR-893 (ADR 0245 section 11): the mutable R2 copies of Predictions are retired and may be stale. While D1 serves the domain, runs come from D1 and films list only the immutable objects.

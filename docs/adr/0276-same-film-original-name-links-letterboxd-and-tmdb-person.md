@@ -57,3 +57,27 @@ The owner corrects a wrong link by rejecting the assertion and detaching the rec
 ## Follow-ups
 
 AIR-1013: the owner-approved run over existing Films.
+
+## Amendment (Accepted, AIR-1311): a non-Latin `original_name` is compared by the `en-US` name too
+
+**Accepted** 2026-12-31 by the Product Owner: for a name not in Latin letters, agreement with the English TMDB name in the same Film and the same role is enough ([approval source](https://github.com/vladimino/iptv-watchlist/pull/2638#issuecomment-8240044851)). The acceptance covers that rule (decision 1) only. Decisions 2 to 5, the switch and the limits are engineering choices, not the owner's, and nothing here authorizes the backlog run, a flag change or another production action. Where the text above differs, this section applies. It also amends [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md) (the duplicate queue and the originals rule of amendment 4).
+
+**Problem.** A TMDB `original_name` in a non-Latin script (Jet Li: 李连杰) never equals a Latin Letterboxd name, so such pairs stay duplicated.
+
+**Owner's decision.**
+
+1. When `original_name` has no Latin letter, the Letterboxd name is also compared with the `name` that the `en-US` credits of the same Film give the same TMDB id. Same role, one person on each side over the whole response, one slug to one id, and every refusal above. A Latin `original_name` is never replaced by the English name. The request is made only for a Film that still has an unmatched Letterboxd name.
+
+**Engineering choices.**
+
+2. The link refuses a pair the owner declared different («Это разные люди», `person_duplicate_dismissal`), read before the write and asserted inside the batch.
+3. «Возможные дубли» does not offer a pair whose trusted `tmdb_person` ids, bridge claims included, have nothing in common.
+4. The originals comparison of ADR 0296 amendment 4 does not apply to two People who hold one trusted `tmdb_person` id.
+5. A backlog run over the Films with a stored Letterboxd credit whose Person holds no TMDB id, from stored credits and names (no Letterboxd request), one TMDB request per such Film, with a preview that writes no Person. It has no cap of its own; it stops near a Cloudflare platform limit and resumes.
+
+**Switch.** `PERSON_NAME_LINK_ENGLISH` = `off` (default) | `preview` | `on` governs decisions 1 and 5. Decisions 2 to 4 only narrow what is written or offered and are not switched. No migration.
+
+**Limits.** An `en-US` name is TMDB's editable romanization, weaker than an original name; the one-to-one rule over the cast of one Film is what bounds a wrong join, which stays reversible. In the backlog run a Letterboxd credit without a slug is not stored, so it is not counted as a namesake.
+
+
+**Later (AIR-1311, Accepted 2026-12-31).** A name wholly inside the other, on one Film and role with no other candidate, also matches: [ADR 0296 amendment 6](0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-6-accepted-air-1311-a-contained-name-on-one-film-and-role-and-a-person-with-no-film-merge-without-the-owner).

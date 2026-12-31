@@ -122,7 +122,18 @@ const ReturnHome = (() => {
   // (`/film/tmdb:643413`). The server twin is `filmPagePath`.
   const filmPath = id => '/film/' + encodeURIComponent(String(id).replace(/^film:/, '')).replace(/%3A/g, ':');
 
-  return {filmPath, PARAM, HOME, LABEL, homeOf, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
+  // The one browser builder of a Person page link (AIR-1317). `path` is the canonical address the API answered with the person; without it: the TMDB number or the Letterboxd slug a record id carries, never `person:` or an
+  // encoded character. The server redirects, and the page rewrites the address, to the canonical `/person/<tmdb number>-<name>`.
+  // A slug that starts like a number would be read as one, so it keeps the full id; so does anything else.
+  const personPath = (id, path) => {
+    if (typeof path === 'string' && /^\/person\/[^\/?#]+$/.test(path)) return path;
+    const text = String(id), number = /^person:tmdb_(?:actor|director)\/([1-9]\d{0,11})$/.exec(text), slug = /^person:(?:actor|director)\/([a-z0-9_-]+)$/.exec(text);
+    if (number) return '/person/' + number[1];
+    if (slug && !/^\d+(-|$)/.test(slug[1])) return '/person/' + slug[1];
+    return '/person/' + encodeURIComponent(text);
+  };
+
+  return {filmPath, personPath, PARAM, HOME, LABEL, homeOf, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
 })();
 
 // AIR-1021. The one convention of `document.title`, kept in this file because every page already loads it. Pages build the title from the name

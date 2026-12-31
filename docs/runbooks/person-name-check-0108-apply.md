@@ -2,6 +2,8 @@
 
 **Status: applied 25 Dec 2026 15:29:35 UTC ([evidence](../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); do not re-apply. Accepted 26 Dec 2026 ([readback](../evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)).** The apply ran under the owner GO, by the Predictions session because 0108 blocked 0109. The sections below are the plan as written for the apply.
 
+**Since AIR-1312** the name check is removed ([ADR 0296 amendment 5](../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-5-accepted-air-1312-the-name-check-is-withdrawn)): `person_name_check` is unused, and the rows about AIR-1117 below describe the state at apply time.
+
 ## Scope and pins
 
 - Target: production D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`). Predecessor: a complete, accepted version 107 ([0107](enrichment-signal-pending-0107-apply.md)).

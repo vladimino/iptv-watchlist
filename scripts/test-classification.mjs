@@ -93,6 +93,22 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1291. Person source gender: parsing, TMDB over Wikidata, inert before 0123, stored by the existing lookups and rechecks, the «Актриса» labels."
  },
+ "migration-0124-retire-v1-prediction-tables.mjs": {
+  "suite": "core",
+  "note": "AIR-893 / ADR 0245 decisions 10 and 12. Numbered 0124: refusals, populated predecessor over the real chain, only three tables and their triggers dropped, D1 engine."
+ },
+ "airing-context.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decisions 16 and 18. XMLTV context of title-matched showings: bounded, inert before 0125, changed rows only, expiry, a failed write never fails the publication."
+ },
+ "airing-correction.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decisions 1-15, detach and undo through the built Worker: append-only evidence, immediate fix of the airing and history, publication and catch-up, completed read, Discovery's occupied airing, cache keys."
+ },
+ "migration-0125-airing-correction.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333. Numbered 0125: refusals, existing objects unchanged, append-only press record, bounded context, D1 engine."
+ },
  "migration-0123-person-gender.mjs": {
   "suite": "core",
   "note": "AIR-1291. Numbered 0123 person_gender_source: refusals, existing objects unchanged, D1 engine."
@@ -712,6 +728,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-name-link.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-english.mjs": {
   "suite": "core"
  },
  "canonical-person-name-link-producer.mjs": {
@@ -1663,6 +1682,9 @@ export const FILES={
  "person-key-claim-plan.mjs": {
   "suite": "core"
  },
+ "person-name-link-backlog-plan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-universal-apply-candidate.mjs": {
   "suite": "core"
  },
@@ -2101,6 +2123,12 @@ export const FILES={
   "suite": "core"
  },
  "hourly-tick-handoff.mjs": {
+  "suite": "core"
+ },
+ "prediction-material-read-cache.mjs": {
+  "suite": "core"
+ },
+ "prediction-rated-examples.mjs": {
   "suite": "core"
  },
  "cron-schedule-simulation.mjs": {
@@ -2848,6 +2876,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1310: the hourly merge of People with one full name and one shared Film (off and paused read nothing, refusals stay manual, undo is never repeated, the writer proves it again, bounded and resumable), and the preview in «Возможные дубли»."
  },
+ "person-duplicate-russian-name.mjs": {
+  "suite": "core",
+  "note": "AIR-1311: the Russian-name rule on the AI-name data shape, its refusals and the writer's own proof; one TMDB id on two People."
+ },
+ "person-duplicate-two-rules.mjs": {
+  "suite": "core",
+  "note": "AIR-1311: the two further merge rules on the owner's cases (a contained name in the name link; no Film beside the one namesake with Films in the hourly merge), their refusals, undo, the writer's own proof and the rerun."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
@@ -2923,6 +2959,14 @@ export const FILES={
  "person-search-index-operator-pass.mjs": {
   "suite": "core",
   "note": "AIR-982, AIR-980: the same operator, sections 13 to 20: hard pins and lost passes, read faults, cost, the schema pin over the real migrations, the self-running pass, concurrent writers."
+ },
+ "person-display-name.mjs": {
+  "suite": "core",
+  "note": "AIR-1319, ADR 0334: migration 0126 and its triggers over the whole chain, inertness without the table, rows kept current by a real writer, reader fallback, backfill and comparison, the rules version golden."
+ },
+ "person-display-name-readers.mjs": {
+  "suite": "core",
+  "note": "AIR-1319, ADR 0334: every switched reader answers the same with the name table absent, filled and partly filled; the stored name is read only in canonical Person mode; unshown credits are not read."
  },
  "person-search-index-operator.mjs": {
   "suite": "core",
@@ -3162,6 +3206,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-submit-contract-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-submit-cost-lib.mjs": {
   "suite": "core"
  },
  "film-prediction-task-ownership-lib.mjs": {
@@ -3769,9 +3816,6 @@ export const FILES={
   "suite": "core"
  },
  "person-identity-projection.mjs": {
-  "suite": "core"
- },
- "person-name-check.mjs": {
   "suite": "core"
  },
  "person-name-review.mjs": {

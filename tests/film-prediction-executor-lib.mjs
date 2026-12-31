@@ -6,9 +6,9 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
+import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ARM_FACTS_SYSTEM,ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -240,8 +240,15 @@ function verdictCases(){
  for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Сюжет вторичен.','Картина грешит вторичностью.','Финал предсказуем.','The ending is predictable.','We have seen this before.','You have seen that before.','There is nothing we haven\'t seen.','Nothing we have not seen.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
 }
 
+// PR 2639 review: a bare word is plot, the same word about a film is opinion.
+function contextCases(){
+ for(const sentence of ['Oscar hides the key under the floor.','Оскар Шиндлер открывает фабрику.','Воры крадут шедевр из музея.','The thieves plan to steal a masterpiece from the museum.','The village is bombed at dawn.','Кассирша чинит кассовый аппарат.','Долгие сборы задерживают отъезд.','Ведущий спасает рейтинг своего шоу.','Он самый популярный парень в школе.','Учёный мечтает получить Нобелевскую премию.','The killer follows a predictable pattern.','Курьер ездит предсказуемым маршрутом.'])assert.equal(withoutPublicOpinion(sentence),sentence);
+ for(const sentence of ['Vote average: 7.9.','A 4.2 average on the platform.','It has a score of 74 based on 30 reviews.','It was a hit with critics.','It was a disappointment commercially.','Фильм получил высокие оценки.','Отзывы критиков были преимущественно положительными.','Картина провалилась в прокате.',
+  'The film won two Oscars.','It earned an Oscar nomination.','Фильм получил «Оскар».','Картину номинировали на премию «Оскар».','The film is a masterpiece.','Фильм стал настоящим шедевром.','The movie bombed.','Кассовые сборы составили 10 миллионов.','The plot is predictable.','Фильм получил низкий рейтинг.','Это самый популярный фильм года.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
+}
+
 function filterCases(){
- verdictCases();
+ verdictCases();contextCases();
  const {paragraphs,unseen}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-public-opinion.json',import.meta.url),'utf8'));
  for(const paragraph of paragraphs){
   const out=withoutPublicOpinion(paragraph.map(([,sentence])=>sentence).join(' '));
@@ -336,6 +343,73 @@ async function replayCases({env,run,sql,copy,count}){
  }finally{env.AI=saved.ai;env.DB=saved.db;globalThis.fetch=saved.fetch;env.PREDICTION_EXECUTOR='shadow';}
 }
 
+// AIR-1282: the normal path (`computeFilm`, what `on` runs). Public scores are planted in every external text and in the model's own facts; the
+// owner's rating of the target sits in the profile. What is checked is the serialized prompts and everything kept from the facts.
+async function onPromptCases({env,copy,sql,prompts}){
+ const saved={ai:env.AI,fetch:globalThis.fetch},observation='Critics note that the lead actor underplays the keeper.';
+ const dirty=planted+' 12 000 votes. 25 тысяч голосов.',kept='The crew plans a heist.';
+ const strength='Every step of the plan pays off.',risk='The rival has no goal of its own.';
+ const factsOf=content=>JSON.parse(content.split('\nФАКТЫ:\n')[1]);
+ env.AI={
+  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Some Film | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'B',description:dirty}],metadata:{}}),
+  run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')
+   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[strength,dirty],risks:[risk,dirty]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
+ };
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input?.url??input);
+  return url.startsWith('https://en.wikipedia.org/')?Response.json({query:{pages:[{extract:'The keeper hides the lamp. '+dirty+'\n== Box office ==\nIt made five dollars.\n== Reception ==\n'+observation}]}}):saved.fetch(input,init);
+ };
+ try{
+  sql(copy,"DELETE FROM film_prediction_research WHERE film_id='film:1'");
+  prompts.length=0;
+  const film={filmId:'film--1',plan:'fingerprint_and_prediction',modelMetadata:{title:'Target Film',original:'Target Film',tmdbUri:'https://www.themoviedb.org/movie/1',year:2020,genres:['Drama'],synopsis:'A crew plans a heist. '+dirty}};
+  const profile={body:{calibration:'Сознательные пропуски не являются оценкой.',hardSkips:['Сознательно пропускаю пытки.'],predictionInstruction:'Target Film 1.5. Пропуск не равен низкой оценке.',anchorFilms:[{title:'Target Film',rating:1.5,reason:'own'},{title:'Other anchor',rating:5,reason:'план'}]}};
+  const out=await computeFilm(env,{film,profile,filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+  assert.ok(!out.failed,JSON.stringify(out));
+  const [extraction,prediction]=prompts.map(messages=>messages[1].content);
+  assert.ok(extraction.includes(kept)&&extraction.includes(observation)&&extraction.includes('The keeper hides the lamp.'),'concrete observations stay: '+extraction);
+  const stored=sql(copy,"SELECT facts_json FROM film_prediction_research WHERE film_id='film:1'")[0].facts_json;
+  for(const [name,text] of [['extraction',extraction],['prediction',prediction],['facts',stored],['item',JSON.stringify(out.item)]])for(const mark of [...PLANTED,'12 000 votes','25 тысяч голосов','It made five dollars'])assert.ok(!text.includes(mark),name+': '+mark);
+  assert.ok(!stored.includes('example.test/b'),'an excerpt that was opinion only is not a source');
+  for(const messages of prompts)assert.match(messages[0].content,/репутаци/);
+  // the target's own rating is nowhere in its prompt; the skip rules of the profile arrive as written and become no rating
+  assert.ok(!prediction.includes('1.5')&&!prediction.includes('"rating":1.5'),prediction);
+  for(const rule of ['Сознательные пропуски не являются оценкой.','Сознательно пропускаю пытки.','Пропуск не равен низкой оценке.','Other anchor'])assert.ok(prediction.includes(rule),rule);
+  // AIR-1285: the strengths and risks of the facts reach the prediction call without the planted opinions
+  assert.deepEqual([factsOf(prediction).strengths,factsOf(prediction).risks],[[strength],[risk]]);
+  assert.match(prompts[1][0].content,/strengths и risks в фактах/);
+  // a recomputation reads the stored research: one model call, the reused fingerprint, the stored lists scrubbed again and an empty one left out
+  sql(copy,"UPDATE film_prediction_research SET facts_json=json_set(facts_json,'$.strengths',json_array('"+strength+"','IMDb 7.9/10'),'$.risks',json_array()) WHERE film_id='film:1'");
+  prompts.length=0;
+  const again=await computeFilm(env,{film:{...film,plan:'prediction_only',fingerprint:out.item.fingerprint},profile,filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+  assert.ok(!again.failed&&!again.item.fingerprint,JSON.stringify(again));
+  assert.equal(prompts.length,1,'no facts call');
+  assert.deepEqual([factsOf(prompts[0][1].content).strengths,'risks' in factsOf(prompts[0][1].content)],[[strength],false]);
+  assert.ok(!prompts[0][1].content.includes('1.5'),'the target rating stays out');
+ }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
+}
+
+// The values the first prompt version showed as examples, which Gemma copied into saved predictions.
+const ECHO={predictedRating:4,probability4Plus:.5,ratingBasis:'до 3',probability4PlusBasis:'',matchSignals:['до 3','до 4.5','2-4','4',''],mainRisk:'до 3',moodLabels:['2-4','3-4','2-4 по-русски'],
+ tasteSignals:[{direction:'supports|against|neutral',signal:'до 3'},{direction:'supports',signal:'2-4'}],risks:[{risk:'до 2',severity:'low'}],uncertainties:['до 2']};
+const ECHO_FACTS={setup:'',goals:'unknown',events:['до 6'],scenes:['до 4'],ending:'unknown',tone:'',plotMechanics:[['0-4 из: heist,scam','источник']],execution:{pace:['slow|medium|fast','источник']},
+ moodLabels:['2-4 по-русски'],strengths:['до 3'],risks:['unknown'],confidence:'low|medium|high'};
+function placeholderCases(){
+ const facts=cleanFacts(ECHO_FACTS),metadata={synopsis:'A heist.'},sources={wiki:null,wikiChars:0,web:[],webChars:0};
+ for(const key of ['events','scenes','moodLabels','strengths','risks'])assert.deepEqual(facts[key],[],key);
+ assert.deepEqual([facts.goals,facts.ending,facts.plotMechanics],['','',[]]);
+ const {prediction,assessment}=buildPrediction(ECHO,{facts,sources,confidence:'low',model:'m',metadata});
+ assert.deepEqual([prediction.matchSignals,prediction.mainRisk,prediction.moodLabels],[[],null,['без ярлыка','не определено']]);
+ assert.deepEqual([assessment.tasteSignals,assessment.risks,assessment.uncertainties],[[],[],[]]);
+ assert.notEqual(assessment.ratingBasis,'до 3');
+ const real=['До финала план держится на расчёте','Две-три линии сходятся в развязке'];
+ assert.deepEqual(buildPrediction({...ECHO,matchSignals:real},{facts,sources,confidence:'low',model:'m',metadata}).prediction.matchSignals,real,'ordinary text stays');
+ const moodsOf=labels=>buildPrediction({...ECHO,moodLabels:labels},{facts:{...facts,moodLabels:['напряженная','мрачность']},sources,confidence:'low',model:'m',metadata}).prediction.moodLabels;
+ assert.deepEqual(moodsOf(['напряжённый','напряженный','Напряжение','мрачный']),['напряжённый','мрачный'],'one mood per ё/е and word form');
+ for(const system of [FACTS_SYSTEM,PREDICT_SYSTEM])assert.match(system,/без английских слов/);
+ for(const [system,pattern] of [[FACTS_SYSTEM,/до \d|2-4|0-4|\{"setup"|"источник"\]/],[PREDICT_SYSTEM,/до \d|2-4|\{"ratingBasis"|0\.0/],[ARM_FACTS_SYSTEM,/до \d|2-4|"источник"\]/]])assert.doesNotMatch(system,pattern);
+}
+
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
 async function searchCases(){
  const answer=body=>({websearch:async()=>Response.json(body)}),film={title:'A',year:2000};
@@ -387,6 +461,7 @@ export async function executorCase({file,profileHash}){
  const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
  assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
  await searchCases();await pageCases();
+ placeholderCases();
  provenanceCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env,tool})=>{
@@ -492,6 +567,19 @@ export async function executorCase({file,profileHash}){
     assert.deepEqual([reused.item.prediction.confidence,'fingerprint' in reused.item],[confidence,false]);
    }
 
+   await onPromptCases({env,copy,sql,prompts});
+
+   // a model that only echoes placeholders still yields an item the submit validators accept (empty lists), so nothing is retried and paid again;
+   // placeholders in already stored research never reach the next call
+   const honest=env.AI.run;
+   env.AI.run=async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?ECHO_FACTS:ECHO),usage:{prompt_tokens:10,completion_tokens:10}};};
+   for(const result of (await run({size:3})).results)assert.deepEqual([result.failed,result.issues,result.prediction.matchSignals],[null,[],[]],JSON.stringify(result));
+   sql(copy,"UPDATE film_prediction_research SET facts_json=json_set(facts_json,'$.events',json_array('до 6'),'$.scenes',json_array('до 4')) WHERE film_id='film:1'");
+   prompts.length=0;
+   await computeFilm(env,{film:{filmId:'film--1',plan:'fingerprint_and_prediction',modelMetadata:{title:'Target Film',original:'Target Film',tmdbUri:'https://www.themoviedb.org/movie/1',year:2020,genres:['Drama'],synopsis:'A crew plans a heist. '}},profile:{body:{}},filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+   for(const messages of prompts)assert.doesNotMatch(messages[1].content,/до [46]/);
+   env.AI.run=honest;
+
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
    env.AI.run=async(...args)=>{most=Math.max(most,++inFlight);await new Promise(resolve=>setTimeout(resolve,50));try{return await model0(...args);}finally{inFlight--;}};
@@ -503,6 +591,12 @@ export async function executorCase({file,profileHash}){
    assert.equal(count('film_prediction_version'),versions+3,JSON.stringify(real));
    assert.deepEqual([count('film_prediction_research'),count('film_tmdb_collection')],[3,3]);
    assert.equal(sql(copy,"SELECT MIN(json_extract(facts_json,'$.read.webChars')) n FROM film_prediction_research")[0].n,'The crew plans a heist.'.length,'the search text reaches the stored research');
+
+   // AIR-1282: the Watchlist bound travels to the batch start; with no ready member `on` takes nothing and pays nothing, and without it the queue is back
+   env.PREDICTION_EXECUTOR_SCOPE='watchlist';
+   const spentCalls=prompts.length+searches,bounded=await run({size:3,key:'instance-bounded'});
+   assert.deepEqual([bounded.status,prompts.length+searches],['idle',spentCalls],JSON.stringify(bounded));
+   delete env.PREDICTION_EXECUTOR_SCOPE;
 
    // an empty balance pauses the run: no Film is failed and the lease is given back
    sql(copy,'DELETE FROM film_prediction_research');creditsEmpty=true;
@@ -555,7 +649,7 @@ export async function executorCase({file,profileHash}){
    env.AI.run=model;
 
    // the tick starts one instance per bucket through the scheduled handler, and only in `on`
-   const created=[],workflow={create:async({id,params})=>{if(created.some(row=>row.id===id))throw new Error('instance.already_exists');created.push({id,params});}};
+   const created=[],workflow={create:async options=>{if(created.some(row=>row.id===options.id))throw new Error('instance.already_exists');created.push(options);}};
    env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
    const at=Date.now()+2*3600000,ports=last=>({activity:async()=>({busy:false,stop:null,endedAt:null,...last})});
    assert.equal((await ensurePredictionExecutor({...env,PREDICTION_EXECUTOR:'shadow'},ports(),{now:at})).status,'off');
@@ -563,7 +657,7 @@ export async function executorCase({file,profileHash}){
    assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff');
    assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-3600001).toISOString()}),{now:at})).status,'started');
    assert.equal((await ensurePredictionExecutor(env,ports(),{now:at+1})).status,'not_started','one start per bucket');
-   assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true}}]);
+   assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true},locationHint:'weur'}]);
    const worker=(await import(pathToFileURL(workerBundle().index).href)).default,pending=[];
    sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
    const tick=async()=>{created.length=0;pending.length=0;await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:Date.now()},env,{waitUntil:work=>pending.push(work)});await Promise.allSettled(pending);return created.length;};
@@ -656,7 +750,7 @@ export async function executorCase({file,profileHash}){
    addFilms(23,24);
    const portion=await run({continuous:true,key:'instance-7'});
    assert.equal(portion.status,'done',JSON.stringify(portion));assert.ok(portion.results.length>0);
-   assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true}}]);
+   assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true},locationHint:'weur'}]);
    delete env.PREDICTION_EXECUTOR_WORKFLOW;
 
    // ADR 0325: a run pinned to a Taste Profile that is no longer active commits nothing and holds nothing; the portion ends under its own reason, not as a storage fault
@@ -697,7 +791,7 @@ export async function executorCase({file,profileHash}){
 
    sql(copy,"INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES ('2000-01','model',1,1,'2000-01-01T00:00:00.000Z')");
    sql(copy,"UPDATE prediction_spend SET micro_usd=20000000 WHERE service='search'");
-   assert.deepEqual(await run({}),{status:'paused',reason:'spend_limit'},'20 USD after the first month');
+   assert.deepEqual(await run({}),{status:'paused',reason:'spend_limit'},'20 USD after the first two months');
 
    // AIR-1231: the backfill has its own variable and reads one bounded page
    assert.deepEqual(await run({task:'collections'}),{status:'off'});

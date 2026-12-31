@@ -226,6 +226,8 @@ function paintEmbeddedCast(films,cast){
 // The canonical cast was one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
 // In canonical mode a catalog entry therefore carries no cast at all, never the stored legacy one.
 function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
+// AIR-1317: each credited person of the shown Films carries its page address; a failed read leaves the answer as it is.
+async function attachCastPaths(env,films){if(typeof PersonPath!=='undefined')await PersonPath.addCastPaths(env,films);}
 async function applyEmbeddedCast(env,data){
  if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
  const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,data.films||[],{keep:env.BUCKET});
@@ -712,6 +714,25 @@ async function channelFavouritesRoute(request,env,url){
  if(keys.join()!=='channelId,favourite'||!ChannelFavourites.validFavouriteChannelId(body.channelId)||typeof body.favourite!=='boolean')return json({error:'Expected exactly channelId (1 to 100 characters) and favourite (boolean)',code:'invalid_request'},400);
  try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
+}
+// ADR 0333: POST detaches the title match of ONE airing of «Программа», or undoes a detach. Both are idempotent by `requestId`; a refusal writes nothing.
+async function airingCorrectionRoute(request,env,url){
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ if(text.length>2048)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ const requestId=typeof body?.requestId==='string'&&/^[A-Za-z0-9-]{8,100}$/.test(body.requestId);
+ const detach=requestId&&body.action==='detach'&&keys==='action,channelId,filmId,requestId,startMs'&&typeof body.channelId==='string'&&body.channelId.length>0&&body.channelId.length<=100
+  &&Number.isSafeInteger(body.startMs)&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
+ const undo=requestId&&body.action==='undo'&&keys==='action,press,requestId'&&Number.isSafeInteger(body.press)&&body.press>0;
+ if(!detach&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId) or an undo (press), each with a requestId',code:'invalid_request'},400);
+ let answered;
+ try{answered=detach?await AiringCorrection.detachAiring(env,body):await AiringCorrection.undoPress(env,body);}
+ catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:body.action,message:String(error?.message??'').slice(0,200)}));answered={http:503,code:'unavailable'};}
+ return answered.code?json({error:'The airing was not changed',code:answered.code},answered.http):json({contract:AiringCorrection.AIRING_CORRECTION_CONTRACT,press:answered.press},answered.http);
 }
 // AIR-1072 (ADR 0291 section 9): the Notification Center API. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
@@ -1239,6 +1260,7 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
   }
   if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
  }
+ await attachCastPaths(env,answer.films);
  let response;
  logFindsStage('close','start');
  try{response=(titled.gate||castProof)?await titleReadFinish(env,titled.gate,json(answer),castProof):json(answer);}
@@ -1942,7 +1964,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);if(typeof PersonPath!=='undefined')await PersonPath.addStuckPersonPaths(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
@@ -3866,8 +3888,12 @@ async function epgSync(env,run){
   const cache=await loadJSON(env,'epg/discovered-films.json',catalogProjected?{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}:null)||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const catalogFilms=Object.values(cache),cacheCount=catalogFilms.length;
   epgBoundary(run.runId,'epg_scan_inputs','exit',{elapsedMs:Date.now()-now,items:run.watchlist.length,count:cacheCount});
   epgBoundary(run.runId,'epg_scan_parse','enter');
-  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});
+  // ADR 0333 decision 16: the context of title-matched showings is collected only while the tables of migration 0125 exist.
+  const keepContext=typeof AiringContext!=='undefined'&&await AiringContext.airingTablesPresent(env);
+  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration),airingContext:keepContext});
   epgBoundary(run.runId,'epg_scan_parse','exit',{elapsedMs:Date.now()-now,items:result.films?.length,count:result.discovery?.length});
+  // Written by this step itself and dropped at once: no context passes between Workflow steps or into the seal.
+  if(result.airingContext){await AiringContext.writeAiringContext(env,result.airingContext,now);result.airingContext=null;}
   return {now,cache,result,cacheCount};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:value.cacheCount}));
  const now=scanned.now,result=scanned.result;let cache=scanned.cache;scanned=null;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
  if(result.stats.policy){if(channelPolicy.mode==='filtered')result.stats.policy={...result.stats.policy,revision:channelPolicy.revision,digest:channelPolicy.digest,registration:registration.value};else if(channelPolicy.mode==='degraded')result.stats.policy={...result.stats.policy,reason:channelPolicy.reason};}
@@ -4054,9 +4080,13 @@ const at=controller.scheduledTime||Date.now();
 const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
 if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(unlessHeld('enrichment',()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));
-// AIR-993: a daily EPG start that the hourly tick missed (D1 overload) is taken here within minutes instead of an hour later.
+// AIR-993 / AIR-1307: a daily EPG start that the hourly tick missed, or a dead or never-created instance of today's run, is taken here within minutes instead of an hour later.
 if(typeof EpgOrchestration!=='undefined')execution.waitUntil(unlessHeld('epg',()=>EpgOrchestration.startMissed(env,{now:Date.now()})).catch(()=>{}));
-execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
+execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));
+// AIR-1310 / AIR-1311: obvious duplicate People (inert unless PERSON_AUTO_MERGE is `on`) and one bounded page of the backlog of the English-name link (inert unless PERSON_NAME_LINK_ENGLISH is `preview` or `on`);
+// both ask the owner's pause of `people` themselves. PersonDuplicateSweep.quietFiring decides which of the two this firing runs.
+const backlog=()=>Promise.resolve().then(()=>typeof PersonNameLinkBacklog!=='undefined'?PersonNameLinkBacklog.advanceNameLinkBacklog(env,{coordinator:env?.PERSON_NAME_LINK_ENGLISH&&typeof UpstreamCooldown!=='undefined'?UpstreamCooldown.createCoordinator(env,{caller:'person-name-link-backlog'}):null}):undefined).catch(error=>console.warn(JSON.stringify({event:'person_name_link_backlog_failed',code:String(error?.code||error?.name||'error').slice(0,60),message:PersonNameLinkBacklog.failureMessage(error)})));
+execution.waitUntil(typeof PersonDuplicateSweep!=='undefined'?PersonDuplicateSweep.quietFiring(env,{at,backlog}):backlog());return;}
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG or Ratings, and of the Monitor only the AIR-1193 repeat of a failed hourly run.
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(unlessHeld('letterboxd',()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
@@ -4091,8 +4121,7 @@ execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkfl
 const notified=counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof AiringRarityMaintenance!=='undefined'?AiringRarityMaintenance.maintainAiringRarity(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(notified);
 // ADR 0321 decision 8: the hourly milestone evaluation of all collections, after the Notification Center chain and not beside it (AIR-993). Held only by «stop all» ('collections' has no pause row of its own).
 const swept=notified.then(()=>unlessHeld('collections',()=>typeof CollectionEvaluator!=='undefined'?CollectionEvaluator.sweepCollections(env,{now:Date.now()}):undefined)).catch(()=>{});execution.waitUntil(swept);
-// AIR-1310: obvious duplicate People, after the whole chain above and never beside it. Inert unless PERSON_AUTO_MERGE is `on`; it asks the owner's pause of `people` itself.
-execution.waitUntil(swept.then(()=>typeof PersonDuplicateSweep!=='undefined'?PersonDuplicateSweep.mergeDuplicatePeople(env,{now:Date.now()}):undefined).catch(error=>console.warn(JSON.stringify({event:'person_auto_merge_failed',stage:'tick',code:String(error?.code||error?.name||'error').slice(0,60)}))));},
+},
 async fetch(request,env,execution){return observeUserReadCost(request,env,execution,this?.scheduled);}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
@@ -4201,6 +4230,7 @@ async function routeRequest(request,env,execution){
    try{
     const at=Date.now(),data={films:ids.map(id=>({id}))};
     const castProof=await applyEmbeddedCast(env,data);
+    await attachCastPaths(env,data.films);
     const answer=await titleReadFinish(env,null,json({films:data.films,...(castProof?.kind==='fenced'?{personReader:{mode:castProof.mode,generation:castProof.generation}}:{})}),castProof);
     try{console.log(JSON.stringify({event:'programme_cast',cast:Date.now()-at,films:ids.length}));}catch{/* a log line is never part of the answer */}
     return answer;
@@ -4248,6 +4278,7 @@ async function routeRequest(request,env,execution){
     let castProof=await applyEmbeddedCast(env,defer?{films:[],catalogFilms:presented.catalogFilms}:presented);
     if(defer&&castProof?.mode==='canonical'){dropCatalogCast(presented.films);delete presented.people;presented.castDeferred=true;}
     else if(defer)castProof=await applyEmbeddedCast(env,presented);
+    await attachCastPaths(env,presented.films);
     stageDone('cast');
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     await watchlistStill(env,wbox);
@@ -4279,6 +4310,7 @@ async function routeRequest(request,env,execution){
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,{},reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
+    await attachCastPaths(env,presented.films);
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     await attachAiringRarity(env,presented.films,Date.now());
     await watchlistStill(env,wbox);
@@ -4331,6 +4363,7 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
   if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
+  if(url.pathname==='/api/airing-correction')return await airingCorrectionRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);

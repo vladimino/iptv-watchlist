@@ -135,6 +135,8 @@ writeAtomic('dist/server/index.js',[
  scopedEpgPriority(),
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
+ // ADR 0333: the airing context the EPG scan keeps for a later correction of a title match.
+ scoped('src/airing-context.js','AiringContext'),
  // ADR 0315: the stored summary of display counts.
  scoped('src/display-counts.js','DisplayCounts'),
  // ADR 0291 amendment 5: the owner-edited settings, read by the EPG fetch, the notification pass and the settings page.
@@ -142,6 +144,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
  // AIR-1272 / ADR 0322: the shared rarity rules and the one rarity reader of the API and MCP answers.
  scopedImports('src/airing-rarity.js','AiringRarity','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
+ // ADR 0333: the owner's correction of the title match of one airing; publication, the completed read and Discovery reach it late by name.
+ scopedImports('src/airing-correction.js','AiringCorrection','const {airingTablesPresent}=AiringContext;\nconst {rarityTablesPresent}=AiringRarity;'),
  scopedImports('src/airing-rarity-read.js','AiringRarityRead','const {database}=FilmPersonAuthority;\n'+
   'const {RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_WINDOW_DAYS,parseDays,rareFilterSql,readFilmRarity,readRarityReliability,windowFirstDay}=AiringRarity;'),
 // ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
@@ -195,7 +199,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/person-name-policy.js','PersonNamePolicy'),
  scopedImports('src/domain/canonical-person-read-model.js','CanonicalPersonReadModel','const {candidateOfFact,compareCandidates,displayable,evidenceOf,rankOf,tierOf}=PersonNamePolicy;'),
  scopedImports('src/domain/person-search-index.js','PersonSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'),
- scopedImports('src/person-search-index-writer.js','PersonSearchIndexWriter','const {failed,many}=FilmPersonAuthority;\n'+
+ scopedImports('src/person-search-index-writer.js','PersonSearchIndexWriter','const {failed,many,PERSON_NAME_RULES_VERSION,personNameTablePresent}=FilmPersonAuthority;\n'+
   'const {PERSON_SEARCH_MAX_NAMES,buildPersonSearchRows,planPersonSearchReplace}=PersonSearchIndex;\n'+
   'const {groupOfFact,nameFactOf,originalName,preferredName}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;'),
@@ -365,11 +369,14 @@ writeAtomic('dist/server/index.js',[
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
   'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
   'const reconcileDiscoveryMovies=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovies(...args);'),
+ scopedImports('src/person-path.js','PersonPath','const {database,many,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {holderSql}=PersonKeys;\n'+
+  'const {originalName,foldName}=CanonicalPersonReadModel;'),
  scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')}),
- scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+ scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CAST_FACTS_SQL,CANONICAL_CAST_ROWS_SQL,canonicalCastFacts,canonicalCastSelection,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,CREDIT_SELECTION_NAMELESS_SQL,PERSON_STORED_HOLDERS_SQL,fillCreditNames,personNameTablePresent,storedCreditSelection,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {resolvePersonId}=PersonKeys;\n'+
   'const {replacedMovieSuccessor}=FilmFormerIds;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
@@ -433,13 +440,14 @@ writeAtomic('dist/server/index.js',[
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {decodeCursor}=CanonicalPersonReadModel;\n'+
   'const {personFaultReason,resolvePersonInput,translatePersonSearchInput}=PersonSearchReader;'),
- scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
+ scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,missingSelectedNameFacts,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
  scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\nconst {holderSql}=PersonKeys;\n'),
  scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {replacedMovieSuccessor}=FilmFormerIds;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
-  'const {database,many,readBatch}=FilmPersonAuthority;\n'+
+  'const {database,many,personNameTablePresent,personNameTableSpecs,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
+  'const {filmPersonPathSpecs,withPersonPaths}=PersonPath;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
  scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+
   'const {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
@@ -498,6 +506,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {sha256Hex}=Sha256Sync;\nconst {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile}=PredictionProfileStore;\nconst {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ // AIR-893: the diagnostics export of the relational film predictions.
+ scoped('src/film-prediction-export.js','FilmPredictionExport'),
  // AIR-1192: the owner-only taste-profile store switch (MCP ops tool).
  scopedImports('src/taste-profile-store-operator.js','TasteProfileStoreOperator','const {sha256Hex}=Sha256Sync;\nconst {chunkText,readStoreHeader,readStoreProfile,storeAbsent}=PredictionProfileStore;\nconst {canonicalContentHash,commitProfileStore,readPredictionAuthority}=PredictionD1;'),
  scopedImports('src/started-finished-d1.js','StartedFinished','const {database,many}=FilmPersonAuthority;\n'+
@@ -509,13 +519,15 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
   'const {locatePerson}=CanonicalPersonReader;\n'+
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
- scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+ scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,fillCreditNames,personNameTablePresent,storedCreditSelection}=FilmPersonAuthority;\n'+
   'const {rarityByFilm}=AiringRarityRead;\n'+
   'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {readCountriesByFilm,readPersonCharacters}=FilmTmdbDetail;\n'+
+  'const {holderSql}=PersonKeys;\n'+
+  'const {latinNameOf,nameSlug,personAddresses,personPaths,withPersonPaths}=PersonPath;\n'+
   'const {listAnticipated}=FilmAnticipation;\n'+
   'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
@@ -528,6 +540,7 @@ writeAtomic('dist/server/index.js',[
  // AIR-1135 (ADR 0291 stage 2): the Person bell storage; unused while its table is absent.
  scopedImports('src/person-subscriptions.js','PersonSubscriptions','const {database,many,one}=FilmPersonAuthority;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {personPaths}=PersonPath;\n'+
   'const {database}=FilmPersonAuthority;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
@@ -543,7 +556,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
- scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows}=FilmPersonAuthority;\n'+
   'const {readOwnerSettings}=OwnerSettings;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {readPersonGate}=CanonicalPersonReader;\n'+
@@ -560,7 +573,7 @@ writeAtomic('dist/server/index.js',[
   'const {rarityTablesPresent,RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_MIN_COVERED_DAYS,RARITY_WINDOW_DAYS,RARITY_REFILL_AFTER_MS,RARITY_REDIRECT_HOPS,RARITY_MARKED_SQL,addDays,coveredRarityDays,dayStartMs,parseDays,windowFirstDay}=AiringRarity;\n'+
   'const {madridDayKey}=OrchestrationPolicy;'),
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
- scopedImports('src/notification-api.js','NotificationApi','const {isPersonId}=PersonIdRule;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-api.js','NotificationApi','const {personPaths}=PersonPath;\n'+'const {isPersonId}=PersonIdRule;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\n'+
@@ -589,7 +602,7 @@ writeAtomic('dist/server/index.js',[
   'const readFilmPeople=(...args)=>PersonSameFilmFacts.readFilmPeople(...args);\n'+
   'const readNamesakes=(...args)=>PersonSameFilmFacts.readNamesakes(...args);\n'+
   'const judgeSameFilmName=(...args)=>DomainPersonMembership.judgeSameFilmName(...args);\n'+
-  'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+  'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
@@ -641,14 +654,16 @@ writeAtomic('dist/server/index.js',[
  'const {nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
  'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
  'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
-  'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const {fetchLetterboxd,fetchTmdb,fetchTmdbEnglishCredits,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const needsEnglishNames=(...args)=>DomainPersonNameLink.needsEnglishNames(...args);\n'+
+  'const withEnglishNames=(...args)=>DomainPersonNameLink.withEnglishNames(...args);\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
   'const {staleTmdbCredits}=CatalogEnrichmentCreditRemoval;\n'+
   'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
   'const {ensureReleaseRow,releaseAnchor,releaseReady,writeFilmRelease}=FilmRelease;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
- scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+ scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows}=FilmPersonAuthority;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
   'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
@@ -658,16 +673,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-plan.js','PersonEnrichmentPlan','const {nextClass}=CatalogEnrichmentPlan;\n'+
   'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
- scoped('src/domain/person-name-check.js','DomainPersonNameCheck'),
- scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;\n'+
-  'const {FIRST_VOICE}=DomainPersonNameCheck;'),
- scopedImports('src/person-name-check.js','PersonNameCheck','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {controlGuard,personLeaseGuard}=CatalogEnrichmentPlan;\n'+
-  'const {nameFactOf,preferredName}=CanonicalPersonReadModel;\n'+
-  'const {declaredLanguage}=LocalizationResolution;\n'+
-  'const {retryAt}=PersonEnrichmentPlan;\n'+
-  'const {runBatch,requestFor,MAX_BATCH}=PersonEnrichmentAi;\n'+
-  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,voicesOf,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
+ scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
@@ -688,15 +694,16 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/domain/canonical-person-membership.js','DomainPersonMembership','const {canonicalPersons,nativeKey}=DomainCanonicalPerson;\n'+
   'const {stableJson}=PersonKeys;'),
  scopedImports('src/person-same-film-facts.js','PersonSameFilmFacts','const {many}=FilmPersonAuthority;\n'+
+  'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
-  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
+  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP,russianFold,russianVariants}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
   'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
-  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,ownerRefusalFence,readNamesakes,russianOrNone,readSameFilmFacts}=PersonSameFilmFacts;\n'+
   'const {AUTO_NAME_MASK,PERSON_NAMESAKE_CAP,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-evidence-writer.js','CanonicalPersonEvidenceWriter','const {assertWritable,database,failed,one,readWriterGate}=FilmPersonAuthority;\n'+
@@ -709,13 +716,25 @@ writeAtomic('dist/server/index.js',[
   'const {writeRecordEvidence}=CanonicalPersonEvidenceWriter;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
   'const {evidenceDigest}=DomainPersonMembership;\n'+
-  'const {matchCreditNames}=DomainPersonNameLink;'),
+  'const {matchCreditNames}=DomainPersonNameLink;\n'+
+  'const {readDifferentPersonPairs}=PersonSameFilmFacts;'),
+ scopedImports('src/person-name-link-backlog.js','PersonNameLinkBacklog','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema}=PersonKeys;\n'+
+  'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
+  'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
+  'const {PERSON_NAMESAKE_CAP}=DomainPersonMembership;\n'+
+  'const {failureMessage}=PersonSameFilmFacts;\n'+
+  'const {linkFilmCreditNames,readTvLinkAnchor}=CanonicalPersonNameLink;\n'+
+  'const {fetchTmdbEnglishCredits,fetchTmdbTv}=CatalogEnrichmentSources;\n'+
+  'const {needsEnglishNames,withEnglishNames}=DomainPersonNameLink;\n'+
+  'const {backgroundHeld}=BackgroundPause;\n'+
+  'const countingEnv=(...args)=>CatalogEnrichmentDrain.countingEnv(...args);'),
  scopedImports('src/person-duplicate-sweep.js','PersonDuplicateSweep','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
-  'const {readFilmPeople,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
-  'const {evidenceDigest,judgeSameFilmName}=DomainPersonMembership;\n'+
+  'const {failureMessage,ownerRefusalFence,readFilmPeople,readNamesakes,readSameFilmFacts,readSameTmdbGroups,russianOrNone}=PersonSameFilmFacts;\n'+
+  'const {evidenceDigest,judgeSameFilmName,judgeSameTmdbId}=DomainPersonMembership;\n'+
   'const {backgroundHeld}=BackgroundPause;\n'+
   'const adminLiveFilmIds=(...args)=>AdminLiveReader.adminLiveFilmIds(...args);'),
  scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\n'+
@@ -805,7 +824,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
-  'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
+  'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
 scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {raisedPace,timerSleep}=D1Pacing;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
@@ -909,7 +928,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
- scopedImports('src/guide-route.js','GuideRoute','const {rareFilmsOf}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+ scopedImports('src/guide-route.js','GuideRoute','const {airingTablesPresent}=AiringContext;\nconst {TITLE_MATCH_BASES}=AiringCorrection;\nconst {rareFilmsOf,rarityFilter}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
   'const {guideFilmCards}=PersonPageRoute;\n'+
   'const {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities}=PersonFilmFacts;\n'+
   'const {readSnapshot}=EpgChannelD1;'),

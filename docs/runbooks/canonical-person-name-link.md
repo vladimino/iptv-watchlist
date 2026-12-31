@@ -4,7 +4,7 @@ Rule: [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-p
 
 ## Retired
 
-The run over Films enriched before the rule is finished, and there is no operator to run. Both one-off operators (the direct backfill and the Catalog Enrichment re-arm) and the temporary queue priority of [ADR 0291](../adr/0291-name-link-films-go-to-the-front-of-the-film-queue.md) and [ADR 0308](../adr/0308-a-name-link-film-stays-at-the-front-while-any-needed-credits-row-runs.md) are removed from the code. `--withdraw` ran in production on 26 December 2026; as reported at retirement, 891 signals then carried `cause_ref=air_1013_withdrawn`, all consumed, and none was active. Those rows are inert history and no code reads that value. The removed code is in Git history; a new run needs a new operator and the owner's GO.
+The run over Films enriched before the rule is finished, and there is no operator to run. Both one-off operators (the direct backfill and the Catalog Enrichment re-arm) and the temporary queue priority of [ADR 0291](../adr/0291-name-link-films-go-to-the-front-of-the-film-queue.md) and [ADR 0308](../adr/0308-a-name-link-film-stays-at-the-front-while-any-needed-credits-row-runs.md) are removed from the code. `--withdraw` ran in production on 26 December 2026; as reported at retirement, 891 signals then carried `cause_ref=air_1013_withdrawn`, all consumed, and none was active. Those rows are inert history and no code reads that value. The removed code is in Git history; a new run needs a new operator and the owner's GO. AIR-1311 adds a different, default-off run for the English TMDB name ([contract](../reference/domain/canonical-person.md#the-english-name-and-its-backlog-air-1311)); the retired operators are not restored.
 
 ## Readback
 

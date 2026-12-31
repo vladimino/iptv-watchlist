@@ -294,7 +294,7 @@ async function adminSettingsValuesOf(env,owner){
   schedule:{epg:{...OrchestrationPolicy.EPG_SCHEDULE},letterboxd:LetterboxdSlots.LETTERBOXD_SLOT_TIMES.map(time=>({...time}))},
   rules:unread?null:Object.fromEntries(Object.entries(ownerNumberNames()).map(([key,name])=>[name,effective(key)])),
   editable:stored.available?{available:true,items}:{available:false,reason:stored.reason},
-  features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),personNameCheck:flag('PERSON_NAME_CHECK'),localization:flag('LIFECYCLE_LOCALIZATION')},
+  features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),localization:flag('LIFECYCLE_LOCALIZATION')},
   technical:{footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};
 }
 // One owner change of one setting: {key, value (null: back to the default), expectedRevision}. Answers with the values read back.

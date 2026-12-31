@@ -27,7 +27,7 @@ export function portrait(value,at='portrait'){
  assert.equal(value.reference!==null,value.status==='present',at+': only a present portrait has a reference');
 }
 export function personSummary(value,at='person',extra={}){
- exact(value,{...extra,personId:string,name:nullable(string),originalName:nullable(string),roles,counters:(item,path)=>exact(item,{films:nullable(count),watched:nullable(count)},path),portrait:(item,path)=>portrait(item,path)},at);
+ exact(value,{...extra,personId:string,name:nullable(string),originalName:nullable(string),roles,counters:(item,path)=>exact(item,{films:nullable(count),watched:nullable(count)},path),portrait:(item,path)=>portrait(item,path)},at,{path:string});
 }
 const programme=(value,at)=>exact(value,{state:oneOf('complete','incomplete')},at);
 const errorBody=(value,at)=>exact(value,{code:string,reason:nullable(string)},at);
@@ -37,7 +37,7 @@ export function list(body){
  exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('ok'),items:each(personSummary)},'list',{next:string,total:count,programme,fallbackSort:oneOf('name')});
  assert.ok(body.items.every(item=>item.name!==null||item.originalName!==null),'the list never holds an unnamed Person');
 }
-const personHead=(value,at)=>personSummary(value,at,{latinName:nullable(string)});
+const personHead=(value,at)=>personSummary(value,at,{latinName:nullable(string),path:string});
 export function detail(body){
  if(body.verdict==='found')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,personId:string,person:personHead},'detail');
  if(body.verdict==='redirected')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,requestedId:string,personId:string,person:personHead},'detail');
@@ -49,7 +49,7 @@ export function filmRow(value,at='film'){
   watched:(item,path)=>exact(item,{mark:oneOf('watched','unmarked','unavailable'),coverage:oneOf('complete','partial','conflict','unavailable')},path),
   rating:(item,path)=>{exact(item,{state:oneOf('rated','none','unavailable'),value:nullable(number)},path);assert.equal(item.value!==null,item.state==='rated',path);},
   prediction:(item,path)=>{exact(item,{state:oneOf('current','stale','none','unavailable'),predictedRating:nullable(number),probability4Plus:nullable(number),confidence:nullable(string)},path);if(item.state==='none'||item.state==='unavailable')assert.equal(item.predictedRating,null,path);},
-  watchlist:nullable(boolean),programme:nullable(oneOf('archive','soon'))},at,{characters:item=>Array.isArray(item)&&item.length>0,countries:item=>Array.isArray(item)&&item.length>0&&item.every(string),runtime:item=>number(item)&&item>0});
+  watchlist:nullable(boolean),programme:nullable(oneOf('archive','soon'))},at,{directorPaths:nullable(item=>Array.isArray(item)&&item.every(value=>value===null||typeof value==='string')),characters:item=>Array.isArray(item)&&item.length>0,countries:item=>Array.isArray(item)&&item.length>0&&item.every(string),runtime:item=>number(item)&&item>0});
 }
 export function filmography(body){
  if(body.verdict==='found'||body.verdict==='redirected')return exact(body,{contract:oneOf('person-filmography/1'),verdict:string,personId:string,order:oneOf('new','old','rating','title'),films:each(filmRow),programme},'filmography',{...(body.verdict==='redirected'?{requestedId:string}:{}),next:string,predictions:oneOf('incomplete')});
@@ -65,7 +65,7 @@ function legacyName(value,at){
 }
 const canonicalName=(value,at)=>exact(value,{value:string},at);
 export function creditEntry(value,at='credit',authority='canonical'){
- exact(value,{personId:string,role:oneOf('director','actor'),ordinal:count,roleId:string,...(authority==='canonical'?{name:canonicalName,originalName:nullable(string),portrait:(item,path)=>portrait(item,path)}:{name:legacyName})},at);
+ exact(value,{personId:string,role:oneOf('director','actor'),ordinal:count,roleId:string,...(authority==='canonical'?{name:canonicalName,originalName:nullable(string),portrait:(item,path)=>portrait(item,path)}:{name:legacyName})},at,authority==='canonical'?{path:string}:{});
 }
 export function credits(section){
  if(section.state!=='resolved')return exact(section,{state:oneOf('unavailable'),reason:string},'credits');

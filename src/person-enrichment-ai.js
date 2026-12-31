@@ -1,12 +1,11 @@
 // AIR-756 (ADR 0236 section 7). The Workers AI fallback for a Russian display name of a HISTORICAL Person with no sufficient owner/external name. DORMANT: the Person lane calls it only with the `person` scope on and a runner present, and
 // the scope row is absent in production. The model call is the native `env.AI.run` binding (`nativeRunner`) inside the drain's durable Workflow step; this module builds the compact prompt, validates the answer item by item and accounts tokens and cost.
 import {clean,hasCyrillic,causeDigest} from './person-enrichment-plan.js';
-import {FIRST_VOICE} from './domain/person-name-check.js';
 
 export const PROMPT_VERSION='pn-ai-1';
 // Model lifecycle (dated evidence: docs/evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md). Qwen3 30B stopped answering on 2026-11-20 (HTTP 410, code 5028) and must never be configured.
 export const RETIRED_MODELS=Object.freeze(['@cf/qwen/qwen3-30b-a3b-fp8','@cf/qwen/qwq-32b','@cf/meta/llama-3.1-8b-instruct-fp8','@cf/meta/llama-3.2-1b-instruct','@cf/meta/llama-3.2-3b-instruct','@cf/deepseek-ai/deepseek-r1-distill-qwen-32b','@cf/zai-org/glm-5.2','@cf/zai-org/glm-5.3-flash']);
-// USD per million tokens, from the Workers AI pricing page on 2026-12-05 (the DeepSeek entry, for the name check of ADR 0296: 2026-12-25). Billing is in neurons ($0.011 per 1,000); the 10,000 neurons/day free allocation is NOT a throttle and is not modelled.
+// USD per million tokens, from the Workers AI pricing page on 2026-12-05 (the DeepSeek entry: 2026-12-25). Billing is in neurons ($0.011 per 1,000); the 10,000 neurons/day free allocation is NOT a throttle and is not modelled.
 export const PRICING=Object.freeze({
  '@cf/deepseek-ai/deepseek-v4.1-flash-1214':{input:0.300,output:1.200,neuronsInput:27273,neuronsOutput:109091},
  '@cf/google/gemma-4-26b-a4b-it':{input:0.100,output:0.300,neuronsInput:9091,neuronsOutput:27273},
@@ -16,8 +15,8 @@ export const PRICING=Object.freeze({
 export const nativeRunner=env=>env&&env.AI&&typeof env.AI.run==='function'?(model,input)=>env.AI.run(model,input):null;
 export const DEFAULT_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const MAX_BATCH=20;
-// Owner decision 2026-12-25 (ADR 0236 amendment): the first ask of one input goes to DEFAULT_MODEL; after an answer that did not settle the Person the next ask goes to this stronger model (the first voice of the name check).
-export const STRONG_MODEL=FIRST_VOICE;
+// Owner decision 2026-12-25 (ADR 0236 amendment): the first ask of one input goes to DEFAULT_MODEL; after an answer that did not settle the Person the next ask goes to this stronger model.
+export const STRONG_MODEL='@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 // How each priced model is told not to reason: gemma and qwen take `chat_template_kwargs.enable_thinking`, DeepSeek takes `reasoning_effort`.
 export const requestFor=model=>model===STRONG_MODEL?{reasoning_effort:'none'}:{chat_template_kwargs:{enable_thinking:false}};
 // AIR-1003 (owner decision): after this many readable answers that did not settle the Person, the model is not asked about the same input again. A broken response or a thrown runner is not an attempt.
@@ -126,13 +125,13 @@ export const maxTokensFor=count=>Math.min(4096,256+count*150);
 // One batch through an injected runner: runner(model,{messages}) -> chat completion or {response|result}, with usage. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
 // `batchFailure` says the response as a whole could not be read. `unusable` marks a broken response (warned and counted): unreadable, an entry of the wrong shape, or an array with nothing recognisable. A well-formed
 // answer whose items are null, low confidence or invalid is an ordinary per-item result, and so is an empty array for a single Person. `attempted` are the ids the response counts an attempt against.
-export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION,request=requestFor(model)}){
+export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION}){
  assertModel(model);
  const prompt=buildPrompt(items,{promptVersion});
  const digest=await inputDigest({model,promptVersion,items});
  const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_completion_tokens:maxTokensFor(items.length),temperature:0,
-  // The priced models reason by default and their reasoning tokens are spent from that bound. `request` turns it off the way the model takes it (gemma, qwen: `chat_template_kwargs.enable_thinking`; DeepSeek: `reasoning_effort`).
-  ...request});
+  // The priced models reason by default and their reasoning tokens are spent from that bound. `requestFor` turns it off the way the model takes it (gemma, qwen: `chat_template_kwargs.enable_thinking`; DeepSeek: `reasoning_effort`).
+  ...requestFor(model)});
  const {raw,failure}=readReply(output);
  const {recognised=false,...verdict}=failure?{accepted:[],retry:items.map(item=>item.id),rejected:[{id:null,reason:failure}],attempted:[],complete:false}:validateBatch(items,raw);
  const batchFailure=failure??verdict.rejected.find(entry=>entry.reason==='malformed_json'||entry.reason==='not_array')?.reason??null;

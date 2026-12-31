@@ -188,7 +188,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const seam={
   route:async()=>({route:'film_id',token:'t1'}),
   planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
-  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-1'}),
  };
  const bundle=L.loadBundle('seam',{seam});
  const file=await L.baseWorld();L.film(file,'film:tmdb:6',[['tmdb','6']]);
@@ -211,7 +211,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const seam={
   route:async()=>({route:'film_id',token:'t1'}),
   planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
-  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-1'}),
  };
  const bundle=L.loadBundle('seam',{seam});
  const file=await L.baseWorld();L.film(file,'film:tmdb:6',[['tmdb','6']]);L.film(file,'film:tmdb:7',[['tmdb','7']]);
@@ -238,7 +238,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const seam={
   route:async()=>({route:'film_id',token:'t1'}),
   planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
-  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'}),
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-2'}),
  };
  const base=await L.baseWorld();
  L.film(base,'film:tmdb:6',[['tmdb','6']]);
@@ -340,7 +340,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
  const seam={route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,
   planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
-  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'})};
+  context:async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-2'})};
  const soon=Date.now()+3600e3,pf=(id,tmdb)=>({id,tmdbId:tmdb,title:'F'+tmdb,original:'F',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[{startMs:soon,endMs:soon+3600e3,channelId:'c1',channel:'C'}]});
  const base=await L.baseWorld();L.film(base,'film:tmdb:6',[['tmdb','6']]);await L.relational(base,'film:tmdb:6',{rating:5,content:'c6'});L.film(base,'film:tmdb:7',[['tmdb','7']]);L.film(base,'film:tmdb:9',[['tmdb','9']]);L.sqlite(base,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4)+watchedFactSql('film:tmdb:9'));
  const file=await L.publishWorld(base,{films:[pf('l5','5'),pf('tmdb_6','6'),pf('tmdb_7','7')]}),objects=L.activeProfile(file);
@@ -380,7 +380,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
  const seam={route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,
   planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
-  context:async()=>({now:Date.now(),profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'})};
+  context:async()=>({now:Date.now(),profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-2'})};
  const soon=Date.now()+3600e3,pf=(id,tmdb)=>({id,tmdbId:tmdb,title:'F'+tmdb,original:'F',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[{startMs:soon,endMs:soon+3600e3,channelId:'c1',channel:'C'}]});
  const base=await L.baseWorld();L.film(base,'film:tmdb:6',[['tmdb','6']]);await L.relational(base,'film:tmdb:6',{rating:5,content:'c6'});L.film(base,'film:tmdb:7',[['tmdb','7']]);
  const file=await L.publishWorld(base,{films:[pf('l5','5'),pf('tmdb_6','6'),pf('tmdb_7','7')]}),objects=L.activeProfile(file);
@@ -401,7 +401,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
  const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
  const plannerOf=verdict=>(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict,migration:false}]))});
- const context=async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-1'});
+ const context=async()=>({now:Date.parse(L.AT)+3600000,profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,programmeRunId:'run-1'});
  const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
  const seam={route:async()=>({route:'film_id',token:'t1'}),planner:plannerOf('compatible'),context,recovery:async()=>RECOVERY};
  const file=await L.baseWorld(),objects=L.activeProfile(file);

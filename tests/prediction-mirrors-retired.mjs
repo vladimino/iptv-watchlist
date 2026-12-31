@@ -73,3 +73,46 @@ console.log('prediction mirrors: no mutable R2 object after D1 writes: ok');
  assert.deepEqual(read.filter(key=>stale.includes(key)||key.startsWith('enrichment/runs/')),[],'the export read a retired copy');
 }
 console.log('prediction mirrors: the diagnostics export serves no retired copy: ok');
+
+// The diagnostics export pages the current relational film predictions from D1 (ADR 0245): film_id order, bounded pages, conflicts listed, nothing written.
+{
+ const {flowWorld,sql}=await import('./prediction-d1-flow-lib.mjs');
+ const w=await flowWorld({films:1});
+ const hex=char=>char.repeat(64),at='2026-12-31T00:00:00.000Z';
+ const ids=Array.from({length:26},(_,i)=>'film:exp-'+String(i+1).padStart(2,'0'));
+ const film=sql(w.file,"SELECT name,type FROM pragma_table_info('film') WHERE \"notnull\"=1 AND dflt_value IS NULL AND name<>'id'");
+ sql(w.file,ids.map(id=>"INSERT INTO film (id"+film.map(c=>','+c.name).join('')+") VALUES ('"+id+"'"+film.map(c=>c.type==='INTEGER'?',1':",'"+at+"'").join('')+")").join(';'));
+ sql(w.file,ids.map((id,i)=>i===25
+  ?"INSERT INTO film_prediction_pointer (film_id,state,reason,updated_at) VALUES ('"+id+"','conflict','two candidates','"+at+"')"
+  :["INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES ('"+id+"','"+hex('a')+"','{\"k\":1}','"+hex('b')+"','"+at+"')",
+    "INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,run_id,input_digest,produced,generated_at,created_at) VALUES ('"+id+"','g1','"+hex('a')+"',2,1,'submit','r1','d','generated','"+at+"','"+at+"')",
+    "INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES ('"+id+"','"+hex('c')+"',3.5,0.4,'medium',1,'"+hex('d')+"',1,'r1','"+at+"','g1','"+hex('a')+"',2,'{\"mainRisk\":\"x\"}','"+hex('e')+"','"+at+"')",
+    "INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES ('"+id+"','present','"+hex('c')+"','g1','"+at+"')"].join(';')).join(';'));
+ const ask=async query=>{const response=await w.ctx.worker.fetch(new Request('https://site.example/api/enrichment/diagnostics/export?'+query),w.env);return {status:response.status,body:await response.json()};};
+ const state=()=>JSON.stringify([sql(w.file,'SELECT * FROM film_prediction_pointer ORDER BY film_id'),[...w.records.keys()]]),before=state();
+ const first=await ask('group=predictions');
+ assert.equal(first.status,200);
+ assert.equal(first.body.records.length,24);
+ const second=await ask('group=predictions&cursor='+first.body.nextCursor);
+ assert.equal(second.body.nextCursor,null);
+ assert.deepEqual([...first.body.records,...second.body.records].map(record=>record.filmId),ids);
+ const one=first.body.records[0].value;
+ assert.equal(one.version.predictedRating,3.5);
+ assert.deepEqual(one.version.payload,{mainRisk:'x'});
+ assert.deepEqual(one.currentFingerprint.features,{k:1});
+ assert.equal(second.body.records[1].value.state,'conflict');
+ assert.equal(second.body.records[1].value.version,null);
+ assert.equal((await ask('group=predictions&cursor=a%20b')).status,400);
+ assert.equal(state(),before,'the export wrote something');
+}
+console.log('prediction export: relational film predictions are paged from D1, read only: ok');
+
+// AIR-893: the readiness list no longer names the retired queue table, so the Worker serves the domain before and after a later migration drops it.
+{
+ const {flowWorld,sql}=await import('./prediction-d1-flow-lib.mjs');
+ const PredictionD1=await import('../src/prediction-d1.js');
+ const w=await flowWorld({films:1});
+ sql(w.file,'DROP TABLE IF EXISTS prediction_queue;DROP TABLE IF EXISTS prediction_current;DROP TABLE IF EXISTS prediction_history');
+ assert.equal((await PredictionD1.readPredictionAuthority(w.env.DB,w.env)).mode,'d1');
+}
+console.log('prediction readiness: serves without the retired v1 and queue tables: ok');

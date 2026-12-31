@@ -8,7 +8,7 @@
 import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
 import {judgeSameFilmName} from './domain/canonical-person-membership.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
+import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
 import {parseTypedFilmId} from './film-aggregate-resolver.js';
@@ -381,8 +381,15 @@ async function nameFacts(env,list,{aliases=false,names:wantNames=true,keys:wantK
  }
  if(wantNames)try{
   const some=originalFor?found.filter(id=>originalFor([id,...recordIdsOf(id)])):null;
-  const original=some===null?PERSON_ORIGINAL_SQL('k.value'):some.length?'CASE WHEN k.value IN (SELECT value FROM json_each(?)) THEN '+PERSON_ORIGINAL_SQL('k.value')+' END':'NULL';
-  const rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+original+' AS original FROM json_each(?) k',some?.length?[json(some),...live]:live);
+  let rows;
+  if(await personNameTablePresent(db)){
+   // ADR 0334: the stored or fallback row, without the original name of a Person the caller did not ask it for.
+   const wanted=some===null?null:new Set(some);
+   rows=(await readPersonNameRows((sql,params)=>read(db,sql,params),found)).map(row=>wanted&&!wanted.has(row.person_id)?{...row,original:null,stored_original:null}:row);
+  }else{
+   const original=some===null?PERSON_ORIGINAL_SQL('k.value'):some.length?'CASE WHEN k.value IN (SELECT value FROM json_each(?)) THEN '+PERSON_ORIGINAL_SQL('k.value')+' END':'NULL';
+   rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+original+' AS original FROM json_each(?) k',some?.length?[json(some),...live]:live);
+  }
   names=new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage)]));
   if(aliases)named=groupBy(await read(db,"SELECT r.person_id AS person_id,a.value AS value FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value INNER JOIN person_record_alias a ON a.record_id=r.record_id WHERE a.kind='name' ORDER BY r.person_id,a.record_id,a.value",live),'person_id');
  }catch(error){
@@ -559,6 +566,15 @@ function nativeKeysDiffer(left,right){
  }
  return false;
 }
+// AIR-1311: both People hold trusted TMDB person ids (native, or a bridge claim of the name link) and none is common: two different humans.
+function tmdbIdsDiffer(left,right){
+ const ids=person=>new Set((person?.keys||[]).filter(key=>key.scheme==='tmdb_person').map(key=>key.value));
+ const a=ids(left),b=ids(right);
+ return a.size>0&&b.size>0&&![...a].some(value=>b.has(value));
+}
+function backlogReport(json){
+ try{const {mode,done,films,filmsFailed,tmdbCalls,counts,updatedAt}=JSON.parse(json);return {mode,done,films,filmsFailed,tmdbCalls,counts,updatedAt};}catch{return null;}
+}
 // Computed on every read, stored nowhere: every Person credited on a programme Film (any role and billing place) against the whole catalogue by a full normalized name of the term index. A shared name alone is a candidate only, never identity proof.
 // AIR-1119: a pair the owner declared different (`person_duplicate_dismissal`, a queue preference, not identity evidence) is listed in `dismissed` instead of `pairs`, so it can be taken back.
 // AIR-1310: `auto` holds the pairs that merge by themselves (one name and one shared Film, judged by `judgeSameFilmName`); `pairs` is what is left to the owner.
@@ -585,13 +601,16 @@ export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISO
  const groupOf=new Map();
  judgeSameFilmName(facts).forEach((group,at)=>{if(!group.refused)for(const id of group.personIds)groupOf.set(id,at);});
  const pairs=[],dismissed=[],auto=[];
+ const factOf=new Map(facts.persons.map(person=>[person.id,person]));
  for(const [key,pair] of found){
-  if(nativeKeysDiffer(facts.natives.get(pair[0]),facts.natives.get(pair[1])))continue;
+  if(nativeKeysDiffer(facts.natives.get(pair[0]),facts.natives.get(pair[1]))||tmdbIdsDiffer(factOf.get(pair[0]),factOf.get(pair[1])))continue;
   if(facts.dismissed.has(key))dismissed.push(pair);
   else if(groupOf.has(pair[0])&&groupOf.get(pair[0])===groupOf.get(pair[1]))auto.push(pair);
   else pairs.push(pair);
  }
  await filmStill(env,gate);
  await personStill(held);
- return {runId,readAt,pairs,dismissed,auto,autoEnabled};
+ // AIR-1311: the counts of the backlog run of the English-name link, once it has a state (one row)
+ const backlog=(await many(db,"SELECT summary_json FROM projection_run WHERE projection='person_name_link_backlog'",[]))[0]?.summary_json;
+ return {runId,readAt,pairs,dismissed,auto,autoEnabled,...(backlog?{nameLinkBacklog:backlogReport(backlog)}:{})};
 }

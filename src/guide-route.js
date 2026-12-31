@@ -1,7 +1,9 @@
 // AIR-1043 (ADR 0284 decisions 1, 3, 4 and 6): the two read-only routes of «Программа», GET /api/guide/index and GET /api/guide/cards.
 // The index is the window read of src/availability-reader.js joined to the channel snapshot by channelId; the cards are guideFilmCards of src/person-page-route.js.
 // It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
-import {rareFilmsOf} from './airing-rarity-read.js';
+import {airingTablesPresent} from './airing-context.js';
+import {TITLE_MATCH_BASES} from './airing-correction.js';
+import {rareFilmsOf,rarityFilter} from './airing-rarity-read.js';
 import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
 import {guideFilmCards} from './person-page-route.js';
 import {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities} from './person-film-facts.js';
@@ -40,6 +42,8 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
  const reasons=catalog?[...read.reasons]:[...read.reasons,GUIDE_CHANNEL_CATALOG_UNAVAILABLE];
 
  const runtimes=new Map(read.films.map(film=>[film.filmId,film.runtimeMinutes??null]));
+ // ADR 0333 decision 14: while the correction tables exist, the owner can detach a title-matched show.
+ const correctable=await airingTablesPresent(env);
  const films=[],positions=new Map(),channels=new Map();
  for(const show of read.shows){
   let position=positions.get(show.filmId);
@@ -47,9 +51,10 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   let channel=channels.get(show.channelId);
   if(!channel)channels.set(show.channelId,channel={rowName:null,shows:[]});
   channel.rowName??=show.channel;
-  // ADR 0284 Amendment 1: the fourth element is sent only for a `title_duration` match, the one basis the page draws («≈» and its reason).
+  // ADR 0284 Amendment 1: the fourth element carries the `title_duration` match, the one basis the page draws («≈» and its reason), and ADR 0333 `correct: 1` on a show the owner can correct.
   const row=[show.startMs/1000,show.endMs===null?null:show.endMs/1000,position];
-  if(show.basis==='title_duration')row.push({basis:show.basis,matchReason:show.matchReason});
+  const flags={...(show.basis==='title_duration'?{basis:show.basis,matchReason:show.matchReason}:{}),...(correctable&&TITLE_MATCH_BASES.includes(show.basis)?{correct:1}:{})};
+  if(Object.keys(flags).length)row.push(flags);
   channel.shows.push(row);
  }
 
@@ -131,8 +136,8 @@ export async function guideChannelLabels(env,ids,{nowMs=Date.now()}={}){
 }
 
 // AIR-1087: the server-side programme search over the same window read as the index: shows that START in [fromMs,toMs), filtered, keyset-paged by (start, channel, Film).
-// `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable.
-export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyChannelIds=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
+// `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable; `rare` keeps the Films the index marks rare, and refuses with `unavailable` while the projection gives no answer.
+export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyChannelIds=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,rare=false,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
  const read=await readGuideWindow(env,{nowMs});
  if(read.status!=='ok'&&read.status!=='partial')return {ok:false,reason:read.reason};
  const catalog=await channelCatalog(env);
@@ -153,6 +158,12 @@ export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyCh
   if(asked===null)continue;
   if(facts[name].state!=='ok')return {ok:false,reason:name+'_unavailable'};
   shows=shows.filter(show=>facts[name].of(show.filmId)===(asked?1:0));
+ }
+ // AIR-1272: the index's own set of rare Films, applied before the page is cut.
+ if(rare){
+  const films=await rareFilmsOf(env,[...new Set(shows.map(show=>show.filmId))],{nowMs});
+  if(!films)return {ok:false,reason:'filter_unavailable',unavailable:[{kind:'filter',facet:'rare',capability:'unavailable',reason:(await rarityFilter(env,{nowMs})).reason||'rarity_read_unavailable'}]};
+  shows=shows.filter(show=>films.has(show.filmId));
  }
  if(nextPerFilm){const seen=new Set();shows=shows.filter(show=>!seen.has(show.filmId)&&seen.add(show.filmId));}
  const total=shows.length;

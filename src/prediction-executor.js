@@ -11,7 +11,7 @@ import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPredict
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
 import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,ARM_REVIEW_FACTS_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
-export const EXECUTOR_PROMPT_VERSION='px-3';
+export const EXECUTOR_PROMPT_VERSION='px-4';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
 export const COMPARE_MODELS={
  '@cf/deepseek-ai/deepseek-v4.1-flash-1214':{input:0.3,output:1.2,effort:'none',maxTokens:1800},
@@ -24,7 +24,7 @@ const priceOf=(model,usage)=>{
  const input=Number(usage?.prompt_tokens??NaN),output=Number(usage?.completion_tokens??NaN);
  return Number.isFinite(input)&&Number.isFinite(output)?{known:true,usd:(input*price.input+output*price.output)/1e6}:{known:false,usd:null};
 };
-export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
+export const FIRST_RUN_LIMIT_USD=50,FIRST_RUN_MONTHS=2,MONTH_LIMIT_USD=20;
 // A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
 // Films computed at once. Their D1 writes and heartbeats still go one at a time, and their results go to the submit as one batch.
@@ -81,8 +81,13 @@ const HEADROOM_USD=0.01,MODEL_TIMEOUT_MS=90000;
 // An unread pause holds like a pause (src/background-pause.js), and is reported as what it is.
 const heldReason=held=>held==='unreadable'?'pause_unreadable':'background_paused';
 const PAUSE_STOPS=new Set(['background_paused','pause_unreadable']);
+// AIR-1282: a temporary first-pass bound, so `on` (and a shadow selection) takes current Watchlist members only. Absent, empty or `all`: the whole queue.
+// Any other value bounds, so a mistyped variable never spends on the whole catalog.
+export const executorScope=env=>[undefined,null,'','all'].includes(env?.PREDICTION_EXECUTOR_SCOPE)?null:'watchlist';
 export const executorMode=env=>env?.PREDICTION_EXECUTOR==='on'||env?.PREDICTION_EXECUTOR==='shadow'?env.PREDICTION_EXECUTOR:'off';
-const limitOf=spend=>spend.firstMonth===null||spend.firstMonth===spend.month?FIRST_MONTH_LIMIT_USD:MONTH_LIMIT_USD;
+// The budget of the first full-catalog run covers the first two calendar months of the ledger (December 2026 and January 2027).
+const monthIndex=month=>Number(month.slice(0,4))*12+Number(month.slice(5,7));
+const limitOf=spend=>spend.firstMonth===null||monthIndex(spend.month)-monthIndex(spend.firstMonth)<FIRST_RUN_MONTHS?FIRST_RUN_LIMIT_USD:MONTH_LIMIT_USD;
 export async function spendState(env,now){
  const spend=await readSpend(env,now);
  if(!spend)return {allowed:false,reason:'schema_missing'};
@@ -123,26 +128,29 @@ async function ask(env,now,alive,messages,usable,maxTokens,patient,serial,model=
 // One Film of a started run: research, facts, prediction, shaped as one item of the submit contract.
 export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=fetch,alive=async()=>{},patient=direct,serial=direct,compare=[],draft=null}){
  // `search` rises when stored research must be read again: 2 = all research before it saw no web text (AIR-1233)
- const metadata=film.modelMetadata||{},tmdbId=tmdbIdOf(metadata),failure={filmId:film.filmId,prediction:{}};
- const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,search:2,title:metadata.title??null,original:metadata.original??null,year:metadata.year??null,synopsis:metadata.synopsis??null,directors:metadata.directors??null,actors:metadata.actors??null}));
+ const raw=film.modelMetadata||{},tmdbId=tmdbIdOf(raw),failure={filmId:film.filmId,prediction:{}};
+ // public scores, votes, popularity and verdicts leave every external text before a model sees it; the synopsis is the only free text of the metadata
+ const metadata={...raw,...(raw.synopsis?{synopsis:withoutPublicOpinion(raw.synopsis)}:{})};
+ const inputDigest=sha256Hex(canonicalJson({prompt:EXECUTOR_PROMPT_VERSION,search:2,title:raw.title??null,original:raw.original??null,year:raw.year??null,synopsis:raw.synopsis??null,directors:raw.directors??null,actors:raw.actors??null}));
  const tmdb=await readTmdbMovie(env,tmdbId,fetchImpl);
  if(write&&tmdb.known)await serial(()=>patient(()=>writeFilmCollection(env,{filmId,tmdbId,collectionId:tmdb.collectionId,now:now()})));
  let research=await patient(()=>readResearch(env,filmId));
  if(!research||research.inputDigest!==inputDigest||research.model!==EXECUTOR_MODEL){
-  const wiki=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''};
+  const page=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''},text=withoutPublicOpinion(withoutPublicSections(page.text)),wiki={...page,text,ref:text?page.ref:null};
   await alive();
   await reserve(env,now,'search',SEARCH_USD,patient,serial);
-  const web=await searchWeb(env.AI,metadata);
+  const web=(await searchWeb(env.AI,metadata)).map(row=>({url:row.url,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text)})).filter(row=>row.text);
   const excerpts=web.map((row,index)=>'['+(index+1)+'] '+row.title+': '+row.text).join('\n');
   const material={role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')};
   const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},material],usableFacts,2000,patient,serial);
   if(!facts)return {item:failure,failed:'facts_unreadable'};
   const read={wiki:wiki.ref,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
   // the stored row holds the URL list; which of them is the article, the excerpts in their numbered order, and how much text was read travel with the facts
-  research={facts:{...cleanFacts(facts),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
+  research={facts:{...withoutPublicOpinion(cleanFacts(facts)),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
   if(write)await serial(()=>patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()})));
  }
- const {read,...facts}=research.facts,sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
+ // stored research goes through the same shaping as a fresh answer, so a stored placeholder never reaches the next call
+ const {read,...stored}=research.facts,facts=cleanFacts(stored),sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
  // a reused fingerprint keeps its own confidence: this run's research did not produce it
  const confidence=['low','medium','high'].includes(fingerprint?.confidence)?fingerprint.confidence:'low';
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
@@ -150,7 +158,9 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  // the target leaves every profile text, the published one and a draft alike
  const forTarget=source=>scrubTarget({...source,anchorFilms:withoutTarget(source?.anchorFilms,metadata,filmId)},names);
  const body=forTarget(profile.body);
- const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
+ // AIR-1285: what the facts call noted about the making of the Film, scrubbed again (stored research may predate a pattern); an empty list is left out
+ const observations=Object.fromEntries(Object.entries(withoutPublicOpinion({strengths:facts.strengths,risks:facts.risks})).filter(([,items])=>items.length));
+ const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...observations,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
  const messagesFor=profileBody=>[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(profileBody)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],usable=candidate=>Number.isFinite(Number(candidate.predictedRating));
  const messages=messagesFor(body);
  const answer=await ask(env,now,alive,messages,usable,1800,patient,serial);
@@ -370,7 +380,7 @@ const FILM_STEP={retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'};
 const COMPARE_STEP={...FILM_STEP,timeout:'30 minutes'};
 const plain=id=>String(id).replaceAll('--',':');
 
-// `ports` (src/enrichment.js `predictionExecutorPorts`): `post(path,body)` is the batch API, `shadowPlan(size)` the read-only selection with its model view, `validate(item,film)` the submit's pure validators.
+// `ports` (src/enrichment.js `predictionExecutorPorts`): `post(path,body)` is the batch API, `shadowPlan(size,offset,only)` the read-only selection with its model view, `validate(item,film)` the submit's pure validators.
 export async function ensurePredictionExecutor(env,ports,{now=Date.now()}={}){
  if(executorMode(env)!=='on'||!env.PREDICTION_EXECUTOR_WORKFLOW)return {status:'off'};
  const money=await spendState(env,new Date(now).toISOString());
@@ -387,8 +397,9 @@ export async function ensurePredictionExecutor(env,ports,{now=Date.now()}={}){
  return startInstance(env,'px-'+Math.floor(now/KICK_BUCKET_MS));
 }
 // The platform refuses a second instance of one id: that is the single start per bucket or per predecessor.
+// AIR-1294: an instance issues its D1 calls one after another, so it asks for a place next to the D1 primary (WEUR), as the catalog drain does (AIR-816). The hint is best effort and holds for the instance's life.
 async function startInstance(env,id){
- try{await env.PREDICTION_EXECUTOR_WORKFLOW.create({id,params:{continuous:true}});return {status:'started',id};}
+ try{await env.PREDICTION_EXECUTOR_WORKFLOW.create({id,params:{continuous:true},locationHint:'weur'});return {status:'started',id};}
  catch(error){console.log(JSON.stringify({event:'prediction_executor_not_started',id,name:String(error?.name||'Error')}));return {status:'not_started',id};}
 }
 
@@ -414,7 +425,8 @@ export async function runPredictionExecutor(env,payload,step,ports,{fetchImpl=fe
  const arms=picked&&payload.arms!==undefined?[payload.arms].flat():null;
  if(arms&&(!arms.length||!arms.every(arm=>ARMS.includes(arm))||namedFilms(payload.filmIds).length>MAX_ARM_FILMS||payload.compareModels!==undefined||payload.draftProfile!==undefined))return {status:'blocked',mode,reason:'invalid_arm_run',results:[]};
  // a repeated start joins its own run by the invocation key
- const plan=await step.do('start',STEP,()=>write?patient(()=>ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key})):picked?ports.shadowFilms(namedFilms(payload.filmIds)):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0));
+ const only=executorScope(env);
+ const plan=await step.do('start',STEP,()=>write?patient(()=>ports.post('/api/enrichment/batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:size,invocationKey:key,...(only?{only}:{})})):picked?ports.shadowFilms(namedFilms(payload.filmIds)):ports.shadowPlan(size,Number.isInteger(payload?.offset)&&payload.offset>=0&&payload.offset<=MAX_SHADOW_OFFSET?payload.offset:0,only));
  const run=write&&plan.status==='running'?{runId:plan.runId,epoch:plan.lease.epoch}:null;
  // Retried, so one failed answer does not leave the lease held until its TTL.
  const complete=async reason=>{

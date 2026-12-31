@@ -10,7 +10,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 const source=fs.readFileSync('src/worker.js','utf8');
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222';
 const profile={version:1,profileHash:'p1'};
-const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:1});
+const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:3});
 const show=start=>({channelId:'c1',channel:'One',start,end:start+2*hour});
 let branch='legacy';
 

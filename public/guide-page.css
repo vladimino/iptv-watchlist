@@ -77,6 +77,13 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-item.is-open .guide-people{white-space:normal}
 .guide-expand{border:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--lime);padding:0;min-height:24px}
 .guide-card a:not(.film-open),.guide-card button{position:relative;z-index:1}
+/* ADR 0333: «Не тот фильм» of a title-matched show, and the answer of the press with its «Отменить». */
+.guide-wrong{display:block;margin:4px 0 0 auto;min-height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
+.guide-wrong:hover{color:var(--text)}
+.guide-wrong:disabled{opacity:.6;cursor:default}
+.guide-correction{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.guide-correction span{overflow-wrap:anywhere;min-width:0}
+.guide-correction .catalog-button{width:auto;min-height:32px;padding:4px 14px;font-size:13px}
 .guide-actions{display:flex;gap:4px;align-items:center;margin-top:6px}
 .guide-card .started-action{position:relative;right:auto;bottom:auto}
 .guide-card .started-button{width:30px;height:30px;min-height:30px;border-radius:7px}
@@ -122,6 +129,7 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-card .started-button{width:44px;height:44px;min-height:44px}
 .guide-expand{min-height:44px;min-width:44px;text-align:left}
 .movie-card.guide-skeleton{min-height:110px}
-.guide-more .catalog-button{min-height:44px}}
+.guide-more .catalog-button{min-height:44px}
+.guide-wrong,.guide-correction .catalog-button{min-height:44px}}
 /* AIR-1100: the compact event feed, the one shared node, sits under the channel list. */
 .guide-side .activity{flex:none;margin:10px 0 0;padding-top:14px}

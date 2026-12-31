@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30; the name-check decisions are withdrawn by amendment 5 of 2026-12-30
 
 ## Context
 
@@ -127,7 +127,63 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Never merged this way.** Two values of one native or trusted bridge key (ADR 0242); a pair the owner declared different; a record that was ever split (undo or detach); a rejected key; a bridge key held by a third Person; People of a group who share no name; groups above the writer's cap. The group is followed over namesakes to a fixed point before it is judged. These stay in the manual queue.
 - **Contract.** The existing merge writer proves the group itself and asserts the facts inside its batch; the ledger basis is `co_credit`, so no migration. Merges are reversible by the existing undo, and an undone one is not repeated.
 - **Candidates.** The namesakes of every Person credited on a programme Film (any role and billing place) are searched across the whole catalogue.
-- **Process and cost.** A bounded, resumable step of the hourly tick, after its other work, held by the pause of `people`, inert unless `PERSON_AUTO_MERGE=on` ([contract](../reference/api/admin.md#obvious-duplicates-merge-by-themselves)). The first run over the accumulated pairs waits until the owner has seen their count and examples.
+- **Process and cost.** A resumable step of the hourly tick, after its other work, bounded by the platform's invocation limits and not by caps of its own, held by the pause of `people`, inert unless `PERSON_AUTO_MERGE=on` ([contract](../reference/api/admin.md#obvious-duplicates-merge-by-themselves)). The first run over the accumulated pairs waits until the owner has seen their count and examples.
 - **Accepted risk.** Two different people of one name in one Film, in different sources or without a source key, are merged wrongly; the card's «Отменить» restores both. The row limit exception of [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-8-the-duplicate-candidates-may-exceed-the-row-limit) covers the candidate read; its larger cost is not measured on production.
 - **Rejected.** A new ledger basis (needs a migration for no behaviour); recording an owner `same` decision for each pair (it would attribute to the owner a decision they did not make); role-bound matching (the owner's direction).
+
+**Correction (2026-12-30, AIR-1310).** «The two original names differ» compares TMDB's own `original_name` of a side's records where one is stored and is not Cyrillic, and otherwise the derived original of the search index without its Cyrillic values. The derived original prefers a Cyrillic credit name, so comparing it with a Latin one refused one human who holds both spellings, and it hid two People whose TMDB originals differ. Originals in different non-Cyrillic scripts are still different names and stay with the owner. This is a fix of the implementation of the accepted rule, not a new decision.
+
+## Amendment 5 (Accepted, AIR-1312): the name check is withdrawn
+
+**Accepted** 2026-12-30 by the Product Owner, [approval source](https://github.com/vladimino/iptv-watchlist/pull/2631#issuecomment-8237110534). The owner was asked whether to cancel «Сомнительные имена», move AIR-1118/1120 to rejected and remove the AIR-1117 code in a separate small task, and answered: «да, отменяем, переноси обе в «Отклонено» и создавай очистку. это был бы расход ИИ ресурсов без должной ценности». Where the text above differs, this section applies.
+
+- **Owner decision.** The «Сомнительные имена» feature is cancelled and its code is removed ([AIR-1312](https://trello.com/c/fCsA6RH1)).
+- **Withdrawn.** In decision 1: the "doubtful names" list, the progress "checked N of M" and the important-People limit that served them. Decision 2 (the check) and amendment 3 (its voices for names DeepSeek wrote). Decision 3 (verdicts) and, in decision 4, the verdict rows.
+- **Unchanged.** The two sections, «no Russian name», duplicate candidates and the «different people» pairs of decision 4, decisions 5 to 8 as amended, and all other name enrichment.
+- **Consequences (engineering).** The Person lane step, the `PERSON_NAME_CHECK` flag, its Workers AI calls, tests and docs are removed. The table `person_name_check` of migration 0108 stays, unused: no migration and no drop. The pilot [evidence](../evidence/film-person/air-1114-person-name-check-pilot-2026-12-24.md) is history.
+
+## Amendment 6 (Accepted, AIR-1311): a contained name on one Film and role, and a Person with no Film, merge without the owner
+
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to two rules proposed in one question ([approval source](https://github.com/vladimino/iptv-watchlist/pull/2653#issuecomment-8253131298)). The acceptance covers those two rules only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies. It also amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (the name link, rule 1).
+
+**Problem.** After the English-name run, real duplicates stayed with the owner: «Maggie Cheung» and «Maggie Cheung Man-Yuk», «Vicky Zhao Wei» and «Zhao Wei», «Leslie Cheung» and «Leslie Cheung Kwok-wing», whose names are not equal, and a second «Pablo Schreiber» record with no Film, which the shared-Film proof of amendment 4 cannot reach.
+
+**Owner's decision.**
+
+1. The same Film and role, one name wholly inside the other («Zhao Wei» in «Vicky Zhao Wei»), and no other candidate: merge.
+2. The full name is equal and one record has no Film: it merges into the record that has Films, if there is exactly one such.
+
+**Engineering choices.**
+
+- «Inside» is by whole words, as spaces separate them: a hyphenated part is no word of its own («Min-ho» does not match «Lee Min-ho»). The shorter name has at least two words and all are words of the longer one.
+- A name longer only by «Jr», «Sr», «II», «III» or «IV» is refused.
+- Rule 1 lives only in the name link (ADR 0276: the Film drain's credits step and the backlog run), which compares the Letterboxd credit of one Film with the TMDB credits of that Film, one Film at a time. It compares the Letterboxd name with the TMDB `original_name`, and with the `en-US` name where the link already reads it, for a Letterboxd name that no TMDB name equals. The hourly merge does not apply rule 1: finding such pairs there needs the casts of every Film of the programme People, too much for D1 and for the Worker's memory. It applies only while `PERSON_AUTO_MERGE=on`, so one switch stops both rules. Where the TMDB Person does not exist yet, the link claims the id as it does for an equal name.
+- «No other candidate» is judged in both directions over the two credit lists of that Film and role.
+- Not reached by rule 1: a pair with no Letterboxd credit beside the TMDB credit of one Film, and names that are contained only in their Russian spellings.
+- Rule 2 lives in the hourly merge. It waits while the record with Films is still to be joined with another record that has Films. «No Film» means no stored Film credit.
+- Every earlier refusal stays: declared different, a split or undone merge, different values of one key, a rejected key, a key held elsewhere, more than 50 holders of a name, the writer's cap. For rule 2 the writer proves the group again and asserts the absence of Films and the single holder with Films in its batch. The ledger bases stay as they are: no migration.
+- Both rules reach the stored data once after deploy: the states of the hourly merge and of the name link backlog carry a rule version, and a state of an older version is judged again.
+- «Возможные дубли» shows rule 2 pairs under those that merge by themselves.
+
+**Accepted risk.** Two different people of one Film and role whose names are contained, each known to only one source, are merged wrongly, and so is a record with no Film of a different person who shares the name. «Отменить» restores both, and an undone merge is never made again. The cost of rule 2's added read is not measured on production.
+
+## Amendment 7 (Accepted, AIR-1311): an equal Russian name on one Film and role merges, however the Latin names differ
+
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to one rule ([approval source](https://github.com/vladimino/iptv-watchlist/pull/2659#issuecomment-8255470147)). The acceptance covers that rule only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies.
+
+**Problem.** Pairs such as «Shido Nakamura» with a TMDB record, both shown as «Сидо Накамура» on one Film and role, stayed with the owner: their original or Latin names differ.
+
+**Owner's decision.** The same Film and role, the Russian name matches (е, э and ё count as one letter), a TMDB id on at most one of the records, no other namesake on the Film: merge, however the Latin spellings differ. It overrides the refusal for differing originals (amendment 4) for such pairs.
+
+**Engineering choices.**
+
+- The Russian name of a side is the one the owner sees: the preferred name of the term index (whichever table holds it, a machine-written one included), else the original-alphabet one. A TMDB record also counts by TMDB's own Cyrillic spellings stored as its names. The shared spelling must be the shown name of at least one side. Other stored aliases never count.
+- A third holder of the spelling on any Film the two share, in any role and by any stored name, leaves the pair to the owner. So does a second candidate of either side on any Film, and a name of more than 50 People.
+- Engineering (after the first production tick under rule 3 failed): a failed claim or Russian-name read leaves the older rules running and does not mark the programme run done, so the next run judges again.
+- Engineering (this replaces «a step of the hourly tick» of amendment 4): the merge runs in the `11-59/15` firing at :26, :41 and :56, under a lease, and not beside a name link backlog page of the same firing. At the end of the hourly tick D1 was overloaded and the step had one chance an hour.
+- Every other refusal stays: declared different, a split or undone merge, different values of one key, a rejected key, a key held elsewhere. The merge writer proves the rule again and asserts it in its batch. Basis `co_credit`, no migration, reversible.
+- The search starts from People of programme Films who hold no TMDB id. The index is asked for every е/э spelling of their names; a name with more than 12 such letters is looked up only as written and with «е», so it can only be missed.
+- **One TMDB id on two People** is a fix of the card's rule «identifiers matched: the pair merges by itself», not a new decision. The name link claims an id on a Letterboxd record; a credit write may later admit the TMDB record as a Person of its own, and a claimed Person is not linked again. The hourly merge now joins People who hold one trusted `tmdb_person` id, whatever their names, with basis `external_bridge` and the same refusals. It does so for programme People on each run, and once per rule version for every claim of the catalogue.
+
+**Accepted risk.** Two different people of one Film and role with one Russian spelling, each known to only one source, are merged wrongly. «Отменить» restores both, and an undone merge is never made again.
 

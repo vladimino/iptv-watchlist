@@ -9,6 +9,8 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order); Amendment 1 below (decision 1, the wire shape of a show)
 
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends the guide contract: it says which shows the owner can correct (title matches and owner answers).
+
 ## Context
 
 The owner wants to choose catalog films by TV channel. It is a film picker over the catch-up archive, not linear TV. Approved UX: a section «Программа» with two panes; a sidebar of current channels grouped by collapsible categories with channel search and showing counters; a main feed of full Film Cards, one card per show, in one chronological order, opened around now with the archive visible, extended on demand in both directions; channel selection is a filter with a permanent URL.

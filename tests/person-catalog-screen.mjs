@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {fixture,list as frozen} from './support/person-catalog-shapes.mjs';
 
-const source=fs.readFileSync('public/person-catalog.js','utf8'),card=fs.readFileSync('public/person-card.js','utf8');
+const source=fs.readFileSync('public/person-catalog.js','utf8'),card=fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/person-card.js','utf8');
 const filtersUi=fs.readFileSync('public/filters.js','utf8'),index=fs.readFileSync('public/index.html','utf8');
 const Screen=new Function(filtersUi+'\n'+card+'\n'+source+'\nreturn PersonCatalog;')();
 // The sidebar is the static markup of index.html.

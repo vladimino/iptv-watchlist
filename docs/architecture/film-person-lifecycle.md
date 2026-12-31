@@ -160,20 +160,6 @@ flowchart LR
   held -.->|does not replace an owner name| reads
 ```
 
-**Platform name check** ([ADR 0296](../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md), AIR-1117; delivered switched off). A verdict is stored beside the name and never becomes the name:
-
-```mermaid
-flowchart LR
-  N["Important programme Person,<br/>name not the owner's"] --> D["first voice, blind"]
-  D -->|equals current| C["confirmed"]
-  D -->|differs or unusable| G["second voice, blind"]
-  G -->|equals current| C
-  G -->|otherwise| Q["doubt, with a proposal"]
-  Q --> O["owner decides (owner name)"]
-```
-
-The first voice is DeepSeek and the second gemma. For a name DeepSeek wrote, gemma is first and qwen second. Rule and limits: [Platform name check](../reference/domain/person-name-review.md#platform-name-check).
-
 ## Owner-review marker
 
 **Visual review: approved 2026-11-02** ([owner decision](https://trello.com/c/RBxi5Pcf#comment-6ae7c9c667f360d012b09f40)). This is separate from the 2026-11-01 approval of the name-confirmation figure above. The «текущее предпочтительное» radio stays. The live catalogue sends that same POST from «Добавить вариант» or «Сделать предпочтительным». The store path below is the same. [ADR 0081](../adr/0081-d1-authoritative-owner-reviews.md) (Accepted) chooses the store after that same POST. While `owner_review_authority` is absent, or its `mode` is `r2`, the write is still the R2 object in the approved figure. When `mode` is `d1`, both maps commit as rows at one generation and the R2 object is a mirror written afterwards. A lagging mirror is not a fallback. Migration `0009` is applied. Activation at 2026-11-03 23:13 UTC set the marker to `d1` at generation 1, so the `d1` branch is the live store ([activation record](../evidence/d1-migration/air-314-owner-review-activate-2026-11-03.md)). The figure below is unchanged.
@@ -687,6 +673,8 @@ The per-tick Person counters (`personAttempted`, `personCommitted`, `personNames
 ## Same-film link of Letterboxd and TMDB Persons (AIR-1013, [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), Accepted)
 
 This section adds no diagram. The diagrams above are unchanged: after the C1 credits unit, on a Film with Letterboxd credits and a trusted TMDB id, C1 reads the TMDB credit list as evidence and links the two sources' Persons through the reversible membership ledger; no TMDB credit is written. A Film admitted as TMDB TV does the same with the series' aggregate credits ([ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md), Accepted). Contract: [canonical Person](../reference/domain/canonical-person.md#linking-the-letterboxd-and-tmdb-records-of-one-human-air-1013), [Catalog Enrichment credits](../reference/domain/catalog-enrichment.md#credits).
+
+**English name and backlog (AIR-1311, Accepted for the name rule, default off).** A non-Latin `original_name` is also compared by the `en-US` name of the same Film; a bounded run on the 15-minute firing covers stored Letterboxd credits without a TMDB id, with a preview first ([contract](../reference/domain/canonical-person.md#the-english-name-and-its-backlog-air-1311)). The link now also respects the owner's «different people».
 
 ## Owner check of one Letterboxd code ([ADR 0300](../adr/0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md))
 

@@ -27,6 +27,7 @@ const currentSource=fs.readFileSync('src/enrichment.js','utf8');
 const registryStart=currentSource.indexOf('const FINGERPRINT_TRANSITIONS=['),registryEnd=currentSource.indexOf('\n];',registryStart)+3;
 assert.ok(registryStart>0&&registryEnd>registryStart);
 const enrichmentSource=(currentSource.slice(0,registryStart)+'const FINGERPRINT_TRANSITIONS=[];'+currentSource.slice(registryEnd))
+ .replace('const PREDICTION_PROMPT_VERSION=3;','const PREDICTION_PROMPT_VERSION=1;')
  .replace('const FINGERPRINT_SCHEMA_VERSION=2;','const FINGERPRINT_SCHEMA_VERSION=1;').replace("'multi_party_conflict','world_discovery','causal_mosaic','hidden_design'];","'multi_party_conflict'];");
 const scratch=vm.createContext({});vm.runInContext(domain,scratch);
 const canonical=vm.runInContext('profileImpactCanonical',scratch);
