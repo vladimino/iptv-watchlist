@@ -8,6 +8,7 @@ import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
+import {ownerCerts, ownerEnv, ownerHeaders} from './support/owner-access.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 
 globalThis.fetch = () => { throw new Error('network is forbidden'); };
@@ -20,12 +21,12 @@ const q = value => (value == null ? 'NULL' : "'" + String(value).replace(/'/g, "
 // The bundle in a vm: its scopes are reachable by name, so publication, the reads and the Worker's own fetch are the shipped code.
 const bundle = fs.readFileSync(workerBundle().index, 'utf8').replace(/export \{[^}]+\};/g, '').replace('export const DiscoveryContinuation=', 'globalThis.DiscoveryContinuation=').replace('export default', 'globalThis.worker=');
 const logs = [];
-const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log: line => logs.push(String(line)), error: line => logs.push(String(line)), warn() {}}});
+const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, atob, btoa, fetch: async input => ownerCerts(input) ?? Promise.reject(new Error('network is forbidden')), crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log: line => logs.push(String(line)), error: line => logs.push(String(line)), warn() {}}});
 vm.runInContext(bundle, context);
 const scope = name => vm.runInContext(name, context);
 const PublishedEpg = scope('PublishedEpg'), Correction = scope('AiringCorrection');
 const bucket = new MemoryBucket();
-const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket});
+const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket, ...ownerEnv});
 
 // ---- the world ----
 const FILMS = {A: ['lidA', '101', 'Heat', 1995], B: ['lidB', '102', 'Heat', 2020], C: ['lidC', '103', 'Ronin', 1998]};
@@ -65,7 +66,7 @@ const presses = file => sql(file, 'SELECT * FROM airing_press ORDER BY seq');
 let requests = 0;
 const ORIGIN = 'https://iptv.test';
 async function post(file, body, {origin = ORIGIN, onBatch = null} = {}) {
-  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}), envOf(file, {onBatch}), {waitUntil() {}});
+  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {...ownerHeaders, Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}), envOf(file, {onBatch}), {waitUntil() {}});
   return {status: response.status, body: await response.json()};
 }
 const requestId = () => 'request-' + String(++requests).padStart(4, '0');

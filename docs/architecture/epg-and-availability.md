@@ -110,11 +110,16 @@ The scan keeps only title and times in the programme. For a showing it attaches 
 
 ## The owner's correction of one airing (ADR 0333)
 
-In «Программа» the owner can detach the title match of one airing («Не тот фильм»), then choose another Film of the catalogue for it, and undo either press at once ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), [route](../reference/api/guide.md#post-apiairing-correction)). A choice is a row with `basis = 'owner'`. Adding a Film that is not in the catalogue is not implemented.
+In «Программа» the owner can detach the title match of one airing («Не тот фильм»), then choose another Film for it (of the catalogue or from TMDB), and undo either press at once ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), [route](../reference/api/guide.md#post-apiairing-correction)). A choice is a row with `basis = 'owner'`.
 
 ```mermaid
 flowchart TD
     press["POST /api/airing-correction: detach, choose or undo"] --> batch["One D1 batch"]
+    press --> add["Choice of a Film to be added: TMDB read, then under the Discovery lease"]
+    add --> intent[("airing_press_intent (append-only)")]
+    intent --> admission["Admission of ADR 0313 and canonical Film"]
+    admission --> batch
+    press --> removal["Undo of a press that added: removal of ADR 0311"]
     batch --> record[("airing_press (append-only)")]
     batch --> rows[("published_epg_show and airing_history")]
     record --> answer["Live answers, computed per airing"]
@@ -132,6 +137,7 @@ flowchart TD
 - A choice replaces whatever title matching holds at the airing. The scan reports the programme of every answered airing (`correctionSlots` of the programme document) whatever title matching decides for it, except on a `deny_all` channel or a slot contested by two programmes, and each publication writes the `owner` row from that slot, deriving the key, references and canonical id from the chosen Film again. A Film without a trusted movie id or removed from the catalogue is not shown; the refusals stay.
 - An `owner` row is never carried from the last replayed run while a run waits for its replay: the publication of that run writes its own. A choice pressed after the scan step of a run read the answers and before that run is committed, on an airing the run neither matched nor read, appears with the next publication. When the served run holds no row at the airing, the choice is written from the slot the scan of that run read, else at the detached start.
 - A chosen airing has one history row: a publication that claims another slot for it removes the row at the old start and, once the new slot has started, writes it there.
+- A choice of a Film without a current catalogue record adds it first by the admission of [ADR 0313](../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md), with no observation and no identity decision. That the press adds it is recorded before the admission, so a repeat after a failure keeps it ([route](../reference/api/guide.md#adding-the-chosen-film)). The undo of that choice then removes the Film unless something else holds it.
 - Only the newest live press of an airing can be undone (`press_superseded`, also asserted inside the undo batch).
 - The readers that serve assigned (`discovery`) rows also serve `owner` rows: the completed and keyed programme reads, the assigned-shows signature, Finds (so a chosen Film outside the Watchlist with a high prediction is a Find) and the slot analytics `find` field.
 - The completed programme read keeps a Film whose every showing was detached, with `shows: []` and `availableUntil: null`: it is still a member.

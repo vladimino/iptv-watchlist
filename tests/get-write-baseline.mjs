@@ -35,6 +35,7 @@ export const PREFIX_ROUTES={
  '/api/channel-favourites':['/api/channel-favourites'],
  '/api/airing-correction':['/api/airing-correction'], // ADR 0333: POST-only owner correction of one airing; a GET answers 405 and does nothing
  '/api/airing-correction/films':['/api/airing-correction/films?q=heat'], // ADR 0333: the choice's title search, a pure read
+ '/api/airing-correction/tmdb':['/api/airing-correction/tmdb'], // ADR 0333: POST-only TMDB search of the choice; a GET answers 405 and calls nothing
  '/api/notifications':['/api/notifications'], // AIR-1072: reads over a seeded store are also held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
  '/api/notification-settings':['/api/notification-settings'],

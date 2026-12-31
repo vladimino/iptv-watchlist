@@ -49,6 +49,8 @@ An Access JWT must not be forwarded into an internal continuation hop or exposed
 
 `/api/collections` (AIR-1260) uses the same Worker-side owner check with `ADMIN_ACCESS_AUD`, for reads and writes, before any storage read; Collections writes on `/mcp/site` are admin actions ([API](../reference/api/collections.md)).
 
+`POST /api/airing-correction` and `/api/airing-correction/tmdb` (AIR-1318, [ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) use the same owner check before anything is read: a choice can add a catalogue Film and its undo remove one ([API](../reference/api/guide.md#post-apiairing-correction)).
+
 On `/mcp/site` the assistant may answer «Лимб» records, including a manual choice and adding a missing film when the call asks for it ([ADR 0320](../adr/0320-owner-assistant-may-choose-manually-and-add-a-film.md)). The trust boundary is unchanged: the owner-only Access audience; a confirmation is not proof of human approval. One confirmation may also cover a packet of up to 50 independent answers, each written whole or not at all by the same bulk core as a single action ([ADR 0326](../adr/0326-one-confirmation-may-answer-a-packet-of-limb-records.md), [ADR 0330](../adr/0330-one-bulk-core-writes-owner-decisions.md)).
 
 ## Owner-only routes of the EPG diagnostic canary (AIR-455)

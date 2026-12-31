@@ -76,7 +76,7 @@ One new numbered migration (two tables, three with Amendment 1; number not reser
 ## Evidence
 
 - **Original decision:** owner answers of 31 December 2026 (card AIR-1318); [acceptance](https://github.com/vladimino/iptv-watchlist/pull/2648#issuecomment-8251945096)
-- **Implementation:** none; design only
+- **Implementation:** AIR-1318 in four slices: [#2656](https://github.com/vladimino/iptv-watchlist/pull/2656) (migration 0125 and airing context), [#2663](https://github.com/vladimino/iptv-watchlist/pull/2663) (detach and undo), [#2671](https://github.com/vladimino/iptv-watchlist/pull/2671) (choice from the catalog), [#2676](https://github.com/vladimino/iptv-watchlist/pull/2676) (a Film that has to be added)
 - **Dated verification:** not recorded
 - **Uncertainty:** provider start shifts and title edits, the XMLTV fields sent, and whether admission without an observation needs a change of the admission entry were not verified
 

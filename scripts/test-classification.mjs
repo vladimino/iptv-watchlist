@@ -109,6 +109,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1318 / ADR 0333. «Программа» after a lost, refused or superseded press: no dead «Отменить»."
  },
+ "airing-addition.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decision 9, choosing a TMDB movie or an unadmitted catalogue Film through the built Worker: admission without an observation, the intent across a failure before the press record, refusals, idempotence, supersession, and the undo that removes the added Film."
+ },
  "airing-choice.mjs": {
   "suite": "core",
   "note": "AIR-1318 / ADR 0333 decisions 7-15, choosing a Film of the catalogue through the built Worker: the picker's exclusions, the owner row and its key, readers and Finds, publication from the scan's slot, catch-up, history and undo."

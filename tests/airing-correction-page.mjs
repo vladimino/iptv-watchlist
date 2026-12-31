@@ -35,12 +35,12 @@ const actions = () => [...view.html().matchAll(/<button[^>]*(data-guide-[a-z]+)>
 // The reply is lost: only «Повторить», which sends the same request id and learns that the choice is in.
 let press = view.open();
 replies = ['lost', {status: 200, body: {press: 8}}];
-await view.choose(press, 'film:b', 'Heat (2020)');
+await view.choose(press, {filmId: 'film:b'}, 'Heat (2020)');
 assert.equal(press.state, 'choose_unknown');
 assert.match(view.html(), /выбран ли фильм «Heat \(2020\)» для показа/);
 assert.deepEqual(actions(), ['data-guide-rechoose Повторить']);
 assert.equal(view.rereads(), 1, 'the programme is read again');
-await view.choose(press, 'film:b', 'Heat (2020)');
+await view.choose(press, {filmId: 'film:b'}, 'Heat (2020)');
 assert.equal(sent[1].requestId, sent[0].requestId);
 assert.equal(press.state, 'chosen');
 assert.deepEqual(actions(), ['data-guide-unchoose Отменить']);
@@ -48,13 +48,13 @@ assert.deepEqual(actions(), ['data-guide-unchoose Отменить']);
 // A server failure leaves the outcome unknown too.
 press = view.open();
 replies = [{status: 503, body: {code: 'unavailable'}}];
-await view.choose(press, 'film:b', 'Heat (2020)');
+await view.choose(press, {filmId: 'film:b'}, 'Heat (2020)');
 assert.deepEqual(actions(), ['data-guide-rechoose Повторить']);
 
 // A refusal that wrote nothing keeps the detach undoable.
 press = view.open();
 replies = [refusal('film_not_offered')];
-await view.choose(press, 'film:b', 'Heat (2020)');
+await view.choose(press, {filmId: 'film:b'}, 'Heat (2020)');
 assert.equal(press.state, 'picking');
 assert.deepEqual(actions(), ['data-guide-undo Отменить']);
 
@@ -64,9 +64,55 @@ for (const act of ['choose', 'undo', 'unchoose']) {
   if (act === 'undo') press.state = 'done';
   if (act === 'unchoose') {press.state = 'chosen'; press.choice = {title: 'Heat', press: 8};}
   replies = [refusal('press_superseded')];
-  await (act === 'choose' ? view.choose(press, 'film:b', 'Heat') : view[act](press));
+  await (act === 'choose' ? view.choose(press, {filmId: 'film:b'}, 'Heat') : view[act](press));
   assert.equal(press.state, 'stale', act);
   assert.deepEqual(actions(), [], act);
 }
+
+// A TMDB movie: the repeat of a lost reply sends the same movie and request id.
+sent.length = 0;
+press = view.open();
+replies = ['lost', {status: 200, body: {press: 8}}];
+await view.choose(press, {tmdbId: '901'}, 'Fever (1999)');
+await view.choose(press, press.choice.named, press.choice.title);
+assert.deepEqual([sent[1].tmdbId, sent[1].requestId, sent[1].filmId], ['901', sent[0].requestId, undefined]);
+assert.equal(press.state, 'chosen');
+
+// A refusal of the admission says why and leaves the detach undoable.
+press = view.open();
+replies = [refusal('policy_excluded')];
+await view.choose(press, {tmdbId: '99'}, 'Doc');
+assert.equal(press.state, 'picking');
+assert.equal(press.error, 'Документальные фильмы и концерты не добавляются.');
+
+// The added Film stayed for a passing cause: the same undo is offered again; for a lasting one only the reason is said.
+sent.length = 0;
+press = view.open();
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'lease_held'}}}, {status: 200, body: {press: 9, film: {removed: true}}}];
+await view.unchoose(press);
+assert.match(view.html(), /Фильм остался в каталоге: идёт поиск фильмов/);
+assert.deepEqual(actions(), ['data-guide-pick Выбрать фильм', 'data-guide-undo Отменить', 'data-guide-unadd Убрать фильм из каталога']);
+press.choice = press.kept.retry;
+await view.unchoose(press);
+assert.equal(sent[1].requestId, sent[0].requestId);
+assert.doesNotMatch(view.html(), /остался в каталоге/);
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'refused', reasons: ['rating']}}}];
+await view.unchoose(press);
+assert.match(view.html(), /уже используется/);
+assert.deepEqual(actions(), ['data-guide-pick Выбрать фильм', 'data-guide-undo Отменить']);
+
+// A removal that could not check the Film is offered again; a merged or absent one is only said.
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'refused', reasons: ['unreadable']}}}];
+await view.unchoose(press);
+assert.match(view.html(), /не удалось проверить/);
+assert.ok(actions().includes('data-guide-unadd Убрать фильм из каталога'));
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'merged'}}}];
+await view.unchoose(press);
+assert.match(view.html(), /Фильм не убран: его объединили с другим фильмом/);
+assert.deepEqual(actions(), ['data-guide-pick Выбрать фильм', 'data-guide-undo Отменить']);
 
 console.log('airing correction page: lost and refused presses leave no dead action');

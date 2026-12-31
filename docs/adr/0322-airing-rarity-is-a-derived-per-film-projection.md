@@ -8,7 +8,7 @@
 **Supersedes:** None (amends ADR 0291 sections 4 and 8)  
 **Superseded by:** None
 
-**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends section 5: the owner answer writes history in one batch that raises `repair_epoch` and marks rows `stale`, and is refused while `repair_run` is set.
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; implemented under AIR-1318) amends section 5: the owner answer writes history in one batch that raises `repair_epoch` and marks rows `stale`, and is refused while `repair_run` is set.
 
 ## Context
 
