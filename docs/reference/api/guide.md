@@ -2,7 +2,7 @@
 
 MCP `programme_search` (AIR-1087) reuses this window read through `guideProgrammeSearch`: the shows that start in a time range, filtered by channel, title match, watched and Watchlist marks, keyset-paged by `(start, channel, Film)`, at most 24 with their card facts. It adds no HTTP route. See [MCP](mcp.md#mcpsite-programme-watchlist-finds-and-events-air-1087).
 
-The section has two read routes and, for the owner's correction of a title match, one [write route](#post-apiairing-correction). Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither of the two writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
+The section has two read routes and, for the owner's correction of a title match, one [write route](#post-apiairing-correction) with its [title search](#get-apiairing-correctionfilmsq). Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither of the two writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
 
 ## `GET /api/guide/index[?channel=<channel_id>]`
 
@@ -19,7 +19,7 @@ Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card 
 ```
 
 - While the [rarity projection](catalog.md#airing-rarity-air-1272) answers, each film also has a fifth element, `1` (`rare`) or `0` (not rare or unknown), and `facts.rare` is `"ok"`. Otherwise both are absent. It is one set read over the window's Films; the client's «Редкие гости» filter uses it.
-- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The fourth element is present only where there is something to say: `basis` and `matchReason` where `basis` is `title_duration` (the page's «≈» hint, [ADR 0284 Amendment 1](../../adr/0284-programme-section-choose-films-by-tv-channel.md#amendment-1-accepted-air-1102-the-shows-fourth-element-only-for-a-title_duration-match)), and `correct: 1` on a title-matched show (`title_year`, `title_unique`, `title_duration`) while the [correction tables](../data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026) exist ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)). A show without either has three elements. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null, watchlist, watched]`.
+- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The fourth element is present only where there is something to say: `basis` and `matchReason` where `basis` is `title_duration` (the page's «≈» hint, [ADR 0284 Amendment 1](../../adr/0284-programme-section-choose-films-by-tv-channel.md#amendment-1-accepted-air-1102-the-shows-fourth-element-only-for-a-title_duration-match)), and `correct: 1` on a title-matched show (`title_year`, `title_unique`, `title_duration`) and on a chosen one (`owner`) while the [correction tables](../data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026) exist ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)). A show without either has three elements. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null, watchlist, watched]`.
 - `watchlist` and `watched` are `1`, `0` or `null`. `watchlist` is membership (`watchlist_film`, under its authority marker); `watched` is the watched mark of the cards (a watched fact or a stored rating, `personal_fact`, only while Personal Stage A is open). `watched: 0` means "no watched mark", also when the history coverage of the Film is incomplete.
 - `facts` is `{watchlist, watched}`, each `ok` or `unavailable`. `unavailable` (authority closed, unreadable or moved during the read, or the read failed) makes that element `null` on every Film; it does not fail the request and changes neither `state` nor `reasons`. `epoch` does not cover these two marks.
 - `epoch` is opaque: compare it as a whole. It is a freshness hint. Once a correction was pressed it also holds the newest press number.
@@ -61,22 +61,35 @@ Errors: `400 {"state": "invalid", "reason": "invalid_film"}` for no id, a malfor
 
 ## `POST /api/airing-correction`
 
-The owner's «Не тот фильм» on one title-matched show, and its immediate «Отменить» ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), `src/airing-correction.js`). Choosing another Film is not implemented. Same-origin `Origin`, `Content-Type: application/json`, at most 2048 characters. `requestId` (8 to 100 letters, digits or `-`) makes each request idempotent: a repeat answers the same press and appends nothing.
+The owner's «Не тот фильм» on one title-matched or chosen show, the choice of another Film of the catalogue for it, and the immediate «Отменить» of either press ([ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), `src/airing-correction.js`, `src/airing-choice.js`). Choosing a film that is not in the catalogue is not implemented. Same-origin `Origin`, `Content-Type: application/json`, at most 2048 characters. `requestId` (8 to 100 letters, digits or `-`) makes each request idempotent: a repeat answers the same press and appends nothing.
 
 | Request | Effect |
 | --- | --- |
-| `{"action": "detach", "requestId", "channelId", "startMs", "filmId"}` | `filmId` is the survivor `film:` id of the index, `startMs` the show start in milliseconds. One D1 batch appends the press record, removes this Film's title-matched rows of the airing from every retained generation and from `airing_history`, and marks its rarity row stale |
-| `{"action": "undo", "requestId", "press"}` | `press` is the number a detach answered. One batch appends the undo record and puts the recorded rows back into the served run and the history where the airing is free. Older generations are not refilled |
+| `{"action": "detach", "requestId", "channelId", "startMs", "filmId"}` | `filmId` is the survivor `film:` id of the index, `startMs` the show start in milliseconds. One D1 batch appends the press record, removes this Film's title-matched or chosen rows of the airing from every retained generation and from `airing_history`, and marks its rarity row stale |
+| `{"action": "choose", "requestId", "press", "filmId"}` | `press` is the live detach of the airing, its newest press; `filmId` is the chosen Film. One batch appends the `choose` record, replaces what title matching holds at the airing with one `basis = 'owner'` row (member id for a Watchlist member, else `tmdb_<n>`), puts that Film into `airing_history` where a history row was removed, and marks both Films' rarity rows stale |
+| `{"action": "undo", "requestId", "press"}` | `press` is the number a detach or a choice answered. One batch appends the undo record and puts the recorded rows back into the served run and the history where the airing is free. Undoing a choice removes its `owner` row everywhere and leaves the airing detached. Older generations are not refilled |
+
+The page offers no action on a superseded press. When the reply of a `choose` is lost, it offers only «Повторить», which sends the same `requestId` and learns the outcome.
 
 Success: `200 {"contract": "airing-correction/1", "press": <number>}`. A refusal writes nothing and answers `{"error", "code"}`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_request` | Another body shape |
-| 404 | `press_not_found` | `undo` of a number that is no detach |
-| 409 | `airing_gone` | The served run no longer holds a title match of this Film at that channel and start |
+| 409 | `press_superseded` | `undo` of a press while a newer live press of the airing exists: only the newest can be undone |
+| 404 | `press_not_found` | `undo` of a number that is no press, `choose` after a number that is no detach |
+| 409 | `press_undone` | `choose` after an undone detach |
+| 409 | `press_superseded` | `choose` after a detach that is no longer the newest press of the airing |
+| 409 | `film_not_offered` | The chosen Film is not offered (see the title search) |
+| 409 | `airing_gone` | `detach`: the served run no longer holds a title match or choice of this Film at that channel and start. `choose`: the airing ended more than 72 hours ago, or another row took its slot |
 | 409 | `request_conflict` | The `requestId` already recorded another press |
 | 409 | `repair_in_progress` | An airing-history repair holds the rarity state |
 | 503 | `unavailable` | The tables are absent, the published authority is not `d1` / `open`, or a read or write failed |
 
 An unreadable or non-JSON request answers `403` (origin), `415` (type) or `405` (method) as the other owner writes do.
+
+## `GET /api/airing-correction/films?q=`
+
+The choice's title search: the [catalogue title search](catalog.md) (`q` of 2 to 100 characters), cut to the Films that can be chosen now. It writes nothing. A Film is offered when it has a trusted TMDB **movie** id (a television work has none), is not removed from the catalogue, and is a Watchlist member of the served programme or has a current movie admission. Its genre does not matter: the admission refusals of [ADR 0313](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md) apply to a Film that still has to be admitted. The server applies the same rule to `choose`.
+
+`200 {"contract": "airing-correction-films/1", "films": [{"filmId", "title", "originalTitle", "year"}], "more"}`: at most 20 Films; a few search pages are read until 10 are offered, and `more: true` means others may match. `400 invalid_query`; `503 unavailable` (or the search's own status and code).

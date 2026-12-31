@@ -715,8 +715,14 @@ async function channelFavouritesRoute(request,env,url){
  try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
 }
-// ADR 0333: POST detaches the title match of ONE airing of «Программа», or undoes a detach. Both are idempotent by `requestId`; a refusal writes nothing.
+// ADR 0333: POST detaches the title match of ONE airing of «Программа», chooses another Film for a detached one, or undoes either press. All are idempotent by `requestId`; a refusal writes nothing.
+// GET /films is the choice's title search over the offered Films; it writes nothing (ADR 0107).
 async function airingCorrectionRoute(request,env,url){
+ if(url.pathname==='/api/airing-correction/films'){
+  if(request.method!=='GET')return json({error:'Method not allowed'},405);
+  try{const answered=await AiringChoice.searchChoices(env,url.searchParams.get('q'));return json(answered.body,answered.http);}
+  catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:'search',message:String(error?.message??'').slice(0,200)}));return json({error:'The search failed',code:'unavailable'},503);}
+ }
  if(request.method!=='POST')return json({error:'Method not allowed'},405);
  if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
  if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
@@ -727,10 +733,12 @@ async function airingCorrectionRoute(request,env,url){
  const requestId=typeof body?.requestId==='string'&&/^[A-Za-z0-9-]{8,100}$/.test(body.requestId);
  const detach=requestId&&body.action==='detach'&&keys==='action,channelId,filmId,requestId,startMs'&&typeof body.channelId==='string'&&body.channelId.length>0&&body.channelId.length<=100
   &&Number.isSafeInteger(body.startMs)&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
- const undo=requestId&&body.action==='undo'&&keys==='action,press,requestId'&&Number.isSafeInteger(body.press)&&body.press>0;
- if(!detach&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId) or an undo (press), each with a requestId',code:'invalid_request'},400);
+ const press=Number.isSafeInteger(body?.press)&&body.press>0;
+ const choose=requestId&&body.action==='choose'&&keys==='action,filmId,press,requestId'&&press&&typeof body.filmId==='string'&&/^film:.{1,200}$/.test(body.filmId);
+ const undo=requestId&&body.action==='undo'&&keys==='action,press,requestId'&&press;
+ if(!detach&&!choose&&!undo)return json({error:'Expected a detach (channelId, startMs, filmId), a choose (press, filmId) or an undo (press), each with a requestId',code:'invalid_request'},400);
  let answered;
- try{answered=detach?await AiringCorrection.detachAiring(env,body):await AiringCorrection.undoPress(env,body);}
+ try{answered=detach?await AiringCorrection.detachAiring(env,body):choose?await AiringCorrection.chooseFilm(env,body):await AiringCorrection.undoPress(env,body);}
  catch(error){console.error(JSON.stringify({event:'airing_correction_unavailable',action:body.action,message:String(error?.message??'').slice(0,200)}));answered={http:503,code:'unavailable'};}
  return answered.code?json({error:'The airing was not changed',code:answered.code},answered.http):json({contract:AiringCorrection.AIRING_CORRECTION_CONTRACT,press:answered.press},answered.http);
 }
@@ -3890,7 +3898,9 @@ async function epgSync(env,run){
   epgBoundary(run.runId,'epg_scan_parse','enter');
   // ADR 0333 decision 16: the context of title-matched showings is collected only while the tables of migration 0125 exist.
   const keepContext=typeof AiringContext!=='undefined'&&await AiringContext.airingTablesPresent(env);
-  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration),airingContext:keepContext});
+  // ADR 0333 decision 8: the scan reports the showings of the owner's live answers, so a choice is written whatever title matching decides.
+  const correctionWatch=typeof AiringCorrection!=='undefined'?await AiringCorrection.scanWatch(env):null;
+  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration),airingContext:keepContext,correctionWatch});
   epgBoundary(run.runId,'epg_scan_parse','exit',{elapsedMs:Date.now()-now,items:result.films?.length,count:result.discovery?.length});
   // Written by this step itself and dropped at once: no context passes between Workflow steps or into the seal.
   if(result.airingContext){await AiringContext.writeAiringContext(env,result.airingContext,now);result.airingContext=null;}
@@ -3902,7 +3912,7 @@ async function epgSync(env,run){
  const films=run.watchlist.map(f=>withAvailability({...f,...byId.get(String(f.id)),shows:byId.get(String(f.id))?.shows||[]}));
  const countShows=[...byId.values()].reduce((n,f)=>n+f.shows.length,0),channels=result.coverage.length,futureFullChannels=result.coverage.filter(c=>c.max>=now+24*3600000).length;const weekChannels=result.coverage.filter(c=>c.max>=now+EPG_RETAIN_FUTURE_MS-24*3600000).length;
  const discoveryHolder={discovery:result.discovery};result.films=null;result.coverage=null;result.discovery=null;
- const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!f.tmdbLink:!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!(f.directors?.length||f.actors?.length):f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>run.watchlistSnapshot?!!(f.directors?.length||f.actors?.length):f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
+ const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,...(result.correctionSlots?.length?{correctionSlots:result.correctionSlots}:{}),films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!f.tmdbLink:!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>run.watchlistSnapshot?!(f.directors?.length||f.actors?.length):f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>run.watchlistSnapshot?!!(f.directors?.length||f.actors?.length):f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
  byId.clear();epgBoundary(run.runId,'epg_report_build','exit',{elapsedMs:Date.now()-preSealStarted,items:films.length,count:countShows});
  const nextWatchlist={updatedAt:report.updatedAt,films:run.watchlist};
  const gate=await ratingsGate(env);
@@ -4364,6 +4374,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
   if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
   if(url.pathname==='/api/airing-correction')return await airingCorrectionRoute(request,env,url);
+  if(url.pathname==='/api/airing-correction/films')return await airingCorrectionRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);

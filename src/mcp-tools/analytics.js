@@ -643,7 +643,7 @@ async function loadAirings(env,run,query){
  // A Find of the Finds page: found by Discovery, not on the Watchlist, not watched, its current prediction over the floor. Unknown until a fact settles it.
  const home=find?await findsHomeRules(env):null;
  const findOf=(basis,member,seen,prediction)=>{
-  if(basis!==null&&basis!=='discovery'||member==='yes'||seen==='yes'||prediction&&(!prediction.confidence||!availableStrong(prediction,home)))return 'no';
+  if(basis!==null&&basis!=='discovery'&&basis!=='owner'||member==='yes'||seen==='yes'||prediction&&(!prediction.confidence||!availableStrong(prediction,home)))return 'no';
   return basis===null||member===null||seen===null||!prediction?null:'yes';
  };
 

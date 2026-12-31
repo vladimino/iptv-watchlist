@@ -2,7 +2,7 @@
 // The index is the window read of src/availability-reader.js joined to the channel snapshot by channelId; the cards are guideFilmCards of src/person-page-route.js.
 // It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
 import {airingTablesPresent} from './airing-context.js';
-import {TITLE_MATCH_BASES} from './airing-correction.js';
+import {REMOVABLE_BASES} from './airing-correction.js';
 import {rareFilmsOf,rarityFilter} from './airing-rarity-read.js';
 import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
 import {guideFilmCards} from './person-page-route.js';
@@ -42,7 +42,7 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
  const reasons=catalog?[...read.reasons]:[...read.reasons,GUIDE_CHANNEL_CATALOG_UNAVAILABLE];
 
  const runtimes=new Map(read.films.map(film=>[film.filmId,film.runtimeMinutes??null]));
- // ADR 0333 decision 14: while the correction tables exist, the owner can detach a title-matched show.
+ // ADR 0333 decision 14: while the correction tables exist, the owner can correct a title-matched show and a chosen one.
  const correctable=await airingTablesPresent(env);
  const films=[],positions=new Map(),channels=new Map();
  for(const show of read.shows){
@@ -53,7 +53,7 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   channel.rowName??=show.channel;
   // ADR 0284 Amendment 1: the fourth element carries the `title_duration` match, the one basis the page draws («≈» and its reason), and ADR 0333 `correct: 1` on a show the owner can correct.
   const row=[show.startMs/1000,show.endMs===null?null:show.endMs/1000,position];
-  const flags={...(show.basis==='title_duration'?{basis:show.basis,matchReason:show.matchReason}:{}),...(correctable&&TITLE_MATCH_BASES.includes(show.basis)?{correct:1}:{})};
+  const flags={...(show.basis==='title_duration'?{basis:show.basis,matchReason:show.matchReason}:{}),...(correctable&&REMOVABLE_BASES.includes(show.basis)?{correct:1}:{})};
   if(Object.keys(flags).length)row.push(flags);
   channel.shows.push(row);
  }

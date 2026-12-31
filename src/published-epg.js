@@ -167,8 +167,10 @@ function logicalRows(programme,watchlist,programmeText,watchlistText,withRefs=fa
  if(!watchFilms)throw failed('published_epg_watchlist');
  const members=[...membersOf('programme',programmeFilms),...membersOf('watchlist',watchFilms)];
  const shows=programmeShows(programmeFilms,withRefs);
+ // ADR 0333 decision 8: the showings the scan read for the owner's live answers.
+ const correctionSlots=Array.isArray(programme.correctionSlots)?programme.correctionSlots:[];
  const documents=[...documentRows('programme',programmeText),...documentRows('watchlist',watchlistText)];
- return {members,shows,documents};
+ return {members,shows,documents,correctionSlots};
 }
 function statementFor(stageId,chunk,ordinal,row){
  if(row.kind==='member')return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,doc_kind,item_ordinal,film_id) VALUES (?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'member',row.memberKind,row.ordinal,row.filmId]];
@@ -324,7 +326,8 @@ const carryOccupied=a=>`NOT EXISTS (SELECT 1 FROM published_epg_show o INDEXED B
 const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
 // Exported for the by-film relations of the Predictions planner (AIR-854): one rule, no second copy (ADR 0267 decision 1).
 // Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
-export const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
+// ADR 0333 decision 8: an `owner` row is written by each publication from the scan's slot, so it is never carried from the last replayed run.
+export const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (${a}.basis IS NOT 'owner' AND substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
 export const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
 const withColumns=(sql,columns)=>{let at=0;return sql.replace(/\?/g,()=>columns[at++]);};
 // AIR-1041 / ADR 0284: the carry pick and the effective-row rule of ADR 0267 over SQL expressions instead of binds, for a reader whose batch takes the pinned run from the marker inside each statement. Same two texts, no second rule.
@@ -336,9 +339,9 @@ async function showsSignatureOf(rows){
  return String(rows.length)+':'+Array.from(digest.slice(0,12),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 // ADR 0142 decisions 11 and 12. The sealed read (`readDocument`) is the stored document and is internal to publication. The completed read adds the rows Discovery assigned to
-// the run (`basis = 'discovery'`) in ONE statement: the shows of each member are completed (sorted by start and channel, `availableUntil` recomputed) and the Films of the run
+// the run (`basis = 'discovery'`, and the owner's choices `basis = 'owner'` of ADR 0333) in ONE statement: the shows of each member are completed (sorted by start and channel, `availableUntil` recomputed) and the Films of the run
 // that are not members are listed as `catalogFilms` with identity and shows only. With no assigned row the completed programme is the sealed document, byte for byte.
-const ASSIGNED_SHOWS_SQL="SELECT film_id, channel_id, channel, start_ms, end_ms, match_reason FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id";
+const ASSIGNED_SHOWS_SQL="SELECT film_id, channel_id, channel, start_ms, end_ms, match_reason, basis, epg_title FROM published_epg_show WHERE programme_run_id=? AND basis IN ('discovery','owner') ORDER BY start_ms, channel_id, film_id";
 const AVAILABLE_MS=72*3600000;
 export function completeProgramme(sealed,rows){
  if(!sealed||!Array.isArray(sealed.films)||!rows?.length)return sealed;
@@ -346,7 +349,7 @@ export function completeProgramme(sealed,rows){
  for(const row of rows){
   const id=String(row.film_id);
   const list=byFilm.get(id)||[];
-  list.push({channelId:row.channel_id,channel:row.channel??null,start:Number(row.start_ms),end:row.end_ms==null?null:Number(row.end_ms),epgTitle:null,basis:'discovery',matchReason:row.match_reason??null});
+  list.push({channelId:row.channel_id,channel:row.channel??null,start:Number(row.start_ms),end:row.end_ms==null?null:Number(row.end_ms),...(row.basis==='owner'?{epgTitle:row.epg_title??null,basis:'owner'}:{epgTitle:null,basis:'discovery'}),matchReason:row.match_reason??null});
   byFilm.set(id,list);
  }
  const members=new Set(sealed.films.map(film=>String(film?.id)));
@@ -373,7 +376,7 @@ export function completeProgramme(sealed,rows){
  catalogFilms.sort((a,b)=>a.shows[0].start-b.shows[0].start||a.id.localeCompare(b.id));
  return {...sealed,films,catalogFilms};
 }
-const ASSIGNED_EFFECTIVE_SQL="SELECT s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id";
+const ASSIGNED_EFFECTIVE_SQL="SELECT s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason, s.basis, s.epg_title FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis IN ('discovery','owner') ORDER BY s.start_ms, s.channel_id, s.film_id";
 // AIR-946. Which of the two readers of the whole assigned set ran, the rows it returned and the D1 rows_read of the statement (absent on a binding that reports none): one line per statement, numbers only.
 // Workers Logs attach the line to its invocation, so the callers are told apart by `$metadata.trigger`, as for `discovery_catalog_read`. It never changes the read.
 async function assignedRows(env,source,sql,params){
@@ -466,7 +469,10 @@ export async function readDocumentAt(env,programmeRunId,kind,generation){
 export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
  const opened=await currentGeneration(env);
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
- const document=await readDocument(env,programmeRunId,kind);
+ const stored=await readDocument(env,programmeRunId,kind);
+ // ADR 0333 decision 14: a read of the sealed programme leaves out the refused showings too.
+ const correction=airingCorrection();
+ const document=kind==='programme'&&stored&&correction?await correction.withoutRefused(database(env),stored):stored;
  const closed=await currentGeneration(env);
  if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return document;
@@ -606,8 +612,8 @@ export function findsPageQuery(input={}){
  const onKey=sql=>sql.replaceAll('s.film_id',filmId?key:'p.film_id');
  const exclusions=onKey(FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed);
  const floor=filmId
-  ?FINDS_FILM+FINDS_FILM_PREDICTION+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low' AND json_extract(v.payload_json,'$.stale') IS NOT 1"+notStale+FINDS_REFS+exclusions
-  :FINDS_FILM+" CROSS JOIN prediction_pointer p ON p.film_id="+key+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+FINDS_REFS+exclusions;
+  ?FINDS_FILM+FINDS_FILM_PREDICTION+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis IN ('discovery','owner') AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low' AND json_extract(v.payload_json,'$.stale') IS NOT 1"+notStale+FINDS_REFS+exclusions
+  :FINDS_FILM+" CROSS JOIN prediction_pointer p ON p.film_id="+key+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis IN ('discovery','owner') AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+FINDS_REFS+exclusions;
  // The page selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const rating=filmId?'MAX(v.predicted_rating)':'MAX(p.predicted_rating)',chance=filmId?'MAX(v.probability_4plus)':"MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL))";
  const source=candidates?'json_each(?) cf CROSS JOIN published_epg_show s INDEXED BY published_epg_show_by_film ON s.canonical_film_id=cf.value':'published_epg_show s INDEXED BY published_epg_show_by_generation';
@@ -666,8 +672,8 @@ export async function assignedShowsSignature(env,programmeRunId){
  // ADR 0267 decision 5: the signature hashes the EFFECTIVE set (the pinned run's rows plus the carried rows while the carry-over is on), so the Prediction queue follows what the readers show.
  const carry=await resolveCarryOver(env,programmeRunId);
  const rows=carry
-  ?await assignedRows(env,'signature',"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
-  :await assignedRows(env,'signature',"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
+  ?await assignedRows(env,'signature',"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis IN ('discovery','owner') ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
+  :await assignedRows(env,'signature',"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis IN ('discovery','owner') ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
  return showsSignatureOf(rows);
 }
 export async function readShows(env,programmeRunId){
@@ -955,7 +961,7 @@ async function stageCommit(db,spec,options){
   let applied=null,answered=false;
   try{
    const history=!spec.replace&&spec.phase==='published'&&spec.expected!=null&&await airingHistoryPresent(db);
-   applied=correction?await correction.planPublication(db,{target:stage.target,shows:spec.logical.shows,outgoing:history?spec.expected:null}):null;
+   applied=correction?await correction.planPublication(db,{target:stage.target,shows:spec.logical.shows,outgoing:history?spec.expected:null,replaced:!!spec.replace,slots:spec.logical.correctionSlots,members:spec.logical.members.map(member=>member.filmId),now}):null;
    const answers=applied?.statements.length?applied.statements:null;
    if(spec.replace){
     const replacement={...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null};
@@ -985,7 +991,7 @@ async function stageCommit(db,spec,options){
   // ADR 0333 decision 12: after presses newer than those read, or a batch that carried none of the planned statements, the live answers reach the served run by the press path. It never fails the publication.
   if(applied&&(spec.replace||spec.phase==='published')){
    const missed=applied.newest===null||applied.statements.length>0&&!answered;
-   if(missed||await correction.newestPress(db)>applied.newest)await correction.catchUp(db);
+   if(missed||await correction.newestPress(db)>applied.newest)await correction.catchUp(db,{slots:spec.logical.correctionSlots,slotsRun:stage.target});
   }
  }
  const after=await readAuthority(db);
