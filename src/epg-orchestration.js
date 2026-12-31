@@ -331,6 +331,18 @@ function frozenDay(run){
  if(typeof run.runKey!=='string'||!DAY_KEY.test(run.runKey)||fromStart!==run.runKey)return null;
  return run.runKey;
 }
+ // AIR-1307 (gap G2b): until today's run is due, an unfinished run of the previous Madrid day is still recovered and driven. 12 h before today's UTC midnight is always yesterday in Madrid.
+ const previousDayOpen=(runKey,now)=>{const {dayKey,due}=policy().dailyDue(now,schedule());return !due&&runKey===dayOf(Date.parse(dayKey+'T00:00:00Z')-12*3600000);};
+ // Past midnight only a run that `sync.json` already holds for that day is continued: a start would be stamped with today and would take the place of today's run.
+ async function lateRun(env,runKey){
+  let run;
+  try{run=await loadJSON(env,'sync.json');}catch{return 'unreadable';}
+  if(frozenDay(run)!==runKey)return 'none';
+  if(['metadata','epg','seal'].includes(run.stage))return 'open';
+  // A complete run without its proof is left alone here: judging it past midnight could quarantine the domain ahead of today's run.
+  const {state}=await completion(env,run);
+  return state==='proven'?'open':state==='unreadable'?'unreadable':'none';
+ }
  async function body(response){try{return await response.json();}catch{return {};}}
  function watchlistEventKey(event){
   if(!event||!Number.isFinite(Date.parse(event.at)))return null;
@@ -397,7 +409,7 @@ function frozenDay(run){
   if(['metadata','epg'].includes(run.stage)&&frozenDay(run)===runKey)return {state:'pinned',run,resume:{runKey,runId:run.runId}};
   return {state:'other',run,resume:null};
  }
- async function drive(fe,control,{now}){
+ async function drive(fe,control,{now,late=false}){
   const runKey=control.runKey;
   let run=await loadJSON(fe,'sync.json');
   const started=frozenDay(run);
@@ -415,7 +427,7 @@ function frozenDay(run){
   // AIR-917: after a confirmed interrupted attempt the run named by the durable `control.resume` (same Madrid day, recorded from sync.json when the interruption was counted) is resumed, whatever its `updatedAt` age and whatever failure label a later step left. A step that dies leaves no durable progress, so
   // the 15-minute stale rule alone would replace the run (and its checkpoint) on every retry; the failure budget, not the clock, now bounds the retries.
   const resuming=!!run&&['metadata','epg'].includes(run.stage)&&started===runKey&&control.resume?.runKey===runKey&&control.resume?.runId===run.runId;
-  const usable=run&&(run.stage==='seal'||fresh||resuming||await publishedEpgRun(fe,run)||(done.state==='proven'&&(owed||handover))||(run.stage==='complete'&&started!==runKey&&!run.error&&owed));
+  const usable=run&&((late&&started===runKey)||run.stage==='seal'||fresh||resuming||await publishedEpgRun(fe,run)||(done.state==='proven'&&(owed||handover))||(run.stage==='complete'&&started!==runKey&&!run.error&&owed));
   if(!usable){
    const reply=await body(await postSync(fe,null,'/api/sync/start',{},'internal'));
    if(!reply.runId)return {failure:{code:'evidence_contradictory'}};
@@ -467,8 +479,15 @@ function frozenDay(run){
   const control=adm.control;
   if(control.doneAt)return {kind:'stop',reason:'complete'};
   if(control.quarantine)return {kind:'stop',reason:'quarantined'};
-  // AIR-484: a successor that holds the claim of an unfinished seal finishes it after midnight; any other instance of a rolled day stops.
-  if(dayOf(now)!==runKey&&!(await sealClaimPending(env,control)).pending)return {kind:'stop',reason:'day_rolled'};
+  // AIR-484: a successor that holds the claim of an unfinished seal finishes it after midnight. AIR-1307 (G2b): without a claim, the previous day's unfinished run goes on
+  // until today's run is due. Any other instance of a rolled day stops.
+  let late=false;
+  if(dayOf(now)!==runKey&&!(await sealClaimPending(env,control)).pending){
+   const held=previousDayOpen(runKey,now)?await lateRun(env,runKey):'none';
+   if(held==='unreadable')return {kind:'sleep',until:now+policy().COOLDOWNS_MS[0],reason:'evidence_unreadable'};
+   if(held!=='open')return {kind:'stop',reason:'day_rolled'};
+   late=true;
+  }
   const cooling=Date.parse(control.cooldownUntil||'');
   if(Number.isFinite(cooling)&&cooling>now)return {kind:'sleep',until:cooling,reason:'cooldown'};
   // AIR-1157 (ADR 0303): a paused programme sleeps here, before the step lease: nothing is taken and no budget is charged.
@@ -518,7 +537,7 @@ function frozenDay(run){
   if(taken.busy)return {kind:'sleep',until:Math.max(taken.until,now+SLEEP_FLOOR_MS),reason:'step_lease_held'};
   const fe=fencedEnv(env,adm.modeRevision,taken.step,ctx.trace||null);
   let outcome;
-  try{outcome=await drive(fe,resumePin?{...control,resume:resumePin}:control,{now});}
+  try{outcome=await drive(fe,resumePin?{...control,resume:resumePin}:control,{now,late});}
   catch(error){outcome={failure:{code:classifyThrown(error)}};}
   finally{await endStep(env,taken.step).catch(()=>false);}
   if(outcome.failure?.code==='epoch_mismatch'||outcome.failure?.code==='step_lease_expired')return {kind:'stop',reason:outcome.failure.code};
@@ -852,12 +871,19 @@ function frozenDay(run){
   const claimState=control.handoff?await sealClaimPending(env,control):{pending:false};
   if(claimState.unreadable)return {started:false,reason:'evidence_unreadable'};
   const claim=claimState.pending?control.runKey:null;
-  if(!due&&!claim)return {started:false,reason:'not_due',dueAt:iso(dueAt)};
+  // AIR-1307 (G2b): the previous day's unfinished run without a claim is recovered until today's run is due. A finished or quarantined record reads nothing more.
+  let late=!claim&&!!control.instanceId&&!control.doneAt&&!control.quarantine&&previousDayOpen(control.runKey,now);
+  if(late){
+   const held=await lateRun(env,control.runKey);
+   if(held==='unreadable')return {started:false,reason:'evidence_unreadable'};
+   late=held==='open';
+  }
+  if(!due&&!claim&&!late)return {started:false,reason:'not_due',dueAt:iso(dueAt)};
   if(control.quarantine?.scope==='domain')return {started:false,reason:'quarantined',scope:'domain'};
-  const runKey=claim??dayKey;
+  const runKey=claim??(late?control.runKey:dayKey);
   let series=0,budget=policy().emptyBudget(),carry={};
   const write=(record)=>casDoc(env,'control',stored.stored?stored.revision:null,record,mode.revision);
-  if(claim||control.runKey===dayKey){
+  if(claim||control.runKey===runKey){
    if(control.doneAt)return {started:false,reason:'complete'};
    if(control.quarantine)return {started:false,reason:'quarantined',scope:'run'};
    const cooling=Date.parse(control.cooldownUntil||'');
@@ -911,7 +937,7 @@ function frozenDay(run){
    }
    if(Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
    // AIR-1307: an unconfirmed create of the recorded id may name a live instance, so the 15-minute tick never opens the next series over an `absent` answer.
-   if(recovery&&control.stopReason==='create_uncertain'){
+   if((recovery||late)&&control.stopReason==='create_uncertain'){
     const status=await instanceStatus(env.EPG_WORKFLOW,control.instanceId);
     if(status==='absent')return recoverAbsent(env,{control,mode,write,now,random,cooling});
     if(!DEAD.includes(status))return {started:false,reason:'claimed',instanceId:control.instanceId};
@@ -921,6 +947,8 @@ function frozenDay(run){
   const id=instanceId(runKey,series);
   const next={...emptyControl(),...carry,schemaVersion:1,runKey,series,instanceId:id,epoch:mode.record.epoch,phase:'starting',budget,updatedAt:iso(now)};
   if(!await write(next))return {started:false,reason:'write_conflict'};
+  // AIR-1307: a new day's record replaces an unfinished one; the dropped day leaves a line.
+  if(control.runKey&&control.runKey!==runKey&&control.instanceId&&!control.doneAt)console.log(JSON.stringify({event:'epg_run_dropped',runKey:control.runKey,instanceId:control.instanceId,phase:control.phase,stopReason:control.stopReason??null,quarantined:!!control.quarantine}));
   try{
    await env.EPG_WORKFLOW.create({id,params:{runKey,series,epoch:mode.record.epoch}});
    return {started:true,attached:false,instanceId:id,runKey,series};

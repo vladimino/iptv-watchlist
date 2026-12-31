@@ -294,9 +294,19 @@ For a control record of today's Madrid date that is not finished or quarantined,
 - A `stopped` record is taken only for `instance_errored`, `instance_terminated` or `create_uncertain`, and only after its cooldown. A terminal instance is counted on one tick and its successor is created on the next one.
 - `absent` is no proof of absence: any failed status read can give it. The tick therefore calls the idempotent create of the **same** id before any write. An existing id, or an unconfirmed create, writes and charges nothing. Only a create that succeeds shows the instance was missing: for `running` or `waiting` it is then counted once; a `starting` or `stopped` record (a hand-off still on its way, or a create that never landed) is not charged.
 
-Cooldown, attempt caps, quarantine and the owner's pause are those of the hourly path. A terminal instance is still charged once, but attempts can now follow each other every 15 minutes (or after the cooldown, if longer) instead of hourly, so a repeatedly dying instance reaches `budget_exhausted` sooner. A run of an earlier Madrid day, including an unfinished seal, stays with the hourly tick, and nothing changes between Madrid midnight and 17:00.
+Cooldown, attempt caps, quarantine and the owner's pause are those of the hourly path. A terminal instance is still charged once, but attempts can now follow each other every 15 minutes (or after the cooldown, if longer) instead of hourly, so a repeatedly dying instance reaches `budget_exhausted` sooner. A run of an earlier Madrid day, including an unfinished seal, stays with the hourly tick.
 
 Added D1 reads: none. The tick already read the control record once when the run was due; a healthy or finished day still costs that one read, plus the unchanged pause read. The further reads of `ensureWorkflow` happen only when a recovery is attempted. An instance status read is a Workflow call, not a D1 read.
+
+### EPG recovery after Madrid midnight (AIR-1307)
+
+Until the new date's run is due at 17:00, the hourly `ensure` treats the previous day's unfinished run like its own day's run, under the same status, cooldown, attempt caps, quarantine and pause rules ([ADR 0144 amendment](../adr/0144-epg-seal-successor-workflow-instance.md#amendment-of-2026-12-31-the-previous-days-unfinished-run-without-a-claim), Proposed). A live instance goes on; a dead or lost one is recovered. The 15-minute tick takes no part, so it reads nothing more.
+
+- Only the run `sync.json` already holds for that day is continued (`metadata`, `epg`, `seal`, or `complete` with its completion proof). Nothing is started: a day whose run was never created is not recovered.
+- The publication keeps the run's own day and its frozen Watchlist, and reads the programme feed at the time of the step.
+- At 17:00 the instance stops (`day_rolled`), and the new day's claim replaces the record. A replaced unfinished day logs `epg_run_dropped`.
+
+Added D1 reads: none. The hourly tick already reads the control record; `sync.json` is read only when that record is an unfinished, unquarantined run of the previous day.
 
 ## Display count summary step
 

@@ -2054,4 +2054,99 @@ for(const stage of ['epg','seal']){
  assert.match(branch,/EpgOrchestration\.startMissed\(/);
  assert.doesNotMatch(branch,/EpgOrchestration\.ensure\(|CanonicalProducerWorkflow/);
 }
+// AIR-1307 (gap G2b): an unfinished run without a seal claim is recovered after Madrid midnight, until the next day's run is due at 17:00.
+{
+ const due=Date.parse('2026-11-07T16:00:00Z'),half=()=>0.5,day='2026-11-07',first='epg_20261107_0';
+ const night=Date.parse('2026-11-07T23:08:00Z'),nextDue=Date.parse('2026-11-08T16:08:00Z'); // 00:08 and 17:08 Madrid
+ const unfinished=(stage='epg',extra={})=>({runId:'late',runKey:day,startedAt:at(due+6*H),updatedAt:at(due+6*H+MIN),stage,cursor:0,remaining:0,...extra});
+ const setup=async(sync=unfinished())=>{
+  const h=cloudflare({pipeline:pipeline()});await h.epg.ensure(h.env,{now:due+8*MIN});
+  h.state.sync=sync;
+  const c=await control(h);h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,phase:'running'})+"', revision=revision+1 WHERE key='control'");
+  return h;
+ };
+ const patch=async(h,values)=>{const c=await control(h);h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,...values})+"', revision=revision+1 WHERE key='control'");};
+ const revision=async h=>(await h.epg.readControl(h.env)).revision;
+ const hourly=(h,now)=>h.epg.ensure(h.env,{now,random:half});
+ const drain=async(h,series,startAt)=>{
+  const r=runner(h,{startAt});
+  let out;
+  do{out=await h.epg.run(h.env,{runKey:day,series,epoch:1},r.step,{now:r.clock,clock:r.clock,random:half});series++;}while(out.reason==='seal_handoff');
+  return out;
+ };
+ // A dead instance: counted, then its successor resumes the SAME run; no run is started after midnight, and 17:00 starts the new day.
+ for(const ended of ['errored','terminated']){
+  const h=await setup();h.wf.instances.set(first,ended);
+  assert.equal((await hourly(h,night)).reason,'cooldown',ended);
+  assert.equal((await control(h)).budget.total,1);assert.deepEqual(plain((await control(h)).resume),{runKey:day,runId:'late'});
+  const next=start(await hourly(h,night+H));
+  eq(next,{started:true,attached:false,instanceId:'epg_20261107_1',runKey:day,series:1});
+  const out=await drain(h,1,night+H);
+  assert.equal(out.reason,'complete',ended);
+  assert.ok(!h.state.calls.some(c=>c.pathname==='/api/sync/start'),'the dead run is continued, never replaced');
+  const done=await control(h);assert.equal(done.runKey,day);assert.equal(done.publishedRunId,'late');assert.ok(done.doneAt);
+  const today=await hourly(h,nextDue);assert.equal(today.instanceId,'epg_20261108_0');
+ }
+ // An instance that is gone is created again under the same id.
+ {
+  const h=await setup();h.wf.instances.clear();
+  const r=await hourly(h,night);assert.equal(r.started,true);assert.equal(r.instanceId,first);assert.equal((await control(h)).budget.total,1);
+ }
+ // A seal transition whose claim never landed is recovered too.
+ {
+  const h=await setup(unfinished('seal',{seal:{phase:'ledger'}}));h.wf.instances.clear();
+  assert.equal((await hourly(h,night)).instanceId,first);
+  assert.equal((await drain(h,0,night)).reason,'complete');assert.equal(h.state.sync.stage,'complete');
+ }
+ // A live or unreadable instance is never duplicated or charged; an unconfirmed create is not replaced by a new series.
+ for(const phase of ['running','stopped']){
+  const h=await setup();if(phase==='stopped')await patch(h,{phase,stopReason:'create_uncertain'});
+  h.env.EPG_WORKFLOW={...h.wf,create:x=>h.wf.create(x),get:async()=>{throw new Error('platform');}};
+  const before=await revision(h);
+  assert.equal((await hourly(h,night)).started,false,phase);
+  assert.equal(await revision(h),before,phase);assert.equal(h.wf.instances.size,1,phase);
+ }
+ // A live instance goes on across midnight; at 17:00 it stops and writes no more.
+ {
+  const h=await setup();
+  assert.equal((await hourly(h,night)).reason,'in_progress');
+  const r=runner(h,{startAt:nextDue-4*MIN});
+  eq(await h.epg.run(h.env,{runKey:day,series:0,epoch:1},r.step,{now:r.clock,clock:r.clock,random:half}),{stopped:true,reason:'day_rolled',instanceId:first});
+  assert.equal(h.state.calls.length,0);
+  const live=await setup();
+  assert.equal((await drain(live,0,night)).reason,'complete');
+ }
+ // Cooldown and quarantine hold.
+ {
+  const h=await setup();h.wf.instances.set(first,'errored');await patch(h,{cooldownUntil:at(night+H)});
+  assert.equal((await hourly(h,night)).reason,'cooldown');assert.equal(h.wf.creates.length,1);
+  await patch(h,{cooldownUntil:null,quarantine:{reason:'budget_exhausted',scope:'run'}});
+  assert.equal((await hourly(h,night)).reason,'not_due');assert.equal(h.wf.creates.length,1);
+ }
+ // Nothing to continue: no run, another day's run, an unproven complete run, an older day, or today already due.
+ const none=[null,unfinished('epg',{runKey:'2026-11-06',startedAt:at(due-24*H)}),unfinished('complete',{completedAt:at(due+7*H)})];
+ for(const sync of none){
+  const h=await setup(sync);h.wf.instances.set(first,'errored');const before=await revision(h);
+  assert.equal((await hourly(h,night)).reason,'not_due',JSON.stringify(sync));
+  assert.equal(await revision(h),before);assert.equal(h.wf.creates.length,1);
+  const r=runner(h,{startAt:night});
+  assert.equal((await h.epg.run(h.env,{runKey:day,series:0,epoch:1},r.step,{now:r.clock,clock:r.clock})).reason,'day_rolled');
+  assert.equal(h.state.calls.length,0);
+ }
+ {
+  const h=await setup();h.wf.instances.set(first,'errored');
+  assert.equal((await hourly(h,night+24*H)).reason,'not_due','two days later the run is not recovered');
+  const lines=[],log=h.context.console;h.context.console={log:line=>lines.push(line)};
+  assert.equal((await hourly(h,nextDue)).instanceId,'epg_20261108_0');
+  h.context.console=log;
+  assert.ok(lines.some(line=>line.includes('"event":"epg_run_dropped"')&&line.includes(day)),'the replaced unfinished day leaves a line');
+ }
+ // A finished day reads no run document after midnight.
+ {
+  const h=await setup();await patch(h,{doneAt:at(due+H),phase:'done'});
+  let loads=0;const load=h.context.loadJSON;h.context.loadJSON=(...args)=>{loads++;return load(...args);};
+  h.context.PublishedEpg.repairMirrors=undefined;h.context.PublishedEpg.certifyRun=undefined;
+  assert.equal((await hourly(h,night)).reason,'not_due');assert.equal(loads,0);
+ }
+}
 console.log('epg-orchestration: ok');

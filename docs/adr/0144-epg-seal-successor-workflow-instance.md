@@ -70,3 +70,15 @@ Code is reversible by revert. A revert does **not** remove the control claim, a 
 ## Follow-ups
 
 Implementation in AIR-484 with its own independent review and a natural-run acceptance in `Verifikatsiya`. Payload optimization in [AIR-485](https://trello.com/c/qulgP9a8). Related: [ADR 0141 proposal](https://github.com/vladimino/iptv-watchlist/pull/618) for the Producer chain protocol.
+
+## Amendment of 2026-12-31: the previous day's unfinished run without a claim
+
+**Status:** **Proposed** (2026-12-31, [AIR-1307](https://trello.com/c/jxSQUn5E)). The product intent (such a run must be recovered between Madrid midnight and 17:00) was stated by the owner on 2026-12-31; this wording has no ADR decision yet, so the implementation must not merge before one.
+
+**Changes** the last-but-one sentence of decision 5 ("Any other instance with a rolled day still stops"). Everything else is unchanged.
+
+- Until the next date's run is due (17:00 Europe/Madrid), an instance of the **previous** Madrid day also passes the `day_rolled` guard, when `sync.json` holds that day's run in `metadata`, `epg` or `seal`, or in `complete` with its completion proof. The hourly `ensure` recovers such a run by the same status, cooldown, budget, quarantine and pause rules as on its own day.
+- Only the run that already exists is continued. No run is started after midnight: it would be stamped with the new date and take that day's place. A day whose run was never created is not recovered.
+- The publication keeps the run's own day (`sync.json.runKey`), reads the programme feed at the time of the step and keeps the run's frozen Watchlist. It cannot replace a newer publication: `sync.json` holds one run, so no later run has started, and the pointer switch is still fenced on the expected `programmeRunId`.
+- From 17:00 such an instance stops again and the new day's run replaces the record, as [ADR 0089](0089-shared-orchestration-reliability-contract.md) accepts.
+
