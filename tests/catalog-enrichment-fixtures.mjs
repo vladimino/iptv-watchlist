@@ -23,3 +23,11 @@ export function upstream({lb='page',tm=movie(),wd=[]}={}){
  impl.calls=calls;
  return impl;
 }
+
+// The per-part versions of one recorded or synthetic TMDB response, by the producer's own parser and version projection.
+export async function tmdbPartVersions(movie,tmdbId){
+ const {parseTmdb}=await import('../src/catalog-enrichment-sources.js');
+ const {coreVersion,creditsVersion,localizationVersion}=await import('../src/catalog-enrichment-plan.js');
+ const anchor=String(tmdbId),parsed=parseTmdb(movie,anchor);
+ return {core:await coreVersion('tmdb',anchor,parsed.observation),credits:await creditsVersion('tmdb',anchor,parsed.credits),localization:await localizationVersion('tmdb',anchor,parsed.title)};
+}

@@ -631,9 +631,6 @@ writeAtomic('dist/server/index.js',[
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {MISSING,hour,nextShift,rankOf,scheduleRussianStatement,yearOf}=CatalogEnrichmentStore;\n'+
   'const {releaseReady}=FilmRelease;\n'),
- scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\n'+
-  'const {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\n'+
-  'const {database,failed,many,one}=FilmPersonAuthority;\n'),
  scopedImports('src/catalog-enrichment-units.js','CatalogEnrichmentUnits','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {runOperationKey}=ReceiptOperationKey;\n'+

@@ -592,7 +592,6 @@
  "canonical-producer-attempt-prevention.mjs": 2,
  "canonical-producer-identity-isolation.mjs": 2,
  "catalog-d1.mjs": 2,
- "catalog-enrichment-discovery.mjs": 2,
  "catalog-enrichment-repair-index-0077.mjs": 2,
  "catalog-enrichment-store.mjs": 2,
  "catalog-enrichment-universal-apply-candidate.mjs": 2,

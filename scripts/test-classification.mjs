@@ -1889,9 +1889,6 @@ export const FILES={
  "catalog-enrichment-recorded-tmdb.mjs": {
   "suite": "core"
  },
- "catalog-enrichment-discovery.mjs": {
-  "suite": "core"
- },
  "migration-0050-discovery-enrichment.mjs": {
   "suite": "core"
  },

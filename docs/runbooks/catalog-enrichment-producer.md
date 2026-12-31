@@ -8,7 +8,7 @@ Operational reference for the [Catalog Enrichment Producer](../reference/domain/
 | --- | --- |
 | Apply `migrations/0047_catalog_enrichment.sql` | Owner production operation with its own preflight and readback; follows the operation-key schema apply. A deploy never applies it |
 | Apply `migrations/0050_discovery_enrichment_scope.sql` (Discovery scope intake) | Separate owner production operation ([AIR-685](https://trello.com/c/kfks9T3n)) with its own readback, after 0047; a deploy never applies it, and the code before the apply is the former code |
-| Activate the Discovery scope (C3c-A) | Separate owner production operation: sets `activated` and `enabled` in one batch only after `CatalogEnrichmentDiscovery.activationPreflight` reports no problem (schema applied, no `loading` transfer, no staged signal) and a compatible version is deployed; the cutoff is that activation, there is no bootstrap |
+| Activate the Discovery scope (C3c-A) | Retired (AIR-822): every Film is eligible, the Discovery scope is not read. |
 | Activate the Person scope (O4, [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md)) | Owner production operation under an exact owner GO, run with `activatePerson` of `src/person-enrichment-activation.js` (below). Not reachable from the admin route. Merging the dormant operator authorizes nothing; `--activate` is a later GO. There is no cutoff. The shared control stays `active` |
 | Pause, resume | Owner, through `POST /api/admin/settings/catalog-enrichment` |
 | Retry a blocked or deferred part | Owner, through the same route, on the rows the owner saw |

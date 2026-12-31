@@ -8,7 +8,6 @@
 import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import * as Authority from '../src/discovery-authority.js';
-import * as D from '../src/catalog-enrichment-discovery.js';
 import * as Admission from '../src/letterboxd-admission-authority.js';
 import * as FilmAdmission from '../src/film-admission.js';
 import * as S from '../src/catalog-enrichment-store.js';
@@ -89,10 +88,8 @@ assert.ok(rows("SELECT COUNT(*) n FROM catalog_enrichment_state WHERE film_id='f
 assert.equal(names().includes('film_metadata_field'),false,'still no provenance table');
 assert.equal(await readControl(db),null,'and no provenance control: the writers took their pre-provenance path');
 
-// 5. nothing outside the two cards: no Discovery scope, no other scope, the Discovery scope activation refuses at v47, no R2 object was needed
+// 5. nothing outside the two cards: no Discovery scope, no other scope, no R2 object was needed
 assert.deepEqual(rows('SELECT scope FROM catalog_enrichment_scope'),[{scope:'rated'}]);
-const preflight=await D.activationPreflight(env);
-assert.deepEqual([preflight.ok,preflight.problems],[false,['schema_not_applied']],'the Discovery scope activation refuses at v47');
 const lease2={id:'lease-603-d',expiresAt:Date.now()+3600000};
 rows("UPDATE discovery_lease SET lease_id='lease-603-d', expires_at="+lease2.expiresAt+", programme_run_id=NULL WHERE id=1");
 env.discoveryLease=lease2;
