@@ -377,10 +377,11 @@ async function attempted(db,requestId,same,write){
  }
 }
 
-// The removable rows around an airing in every retained generation, by run.
-async function generationsOf(db,answer){
+// The removable rows around an airing in every retained generation but `skip`, by run.
+async function generationsOf(db,answer,skip=null){
  const generations=new Map();
  for(const stored of await many(db,GENERATION_ROWS_SQL,[answer.anchor-SAME_AIRING_SHIFT_MS,answer.anchor+SAME_AIRING_SHIFT_MS,answer.channelId])){
+  if(stored.programme_run_id===skip)continue;
   if(!generations.has(stored.programme_run_id))generations.set(stored.programme_run_id,[]);
   generations.get(stored.programme_run_id).push(rowOf(stored));
  }
@@ -404,8 +405,7 @@ export async function detachAiring(env,{requestId,channelId,startMs,filmId},{now
   const held=live.answers.find(answer=>sameAiring(answer,row,titleParts));
   const answer={...pressed,anchor:held?.anchor??startMs,title:held?.title??row.title,lengthMs:held?.lengthMs??(row.end??row.start)-row.start};
   // Older generations: the nearest showing of each one.
-  const generations=await generationsOf(db,answer);
-  generations.delete(gate.run);
+  const generations=await generationsOf(db,answer,gate.run);
   const older=[...generations].flatMap(([runId,rows])=>claimedRows([answer],rows,titleParts).map(item=>showKey(runId,item)));
   const history=await historyPresent(db)?historyRows([answer],(await many(db,HISTORY_ROWS_SQL,[windows([answer])])).map(rowOf),titleParts):[];
   const context=(await one(db,'SELECT context_json FROM airing_context WHERE channel_id=? AND start_ms=?',[channelId,startMs]))?.context_json??null;
@@ -451,8 +451,7 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   }
   const desired=ownerRow(slot,film,members);
   const replaced=removableAiring(answer,rows,titleParts).filter(row=>row.start===desired.start&&takes(answer,row,members));
-  const generations=await generationsOf(db,answer);
-  generations.delete(gate.run);
+  const generations=await generationsOf(db,answer,gate.run);
   const older=[...generations].flatMap(([runId,list])=>claimedRows([answer],list,titleParts,members).map(row=>showKey(runId,row)));
   const hasHistory=await historyPresent(db);
   const stored=hasHistory?(await many(db,HISTORY_ROWS_SQL,[windows([answer])])).map(rowOf):[];
