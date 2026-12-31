@@ -586,7 +586,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));
-   return {filmId:row.film_id,eligible:row.eligible===1?true:row.eligible===0?false:null,eligibilityUnknown:row.eligibility_unknown===1,ready:row.ready===1,category:CATEGORY_OF_TIER[row.tier],tier:row.tier,work:c.work,workUnknown:c.unknown!==null,unknownReason:c.unknown,possibly:row.possibly===1,
+   return {filmId:row.film_id,eligible:row.eligible===1?true:row.eligible===0?false:null,eligibilityUnknown:row.eligibility_unknown===1,ready:row.ready===1,category:CATEGORY_OF_TIER[row.tier],member:row.member===1,tier:row.tier,work:c.work,workUnknown:c.unknown!==null,unknownReason:c.unknown,possibly:row.possibly===1,
     recoveryDenied:row.recovery_denied===1,migration:c.migration,exhausted:row.exhausted===1,inBackoff:row.backoff===1,staged:row.staged===1,
     modelInputReady:row.model_input_ready===1,verdictUnavailable:c.unknown!==null};
   });

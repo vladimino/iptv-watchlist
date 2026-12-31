@@ -240,8 +240,15 @@ function verdictCases(){
  for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Сюжет вторичен.','Картина грешит вторичностью.','Финал предсказуем.','The ending is predictable.','We have seen this before.','You have seen that before.','There is nothing we haven\'t seen.','Nothing we have not seen.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
 }
 
+// PR 2639 review: a bare word is plot, the same word about a film is opinion.
+function contextCases(){
+ for(const sentence of ['Oscar hides the key under the floor.','Оскар Шиндлер открывает фабрику.','Воры крадут шедевр из музея.','The thieves plan to steal a masterpiece from the museum.','The village is bombed at dawn.','Кассирша чинит кассовый аппарат.','Долгие сборы задерживают отъезд.','Ведущий спасает рейтинг своего шоу.','Он самый популярный парень в школе.','Учёный мечтает получить Нобелевскую премию.','The killer follows a predictable pattern.','Курьер ездит предсказуемым маршрутом.'])assert.equal(withoutPublicOpinion(sentence),sentence);
+ for(const sentence of ['Vote average: 7.9.','A 4.2 average on the platform.','It has a score of 74 based on 30 reviews.','It was a hit with critics.','It was a disappointment commercially.','Фильм получил высокие оценки.','Отзывы критиков были преимущественно положительными.','Картина провалилась в прокате.',
+  'The film won two Oscars.','It earned an Oscar nomination.','Фильм получил «Оскар».','Картину номинировали на премию «Оскар».','The film is a masterpiece.','Фильм стал настоящим шедевром.','The movie bombed.','Кассовые сборы составили 10 миллионов.','The plot is predictable.','Фильм получил низкий рейтинг.','Это самый популярный фильм года.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
+}
+
 function filterCases(){
- verdictCases();
+ verdictCases();contextCases();
  const {paragraphs,unseen}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-public-opinion.json',import.meta.url),'utf8'));
  for(const paragraph of paragraphs){
   const out=withoutPublicOpinion(paragraph.map(([,sentence])=>sentence).join(' '));
