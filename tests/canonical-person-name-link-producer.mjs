@@ -415,3 +415,12 @@ for(const flag of [undefined,'preview','on']){
  const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo'])}),tm:tmdbMovie([{id:100,name:'Нео',original_name:'Neo',order:0},{id:101,name:'Ли',original_name:'李连杰',order:1}],[])}),at(11),{sources}));
  assert.equal(done.report.nameLink.state,'done',JSON.stringify(done.report));
 }
+// AIR-1311: a failed or unreadable `en-US` request does not hold back the links of the original names, and the link is tried again
+for(const failure of [{status:'transport',reason:'network_error'},{status:'failed',reason:'not_found'},{status:'ok',credits:{status:'unreadable',items:[]}}]){
+ const w=await prepared();
+ w.env.PERSON_NAME_LINK_ENGLISH='on';
+ const sources={fetchLetterboxd:S2.fetchLetterboxd,fetchTmdb:S2.fetchTmdb,fetchTmdbTv:S2.fetchTmdbTv,fetchWikidata:S2.fetchWikidata,fetchTmdbEnglishCredits:async()=>failure};
+ const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo','Jet Li'])}),tm:tmdbMovie([{id:100,name:'Нео',original_name:'Neo',order:0},{id:101,name:'Джет Ли',original_name:'李连杰',order:1}],[])}),at(11),{sources}));
+ assert.equal(done.report.nameLink.claimed,1,JSON.stringify(done.report));
+ assert.ok(liveRow(w.file).some(row=>row.status==='due'&&row.retry_at),JSON.stringify(liveRow(w.file)));
+}

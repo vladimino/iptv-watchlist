@@ -129,6 +129,18 @@ const quiet = async fn => { const log = console.log; console.log = () => {}; try
   await quiet(() => run(file, 'on'));
   assert.equal(holder(file, JL), holder(file, JT));
   assert.deepEqual([state(file).mode, state(file).done, state(file).counts.merge], ['on', true, 1]);
+  // a Film that keeps failing is passed after three tries; a cooldown is not a try
+  const down = await pairWorld();
+  const failWith = response => async () => response();
+  await quiet(async () => {
+    for (let i = 0; i < 3; i += 1) assert.equal((await run(down, 'preview', {fetchImpl: failWith(() => new Response('', {status: 429}))})).state, 'stopped');
+    assert.equal(state(down).filmsFailed, 0);
+    const broken = failWith(() => new Response('', {status: 503}));
+    assert.equal((await run(down, 'preview', {fetchImpl: broken})).state, 'stopped');
+    assert.equal((await run(down, 'preview', {fetchImpl: broken})).state, 'stopped');
+    assert.equal((await run(down, 'preview', {fetchImpl: broken})).state, 'done');
+  });
+  assert.deepEqual([state(down).done, state(down).filmsFailed, state(down).failing], [true, 1, undefined]);
   const refused = await pairWorld();
   dismiss(refused);
   await quiet(() => run(refused, 'on'));

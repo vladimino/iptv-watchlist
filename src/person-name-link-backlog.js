@@ -21,6 +21,8 @@ export const NAME_LINK_BACKLOG_MILLIS=14*60*1000;
 const STATE_BYTES=1900000;
 // what one more writing batch of the linker may need
 const WRITE_HEADROOM=200;
+// after this many failed requests in a row for one Film it is counted as failed and passed, so it never holds the lap; a cooldown or rate limit says nothing about the Film and is not counted
+export const NAME_LINK_BACKLOG_ATTEMPTS=3;
 // the size of one read of Films, not a bound of the run: the cursor is stored after each
 const PAGE=100;
 
@@ -108,8 +110,13 @@ export async function advanceNameLinkBacklog(rawEnv,{now=Date.now(),clock=Date.n
     if(id&&letterboxd.length){
      out.tmdbCalls+=1;state.tmdbCalls+=1;
      const answer=await (tv?fetchTmdbTv:fetchTmdbEnglishCredits)(env,{id,coordinator,fetchImpl:send});
-     // an upstream that does not answer is asked again by the next call: the cursor stays before this Film
-     if(answer.status==='transport'){stopped=true;break;}
+     // an upstream that does not answer is asked again by the next run: the cursor stays before this Film
+     if(answer.status==='transport'){
+      const waiting=['upstream_cooldown','rate_limited'].includes(answer.reason);
+      const failures=(state.failing?.filmId===filmId?state.failing.count:0)+(waiting?0:1);
+      if(failures<NAME_LINK_BACKLOG_ATTEMPTS){state.failing={filmId,count:failures};stopped=true;break;}
+     }
+     delete state.failing;
      if(answer.status==='ok'&&answer.credits?.status==='ok'){
       const items=answer.credits.items;
       linked=await linkFilmCreditNames(env,{filmId,tmdbId:id,tmdbScheme:tv?'tmdb_tv':'tmdb',letterboxd,

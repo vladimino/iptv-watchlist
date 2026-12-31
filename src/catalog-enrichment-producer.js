@@ -897,6 +897,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       }
       // a series detail already in hand carries the aggregate credits of ADR 0283
       let answer=tv&&answers.tmdb?.tvCredits?{...answers.tmdb,credits:answers.tmdb.tvCredits}:answers.tmdb;
+      // the `en-US` answer that could not be had: the original names are still linked, and the link stays due for it
+      let englishMissing=null;
       if(!answer){
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
@@ -913,7 +915,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
         catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});english={status:'transport',reason:'network_error'};}
         report.fetched.push('tmdb');
        }
-       answer=english.status==='ok'&&english.credits?.status==='ok'?{...answer,credits:{...answer.credits,items:withEnglishNames(answer.credits.items,english.credits.items)}}:english;
+       if(english.status==='ok'&&english.credits?.status==='ok')answer={...answer,credits:{...answer.credits,items:withEnglishNames(answer.credits.items,english.credits.items)}};
+       else englishMissing=english;
       }
       const result=lbList&&answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:lbList,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);
@@ -940,6 +943,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       else if(result.failed.length)await settle('name_link_failed');
       else if(result.deferred.length)await settle('name_link_no_progress');
       else if(namesLeft)await settle('name_link_failed');
+      else if(englishMissing?.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:englishMissing.cooldownUntil});
+      else if(englishMissing)await settle('name_link_failed');
       else{await saveLink(null);await putRow(env,ctx,linkRow);}
      }
     }
