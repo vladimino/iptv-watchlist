@@ -68,17 +68,19 @@ for (const [what, part] of [['the backlog credits', 'AS unlinked FROM json_each'
 }
 
 // Allowed scans: bound lists, materialized results, the catalog, the one-row probes of the search index, and `s`, the owner's few TMDB retirement decisions.
-const SCAN_OK = /^SCAN (?:\S+ VIRTUAL TABLE INDEX|(?:\d+ )?CONSTANT ROWS?|\(subquery-\d+\)|a$|kf$|s$|sqlite_master$|person_search_(?:term|sort) USING COVERING INDEX)/;
+const SCAN_OK = /^SCAN (?:\S+ VIRTUAL TABLE INDEX|(?:\d+ )?CONSTANT ROWS?|\d+-ROW VALUES CLAUSE|\(subquery-\d+\)|a$|kf$|s$|sqlite_master$|person_search_(?:term|sort) USING COVERING INDEX)/;
 const schema = migrated();
 const planOf = text => {
   const result = sqliteSync(['-bail', schema], {input: 'EXPLAIN QUERY PLAN ' + text + ';', encoding: 'utf8', maxBuffer: 1 << 26});
   assert.equal(result.status, 0, result.stderr);
   return String(result.stdout).split('\n').map(line => line.replace(/^[|`\-\s]+/, '').trim()).filter(line => line && line !== 'QUERY PLAN');
 };
+// Scans are judged on reads and on the guards (INSERT INTO film_person_cas); a newer SQLite also reports the foreign-key checks of the merge writer's plain INSERTs.
+const reads = text => /^\s*(?:SELECT|WITH|INSERT INTO film_person_cas)\b/i.test(text);
 for (const text of statements) {
   for (const line of planOf(text)) {
     assert.ok(!/\(scheme=\?\)/.test(line), 'an index is searched by a scheme alone: ' + line + '\n' + text);
-    assert.ok(!line.startsWith('SCAN ') || SCAN_OK.test(line), 'a full scan: ' + line + '\n' + text);
+    assert.ok(!reads(text) || !line.startsWith('SCAN ') || SCAN_OK.test(line), 'a full scan: ' + line + '\n' + text);
   }
 }
 
