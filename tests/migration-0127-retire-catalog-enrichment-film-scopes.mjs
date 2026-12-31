@@ -102,6 +102,7 @@ assert.equal(pre[0][0].version, 126);
 assert.deepEqual(pre[1], [{state: 'active', universal_enabled: 1}]);
 assert.deepEqual([Object.values(pre[2][0])[0], Object.values(pre[3][0])[0]], [0, 9]);
 assert.ok(pre[4].every(row => GONE.includes(row.name)));
+assert.equal(Object.values(pre[6][0])[0], 10, 'the kept triggers before');
 assert.equal(answers(live, 'Before-image')[0].length, 1, 'the membership is in the before-image');
 exec(live, M127);
 const post = answers(live, 'Readback');
@@ -109,5 +110,6 @@ assert.equal(post[0][0].version, 127);
 assert.deepEqual([Object.values(post[1][0])[0], Object.values(post[2][0])[0], Object.values(post[4][0])[0]], [0, 0, 0]);
 assert.equal(post[3].length, 3);
 assert.deepEqual(post[5], []);
+assert.equal(Object.values(post[6][0])[0], 10, 'the kept triggers after');
 
 console.log('migration 0127 retire catalog enrichment Film scopes: refusals, the retired objects only, no downgrade, merge before and after, runbook pins and SQL');
