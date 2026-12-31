@@ -11,6 +11,7 @@ import {commit,ownerReviewRevision} from '../src/owner-review-d1.js';
 import {filmSearchIndexReadback,measureStatements} from '../src/film-search-index-writer.js';
 import {filmDetailVerdict} from '../src/film-detail-route.js';
 import {filmSearchResponse} from '../src/film-search-reader.js';
+import {displayTitles} from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-index-owner-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -89,6 +90,19 @@ const revision=(file,id)=>Number(rows(file,`SELECT revision r FROM canonical_rev
  const out=await save(f,{tmdb_603:entry(null,['Матричка'])});
  assert.equal(out.ok,true,JSON.stringify(out));
  assert.deepEqual(ownerAliases(f.file,ID()),['Матричка']);
+}
+
+// AIR-1160: the only Russian title is the owner's. Taking it back leaves no owner value, so the Film page and search fall back to the original.
+{
+ const f=fresh();
+ await seed(f.env,603,'Lost in Space');
+ assert.equal((await save(f,{tmdb_603:entry('тест')})).ok,true);
+ assert.equal((await filmSearchResponse(f.env,{q:'тест'})).body.items.length,1);
+ assert.equal((await save(f,{tmdb_603:entry(null)})).ok,true);
+ assert.equal((await filmSearchResponse(f.env,{q:'тест'})).body.items.length,0,'the removed title is not found any more');
+ assert.equal((await displayTitles(f.env,[ID()])).titles.get(ID()).value,null,'no Russian title: the pages show the original');
+ assert.doesNotMatch(JSON.stringify(await filmDetailVerdict(f.env,'tmdb_603')),/тест/);
+ assert.equal(await exact(f,ID(),{displayTitle:null,originalTitle:'Lost in Space',aliases:[]}),'exact');
 }
 
 // A series: its tmdb_tv key is linked to the Film, so the title is shown and found. A link held before is taken up by the next commit.

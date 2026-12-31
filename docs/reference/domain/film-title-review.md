@@ -28,7 +28,7 @@ A title review is **not** an identity merge or split, a bulk update, a re-enrich
 ## Command
 
 ```text
-{ filmId, requestId, mode: 'alias' | 'manual', value, expectedVersion, basis?, effect?: 'promote' | 'add_alias' | 'remove_alias' }
+{ filmId, requestId, mode: 'alias' | 'manual', value, expectedVersion, basis?, effect?: 'promote' | 'add_alias' | 'remove_alias', replaces? }
 ```
 
 | Rule | Failure `reason` |
@@ -43,7 +43,8 @@ A title review is **not** an identity merge or split, a bulk update, a re-enrich
 | A Film with `identity.status: rejected` is not reviewed | `rejected_identity` |
 | `expectedVersion` equals the current `titleReviewVersion(film)`; a missing token is a conflict, not a bypass | `version_conflict` with `expected` and `received` |
 | In `alias` mode `value` must be one of `options[].value` | `unknown_alias` with `options` |
-| With `remove_alias`, `value` must be a variant the owner added (`added: 'alias'`, owner authority) | `not_owner_variant` |
+| With `remove_alias`, `value` must be a title the owner wrote: the preferred title under owner authority, a variant they added (`added: 'alias'`), or an owner title another one replaced (`previousPreferred`) | `not_owner_variant` |
+| `replaces`, when given, goes only with `promote` or `add_alias` and names such an owner title: the preferred one for `promote`, a variant for `add_alias` | `invalid_effect`, `not_owner_variant` |
 
 The checks run in the order listed and fall into two groups. The **shape checks** (`missing_film` through `invalid_basis`) judge the command on its own against the Film's identity and hold for a retry as much as for a new review. The **state checks** (`rejected_identity`, `version_conflict`, `unknown_alias`) judge whether a new change is allowed against the Film's current title state. `validateTitleReview(film, command)` runs both groups and returns `{ ok: true, value, basis, version, selected }` without changing anything. Failures return `{ ok: false, reason, ... }` and never a Film.
 
@@ -60,7 +61,9 @@ The checks run in the order listed and fall into two groups. The **shape checks*
 7. **Audit.** One entry is appended to `titleReviews`: `{ contractVersion, requestId, filmId, at, mode, authority: 'owner', basis, selectedFrom, from: { value, status, source }, to: { value, status }, version: { before, after } }`. A promote stores `to.status: 'reviewed'`. An explicit promote also stores `effect: 'preferred_changed'`. A command that omits `effect` does not add the field. An alias add stores `effect: 'alias_added'` and does not describe itself as a preferred-title change. Earlier entries are kept as they were. No migration rewrites them.
 8. **Result.** `{ ok: true, changed: true, film: next, review, version: next version }`. The input Film is never mutated. An alias add returns before the promote steps.
 
-**Removal.** `remove_alias` (sent with `mode: alias`) drops the owner's added variant from the title aliases and appends an audit entry with `effect: 'alias_removed'`. `localization`, automatic titles, the original and the EPG title are not changed. The owner commit then deletes the `owner_title` row and rebuilds the Film's search index unit.
+**Removal.** `remove_alias` (sent with `mode: alias`) takes out one title the owner wrote and appends an audit entry with `effect: 'alias_removed'`. A variant leaves the title aliases. The owner's preferred title leaves `localization`, which becomes `missing` (also when it was the only Russian title): the stored owner slice has `localization: null`, so the reader falls back to the reviewed or automatic title, else the original. Automatic titles, the original and the EPG title are not changed. The owner commit then deletes the `owner_title` row and rebuilds the Film's search index unit ([AIR-1160](https://trello.com/c/rRMzTqgf)).
+
+**Edit.** `replaces` takes the old owner title out in the same way and applies `value` in its place. One audit entry is written, with `replaces`; the old text is not kept as a variant. A `value` the Film already has as a variant changes nothing (`duplicate_alias`).
 
 Legal transitions are the lifecycle contract's: `missing → reviewed`, `provisional → reviewed`, `reviewed → reviewed`. `reviewed → provisional` and `reviewed → missing` do not exist, so a later automatic refresh (`applyAutomaticLocalization`) holds its value in `localizationConflicts` with reason `untrusted_review`, a spoofed `status: reviewed` from an automatic source is held too, and a dictionary or other non-owner authority cannot replace the owner's title (`untrusted_authority`). `linkFilms` keeps the survivor's reviewed title and its `titleReviews`.
 
@@ -84,10 +87,10 @@ The transition stays in this module. [`src/admin/film-title-route.js`](../../../
 
 Since AIR-1122 the review covers every admitted Film. A variant added here is also written by the owner commit as a `film_alias` row of kind `owner_title` ([ADR 0273 amendment 7](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md)): catalogue search finds it, the Film page lists it under «Другие названия», and `GET /api/programme`, `GET /api/watchlist` and `GET /api/catalog/available` carry it in the Film's `aliases`, so the title search of those lists finds it too. The row is deleted when the owner entry drops the variant. Variants saved earlier get the row at the next owner commit for that Film.
 
-The «Фильмы» card puts «×» on each owner-added variant and sends `remove_alias`. A Film with two owner entries has no title form: the card says that a repeat does not help and what to do (merging the two entries is not part of this command).
+The «Фильмы» card puts a pencil and «×» on the owner's main title and on each owner-written variant: the pencil opens the title field with the text and «Сохранить» sends `replaces`, «×» sends `remove_alias`. Person names have no removal or edit yet. A Film with two owner entries has no title form: the card says that a repeat does not help and what to do (merging the two entries is not part of this command).
 
 ## Not in this contract
 
-- No alias rename, no delete of anything but a variant the owner added, no bulk review, no identity merge or split, no refresh and no sync. Adding one alias is `effect: 'add_alias'` on this command.
+- No delete or edit of anything but a title the owner wrote, no bulk review, no identity merge or split, no refresh and no sync. Adding one alias is `effect: 'add_alias'` on this command.
 - No Person names. [AIR-54](https://trello.com/c/yKtj1ahy) writes the `people` map of the same object and does not change `films`.
 - No write to `titles.json`, `data/film-titles.json`, `programme.json`, `watchlist.json`, or a published generation. This module does not write D1; the Worker's owner commit does. The Worker store of the same result follows [ADR 0081](../../adr/0081-d1-authoritative-owner-reviews.md) and is not a second review contract. A reviewed dictionary title of the same text is still a no-op: it does not become an owner title.

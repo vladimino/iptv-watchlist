@@ -490,13 +490,41 @@ for (const answer of [() => reply(409, {reason: 'version_conflict'}), saved]) {
   remove();
   await tick();
   assert.deepEqual([posts[0].body.effect, posts[0].body.mode, posts[0].body.value], ['remove_alias', 'alias', 'Опечтка']);
-  assert.match(result(), /Неизвестно, удалился ли вариант/);
+  assert.match(result(), /Неизвестно, удалилось ли название/);
   respond = () => { cards['film:a'] = card('film:a', {title: 'Аферистка', version: 'v2'}); return reply(200, {ok: true, changed: true}); };
   remove();
   await tick();
   assert.deepEqual(posts[1].body, posts[0].body);
   assert.deepEqual([result(), title().value, form().dataset.version], ['Вариант удалён: Опечтка', 'Черновик', 'v2']);
   assert.doesNotMatch(chips(), /Опечтка/);
+}
+
+// AIR-1160: the owner's main title, the only Russian one, is edited and removed on its own line; after a removal the card shows the original and the field.
+{
+  await reset();
+  const owned = (title, version) => {
+    const value = card('film:a', {title, version});
+    if (title) value.review.item.titleReview.preferred.authority = 'owner';
+    return value;
+  };
+  cards['film:a'] = owned('тест', 'v1');
+  draw('film:a');
+  const tools = () => $('#admin-detail [data-title-main-tools]').innerHTML;
+  const click = (attr, value) => form().fire('click', {target: {closest: selector => selector === `[${attr}]` ? {getAttribute: () => value} : null}});
+  assert.match(tools(), /data-title-edit="тест".*data-title-remove="тест"/);
+  click('data-title-edit', 'тест');
+  assert.equal(title().value, 'тест');
+  type(title(), 'Затерянные в космосе');
+  respond = () => { cards['film:a'] = owned('Затерянные в космосе', 'v2'); return saved(); };
+  press();
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.value, posts[0].body.replaces], ['promote', 'Затерянные в космосе', 'тест']);
+  assert.deepEqual([current(), title().value, form().dataset.replaces], ['Затерянные в космосе', '', undefined]);
+  respond = () => { cards['film:a'] = owned('', 'v3'); return saved(); };
+  click('data-title-remove', 'Затерянные в космосе');
+  await tick();
+  assert.deepEqual([posts[1].body.effect, posts[1].body.value], ['remove_alias', 'Затерянные в космосе']);
+  assert.deepEqual([current(), tools(), form().dataset.current, result()], ['Original film:a', '', '', 'Название удалено: Затерянные в космосе']);
 }
 
 // The card left and opened again while a removal is in flight: the card on screen is the one read after the answer.
