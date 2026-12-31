@@ -22,6 +22,7 @@ import {heldRecovery} from './film-prediction-held-recovery-lib.mjs';
 import {taskOwnership} from './film-prediction-task-ownership-lib.mjs';
 import {recoveryAtFilmId} from './film-prediction-recovery-lib.mjs';
 import {submitContract} from './film-prediction-submit-contract-lib.mjs';
+import {submitCost} from './film-prediction-submit-cost-lib.mjs';
 
 const T='2026-12-15T10:00:00.000Z';
 const PROFILE='a'.repeat(64);
@@ -87,7 +88,7 @@ assert.throws(()=>sql(file,"UPDATE prediction_serving SET key_scheme='legacy', g
 assert.equal((await readServing(db)).keyScheme,'film_id');
 
 // ---- the runtime suite: every entry works on copies of the world; the end-to-end run and its consumers use the world itself, last. -----------------------------------------------------------
-for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId,contractFence,submitContract]){
+for(const entry of [setwiseStart,failedStart,turnedAway,formatStorm,pendingDelivery,executorCase,heldRecovery,taskOwnership,recoveryAtFilmId,contractFence,submitContract,submitCost]){
  await entry({file,profileHash:PROFILE});
  console.log('runtime entry done: '+entry.name);
 }
