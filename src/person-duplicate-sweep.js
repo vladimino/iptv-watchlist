@@ -31,6 +31,9 @@ async function readState(db){
 }
 const writeState=(db,state)=>db.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json').bind(PERSON_DUPLICATE_PROJECTION,JSON.stringify(state)).run();
 
+// The writer's «I could not read or write» answers: they can hide a platform refusal and say nothing about the group, so it stays pending.
+const UNAVAILABLE_CODES=new Set(['canonical_person_schema','film_person_unavailable']);
+
 // The state is {run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
 // judgment is met after the next publication, and so is a skipped group.
 // -> {state: 'off'|'held'|'inactive'|'rested'|'done'|'stopped', films (judged by this call), merged, refused, failed, left}
@@ -63,6 +66,8 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
  const save=left=>writeState(db,{run:runId,doneRun:left.length?state.doneRun??null:runId,pending:left,skip:[...skip]});
  // stored before the first merge: after the platform's limit no further query can write anything
  if(pending.length&&!resumed)await save(pending);
+ // groups met and not judged by the writer: still pending
+ const kept=[];
  let at=0;
  for(;at<pending.length;at+=1){
   const personIds=pending[at];
@@ -76,14 +81,19 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
   }catch(error){
    if(platformStop(error)){out.state='stopped';break;}
    out.failed+=1;
-   skip.add(personIds.join(' '));
+   if(UNAVAILABLE_CODES.has(error?.code))kept.push(personIds);
+   else skip.add(personIds.join(' '));
    console.warn(JSON.stringify({event:'person_auto_merge_failed',code:String(error?.code||error?.name||'error').slice(0,60),persons:personIds.length}));
-   await save(pending.slice(at+1));
+   // as in the last write: a refused write leaves the groups stored before
+   try{await save([...kept,...pending.slice(at+1)]);}
+   catch(writeError){if(!platformStop(writeError))throw writeError;}
   }
  }
- out.left=pending.length-at;
+ const left=[...kept,...pending.slice(at)];
+ out.left=left.length;
+ if(left.length&&out.state==='done')out.state='stopped';
  // after the platform stopped the call this write may be refused too: the groups stored before stay, and the merged ones are dropped by their redirect
- try{await save(pending.slice(at));}
+ try{await save(left);}
  catch(error){if(!platformStop(error))throw error;}
  if(out.merged||out.failed||out.left)console.log(JSON.stringify({event:'person_auto_merge',...out}));
  return out;

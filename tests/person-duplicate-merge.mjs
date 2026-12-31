@@ -191,11 +191,22 @@ assert.deepEqual(merges(second), []);
   // A group the writer fails on is remembered and never holds the later ones back.
   const stuck = await make();
   const db = d1Standin(stuck);
-  const failing = {...env(stuck), DB: new Proxy(db, {get: (target, key) => (key === 'batch' ? async () => { throw new Error('write refused'); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
+  const failing = {...env(stuck), DB: new Proxy(db, {get: (target, key) => (key === 'batch' ? async () => { throw new Error('FOREIGN KEY constraint failed'); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
   const state = () => JSON.parse(rows(stuck, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
   const failedRun = await mergeDuplicatePeople(failing, {now: Date.parse(AT)});
   assert.deepEqual([failedRun.state, failedRun.failed, failedRun.left], ['done', 3, 0]);
   assert.deepEqual([state().skip.length, state().pending, state().doneRun], [3, [], 'run1'], 'every group was tried once');
+
+  // An «unavailable» answer can hide a platform message: the group is not skipped, it stays pending and is merged by a later call.
+  const busy = await make();
+  const busyDb = d1Standin(busy);
+  const unavailable = {...env(busy), DB: new Proxy(busyDb, {get: (target, key) => (key === 'batch' ? async () => { throw new Error('D1_ERROR: internal error'); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
+  const busyState = () => JSON.parse(rows(busy, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
+  const down = await mergeDuplicatePeople(unavailable, {now: Date.parse(AT)});
+  assert.deepEqual([down.state, down.merged, down.left], ['stopped', 0, 3], JSON.stringify(down));
+  assert.deepEqual([busyState().skip, busyState().pending.length, busyState().doneRun], [[], 3, null]);
+  const back = await mergeDuplicatePeople(env(busy), {now: Date.parse(AT)});
+  assert.deepEqual([back.state, back.merged, back.left], ['done', 3, 0], JSON.stringify(back));
 
   // A name of more than the cap identifies nobody elsewhere, but the People already in hand are still paired.
   const crowded = await readNamesakes(null, [F, G], async () => [{term: 'x', person_id: F, src_mask: 4, other_id: null}, {term: 'x', person_id: G, src_mask: 8, other_id: null}]);
