@@ -16,8 +16,8 @@ import {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChe
 
 // Delivery is separate from sealing (ADR 0247 D4 / ADR 0268): owed episode Events (warning and error transitions, hourly progress of completed hours, finals once sealed) reach the Events Log best effort; none of it blocks a run.
 // AIR-927: there is NO per-tick delivery any more. A technical tick is diagnostics only; the episode report is the only `catalog_enrichment` Event.
-async function deliverOwed(env,nowMs){
- try{await closeHourlyEpisodeProgress(env,{nowMs});}catch{/* hourly progress is retried */}
+async function deliverOwed(env,nowMs,{frequent=false}={}){
+ try{await closeHourlyEpisodeProgress(env,{nowMs,frequent});}catch{/* hourly progress is retried */}
  try{await deliverEpisodes(env,{nowMs});}catch{/* delivery is retried */}
 }
 // A seal is attempted only at an actual idle recheck or a confirmed stopped control. It carries its own guards (observed generation, no live lease, and for a stopped control the control itself); inert without the schema.
@@ -357,7 +357,7 @@ export async function run(rawEnv,payload,step,deps={}){
   if(!result.instance)paceMs=result.paceMs||0; // part of the cached step result, so a replay carries the same delay
   if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
   // the terminal outbox entry and the owed episode transitions of this step reach the Events Log at EVERY terminal tick boundary, including a step continuation and an error or backoff stop
-  await deliverOwed(env,Date.parse(nowIso(clock)));
+  await deliverOwed(env,Date.parse(nowIso(clock)),{frequent:true});
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
   last=result.stop;
