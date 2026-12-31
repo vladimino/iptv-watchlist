@@ -28,7 +28,7 @@ function adminDuplicatesLabel(pair) {
   if (sides.some(side => !side)) return null;
   return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))],
     // Both counts in the order of the pair, or neither.
-    films: sides.every(side => Number.isInteger(side.films)) ? sides.map(side => adminPersonFilmCount(side.films)).join(' · ') : '', gender: sides.every(side => side.gender === 'female') ? 'female' : undefined};
+    films: sides.every(side => Number.isInteger(side.films)) ? sides.map(side => adminPersonFilmCount(side.films)).join(' vs ') : '', gender: sides.every(side => side.gender === 'female') ? 'female' : undefined};
 }
 function adminDuplicatesRow(pair) {
   const label = adminDuplicatesLabel(pair);
@@ -75,7 +75,9 @@ function adminDuplicatesMarkup(model) {
   const list = !rows ? empty
     : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
   // What merges by itself stands above the manual lines, so a long list does not bury it.
-  return head + adminDuplicatesAuto(model) + list + adminDuplicatesRemoved(model);
+  // Under an unfolded auto list the manual lines need their own start, or they read as its continuation.
+  const manual = rows && model.autoListed && model.auto.length ? '<p class="pl-manual">Проверить вручную</p>' : '';
+  return head + adminDuplicatesAuto(model) + manual + list + adminDuplicatesRemoved(model);
 }
 function adminDuplicatesPaint() {
   const host = adminDuplicates.host;

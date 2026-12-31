@@ -103,10 +103,11 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   // ADR 0276 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
   // AIR-1310 (ADR 0296 amendment 4) is the third, under the same contract: canonical mode only, membership only, no legacy row, undone by the ordinary undo.
   assert.deepEqual(direct, ['canonical-person-name-link.js', 'canonical-person-owner-commands.js', 'person-duplicate-sweep.js']);
+  // AIR-1311: the default-off backlog run is the linker's second runtime caller, with the same guards, ledger and undo.
   // The C1 credits step is the name link's runtime caller (the linker itself writes only in canonical mode), so the walk stops there as it does at the Person lane.
   const reached = new Set(), queue = [...direct];
   while (queue.length) { const name = queue.shift(); if (reached.has(name)) continue; reached.add(name); if (name === 'person-enrichment-lane.js' || name === 'catalog-enrichment-producer.js') continue; queue.push(...importers(name)); }
-  assert.deepEqual([...reached].sort(), ['canonical-person-name-link.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-preview.js', 'catalog-enrichment-producer.js', 'person-duplicate-sweep.js', 'person-enrichment-lane.js'], 'a shadow-only writer (the S6a owner preview only reads and, on a confirmed command, calls the editor) reachable outside the O4 lane needs its projection/rollback contract first');
+  assert.deepEqual([...reached].sort(), ['canonical-person-name-link.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-preview.js', 'catalog-enrichment-producer.js', 'person-duplicate-sweep.js', 'person-enrichment-lane.js', 'person-name-link-backlog.js'], 'a shadow-only writer (the S6a owner preview only reads and, on a confirmed command, calls the editor) reachable outside the O4 lane needs its projection/rollback contract first');
 }
 
 // ---- the count+sum CAS rests on the revision-writer invariant: no runtime or production writer deletes, lowers or replaces a canonical_revision row ----
