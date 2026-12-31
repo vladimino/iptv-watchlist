@@ -242,6 +242,14 @@ assert.equal(sha(),after,'the reads left the database byte for byte unchanged');
  const held=NOW;
  const rareRefusal=await call('watchlist_get',{rare:true});
  assert.equal(rareRefusal.refused?.error,'filter_unavailable',JSON.stringify(rareRefusal));
+ // Both searches refuse with the reason, never an empty list: the schema is absent here.
+ const refusedBoth=async reason=>{
+  for(const [name,args] of [['programme_search',{after:'21:00',rare:true}],['film_search',{rare:true}]]){
+   const answer=await call(name,args);
+   assert.deepEqual([answer.refused?.error,answer.refused?.unavailable],['filter_unavailable',[{kind:'filter',facet:'rare',capability:'unavailable',reason}]],name+' '+JSON.stringify(answer));
+  }
+ };
+ await refusedBoth('schema_absent');
  assert.doesNotMatch(JSON.stringify([await call('watchlist_get'),await call('programme_search',{after:'21:00'})]),/rarity/);
  assert.equal((await call('film_get',{filmId:F[0],sections:['rarity']})).sections.rarity.status,'unknown');
  const today=madridDayKey(NOW),stamp=new RealDate(NOW).toISOString();
@@ -257,6 +265,30 @@ assert.equal(sha(),after,'the reads left the database byte for byte unchanged');
  assert.deepEqual((await call('watchlist_get',{rare:true})).films.map(item=>item.filmId).sort(),[F[1],F[2]],'a member with six days is left out before the page');
  assert.equal((await call('programme_search',{after:'21:00'})).shows[0].film.rarity.status,'rare');
  assert.equal((await call('film_get',{filmId:F[0],sections:['rarity']})).sections.rarity.status,'not_rare');
+ // programme_search: cut before the page, paged without a gap, combined with the other filters; F[2] is made not rare.
+ d1Standin(file).sql(`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day,rare_from) VALUES (${q(F[2])},'${JSON.stringify([1,2,3,4,5,6].map(n=>addDays(today,-n)))}','${addDays(today,-1)}','${addDays(today,54)}');`);
+ const films=async args=>listed(await call('programme_search',{after:'21:00',...args})).map(row=>row[1]);
+ assert.deepEqual(await films({rare:true}),[F[1],F[3]]);
+ assert.deepEqual(await films({rare:false}),[F[1],F[2],F[3]]);
+ assert.deepEqual(await films({rare:true,watched:false,channels:['ch2']}),[F[3]]);
+ const first=await call('programme_search',{after:'21:00',rare:true,limit:1});
+ const second=await call('programme_search',{after:'21:00',rare:true,limit:1,cursor:first.nextCursor});
+ assert.deepEqual([first.total,first.shows[0].film.filmId,second.shows[0].film.filmId,second.nextCursor],[2,F[1],F[3],null]);
+ assert.equal((await call('programme_search',{after:'21:00',limit:1,cursor:first.nextCursor})).refused.error,'invalid_arguments','the cursor belongs to the rare query');
+ assert.equal((await call('programme_search',{rare:'1'})).refused.error,'invalid_arguments');
+ // film_search: rare and in the programme (the «Редкие гости» switch of /films), by keyset pages.
+ const found=[];let cursor;
+ do{const page=await call('film_search',{rare:true,limit:1,...(cursor?{cursor}:{})});assert.equal(page.refused,undefined,JSON.stringify(page));assert.ok(page.items.length<=1);found.push(...page.items.map(item=>item.filmId));cursor=page.next;}while(cursor);
+ assert.deepEqual(found.sort(),[F[1],F[3]]);
+ assert.deepEqual((await call('film_search',{rare:true,watched:false})).items.map(item=>item.filmId),[F[3]]);
+ assert.deepEqual((await call('film_search',{rare:true,q:'зимний'})).items,[],'F[0] is not rare');
+ assert.match((await call('film_search',{rare:true,q:'tmdb:1001'})).refused?.text??'',/takes no rare filter/);
+ assert.match((await call('film_search',{rare:'yes'})).refused?.text??'',/must be true or false/);
+ assert.equal((await call('film_search',{})).items.length,4,'without the filter every Film');
+ // A stale projection refuses both and leaves the unfiltered reads.
+ d1Standin(file).sql("UPDATE film_airing_rarity_state SET last_success_at='2020-01-01T00:00:00.000Z';");
+ await refusedBoth('maintenance_late');
+ assert.equal((await films({})).length,3);
  NOW=held;
 }
 

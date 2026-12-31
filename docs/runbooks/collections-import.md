@@ -11,7 +11,7 @@ Operates the [import](../reference/api/collections.md#import) of [ADR 0321](../a
 
 ## Run
 
-1. `admin_preview {action:"collection_import", collectionId}`, then `admin_execute` `confirm` with `collectionImportKey`, `collectionSource` and `collectionItems`, then `run`.
+1. `admin_preview {action:"collection_import", collectionId}`, then `admin_execute` `confirm` with `collectionImportKey`, `collectionSource` and `collectionItems`, then `run`. `run` takes only `action`, `step` and the `confirmation` object `confirm` returned, unchanged: not the items again. A refused confirmation writes nothing and its `reason` names the wrong fields ([rules](../reference/api/admin-actions.md#mcp-admin_preview-and-admin_execute)).
 2. Repeat `run` while `import.state` is `open`. One `run` takes [as many steps as fit](../reference/api/collections.md#run-of-several-steps) and answers `counts`, `remaining` and `next`.
 3. A confirmation expires after one hour. Confirm again with the same key and items to continue.
 4. Do not leave an import open: the hourly sweep closes one that is idle for 24 hours with items still pending, and a closed import is not resumed. Import what is left under a new `importKey`.
