@@ -105,6 +105,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1318 / ADR 0333 decisions 1-15, detach and undo through the built Worker: append-only evidence, immediate fix of the airing and history, publication and catch-up, completed read, Discovery's occupied airing, cache keys."
  },
+ "airing-choice.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decisions 7-15, choosing a Film of the catalogue through the built Worker: the picker's exclusions, the owner row and its key, readers and Finds, publication from the scan's slot, catch-up, history and undo."
+ },
  "migration-0125-airing-correction.mjs": {
   "suite": "core",
   "note": "AIR-1318 / ADR 0333. Numbered 0125: refusals, existing objects unchanged, append-only press record, bounded context, D1 engine."

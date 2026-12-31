@@ -145,7 +145,8 @@ writeAtomic('dist/server/index.js',[
  // AIR-1272 / ADR 0322: the shared rarity rules and the one rarity reader of the API and MCP answers.
  scopedImports('src/airing-rarity.js','AiringRarity','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
  // ADR 0333: the owner's correction of the title match of one airing; publication, the completed read and Discovery reach it late by name.
- scopedImports('src/airing-correction.js','AiringCorrection','const {airingTablesPresent}=AiringContext;\nconst {rarityTablesPresent}=AiringRarity;'),
+ scopedImports('src/airing-choice.js','AiringChoice'),
+ scopedImports('src/airing-correction.js','AiringCorrection','const {airingTablesPresent}=AiringContext;\nconst {rarityTablesPresent}=AiringRarity;\nconst {memberLids,offeredFilms,presentableFilms}=AiringChoice;'),
  scopedImports('src/airing-rarity-read.js','AiringRarityRead','const {database}=FilmPersonAuthority;\n'+
   'const {RARITY_ARCHIVE_MS,RARITY_KEPT_DAYS,RARITY_MAX_DAYS,RARITY_WINDOW_DAYS,parseDays,rareFilterSql,readFilmRarity,readRarityReliability,windowFirstDay}=AiringRarity;'),
 // ADR 0311 (AIR-1195): the removed Films, read by search, the film page and the merge.
@@ -928,7 +929,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
- scopedImports('src/guide-route.js','GuideRoute','const {airingTablesPresent}=AiringContext;\nconst {TITLE_MATCH_BASES}=AiringCorrection;\nconst {rareFilmsOf,rarityFilter}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+ scopedImports('src/guide-route.js','GuideRoute','const {airingTablesPresent}=AiringContext;\nconst {REMOVABLE_BASES}=AiringCorrection;\nconst {rareFilmsOf,rarityFilter}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
   'const {guideFilmCards}=PersonPageRoute;\n'+
   'const {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities}=PersonFilmFacts;\n'+
   'const {readSnapshot}=EpgChannelD1;'),

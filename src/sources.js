@@ -521,6 +521,8 @@ async function scanEPG(stream,watchlist,now,options={}){
  const UNKNOWN_POLICY={policy:'known_only',basis:'unknown'};
  // ADR 0333: collected only when the caller asks, and returned apart from `films`, so the context never enters the programme document.
  const airingContext=options?.airingContext?[]:null;
+ // ADR 0333 decision 8: the programmes of an airing with a live answer of the owner, whatever title matching decides for them (`options.correctionWatch`).
+ const correctionSlots=options?.correctionWatch?new Map():null;
  const policyCounts={inWindow:0,filteredDenyAll:0,skippedKnownOnly:0,discoveryEligible:0,unclassified:0};
  const index=new Map();for(const film of watchlist){for(const title of new Set([...(film.catalogOnly?[film.title,film.original]:[]),...(film.aliases||[film.original]),...(film.movieTitles||[])].map(norm))){if(!title)continue;if(!index.has(title))index.set(title,[]);index.get(title).push(film);}}
  // The ordinal form is only allowed against a catalog: an empty or unavailable catalog would make every stem look unknown and must not permit a screen.
@@ -540,6 +542,7 @@ async function scanEPG(stream,watchlist,now,options={}){
  let channelPolicy='discover';
  if(policies){policyCounts.inWindow++;const found=policies.get(channelId)||UNKNOWN_POLICY;channelPolicy=found.policy;if(!degraded&&(found.basis==='unknown'||found.basis==='unclassified'))policyCounts.unclassified++;if(channelPolicy==='deny_all'){policyCounts.filteredDenyAll++;continue;}if(channelPolicy==='discover')policyCounts.discoveryEligible++;}
  const title=field(xml,'title'),parts=epgTitleParts(title),titleYear=parts.year,key=parts.normalizedTitle,candidates=index.get(key)||[];const duration=(endAt-startAt)/60000;
+ if(correctionSlots&&options.correctionWatch(channelId,startAt,title))correctionSlots.set(channelId+':'+startAt,{channelId,channel,start:startAt,end:endAt,epgTitle:title});
  let decision=knownSlotDecision(candidates,titleYear,duration);
  if(decision.films.length===1&&decision.films[0].catalogOnly&&!movieTitleKeys(decision.films[0]).has(key))decision={films:[],reason:'alias_without_movie_provenance'};
  const valid=decision.films;
@@ -571,7 +574,7 @@ async function scanEPG(stream,watchlist,now,options={}){
  // "<Title> S-EE": only a stem that repeats in this very scan, with a placeholder description and a short valid duration (serialDashEpisodes), leaves discovery.
  for(const key of serialDashEpisodes(dashInfo,discovery)){discovery.delete(key);filteredNonMovies.add(key);if(!serialFiltered.has('dash_season_episode'))serialFiltered.set('dash_season_episode',new Set());serialFiltered.get('dash_season_episode').add(key);}
  const policyChannels=policies?channelPolicyCounts(coverage,declared,policies,degraded,boundaryDeclared):{channels:null,newChannels:[],lateDeclared:0};
- return {films:[...matched.values()],coverage:[...coverage.values()],discovery:[...discovery.values()],stats:{scanned,retained:kept,epgStart:min,epgEnd:max,bytes,uncertain:uncertain.size,identityCollision,duplicate_slot:conflictedSlots.size,discoveryCandidates:discovery.size,rawCandidates:rawDiscovery.size,filteredNonMovies:filteredNonMovies.size,serialFiltered:Object.fromEntries([...serialFiltered].map(([reason,keys])=>[reason,keys.size])),policyMode:mode,...(policies?{policy:{applied:true,mode,...policyCounts,lateDeclared:policyChannels.lateDeclared,channels:policyChannels.channels}}:{})},newChannels:policyChannels.newChannels,uncertain:[...uncertain.values(),...conflictedSlots.values()].slice(0,100),...(airingContext?{airingContext:airingContext.filter(row=>!conflictedSlots.has(row.channelId+':'+row.start))}:{})};
+ return {films:[...matched.values()],coverage:[...coverage.values()],discovery:[...discovery.values()],stats:{scanned,retained:kept,epgStart:min,epgEnd:max,bytes,uncertain:uncertain.size,identityCollision,duplicate_slot:conflictedSlots.size,discoveryCandidates:discovery.size,rawCandidates:rawDiscovery.size,filteredNonMovies:filteredNonMovies.size,serialFiltered:Object.fromEntries([...serialFiltered].map(([reason,keys])=>[reason,keys.size])),policyMode:mode,...(policies?{policy:{applied:true,mode,...policyCounts,lateDeclared:policyChannels.lateDeclared,channels:policyChannels.channels}}:{})},newChannels:policyChannels.newChannels,uncertain:[...uncertain.values(),...conflictedSlots.values()].slice(0,100),...(airingContext?{airingContext:airingContext.filter(row=>!conflictedSlots.has(row.channelId+':'+row.start))}:{}),...(correctionSlots?.size?{correctionSlots:[...correctionSlots].filter(([slot])=>!conflictedSlots.has(slot)).map(([,row])=>row)}:{})};
 }
 
 // Per-channel counters by effective policy over the channels the feed DECLARES (<channel>) plus any channel it schedules without a declaration. `new` = a declared id the pinned

@@ -141,9 +141,10 @@ const GuidePage = (() => {
   const expanded = new Set();
   let scenarios = null, applying = 0;
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
-  // ADR 0333: the one press «Не тот фильм» that can still be undone: {show, title, requestId, state, press, undoId, focus}. No list of past answers.
-  const CORRECTION_URL = '/api/airing-correction';
-  let correction = null;
+  // ADR 0333: the one press «Не тот фильм» that can still be undone, and the Film chosen after it: {show, title, requestId, state, press, undoId, focus, query, found, choice}.
+  // `choice` is {filmId, title, requestId, press, undoId}. No list of past answers.
+  const CORRECTION_URL = '/api/airing-correction', PICK_MIN = 2, PICK_DELAY_MS = 300;
+  let correction = null, pickTimer = null, pickTurn = 0;
   // ADR 0294: `favourites` is meaningful only while `favouritesState` is 'ready'. `choosing` is true while the default channel waits for the first answer.
   let favourites = new Set(), favouritesState = 'loading', favouritesTurn = 0, saving = false, saveFailed = null, choosing = false;
 
@@ -592,14 +593,90 @@ const GuidePage = (() => {
     }
     if (answer.press) await reread();
   }
+  // The catalogue title search of the choice; an answer to an older query is dropped.
+  async function searchFilms(press) {
+    const turn = ++pickTurn, query = press.query.trim();
+    let found;
+    try {
+      const response = await fetch(CORRECTION_URL + '/films?q=' + encodeURIComponent(query), {headers: {Accept: 'application/json'}});
+      const answer = await response.json();
+      found = response.ok && Array.isArray(answer.films) ? {films: answer.films, more: !!answer.more} : {failed: true};
+    } catch {found = {failed: true};}
+    if (turn !== pickTurn || correction !== press) return;
+    press.found = found;
+    dress();
+  }
+  function type(press, value) {
+    press.query = value;
+    press.error = null;
+    clearTimeout(pickTimer);
+    pickTurn++;
+    const enough = value.trim().length >= PICK_MIN;
+    press.found = enough ? {searching: true} : null;
+    if (enough) pickTimer = setTimeout(() => searchFilms(press), PICK_DELAY_MS);
+    dress();
+  }
+  const REFUSED = {film_not_offered: 'Этот фильм выбрать нельзя.', airing_gone: 'Программа уже изменилась: фильм не выбран.',
+    press_superseded: 'Программа уже изменилась: фильм не выбран.', press_undone: 'Программа уже изменилась: фильм не выбран.'};
+  // One tap, no confirmation. A repeat of the same Film keeps its request id.
+  async function choose(press, filmId, title) {
+    if (press.state !== 'picking') return;
+    if (press.choice?.filmId !== filmId) press.choice = {filmId, title, requestId: crypto.randomUUID()};
+    press.state = 'choosing';
+    press.error = null;
+    paint();
+    const answer = await postCorrection({action: 'choose', requestId: press.choice.requestId, press: press.press, filmId});
+    if (correction !== press) return reread();
+    if (answer.press) {press.state = 'chosen'; press.choice.press = answer.press;}
+    else {press.state = 'picking'; press.error = REFUSED[answer.code] || 'Не удалось выбрать фильм.';}
+    press.focus = true;
+    paint();
+    if (answer.press) await reread();
+  }
+  // Back to the detached airing: it can be given another Film, or the detach undone.
+  async function unchoose(press) {
+    press.state = 'unchoosing';
+    press.choice.undoId ??= crypto.randomUUID();
+    paint();
+    const answer = await postCorrection({action: 'undo', requestId: press.choice.undoId, press: press.choice.press});
+    if (correction === press) {
+      if (answer.press) {press.state = 'done'; press.choice = null;}
+      else press.state = 'unchoose_failed';
+      press.focus = true;
+      paint();
+    }
+    if (answer.press) await reread();
+  }
+  function pickResults() {
+    const {found, error, query} = correction, note = text => `<p class="guide-pick-note">${text}</p>`;
+    const failed = error ? note(escape(error)) : '';
+    if (!found) return failed + note('Введите название фильма из каталога');
+    if (found.searching) return failed + note('Ищем…');
+    if (found.failed) return failed + note('Поиск не удался');
+    if (!found.films.length) return failed + note(found.more ? 'Уточните название' : `В каталоге нет подходящего фильма по запросу «${escape(query.trim())}»`);
+    const busy = correction.state === 'choosing' ? ' disabled' : '';
+    return failed + found.films.map(film => {
+      const facts = [film.year, film.originalTitle !== film.title ? film.originalTitle : null].filter(Boolean).join(' · ');
+      return `<button type="button" class="guide-pick-film" data-guide-film="${escape(film.filmId)}" data-title="${escape(film.year ? `${film.title} (${film.year})` : film.title)}"${busy}><b>${escape(film.title)}</b>${facts ? ` <span>${escape(facts)}</span>` : ''}</button>`;
+    }).join('') + (found.more ? note('Показаны не все совпадения: уточните название') : '');
+  }
   function correctionBlock() {
     if (!correction || correction.state === 'sending' || correction.show.channelId !== channel) return null;
-    const {state, show, title} = correction;
-    const of = `${madrid(show.start, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}${title ? ` от фильма «${title}»` : ''}`;
+    const {state, show, title, choice} = correction;
+    const time = madrid(show.start, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    const of = `${time}${title ? ` от фильма «${title}»` : ''}`, to = choice?.title ? ` фильма «${choice.title}»` : ' выбранного фильма';
+    const picking = state === 'picking' || state === 'choosing';
     const text = {done: `Показ ${of} отвязан.`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
-      undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`}[state];
-    const action = state === 'done' || state === 'undo_failed' ? ['data-guide-undo', 'Отменить'] : state === 'failed' ? ['data-guide-resend', 'Повторить'] : null;
-    return block('correction', `<div class="guide-note guide-correction${state === 'done' || state === 'undoing' ? '' : ' guide-warning'}" role="status"><span>${escape(text)}</span>${action ? `<button type="button" class="catalog-button" ${action[0]}>${action[1]}</button>` : ''}</div>`);
+      undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`, picking: `Показ ${of} отвязан. Какой это фильм?`,
+      choosing: `Привязываем показ ${time}…`, chosen: `Показ ${time} теперь у${to}.`, unchoosing: `Отменяем выбор${to}…`, unchoose_failed: `Не удалось отменить выбор${to}.`}[state];
+    const button = (name, label) => `<button type="button" class="catalog-button" ${name}>${label}</button>`;
+    const actions = state === 'done' ? button('data-guide-pick', 'Выбрать фильм') + button('data-guide-undo', 'Отменить')
+      : state === 'undo_failed' || state === 'picking' ? button('data-guide-undo', 'Отменить')
+      : state === 'chosen' || state === 'unchoose_failed' ? button('data-guide-unchoose', 'Отменить')
+      : state === 'failed' ? button('data-guide-resend', 'Повторить') : '';
+    const calm = ['done', 'undoing', 'picking', 'choosing', 'chosen', 'unchoosing'].includes(state);
+    const picker = picking ? '<div class="guide-pick"><input type="search" class="guide-pick-input" data-guide-focus maxlength="100" autocomplete="off" placeholder="Название фильма" aria-label="Название правильного фильма"><div class="guide-pick-results" aria-live="polite"></div></div>' : '';
+    return block('correction', `<div class="guide-note guide-correction${calm ? '' : ' guide-warning'}" role="status"><span>${escape(text)}</span>${actions ? `<div class="guide-correction-actions">${actions}</div>` : ''}${picker}</div>`);
   }
 
   const block = (key, html) => [key, html];
@@ -635,8 +712,8 @@ const GuidePage = (() => {
     let day = null;
     for (let i = from; i < to; i++) {
       const show = current[i], key = M.idOf(show);
-      // Where the detached show was.
-      if (pressed && M.compare(show, correction.show) > 0) {blocks.push(pressed); pressed = null;}
+      // Where the detached show was; above the card of the chosen Film.
+      if (pressed && (M.compare(show, correction.show) > 0 || correction.state === 'chosen' && show.start === correction.show.start)) {blocks.push(pressed); pressed = null;}
       if (dayKey(show.start) !== day) {
         day = dayKey(show.start);
         blocks.push(block('day' + day, `<h3 class="guide-day"><span>${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</span></h3>`));
@@ -658,6 +735,13 @@ const GuidePage = (() => {
       const wrong = item.querySelector('[data-guide-wrong]');
       if (wrong) wrong.disabled = correction?.state === 'sending' && M.idOf(correction.show) === item.dataset.key;
     }
+    // The picker keeps its input node while the results under it change.
+    const results = root.querySelector('.guide-pick-results');
+    if (results && correction) {
+      const input = root.querySelector('.guide-pick-input'), html = pickResults();
+      if (input && !input.value && correction.query) input.value = correction.query;
+      if (results.guideHtml !== html) {results.innerHTML = html; results.guideHtml = html;}
+    }
     for (const bar of root.querySelectorAll('[data-guide-progress]')) {
       const start = Number(bar.dataset.start), end = Number(bar.dataset.end);
       bar.firstElementChild.style.width = Math.min(100, Math.max(0, (now() - start) / (end - start) * 100)) + '%';
@@ -678,10 +762,10 @@ const GuidePage = (() => {
     }
     paintChannels();
     paintWindow();
-    // A repaint that moves the answer of a press would drop the focus from its action.
-    const focused = $('.guide-correction')?.contains(document.activeElement);
+    // A repaint that moves the answer of a press would drop the focus from its action or its input.
+    const focused = $('.guide-correction')?.contains(document.activeElement) ? document.activeElement : null;
     reconcile($('.guide-feed'), feedBlocks());
-    if (focused && correction) correction.focus = true;
+    if (focused && correction && document.activeElement !== focused) correction.focus = true;
     dress();
     if (restore && index && !gap() && !choosing) {
       if (restore.anchor) place(restore.anchor);
@@ -698,7 +782,7 @@ const GuidePage = (() => {
       correction.focus = false;
       release();
       answer.scrollIntoView({block: 'nearest'});
-      answer.querySelector('button')?.focus({preventScroll: true});
+      (answer.querySelector('[data-guide-focus]') || answer.querySelector('button'))?.focus({preventScroll: true});
     }
     arm();
   }
@@ -780,10 +864,16 @@ const GuidePage = (() => {
       if (correction?.state === 'sending') return;
       release();
       const item = wrong.closest('.guide-item'), show = {start: Number(item.dataset.start), channelId: item.dataset.channelId, filmId: item.dataset.filmId};
+      clearTimeout(pickTimer);
+      pickTurn++;
       detach({show, title: (card => card?.title || card?.originalTitle || '')(cards.get(show.filmId) || stale.get(show.filmId)), requestId: crypto.randomUUID()});
       return;
     }
     if (target.closest?.('[data-guide-undo]')) {undo(correction); return;}
+    if (target.closest?.('[data-guide-pick]')) {release(); Object.assign(correction, {state: 'picking', query: '', found: null, error: null, focus: true}); paint(); return;}
+    const picked = target.closest?.('[data-guide-film]');
+    if (picked) {choose(correction, picked.dataset.guideFilm, picked.dataset.title); return;}
+    if (target.closest?.('[data-guide-unchoose]')) {unchoose(correction); return;}
     if (target.closest?.('[data-guide-resend]')) {detach(correction); return;}
     if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}
@@ -943,6 +1033,7 @@ const GuidePage = (() => {
       {page: 'guide', getQuery: scenarioQuery, apply: applyScenario, isCurrent: isScenario, note: 'Сохраняет фильтры и выбранный канал'});
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
+    root.addEventListener('input', event => {if (correction && event.target.classList?.contains('guide-pick-input')) type(correction, event.target.value);});
   }
   function listen() {
     if (listening) return;
@@ -1005,6 +1096,7 @@ const GuidePage = (() => {
     applying++;
     active = false;
     correction = null;
+    clearTimeout(pickTimer);
     clearTimeout(timer);
     clearTimeout(saveTimer);
     restore = null;
