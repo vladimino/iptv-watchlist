@@ -73,7 +73,7 @@ Implementation in AIR-484 with its own independent review and a natural-run acce
 
 ## Amendment of 2026-12-31: the previous day's unfinished run without a claim
 
-**Status:** **Proposed** (2026-12-31, [AIR-1307](https://trello.com/c/JgvIqawa)). The product intent (such a run must be recovered between Madrid midnight and 17:00) was stated by the owner on 2026-12-31; this wording has no ADR decision yet, so the implementation must not merge before one.
+**Status:** **Accepted** 2026-12-31 (option: the amendment as proposed; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2654#issuecomment-8253336634); [AIR-1307](https://trello.com/c/JgvIqawa)).
 
 **Changes** the last-but-one sentence of decision 5 ("Any other instance with a rolled day still stops"). Everything else is unchanged.
 
