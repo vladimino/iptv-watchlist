@@ -127,9 +127,9 @@ const reports={
   const live=num(0,24),history=num(1,24);
   const w=world();
   const liveIds=Array.from({length:live},(_,i)=>1000+i),historyIds=Array.from({length:history},(_,i)=>5000+i);
-  // history Films are seeded as the historical widening would hold them: a c3a membership and the anchor-check marker; live Films arrive as rated admissions
+  // history Films are seeded as the historical widening would hold them: the anchor-check marker; live Films arrive as rated admissions
   assert.equal(sqlite(w.file,[...liveIds,...historyIds].map(filmSql).join('')+'DELETE FROM enrichment_signal;'+activate(['rated','c3a'])+liveIds.map(signal).join('')
-   +historyIds.map(id=>`INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${id}','c3a','${T}','h${id}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) VALUES ('film:tmdb:${id}','film','*',0,'active','check_anchors','${T}','${T}',0);`).join('')).status,0);
+   +historyIds.map(id=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) VALUES ('film:tmdb:${id}','film','*',0,'active','check_anchors','${T}','${T}',0);`).join('')).status,0);
   const up=upstream(12);
   const doneAt=new Map();
   const cap=5;
@@ -193,11 +193,11 @@ const reports={
  async populated(){
   const films=num(0,20000);
   const w=world();
-  // Films with a tmdb anchor, a member row and the runnable part rows; 10% are due now, 20% are backed off in the future, the rest are complete
+  // Films with a tmdb anchor and the runnable part rows; 10% are due now, 20% are backed off in the future, the rest are complete
   const chunk=2000;
   for(let start=0;start<films;start+=chunk){
    const part=Array.from({length:Math.min(chunk,films-start)},(_,i)=>start+i);
-   const dml=part.map(i=>{const id=100000+i;const status=i%10===0?'due':i%5===1?'due':'complete';const retry=i%5===1?"'2099-01-01T00:00:00.000Z'":'NULL';return `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${id}','${i%7===0?'c3a':'rated'}','${T}','k${id}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${id}','core','tmdb',0,'${status}','${i%7===0?'history':'live'}',${status==='due'?retry:'NULL'},'2026-11-0${1+(i%9)}T00:00:00.000Z','${T}');`;}).join('');
+   const dml=part.map(i=>{const id=100000+i;const status=i%10===0?'due':i%5===1?'due':'complete';const retry=i%5===1?"'2099-01-01T00:00:00.000Z'":'NULL';return `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${id}','core','tmdb',0,'${status}','${i%7===0?'history':'live'}',${status==='due'?retry:'NULL'},'2026-11-0${1+(i%9)}T00:00:00.000Z','${T}');`;}).join('');
    assert.equal(sqlite(w.file,(start===0?'BEGIN;':'BEGIN;')+dml+'COMMIT;').status,0);
   }
   assert.equal(sqlite(w.file,activate(['rated','c3a'])).status,0);
