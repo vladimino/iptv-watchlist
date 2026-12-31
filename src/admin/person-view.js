@@ -53,6 +53,11 @@ function adminPersonHeading(person) {
 }
 
 // A row of the canonical Person search: one line, name and role. Every row is one canonical person.id; a typed verdict without a Person is a row with no link and no competing id.
+// «2 фильма»: what tells two People of one name apart.
+function adminPersonFilmCount(count) {
+  const tail = count % 100, last = count % 10;
+  return count + ' ' + (tail > 10 && tail < 20 ? 'фильмов' : last === 1 ? 'фильм' : last > 1 && last < 5 ? 'фильма' : 'фильмов');
+}
 function adminPersonHit(row, state) {
   if (!row.id) {
     const verdictText = ADMIN_PERSON_VERDICT_TEXT[row.verdict] || ADMIN_PERSON_VERDICT_TEXT.unavailable;
@@ -61,7 +66,7 @@ function adminPersonHit(row, state) {
   }
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
-  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row), row.gender);
+  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row), row.gender, row.films);
 }
 // A hit on a former name is never shown as a normal match (ADR 0270): one quiet line under the name.
 function adminPersonFormerName(row) {
@@ -69,8 +74,8 @@ function adminPersonFormerName(row) {
   const term = row.matched && row.matched.term;
   return `<small class="pl-former">совпало с прежним именем${term ? ' «' + adminEscape(term) + '»' : ''}</small>`;
 }
-function adminPersonRowLink(id, href, current, name, roles, former = '', gender) {
-  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${adminPersonRoles(roles, gender)}</span></a>`;
+function adminPersonRowLink(id, href, current, name, roles, former = '', gender, films) {
+  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${[adminPersonRoles(roles, gender), Number.isInteger(films) ? adminPersonFilmCount(films) : ''].filter(Boolean).join(' · ')}</span></a>`;
 }
 
 function adminPersonUnavailable(group) {

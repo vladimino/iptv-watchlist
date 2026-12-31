@@ -55,7 +55,7 @@ await settle();
 assert.equal(listReads, 1, 'a search and coming back read nothing again');
 assert.equal(listHost.hidden, false);
 assert.match(listHost.innerHTML, /Возможные дубли/);
-assert.match(listHost.innerHTML, /<span class="pl-name">John Doe<\/span><span class="pl-role">актёр<\/span>/, 'one name when both are the same');
+assert.match(listHost.innerHTML, /<span class="pl-name">John Doe<\/span><span class="pl-role">актёр · 1 фильм · 1 фильм<\/span>/, 'one name when both are the same');
 assert.match(listHost.innerHTML, /<span class="pl-name">Джейн Роу · Jane Roe<\/span>/, 'both names when they differ');
 await api.adminDuplicatesClick({target: {closest: selector => (selector === '[data-duplicate]' ? {getAttribute: name => ({'data-duplicate': LB, 'data-duplicate-partner': TMDB})[name]} : null)}});
 assert.deepEqual(opened, [[LB, TMDB]]);

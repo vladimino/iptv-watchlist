@@ -3,6 +3,7 @@
 import {many} from './film-person-authority.js';
 import {isNativeRow, nativeKeyOf} from './canonical-person-key.js';
 import {PersonSearchIndex} from './person-search-index-access.js';
+import {normalizeFilmSearchText} from './domain/film-search.js';
 import {AUTO_NAME_MASK, ORIGINAL_NAME_MASK, MERGE_PERSON_CAP, NAMESAKE_PAGE, PERSON_NAMESAKE_CAP} from './domain/canonical-person-membership.js';
 
 export const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
@@ -26,6 +27,9 @@ export async function readDifferentPersonPairs(db, ids) {
   }
   return {pairs: found, ids: current};
 }
+// TMDB's own `original_name` of a member record (kind `original_name`, AIR-1013). The `original` of the search index is derived from the credit names and prefers a Cyrillic one, so it is only the fallback.
+const SOURCE_ORIGINALS = 'SELECT r.person_id AS person_id,a.value AS value ' + OF_RECORDS + " CROSS JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='original_name'";
+const CYRILLIC = /\p{Script=Cyrillic}/u;
 // -> {persons, dismissed, natives: Map(id -> Map(scheme -> Set(value))), heldElsewhere(ids, keys)}
 export async function readSameFilmFacts(db, ids) {
   const records = await pagedRows(db, ids, list => many(db, 'SELECT r.person_id AS person_id,r.record_id AS record_id ' + OF_RECORDS, [list]));
@@ -61,6 +65,12 @@ export async function readSameFilmFacts(db, ids) {
     if (mask & AUTO_NAME_MASK && !crowded.has(row.term)) person.names.push(row.term);
     if (mask & ORIGINAL_NAME_MASK) person.originals.push(row.term);
   }
+  const sourced = new Map();
+  for (const row of await pagedRows(db, ids, list => many(db, SOURCE_ORIGINALS, [list]))) {
+    const value = CYRILLIC.test(row.value) ? '' : normalizeFilmSearchText(row.value);
+    if (value) sourced.set(row.person_id, (sourced.get(row.person_id) || new Set()).add(value));
+  }
+  for (const [id, values] of sourced) persons.get(id).originals = [...values];
   for (const row of films) persons.get(row.person_id).films.push(row.film_id);
   // Who else holds a bridge key of these People: by a trusted row of that key or by a native record of it.
   const holders = new Map();

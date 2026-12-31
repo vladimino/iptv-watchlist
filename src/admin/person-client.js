@@ -21,7 +21,7 @@ function adminPersonCard(item){
  return {
   id:item.personId,name,nameState:item.nameState||'resolved',nameTier:item.nameTier||null,nameFallback:fallback,nameConflict:item.nameConflict&&Array.isArray(item.nameConflict.candidates)?item.nameConflict.candidates:null,
   originalName:item.originalName??null,roles:Array.isArray(item.roles)?item.roles:[],...(item.gender?{gender:item.gender}:{}),matched:item.matched&&typeof item.matched==='object'?item.matched:null,matchedStale:item.matchedStale===true,
-  indexed:item.indexed||null,
+  indexed:item.indexed||null,...(Number.isInteger(item.films)?{films:item.films}:{}),
  };
 }
 // One result item as a page row. A Person row has a `personId` and a link; a typed identity verdict without a Person is a row with no link and no competing id (an ambiguous key never names its holders).
