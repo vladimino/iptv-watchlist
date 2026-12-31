@@ -2422,17 +2422,29 @@ async function storedFooterIndex(env){
  return {...answer,summary:known?{computedAt:stored.computedAt,stale:stored.stale,profileVersion:stored.profileVersion,previousProfile:Number.isInteger(profile?.version)&&Number.isInteger(stored.profileVersion)?profile.version!==stored.profileVersion:null}:{computedAt:null,stale:null,profileVersion:null,previousProfile:null}};
 }
 // ADR 0315 decision 3: the only writer of the summary, run by the scheduled handler. It counts with the footer's own `part=index` computation; anything unread keeps the previous row and its time.
-async function refreshDisplayCounts(env,{now=Date.now()}={}){
+// AIR-1315: an unread or failed computation is made once more after a pause: it starts right after the heavy queue census and met an overloaded D1.
+async function refreshDisplayCounts(env,{now=Date.now(),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  if(typeof DisplayCounts==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return {written:false,reason:'table_absent'};
- const tally={},report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ const report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ for(let retried=false;;retried=true){
+ const tally={},again=result=>{report({...result,...(retried?{}:{retry:true})});return !retried;};
  try{
   const {collection,coverage,degraded}=await footerStatus(env,'index',false,{tally});
-  if(degraded?.length||collection?.state!=='ok'||!Number.isInteger(coverage?.confirmedFilmsTotal))return report({written:false,reason:'unread',...(degraded?.length?{degraded}:{})});
+  if(degraded?.length||collection?.state!=='ok'||!Number.isInteger(coverage?.confirmedFilmsTotal)){
+   const unread={written:false,reason:'unread',...(degraded?.length?{degraded}:{})};
+   if(!again(unread))return unread;
+  }else{
   await DisplayCounts.writeCatalogueCounts(env,{computedAt:new Date(now).toISOString(),profileVersion:tally.profileVersion,counts:{total:collection.total,watched:collection.watched,rated:collection.rated,watchlist:collection.watchlist,
    confirmedFilms:coverage.confirmedFilmsTotal,currentPredictions:coverage.currentPredictionsTotal,stalePredictions:tally.stalePredictions,noPrediction:coverage.confirmedFilmsTotal-coverage.currentPredictionsTotal-tally.stalePredictions,
    windowTotal:coverage.windowFilmsTotal,windowWithoutPrediction:coverage.windowFilmsTotal-coverage.windowCurrentPredictions,offWindowTotal:coverage.cacheOffWindowTotal,offWindowPending:coverage.pendingOffWindowTotal}});
   return report({written:true});
- }catch(error){return report({written:false,reason:'failed',error:String(error?.code||error?.message||'error').slice(0,80)});}
+  }
+ }catch(error){
+  const failed={written:false,reason:'failed',error:String(error?.code||error?.message||'error').slice(0,80)};
+  if(!again(failed))return failed;
+ }
+ await pause(DISPLAY_CENSUS_RETRY_PAUSE_MS);
+ }
 }
 // `compute` is the summary writer: it forces the computation on read and collects what only the summary stores.
 async function footerStatus(env,part=null,backlogCapped=false,compute=null){
