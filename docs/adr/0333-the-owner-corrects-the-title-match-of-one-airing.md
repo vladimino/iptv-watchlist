@@ -5,72 +5,79 @@
 **Recorded at:** 2026-12-31  
 **Approval source:** not documented  
 **Related work:** [AIR-1318](https://trello.com/c/ZkTiqyef); measurement [AIR-1229](https://trello.com/c/qvObf3jD)  
-**Supersedes:** None. Amends in part, on acceptance: [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md) (the writers of published show rows), [ADR 0298](0298-airing-history-is-one-compact-row-per-broadcast-slot.md) (history rows of a refused match are removed or replaced), [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md) (the guide says which shows are title matches)  
+**Supersedes:** None. Amends in part, on acceptance: [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md) decisions 2 to 4 (a new row provenance, a new writer of show rows, an occupied airing), [ADR 0298](0298-airing-history-is-one-compact-row-per-broadcast-slot.md) decision 5 (history rows may be removed or replaced by this owner action), [ADR 0322](0322-airing-rarity-is-a-derived-per-film-projection.md) section 5 (a single-batch history writer), [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) decision 3 (adding a missing Film without an observation), [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md) (the guide says which shows the owner can correct)  
 **Superseded by:** None
 
 ## Context
 
-The EPG scan attaches a showing to a Film by its title (`basis` `title_year`, `title_unique`, `title_duration`). Such a showing has no Discovery record, so the owner cannot correct it. The same title can mean different Films on different channels, and an original and a remake can both air on one channel.
+The EPG scan attaches a showing to a Film by its title (`basis` `title_year`, `title_unique`, `title_duration`). Such a showing has no Discovery record, so the owner cannot correct it. By the current scan only a Film of the run's Watchlist list is attached this way; a catalog-only match goes to Discovery. The stored rows were not checked for this, and the decision does not depend on it.
 
-The owner decided on 31 December 2026: the correction belongs to «Программа»; it applies to **one airing** (this channel, this time) and never to a title or a channel; the owner picks the right Film or only detaches; a later repeat may attach again; the Discovery correction is unchanged; and every press is kept, so that choosing the right version can be studied later.
-
-The published show rows keep the channel, start, end, EPG title, basis and match reason. The rest of the XMLTV record is discarded by the scan and the raw feed is not stored.
+Owner direction of 31 December 2026: the correction is made in «Программа» and applies to **one airing**, never to a title or a channel; the right Film is picked from the catalog or from TMDB, or the airing is only detached; a wrong airing may be removed or replaced in the permanent history if the previous row is kept; a chosen Film outside the Watchlist with a high prediction appears among the Finds; a press can be undone immediately, with no list of past answers; every press is kept for later study.
 
 ## Decision
 
-Two contracts with different lifetimes: the **answer** for one airing, and the **record** of a press.
+### 1. The press record
 
-### 1. The record of a press
+1. Every press and every undo appends one row to a new D1 table that refuses `UPDATE` and `DELETE`: time; channel; start and end; EPG title; basis and match reason; the refused Film; the chosen Film or a detach; the airing context of section 5, or that none was available; and the show rows of the pinned run and the history rows it removed. A retry of the same press appends nothing.
+2. The record is **evidence only** for matching. No resolver, scorer, identity claim, alias, matching rule or other airing reads it, and nothing is written to the identity evidence ledger. A matching rule built from it is a separate change with its own owner decision.
+3. It is kept indefinitely and read by an authorized read-only D1 query.
 
-1. Every press appends one row to a new D1 table that refuses `UPDATE` and `DELETE`. It holds: the time; the channel id and name; start and end; the EPG title; basis and match reason; the refused Film (`film.id` and the row's source references); the chosen Film, a detach, or a withdrawal of an earlier answer; and a copy of the airing context of section 4, or the fact that none was available. A retry that repeats the newest press of an airing appends nothing.
-2. The record is **evidence only**. No resolver, scorer, identity claim, alias list, matching rule or other airing reads it. It is not written to the identity evidence ledger. A matching rule built from these records is a separate analysed change with its own owner decision.
-3. It is kept indefinitely and read by an authorized read-only D1 query. No page or tool is added for reading it. EPG texts are provider data and stay out of the repository and logs.
+### 2. The answer of an airing
 
-### 2. The answer
+4. The answer is computed from the record, not stored again. It folds the presses of one airing that were not undone: the refused Films are all of them together (detach A, then B, does not bring A back; choosing a refused Film explicitly un-refuses it), and the newest press gives the choice or the detach. It applies while the airing can still be published (end later than 72 hours ago).
+5. **The same airing** in a later run: same channel id; the same normalized title as the scan computes it, and the same year when both state one; a start that differs from the first answered start by at most 30 minutes and by less than half the airing's length. The nearest such start wins, and an answer claims one showing. Limits: a larger shift loses the answer; a rearranged schedule that puts another broadcast of the same title at the answered time cannot be told apart.
+6. **Detach** leaves the airing without the refused Films. It does not become a Discovery observation. A title match to a Film that was not refused is shown.
+7. **Choice** replaces the title match with one row of a new provenance, `basis = 'owner'`, never `discovery`. Its storage key follows ADR 0142 decision 4: the member id for a Watchlist member, else `tmdb_<id>`, never both. Its source references and `canonical_film_id` are the chosen Film's own trusted claims. Each publication derives them again from the chosen `film.id` (redirects followed); a Film without a trusted movie id or removed from the catalog is not shown, and the refusals stay.
+8. An answer acts only over a title match or an owner row. It never creates an airing where a later run attaches nothing by title.
 
-4. The answer of an airing is computed, not stored a second time: it is the newest press that matches the airing, while the airing can still be published (end later than 72 hours ago). No second table, state or cleanup job exists. After that the press has no effect on any read or publication.
-5. **The same airing** after a sync means: same channel id, identical EPG title, and intervals that overlap by more than half of the shorter one. So a shifted start keeps the answer. A later repeat, the same title on another channel, an adjacent broadcast and a renamed programme do not match.
-6. **Detach** removes from that airing the title-matched rows of the refused Films, recognised by `film.id` or by the recorded source references. The airing then has no Film. It does not become a Discovery observation, because that would carry an answer to the whole title. If the feed later attaches a Film that was not refused, that Film is shown.
-7. **Choice** removes the title-matched rows of the airing and writes one row for the chosen Film with the airing's times, EPG title and source references. It is stored as an assigned row (`basis = 'discovery'`) so that existing readers serve it for members and non-members; its `match_reason` marks an owner answer and is never an observation key, so Discovery neither deletes it nor treats it as a record. The chosen Film is an existing catalog Film with a trusted TMDB movie id, the key that Discovery rows use.
-8. A choice is applied only over a title match or an earlier owner row of that airing. It never creates an airing: if a later sync no longer attaches anything there by title, the airing shows nothing.
+### 3. Choosing a Film
 
-### 3. Where the answer is applied
+9. The Film is a catalog Film or a TMDB movie. A Film without a current catalog record (`discovery_admission`) gets one first by the admission steps and refusals of ADR 0313, with no observation and no identity decision. So every reader can present it, and it takes the ordinary lifecycle (metadata, credits, prediction). Undo does not remove an added Film.
 
-9. **At the press**, one D1 batch appends the record and corrects the stored facts of that airing: show rows of every retained generation and the `airing_history` row. It marks the rarity projection of both Films stale. The batch writes nothing unless the published authority is `d1` and `open` and the pinned run still holds the addressed row. It moves neither the programme generation nor the Discovery generation.
-10. **At publication**, the batch that moves the pointer (and the same-run replacement) applies the live answers to the rows it has just copied, in the same transaction. A press therefore commits either before that batch, which then applies it, or after it, on the new run. No new lease is needed.
-11. **At read**, only the reads that compose showings from the sealed programme document apply the same rule to it, in the completed read. The sealed document is not rewritten. Row readers (guide, Film page, Finds, Watchlist availability, availability and prediction priority, rarity, history readers) need no filter.
-12. Withdrawing an answer appends a press. Rows removed earlier are not restored; the next publication matches the airing again.
+### 4. Where the answer is applied
 
-### 4. Airing context
+10. **At the press**, one D1 batch appends the record, removes the refused title-matched and owner rows of that airing from every retained generation and from `airing_history` (including rows captured at a shifted start), writes the owner row, puts the chosen Film into history if a history row was removed, raises the rarity `repair_epoch` and marks both Films `stale`. It is refused while `repair_run` is set, when the published authority is not `d1` and `open`, or when the pinned run no longer holds the addressed row. It moves no programme or Discovery generation.
+11. **Undo** appends a row and in the same batch removes the owner row and restores the recorded rows into the pinned run and history where the airing is free. Older generations are not restored; a later publication matches again.
+12. **At publication** (pointer move and same-run replacement) the live answers are applied to the new rows in the same transaction. The batch asserts that no press arrived since the answers were read, and replans as for any fence refusal.
+13. Discovery's conditional insert treats an airing with a live answer as occupied.
+14. **Readers.** These accept `owner` wherever they accept `discovery` as a row that serves a Film outside the sealed document: the completed programme read and its keyed form, the assigned-shows signature (prediction queue) and the Finds candidates and page, so a chosen non-Watchlist Film with a high prediction is a Find. The completed read also applies the refusals to the sealed document, which is not rewritten. Guide, by-film availability, Watchlist, notifications, rarity and history read rows whatever their basis. Film-page Discovery records, Discovery's own deletes and replay counts keep reading `discovery` only. The guide marks title-matched and owner rows as correctable, so a choice can be changed.
+15. The newest press number joins the keys of the kept assigned rows, the Finds candidates and the guide epoch, so a press shows without waiting for their hour.
 
-13. For each title-matched showing the publication keeps one bounded copy of the context that the scan would discard: the XMLTV `programme` record as received (at most 4 KiB) and the ids of the same-title candidate Films. It lives in a second new table keyed by channel and start, holds only the current programme window, is replaced by later publications and is written best-effort: it never blocks a publication. It is never part of the programme document. It exists only to be copied into a press.
-14. The scan reads title, description and categories today. Which other fields this provider sends (year, episode, credits) is not established; keeping the raw record avoids choosing in advance.
+### 5. Airing context
+
+16. The scan discards everything but title and times for a title match. From the first release, each publication keeps for those showings what the XMLTV record carries of: title, sub-title, description (bounded), categories, date (year) and episode number, plus the same-title candidate Films; at most 2 KiB each, never in the programme document. A second new table keyed by channel and start holds the current window only and writes only changed rows.
+17. Today's parser reads title, description, categories, episode number (for screening only), channel and times. Which of the other fields the provider sends is not established. The raw record is not kept.
+
+### 6. Failure
+
+18. Both tables are probed. While they are absent, nothing is offered and publication is unchanged. A press that cannot read or write them is refused whole. Publication and the completed read never fail because of this feature: unreadable answers or a failed context write are logged and skipped, and the next publication applies the answers.
 
 ## Alternatives considered
 
-- **Filtering in every reader.** About ten statements would each need the same anti-join, and history would keep the wrong Film.
-- **Reusing an existing store.** A published row cannot hold a refusal and is replaced or pruned. Discovery decisions are keyed by a title observation, which is wider than one airing. The identity evidence ledger (ADR 0213, 0215) states relations between source entities that resolvers consume, has no airing subject and no EPG context. The event history is owner-visible news. `owner_settings` is configuration. So a migration is needed.
-- **A separate table of current answers.** It would repeat the newest press and need its own cleanup.
-- **No context table: columns on show rows.** Repeats the text in every retained generation. Fetching the feed at press time is an external read of a large file, and the programme may have changed.
-- **A Film-wide, title-wide or channel-and-title rule.** Rejected by the owner.
+- **`basis = 'discovery'` for a choice.** It would break the rule that such a row has an observation key and a verified decision, and mislead the film page correction and replay coverage.
+- **Filtering in every reader.** Many anti-joins, and history would stay wrong.
+- **An existing store.** Published rows are replaced or pruned; Discovery decisions are keyed by a title observation; the identity evidence ledger (ADR 0213, 0215) is consumed by resolvers and has no airing subject; `owner_settings` is configuration. So a migration is needed.
+- **A separate current-answer table.** It repeats the record.
+- **Keeping the raw XMLTV record.** More memory in the EPG steps and more writes, without a shown need.
+- **A title, channel or channel-and-title rule.** Rejected by the owner.
 
 ## Consequences
 
-- The wrong Film loses that airing at once everywhere the rows are read, including its history. Its airing history is rewritten by an owner action, which ADR 0298 did not allow.
-- Notifications already issued are not retracted, and the episode state of the refused Film is not rewound, so its next real showing within the episode gap may not be announced as new. The chosen Film is notified by the ordinary reconciliation.
+- Notifications already issued are not retracted and the refused Film's episode state is not rewound, so its next showing within the episode gap may not be announced as new.
 - A compatibility mirror of the programme may show the earlier match until its next reconciliation.
-- Cost: a press writes one record row (at most a few KiB) and corrects a few rows. The context table holds about one row per title-matched showing of the window (about 2,000, at most about 8 MiB) and writes only changed rows. Neither is material on Workers Paid. Memory of the scan with the kept records must be measured in implementation.
+- Adding a TMDB Film needs the Discovery lease, so it can be refused as busy.
+- Cost: a few rows per press; about 2,000 context rows (at most about 4 MiB). Scan memory and daily writes are measured in implementation.
 
 ## Recovery and migration boundary
 
-One new numbered migration (two tables; the number is not reserved here) with a separate owner approval for its apply. While the tables are absent, no press is offered and publication is unchanged. After a code revert the next publication matches by title again and the records stay. Removed history rows of past airings are not restored by a revert. This ADR authorizes no production operation.
+One new numbered migration (two tables; number not reserved) whose apply needs a separate owner approval. After a code revert the next publication matches by title again; the records stay and removed history rows of past airings are not restored automatically. This ADR authorizes no production operation.
 
 ## Evidence
 
-- **Original decision:** owner answers of 31 December 2026 (card AIR-1318)
+- **Original decision:** owner answers of 31 December 2026 (card AIR-1318); acceptance not recorded
 - **Implementation:** none; design only
 - **Dated verification:** not recorded
-- **Uncertainty:** how often the provider shifts start times or edits titles between syncs, and which XMLTV fields it sends, were not measured
+- **Uncertainty:** provider start shifts and title edits, the XMLTV fields sent, and whether admission without an observation needs a change of the admission entry were not verified
 
 ## Follow-ups
 
