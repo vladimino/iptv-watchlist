@@ -419,7 +419,7 @@ async function sameFilmNameProof(db, ids) {
     const {ids: pair, terms, variants, filmId, role} = edge.russian;
     statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]')))=2", [JSON.stringify(pair.map((id, at) => [terms[at], id]))]));
     statements.push(assertion('(SELECT COUNT(DISTINCT person_id) FROM film_person_credit_record WHERE person_id IN (?,?) AND film_id=? AND role=?)=2', [...pair, filmId, role]));
-    statements.push(assertion("NOT EXISTS (SELECT 1 FROM json_each(?) v CROSS JOIN person_search_term t ON t.kind='name' AND t.term=v.value CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id WHERE t.person_id NOT IN (?,?) AND EXISTS (SELECT 1 FROM film_person_credit_record a WHERE a.person_id=? AND a.film_id=c.film_id) AND EXISTS (SELECT 1 FROM film_person_credit_record b WHERE b.person_id=? AND b.film_id=c.film_id))", [JSON.stringify(variants), ...pair, ...pair]));
+    statements.push(assertion("NOT EXISTS (SELECT 1 FROM json_each(?) v CROSS JOIN person_search_term t ON t.kind='name' AND t.term=v.value CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id WHERE t.person_id NOT IN (?,?) AND EXISTS (SELECT 1 FROM film_person_credit_record a WHERE a.person_id=? AND a.role IN ('actor','director') AND a.film_id=c.film_id) AND EXISTS (SELECT 1 FROM film_person_credit_record b WHERE b.person_id=? AND b.role IN ('actor','director') AND b.film_id=c.film_id))", [JSON.stringify(variants), ...pair, ...pair]));
   }
   return {human: {links: group.edges}, statements};
 }
