@@ -69,15 +69,12 @@ export async function loadLifecycleSnapshot(directory,{asOf}={}){
   else if(prediction)predictions[decodeURIComponent(prediction[1])]=value;
   else persistedSidecars[key]=value;
  }
- const named=['programme.json','watchlist.json','metadata.json','titles.json','people.json','sync.json','epg/discovered-films.json','epg/discovery-resolution.json','epg/discovery-latest.json','enrichment/profile/current.json','letterboxd/diary/history.json','identity/tmdb-retirements.json'];
+ const named=['programme.json','watchlist.json','sync.json','epg/discovered-films.json','epg/discovery-resolution.json','epg/discovery-latest.json','enrichment/profile/current.json','letterboxd/diary/history.json','identity/tmdb-retirements.json'];
  const loadedNamed={};
  for(const key of named){if(!byKey.has(key))continue;loadedNamed[key]=await loadKey(key);loaded++;}
  const store={
   watchlist:loadedNamed['watchlist.json'],
   programme:loadedNamed['programme.json'],
-  metadata:loadedNamed['metadata.json'],
-  titles:loadedNamed['titles.json']||{},
-  people:loadedNamed['people.json']||{},
   sync:loadedNamed['sync.json']||{failures:[]},
   discoveredFilms:loadedNamed['epg/discovered-films.json']||{},
   discoveryResolution:loadedNamed['epg/discovery-resolution.json']||{},

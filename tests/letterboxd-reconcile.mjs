@@ -70,11 +70,10 @@ const objects={
   {id:'Q7a1',title:'Альфа',original:'Alpha, The',year:2001,url:'https://letterboxd.com/film/invented-alpha/',aliases:['Alpha, The']},
   {id:'zz9',title:'Want To See Film',original:'Want To See Film',year:2022,url:'https://letterboxd.com/film/invented-want/'},
  ]},
- 'programme.json':{runId:'run-test',films:[{id:'Q7a1',title:'Альфа',original:'Alpha, The',year:2001,tmdbId:null}]},
- 'metadata.json':{
-  Q7b2:{id:'Q7b2',title:'Say "Hi"',original:'Say "Hi"',year:1999,tmdbId:'500',aliases:['Say "Hi"']},
-  Q7j0:{id:'Q7j0',title:'Wrong Year Picture',original:'Wrong Year Picture',year:2020,tmdbId:'900'},
- },
+ 'programme.json':{runId:'run-test',films:[{id:'Q7a1',title:'Альфа',original:'Alpha, The',year:2001,tmdbId:null},
+  {id:'Q7b2',title:'Say "Hi"',original:'Say "Hi"',year:1999,tmdbId:'500',aliases:['Say "Hi"']},
+  {id:'Q7j0',title:'Wrong Year Picture',original:'Wrong Year Picture',year:2020,tmdbId:'900'},
+ ]},
  'epg/discovered-films.json':{
   tmdb_500:{id:'tmdb_500',tmdbId:'500',canonicalIdentity:'tmdb:500',title:'Скажи привет',original:'Say "Hi"',year:1999},
   tmdb_601:{id:'tmdb_601',tmdbId:'601',canonicalIdentity:'tmdb:601',title:'Remake Story',original:'Remake Story',year:1960},
@@ -98,7 +97,7 @@ async function writeSnapshot(directory,values,overrides={}){
 }
 
 // Matcher directly.
-const index=buildIndex({watchlist:objects['watchlist.json'],programme:objects['programme.json'],metadata:objects['metadata.json'],catalog:objects['epg/discovered-films.json'],viewIndex:objects['enrichment/view-index.json'],ratings:objects['enrichment/ratings/generations/gen-1.json']});
+const index=buildIndex({watchlist:objects['watchlist.json'],programme:objects['programme.json'],catalog:objects['epg/discovered-films.json'],viewIndex:objects['enrichment/view-index.json'],ratings:objects['enrichment/ratings/generations/gen-1.json']});
 assert.equal(index.summary.verifiedCatalogRecords,7);
 const matches=matchExport(parsed.films,index),by=Object.fromEntries(matches.map(row=>[row.code,row]));
 assert.deepEqual(matches.map(row=>row.code),[...matches.map(row=>row.code)].sort());
@@ -125,13 +124,13 @@ const disagree=matchExport([{code:'Q7p7',name:'Near Year Second',year:2014,ratin
 assert.equal(disagree.status,'candidate');assert.equal(disagree.evidence.rating,'disagree');
 // Code collisions: a code equal to a stored id whose stored title or year names another film is a conflict, and an id known
 // only from a year is provisional. A changed rating alone never vetoes a corroborated code match.
-const collisions=buildIndex({watchlist:{films:[{id:'Q7t1',title:'Stored Film',year:2010},{id:'Q7t3',title:'Rerated Film',year:2012}]},metadata:{Q7t2:{id:'Q7t2',year:2011}},ratings:{ratings:{Q7t3:2}}});
+const collisions=buildIndex({watchlist:{films:[{id:'Q7t1',title:'Stored Film',year:2010},{id:'Q7t3',title:'Rerated Film',year:2012}]},programme:{films:[{id:'Q7t2',year:2011}]},ratings:{ratings:{Q7t3:2}}});
 const [titleCollision,yearOnly,rerated]=matchExport([{code:'Q7t1',name:'Completely Different',year:2010},{code:'Q7t2',name:'Year Only Film',year:2011},{code:'Q7t3',name:'Rerated Film',year:2012,rating:4.5}],collisions);
 assert.equal(titleCollision.status,'conflict');assert.equal(titleCollision.reason,'stored_title_differs');
 assert.equal(yearOnly.status,'provisional');assert.equal(yearOnly.evidence.titleYear,'year_only');
 assert.equal(rerated.status,'accepted');assert.equal(rerated.method,'lid_exact');assert.equal(rerated.evidence.rating,'disagree');
 // A stored id with two TMDB ids is a conflict, not a match.
-const conflicted=buildIndex({watchlist:{films:[{id:'Q7q8',title:'Two Ids',year:2000,tmdbId:'1'}]},metadata:{Q7q8:{id:'Q7q8',title:'Two Ids',year:2000,tmdbId:'2'}}});
+const conflicted=buildIndex({watchlist:{films:[{id:'Q7q8',title:'Two Ids',year:2000,tmdbId:'1'}]},programme:{films:[{id:'Q7q8',title:'Two Ids',year:2000,tmdbId:'2'}]}});
 assert.equal(matchExport([{code:'Q7q8',name:'Two Ids',year:2000}],conflicted)[0].reason,'stored_tmdb_conflict');
 assert.equal(lidHypothesis(matches,index).verdict,'mixed');
 // Hypothesis verdicts on minimal indexes.
@@ -217,7 +216,7 @@ const runH=cli(['--export',exportDir,'--snapshot',partial,'--view-index-d1',d1Ma
 assert.equal(runH.status,0,runH.stderr);
 const partialReport=JSON.parse(await readFile(path.join(scratch,'out-h','report.json'),'utf8'));
 assert.ok(partialReport.matching.snapshot.missingKeys.includes('epg/discovered-films.json'));
-assert.ok(partialReport.notes.includes('snapshot_missing_key:metadata.json'));
+assert.ok(partialReport.notes.includes('snapshot_missing_key:programme.json'));
 // A malformed CSV stops the run without output.
 const badExport=path.join(scratch,'bad-export');await mkdir(badExport);await writeFile(path.join(badExport,'watched.csv'),'Date,Name,Year,Letterboxd URI\n2024-01-01,"open,2000,https://boxd.it/Q7t1\n');
 const runI=cli(['--export',badExport,'--output',path.join(scratch,'out-i')]);

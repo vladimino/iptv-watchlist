@@ -42,7 +42,6 @@ function ratingsViewUserReadRefusal(error){
  return json({error:'The catalog is not readable right now',code},503,{'Retry-After':'1'});
 }
 function addGroup(left,right,displayed){const group={compared:(left?.compared||0)+(right?.compared||0),mismatched:(left?.mismatched||0)+(right?.mismatched||0)};if(displayed)group.displayed=(left?.displayed||0)+(right?.displayed||0);return group;}
-function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='shadow')||!count?.films)return;const prior=run.lifecycleLocalization?.[path];run.lifecycleLocalization={...(run.lifecycleLocalization||{}),[path]:{mode,films:addGroup(prior?.films,count.films,true),people:addGroup(prior?.people,count.people,true),cache:addGroup(prior?.cache,count.cache,false)}};}
 // `options.item`, for a discovery ledger stored in R2, parses the `items` array one element at a time and keeps what
 // `item` returns for each (AIR-342): the document is never held whole as text and tree. Any other key, a D1-routed
 // read, or an object without a readable body is parsed as before.
@@ -191,23 +190,6 @@ async function publishedOwnerReviews(env){
 // serves only the vm-scoped tests that load the Worker without it; tests/canonical-catalog-titles.mjs asserts the bundle).
 const TITLE_READ_REFUSALS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
 const titleReadGate=env=>typeof CanonicalCatalogReader==='undefined'?null:CanonicalCatalogReader.catalogReaderGate(env);
-// Frozen titles.json / people.json stay R2 only while the Film/Person marker is not open. At open (and held / unreadable) the
-// Producer Workflow is the writer; these sync steps must not refresh the frozen mirrors. The lock is re-read at the write, after any
-// localization await, so a flip to open mid-step (historically prepared→open) cannot land a canonical R2 put.
-async function frozenCanonicalMirrorsLocked(env){
- if(typeof METADATA_SYNC_RETIRED!=='undefined'&&METADATA_SYNC_RETIRED)return true; // tests load this function alone
- if(typeof CanonicalCatalogReader==='undefined')return false;
- try{
-  if(typeof CanonicalCatalogReader.canonicalMirrorsWritable==='function')return !(await CanonicalCatalogReader.canonicalMirrorsWritable(env));
-  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
-  return gate.mode==='d1';
- }catch{return true;}
-}
-async function saveCanonicalMirror(env,key,value){
- if(await frozenCanonicalMirrorsLocked(env))return false;
- const saved=await saveJSON(env,key,value);
- return saved?.skipped!=='canonical_mirror_frozen';
-}
 // The LAST async boundary: after every awaited read of the route (titles, owner reviews, sync.json, documents) and right before a successful answer, the marker is read again
 // and must still have the state AND generation the first read saw, on the open path and on the legacy (local stand-in) path alike. A 200 shape that carries no title (the empty
 // watchlist) is fenced the same way. Error answers are not fenced: they carry no stored facts.
@@ -1511,7 +1493,6 @@ async function updatePublishedFiles(env,files){
 // with (the owner closed admission, or the lease ran out) stops here and the write does not happen. A no-op outside such a step.
 async function epgStepGuard(env){if(env?.epgStep&&typeof EpgOrchestration!=='undefined')await EpgOrchestration.assertStep(env);}
 async function putStoredJson(env,key,text){
- if((key==='titles.json'||key==='people.json')&&await frozenCanonicalMirrorsLocked(env))return {skipped:'canonical_mirror_frozen'};
  return env.BUCKET.put(key,text,{httpMetadata:{contentType:'application/json'}});
 }
 // ADR 0185. The EPG run checkpoint and the ingest status are a D1 authority only while the checkpoint marker says `d1`. With the tables absent (schema below 30) or the
@@ -2416,94 +2397,14 @@ async function beginSync(env){
  const verify=parseWatchlist(await getHTML(sources.watchlist,letterboxdScope));if(verify.total!==total||verify.films.some((f,i)=>f.id!==[...films.values()][i]?.id))throw new Error('Watchlist changed during synchronization; retry');
  }
  const members=[...films.values()],now=Date.now();
- // ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page, and only it needs the cache records and their clocks. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
- // AIR-820: with the stage retired an unpinned run has no use for the cache either. The merge below is the live stage's own working set (an unpinned run exists only with the Watchlist marker off `d1`), and retires with it.
- let all,pending=[];
- if(snapshotPin||METADATA_SYNC_RETIRED)all=await epgMemberRecords(env,members);
- else{const {records}=await MetadataCache.loadMetadataWorkingSet(env);all=members.map(f=>MetadataCache.mergeWatchlistFilm(f,records[f.id]));pending=all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);}
+ // ADR 0186, AIR-820: every run takes its members from canonical D1 and starts at `epg`; the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ const all=await epgMemberRecords(env,members);
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
  const carried=!gate.active&&current?{...(current.removalRefs?{removalRefs:current.removalRefs}:{}),...(current.removalLookups?{removalLookups:current.removalLookups}:{})}:{};
  const lastEpgPublishedAt=typeof epgCarriedPublishedAt==='function'?epgCarriedPublishedAt(current):null;
- const startedNow=new Date();const run={runId:crypto.randomUUID(),startedAt:startedNow.toISOString(),...(typeof OrchestrationPolicy!=='undefined'&&pausePresent?{runKey:OrchestrationPolicy.madridDayKey(startedNow.getTime())}:{}),updatedAt:new Date().toISOString(),stage:pending.length?'metadata':'epg',watchlist:all,pending,...carried,cursor:0,remaining:pending.length,pages,watchlistObservedAt,...(snapshotPin?{watchlistSnapshot:snapshotPin.run}:{}),failures:[],...(current?.ratingObservedAt?{ratingObservedAt:current.ratingObservedAt}:{}),...(lastEpgPublishedAt?{lastEpgPublishedAt}:{})};if(checkpointD1){const created=await EpgCheckpointD1.createRun(env,run,{...checkpointStep(env),attempt});if(!created.ok)throw checkpointError(created.reason);}else{await saveJSON(env,'sync.json',run);if(!snapshotPin)await saveJSON(env,'watchlist-ingest.json',{schemaVersion:1,failedAt:null,lastSuccessAt:run.startedAt});}return {runId:run.runId,stage:run.stage,watchlistCount:total,pages,remaining:run.remaining};
+ const startedNow=new Date();const run={runId:crypto.randomUUID(),startedAt:startedNow.toISOString(),...(typeof OrchestrationPolicy!=='undefined'&&pausePresent?{runKey:OrchestrationPolicy.madridDayKey(startedNow.getTime())}:{}),updatedAt:new Date().toISOString(),stage:'epg',watchlist:all,pending:[],...carried,cursor:0,remaining:0,pages,watchlistObservedAt,...(snapshotPin?{watchlistSnapshot:snapshotPin.run}:{}),failures:[],...(current?.ratingObservedAt?{ratingObservedAt:current.ratingObservedAt}:{}),...(lastEpgPublishedAt?{lastEpgPublishedAt}:{})};if(checkpointD1){const created=await EpgCheckpointD1.createRun(env,run,{...checkpointStep(env),attempt});if(!created.ok)throw checkpointError(created.reason);}else{await saveJSON(env,'sync.json',run);if(!snapshotPin)await saveJSON(env,'watchlist-ingest.json',{schemaVersion:1,failedAt:null,lastSuccessAt:run.startedAt});}return {runId:run.runId,stage:run.stage,watchlistCount:total,pages,remaining:run.remaining};
  }catch(e){const previous=await loadJSON(env,'sync.json'),ingest=await loadJSON(env,'watchlist-ingest.json'),lastSuccessAt=previous?.stage==='complete'&&!previous.error?previous.updatedAt:ingest?.lastSuccessAt||null;if(snapshotPin){/* not a Letterboxd failure */}else if(checkpointD1)await recordCheckpointIngestFailure(env,attempt,lastSuccessAt);else await saveJSON(env,'watchlist-ingest.json',{schemaVersion:1,code:'watchlist_failed',failedAt:new Date().toISOString(),lastSuccessAt});throw e;}
-}
-// AIR-820 / ADR 0244 D8d2. While false (the shipped value) nothing changes. `true` retires the `metadata_sync` stage and every R2 mirror
-// write; flipping it is the owner-gated retirement (docs/runbooks/metadata-sync-retirement.md), merging this is not.
-const METADATA_SYNC_RETIRED=true;
-// A run created before the retirement may still stand at `metadata`: it moves to `epg` with no fetch, cache, mirror or canonical write.
-async function skipRetiredMetadataStage(env,run){
- run.cursor=run.pending?.length??0;run.remaining=0;run.stage='epg';delete run.metadataSyncIntent;run.updatedAt=new Date().toISOString();
- await saveJSON(env,'sync.json',run);
- return {runId:run.runId,stage:run.stage,remaining:0,failedMetadata:run.failures?.length??0};
-}
-// AIR-533: one sanitized `metadata_sync_breakdown` per step on EVERY outcome (`ok`, `incomplete` for an unsettled canonical step, `handled_error`, `thrown`):
-// milliseconds and counts only, no Film id. It observes the step and changes none of its results, retries or exceptions.
-async function metadataSync(env,run){
- const marks={startedAt:Date.now()};let outcome='thrown',films=0;const errorsBefore=run.canonicalMetadataErrors||0;
- try{
-  const result=await metadataSyncStep(env,run,marks);
-  films=marks.films||0;
-  outcome=run.canonicalMetadataErrors>errorsBefore?'handled_error':result&&result.canonicalMetadataIncomplete?'incomplete':'ok';
-  return result;
- }finally{
-  try{
-   let previous=marks.startedAt;const part=name=>{if(!marks[name])return 0;const value=marks[name]-previous;previous=marks[name];return value;};
-   const loadMs=part('loaded'),fetchMs=part('fetched'),localizeMs=part('localized'),canonicalMs=part('canonical');
-   epgPhase(run.runId,'metadata_sync_breakdown','exit',{outcome,films:films||marks.films||0,loadMs,fetchMs,localizeMs,canonicalMs,tailMs:Date.now()-previous,totalMs:Date.now()-marks.startedAt});
-  }catch{}
- }
-}
-async function metadataSyncStep(env,run,marks){
- const mark=name=>{marks[name]=Date.now();};
- const working=await MetadataCache.loadMetadataWorkingSet(env);mark('loaded');const cache=working.records;const creditsChanged=new Set();const next=run.pending.slice(run.cursor,run.cursor+24);const onlyNames=next.every(id=>cache[id]?.peopleVersion===1&&Date.now()-Date.parse(cache[id].metadataAt)<30*86400000);const ids=next.slice(0,onlyNames?24:12);marks.films=ids.length;
- // AIR-604: the metadata film pages go through the shared Letterboxd cooldown; a skip is counted in `run.upstreamCooldown`, is not a failure of the film and is not retried in this step.
- const filmPages=upstreamCoordinator(env,'metadata-sync');
- for(let i=0;i<ids.length;i+=3)await Promise.all(ids.slice(i,i+3).map(async id=>{const idx=run.watchlist.findIndex(f=>f.id===id);try{const film=run.watchlist[idx],fresh=film.peopleVersion===1&&film.metadataAt&&Date.now()-Date.parse(film.metadataAt)<30*86400000;if(fresh&&film.synopsisFetchedAt){if(film.peopleNamesVersion!==2)creditsChanged.add(id);return;}const html=await getHTML(film.url,filmPages);if(fresh){film.synopsis=parseSynopsis(html);film.synopsisFetchedAt=new Date().toISOString();cache[id]={...cache[id],synopsis:film.synopsis,synopsisFetchedAt:film.synopsisFetchedAt};if(film.peopleNamesVersion!==2)creditsChanged.add(id);return;}const result=parseFilm(html,film);cache[id]=result;run.watchlist[idx]=result;creditsChanged.add(id);}catch(e){if(e?.code==='upstream_cooldown')return;run.failures.push({id,error:e.message});}}));
- mark('fetched');
- const freeze=await frozenCanonicalMirrorsLocked(env);
- const titles=freeze?{}:await loadJSON(env,'titles.json')||{};const titleBatch=run.watchlist.filter(f=>ids.includes(f.id));const localizationMode=metadataLocalizationMode(env);
- // AIR-604: one Wikidata coordinator for the step; a cooldown skip stops the step's Wikidata requests, is not an error, and is recorded.
- const wikidata=upstreamCoordinator(env,'metadata-sync');
- try{recordLifecycle(run,'metadata',localizationMode,await localizeFilmTitles(titleBatch,titles,localizationMode,wikidata));}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
- await saveCanonicalMirror(env,'titles.json',titles);
- const people=freeze?{}:await loadJSON(env,'people.json')||{};const batch=run.watchlist.filter(f=>creditsChanged.has(f.id)&&f.peopleVersion===1);
- // AIR-604: a people localization that skipped its Wikidata request is INCOMPLETE: the films are not marked localized (`peopleNamesVersion`), so the next metadata step picks them up again.
- const skippedBeforePeople=wikidata?.stats.skipped||0;
- try{if(batch.length)recordLifecycle(run,'metadata',localizationMode,await localizePeople(batch,people,localizationMode,wikidata));if((wikidata?.stats.skipped||0)===skippedBeforePeople)for(const f of batch){f.peopleLocalizedAt=new Date().toISOString();f.peopleNamesVersion=2;}}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
- recordUpstreamEvidence(run,filmPages,wikidata);
- for(const f of batch)cache[f.id]=f;
- await saveCanonicalMirror(env,'people.json',people);
- mark('localized');
- if(typeof CanonicalMetadataSync!=='undefined'){
-  try{
-   const canonical=await CanonicalMetadataSync.applyMetadataSync(env,{
-    event:'metadata:'+String(run.runId||''),
-    films:run.watchlist.filter(film=>ids.includes(film.id)),
-    titles,people,failedIds:(run.failures||[]).map(item=>item.id),
-    intent:run.metadataSyncIntent||[],
-   });
-   mark('canonical');
-   run.canonicalMetadata=CanonicalMetadataSync.metadataSyncRecord(canonical);
-   const carried=CanonicalMetadataSync.carryMetadataSyncIntent(canonical);
-   if(carried.length)run.metadataSyncIntent=carried;
-   else delete run.metadataSyncIntent;
-   if(!CanonicalMetadataSync.metadataSyncSettled(canonical)){
-    run.updatedAt=new Date().toISOString();
-    await MetadataCache.saveMetadataWorkingSet(env,cache,working);await saveJSON(env,'sync.json',run);
-    return {runId:run.runId,stage:'metadata',remaining:run.pending.length-run.cursor,failedMetadata:run.failures.length,localizationErrors:run.localizationErrors||0,russianNames:Object.keys(people).length,canonicalMetadataIncomplete:true};
-   }
-  }catch(error){
-   mark('canonical');
-   const code=error&&error.code;
-   if(code==='film_person_held'||code==='film_person_unavailable'||code==='film_person_not_open'||code==='film_person_generation_moved')throw error;
-   run.canonicalMetadataErrors=(run.canonicalMetadataErrors||0)+1;
-   run.updatedAt=new Date().toISOString();
-   await MetadataCache.saveMetadataWorkingSet(env,cache,working);await saveJSON(env,'sync.json',run);
-   return {runId:run.runId,stage:'metadata',remaining:run.pending.length-run.cursor,failedMetadata:run.failures.length,localizationErrors:run.localizationErrors||0,russianNames:Object.keys(people).length,canonicalMetadataIncomplete:true};
-  }
- }
- run.cursor+=ids.length;run.remaining=run.pending.length-run.cursor;run.stage=run.remaining?'metadata':'epg';run.updatedAt=new Date().toISOString();await MetadataCache.saveMetadataWorkingSet(env,cache,working);await saveJSON(env,'sync.json',run);return {runId:run.runId,stage:run.stage,remaining:run.remaining,failedMetadata:run.failures.length,localizationErrors:run.localizationErrors||0,russianNames:Object.keys(people).length};
 }
 // AIR-353: the first half of the commit tail (the watchlist, the scan observation and the events) is its own function, so
 // the staged publication can run it as a separate bounded step. It leaves the run's stage alone and is idempotent.
@@ -3864,26 +3765,25 @@ async function postSyncRun(env,execution,pathname,body,caller){
 async function syncStep(env,pathname,body,step,entryAt=Date.now()){
  const run=await loadJSON(env,'sync.json');step.runStage=diagnosticCode(DIAGNOSTIC_VOCABULARY.runStage,run?.stage??null);
  if(!run||body.runId!==run.runId){step.branch='run_mismatch';return json({error:'Run id mismatch'},409);}
- if(pathname==='/api/sync/metadata'){if(run.stage!=='metadata'){step.branch='stage_mismatch';return json({runId:run.runId,stage:run.stage,remaining:run.remaining});}step.branch='metadata';return json(METADATA_SYNC_RETIRED?await skipRetiredMetadataStage(env,run):await metadataSync(env,run));}
  if(pathname!=='/api/sync/epg'){step.branch='not_found';return json({error:'Not found'},404);}
  if(run.stage==='complete'){step.branch='continuation';await flushEpgEvent(env,run);await flushWatchlistEvent(env,run);if((run.removalRefs||run.removalLookups)&&(await ratingsGate(env)).active&&await flushRemovalHandover(env,run))await saveJSON(env,'sync.json',run);if(run.ratingPending?.length)await closeInterruptedRatings(env,run);step.branch='delegated';const presented=await presentContinuationDiscovery(env);step.discovery=discoverySummary(presented.discovery);return json({runId:run.runId,stage:run.stage,ratingsPending:!!run.ratingPending?.length,...presented,diagnostic:step.diagnostic});}
  if(run.stage==='seal'){step.branch='seal';try{const result=await sealStep(env,run,entryAt);if(result.stage!=='complete'){step.discovery=discoverySummary(result.discovery);return json(result);}const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){run.error=String(e.message).slice(0,200);run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}}
- if(run.stage!=='epg'){step.branch='stage_mismatch';return json({error:'Metadata stage is not complete'},409);}
+ if(run.stage!=='epg'){step.branch='stage_mismatch';return json({error:'The run is not at the EPG stage'},409);}
  step.branch='epg_commit';
  try{const result=await epgSync(env,run);if(result.stage!=='complete')return json(result);const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){if(e instanceof ResolverBusy){step.branch='resolver_busy';step.discovery=discoverySummary(resolverBusyResponse(run,e.busy).discovery);return json(resolverBusyResponse(run,e.busy));}run.error=e.message;run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}
 }
 async function epgSync(env,run){
  await epgStepGuard(env);
  if(run.events){const committed=await loadJSON(env,'programme.json');if(committed?.runId===run.runId){await tracedPhase(run.runId,'generation_copy',()=>copyEpgGeneration(env,run.runId));await queueCommittedDiscovery(env,run);return completeWithRatings(env,run,committed);}}
- const freeze=await frozenCanonicalMirrorsLocked(env);
  // AIR-917: `titles`, `people`, `scanned` and the catalog of a sealed publication are dead once localization and the scan are done, but they live in this frame until the step returns, that is
  // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
- let titles=freeze?{}:await loadJSON(env,'titles.json')||{};
+ // AIR-821: the localizers start from an empty dictionary; nothing is read from or written to R2.
+ let titles={};
  const wikidata=upstreamCoordinator(env,'epg-localization');
- try{await localizeFilmTitles(run.watchlist.filter(film=>!film.canonicalTitle),titles,'on',wikidata);await saveCanonicalMirror(env,'titles.json',titles);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
+ try{await localizeFilmTitles(run.watchlist.filter(film=>!film.canonicalTitle),titles,'on',wikidata);}catch(e){run.titleLocalizationErrors=(run.titleLocalizationErrors||0)+1;}
  titles=null;
- let people=freeze?{}:await loadJSON(env,'people.json')||{};
- try{await localizeByLetterboxd(run.watchlist,people,wikidata);await saveCanonicalMirror(env,'people.json',people);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
+ let people={};
+ try{await localizeByLetterboxd(run.watchlist,people,wikidata);}catch(e){run.localizationErrors=(run.localizationErrors||0)+1;}
  recordUpstreamEvidence(run,wikidata);
  applyEpgLocalization(run.watchlist,people);people=null;
  // AIR-263: the source fetch and the scan are one traced phase; an error logs `error` and rethrows unchanged.
@@ -4396,7 +4296,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/ui/collection-presets'&&request.method==='POST')return await filterPresetsRoute(request,env,url);
   if(url.pathname.startsWith('/api/ui/collection-presets/')&&(request.method==='PATCH'||request.method==='DELETE'))return await filterPresetsRoute(request,env,url);
   if(url.pathname==='/api/sync/start'&&request.method==='POST')return await postSync(env,execution,'/api/sync/start',{});
-  if(['/api/sync/metadata','/api/sync/epg'].includes(url.pathname)&&request.method==='POST'){const body=await request.json();return await postSync(env,execution,url.pathname,body);}
+  if(url.pathname==='/api/sync/epg'&&request.method==='POST'){const body=await request.json();return await postSync(env,execution,url.pathname,body);}
   return json({error:'Not found'},404);
  }
  // ADR 0306 amendment: the queue page and the revoke page are retired; their addresses lead to the Limb.

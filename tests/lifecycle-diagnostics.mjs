@@ -42,11 +42,10 @@ function report(result){
  assert.equal(result.status,0,result.stderr);
  return JSON.parse(result.stdout);
 }
-const film={id:filmId,title,original:'Original Title',tmdbId:'9001',metadataAt:fresh,actors:[{id:roleId,name:'Stored Name',original:'Stored Name'}],directors:[]};
+const film={id:filmId,title,original:'Original Title',tmdbId:'9001',metadataAt:fresh,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:fresh,actors:[{id:roleId,name:'Stored Name',original:'Stored Name'}],directors:[]};
 const linked={
  'programme.json':{films:[film],people:{actors:[],directors:[]}},
  'watchlist.json':{films:[film]},
- 'metadata.json':{[filmId]:{id:filmId,tmdbId:'9001',original:'Original Title',metadataAt:fresh,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:fresh,directors:[],actors:[{id:roleId,name:'Stored Name',original:'Stored Name'}]}},
  'epg/discovered-films.json':{tmdb_9001:{id:'tmdb_9001',tmdbId:'9001',title,original:'Original Title',discoveredAt:fresh,synopsis:'Overview',directors:[],actors:[]}},
  ['enrichment/films/'+filmId+'/fingerprint.json']:{fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:fresh,fingerprintHash:'print-a',plotMechanics:[mechanics]},
  ['enrichment/films/'+filmId+'/predictions.json']:{current:{tasteProfileVersion:1,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1,predictedRating:4},history:[{note:history}]}
@@ -105,7 +104,6 @@ assert.equal(JSON.stringify(missing).includes(title),false);
 const ambiguous={
  'programme.json':{films:[{id:filmId,tmdbId:'9001',original:'Original Title',title}]},
  'watchlist.json':{films:[{id:filmId,original:'Original Title',title}]},
- 'metadata.json':{[filmId]:{tmdbId:'9001',metadataAt:fresh,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:fresh}},
  'epg/discovered-films.json':{tmdb_9001:{id:'tmdb_9001',tmdbId:'9001',original:'Original Title',title,discoveredAt:fresh,synopsis:'Overview'}},
  'epg/discovery-resolution.json':{'heat|1995':{status:'ambiguous',tmdbId:'9001',filmId:'tmdb_9001',retryAt:'2026-10-20T01:00:00.000Z'}}
 };

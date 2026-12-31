@@ -4,8 +4,8 @@ import {fileURLToPath} from 'node:url';
 
 const catalogPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'../fixtures/local-site/catalog.json');
 const localProfile={version:1,profileHash:'local-fixture'};
-// The one provisional title and the one cached person name of the dummy catalog. They are the frozen `titles.json` / `people.json` mirrors in R2 and the
-// localization rows of the canonical Film/Person tables in D1 (scripts/local-d1.mjs), so the owner page shows the same provisional queue from the authority.
+// The one provisional title and the one cached person name of the dummy catalog: localization rows of the canonical Film/Person tables in D1 (scripts/local-d1.mjs),
+// so the owner page shows a provisional queue.
 export const LOCAL_TITLES={'movie-2':{title:'Фильм 2',status:'provisional',sources:['https://www.wikidata.org/wiki/Q2']}};
 export const LOCAL_PEOPLE={'actor/actor-2':{name:'Актёр 2',original:'Actor2'}};
 export async function loadLocalCatalog(){return JSON.parse(await readFile(catalogPath,'utf8'));}
@@ -19,14 +19,12 @@ export function buildLocalFixtures(catalog,now=Date.now()){
  const programme={runId:'local-fixture',updatedAt:at,window:{from:now-72*3600000,to:now+24*3600000},watchlistCount:films.length,films,people,stats:{uniqueFilms:films.filter(film=>film.shows.length).length,channels:1}};
  const watchlist={updatedAt:at,films:films.map(({shows,...film})=>film)};
  // The published generation the Worker pins its readers to: the pointer, the generation copy of the programme and an
- // empty generation catalog, plus the two localization dictionaries the owner admin page reads beside the programme.
+ // empty generation catalog.
  const objects=[
   {key:'programme.json',json:programme},
   {key:'epg/published-generation.json',json:{phase:'published',programmeRunId:programme.runId,publishedAt:at}},
   {key:`epg/generations/${programme.runId}/programme.json`,json:programme},
   {key:`epg/generations/${programme.runId}/discovered-films.json`,json:{}},
-  {key:'titles.json',json:LOCAL_TITLES},
-  {key:'people.json',json:LOCAL_PEOPLE},
   {key:'watchlist.json',json:watchlist},
   {key:'sync.json',json:{runId:'local-fixture',stage:'complete',updatedAt:at}},
   {key:'enrichment/profile/current.json',json:{...localProfile,updatedAt:at}},

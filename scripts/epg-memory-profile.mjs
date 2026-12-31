@@ -11,7 +11,7 @@ import {webcrypto} from 'node:crypto';
 const args=process.argv.slice(2),flag=name=>args.includes(name),value=(name,fallback)=>{const i=args.indexOf(name);return i>=0?args[i+1]:fallback;};
 const FULL=flag('--full'),GC_AT_MARKERS=flag('--gc-at-markers'),CONCURRENCY=Number(value('--concurrency','1')),SCALE=Number(value('--scale','1'));
 // Production object sizes read from an R2 LIST (metadata only) on 2026-10-30; see the dated evidence.
-const SIZES={'epg/discovery-latest.json':36072532,'epg/discovered-films.json':6222569,'enrichment/view-index.json':6422128,'programme.json':2242013,'watchlist.json':1477694,'metadata.json':1164689,'epg/discovery-resolution.json':1552986,'people.json':223626};
+const SIZES={'epg/discovery-latest.json':36072532,'epg/discovered-films.json':6222569,'enrichment/view-index.json':6422128,'programme.json':2242013,'watchlist.json':1477694,'epg/discovery-resolution.json':1552986};
 const MB=bytes=>Math.round(bytes/1048576*10)/10;
 if(!fs.existsSync('dist/server/index.js')){console.error('Run npm run build first');process.exit(2);}
 
@@ -37,15 +37,14 @@ function buildStore(runId){
  const ledger={programmeRunId:runId,updatedAt:report.updatedAt,items:fill(SIZES['epg/discovery-latest.json'],i=>({key:'title '+i+'|2001',title:'Title '+i,normalizedTitle:'title '+i,year:2001,duration:100,description:pad(400),firstAiring:1,lastAiring:2,airings:3,shows:Array.from({length:3},(_,j)=>show(i,j)),rawTitles:['Title '+i]}))};
  const catalog=Object.fromEntries(fill(SIZES['epg/discovered-films.json'],i=>({...film(i),id:'tmdb_'+i,catalog:true})).map(f=>[f.id,f]));
  const viewIndex=Object.fromEntries(fill(SIZES['enrichment/view-index.json'],i=>({id:'lid'+i,actualRating:i%10/2||null,watched:true,prediction:{predictedRating:3.5,probability4Plus:0.4,confidence:'medium',mainRisk:pad(200),matchSignals:['a','b']},fingerprint:{plotMechanics:['heist'],execution:{pace:'slow'}},moodFacet:{labels:['calm']}})).map(e=>[e.id,e]));
- const metadata=Object.fromEntries(fill(SIZES['metadata.json'],film).map(f=>[f.id,f]));
  if(FULL){const prev='prev-run';return {report,objects:{
-  'programme.json':{...report,runId:prev},'watchlist.json':{updatedAt:'2026-10-29T00:00:00.000Z',films:watch},'metadata.json':metadata,'enrichment/view-index.json':viewIndex,
+  'programme.json':{...report,runId:prev},'watchlist.json':{updatedAt:'2026-10-29T00:00:00.000Z',films:watch},'enrichment/view-index.json':viewIndex,
   'epg/published-generation.json':{programmeRunId:prev,phase:'published'},
   [`epg/generations/${prev}/discovery-latest.json`]:{...ledger,programmeRunId:prev},[`epg/generations/${prev}/discovered-films.json`]:catalog,[`epg/generations/${prev}/programme.json`]:{...report,runId:prev},
   'letterboxd/facts/links.json':Object.fromEntries(watch.map(f=>['letterboxd:'+f.id,'lb-'+f.id]))
  },watch};}
  return {report,objects:{
-  'programme.json':report,'watchlist.json':{updatedAt:'2026-10-29T00:00:00.000Z',films:watch},'metadata.json':metadata,'enrichment/view-index.json':viewIndex,
+  'programme.json':report,'watchlist.json':{updatedAt:'2026-10-29T00:00:00.000Z',films:watch},'enrichment/view-index.json':viewIndex,
   'epg/published-generation.json':{programmeRunId:runId,phase:'published'},
   [`epg/generations/${runId}/discovery-latest.json`]:ledger,[`epg/generations/${runId}/discovered-films.json`]:catalog,[`epg/generations/${runId}/programme.json`]:report,
   'letterboxd/facts/links.json':Object.fromEntries(watch.map(f=>['letterboxd:'+f.id,'lb-'+f.id]))

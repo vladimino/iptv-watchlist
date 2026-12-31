@@ -61,40 +61,6 @@ if(ONLY!=='route'){
  for(const state of ['r2','prepared'])await assert.rejects(()=>reader.catalogReaderGate({DB:standin(database(state),state),FILM_PERSON_DB_OPTIONAL:'standin'}),code('film_person_unavailable'),state+' stays refused even with the opt-in');
 }
 if(ONLY!=='route')assert.equal((await canonicalReaderMode({DB:d1Standin(database('open'))})).mode,'d1','the bulk read model shares the one gate');
-if(ONLY!=='route'){
- assert.equal(await reader.canonicalMirrorsWritable({DB:standin(database('legacy'),'legacy'),FILM_PERSON_DB_OPTIONAL:'standin'}),true,'stand-in');
- for(const state of ['legacy','r2','prepared'])assert.equal(await reader.canonicalMirrorsWritable({DB:standin(database(state),state)}),false,state+': frozen mirrors are never written below open');
- assert.equal(await reader.canonicalMirrorsWritable({DB:standin(database('open'),'open')}),false,'open');
- for(const state of ['held','unknown-row','unknown-table','unknown-read'])assert.equal(await reader.canonicalMirrorsWritable({DB:standin(database(state),state)}),false,state);
- const file=database('open'),env={DB:d1Standin(file)};
- const stored={titles:1,people:1};
- const write=async(key)=>{if(!(await reader.canonicalMirrorsWritable(env)))return false;stored[key]=(stored[key]||0)+1;return true;};
- assert.equal(await write('titles'),false,'open skips titles.json');
- assert.equal(await write('people'),false,'open skips people.json');
- assert.deepEqual(stored,{titles:1,people:1});
- sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
- assert.equal(await write('titles'),false,'held skips');
- const cutover=database('legacy'),cutoverEnv={DB:d1Standin(cutover),FILM_PERSON_DB_OPTIONAL:'standin'};
- assert.equal(await reader.canonicalMirrorsWritable(cutoverEnv),true,'the local stand-in may write the frozen mirrors');
- const inner=d1Standin(database('legacy'));
- {
-  const worker=fs.readFileSync('src/worker.js','utf8');
-  const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('function paintEmbeddedCast'));
-  const save=worker.slice(worker.indexOf('async function epgStepGuard'),worker.indexOf('function confirmedHalfStar'));
-  const puts=[];
-  const env={
-   epgStep:true,
-   DB:{prepare(){throw new Error('D1 timeout');}},
-   BUCKET:{put:async(name)=>{puts.push(name);return {etag:'e'};}},
-  };
-  const context=vm.createContext({env,CanonicalCatalogReader:{canonicalMirrorsWritable:reader.canonicalMirrorsWritable},EpgOrchestration:{assertStep:async()=>{}},JSON,undefined});
-  vm.runInContext(freeze+'\n'+save+'\nthis.saveJSON=saveJSON;',context);
-  const result=await vm.runInContext('saveJSON(env,"titles.json",{ok:true})',context);
-  assert.equal(result.skipped,'canonical_mirror_frozen');
-  assert.deepEqual(puts,[],'unreadable authority: zero BUCKET.put');
- }
-}
-
 // 2. The D1 fallback reader: only at open; every other state refuses before a catalog statement. There is no R2 handle in this environment at all.
 if(ONLY!=='route'){
  const SHA='a'.repeat(64),T='2026-11-07T10:00:00.000Z',RK='letterboxd/admissions/verified-films.json';

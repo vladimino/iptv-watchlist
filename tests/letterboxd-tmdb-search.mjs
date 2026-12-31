@@ -131,7 +131,7 @@ try{
  await bad(dir=>writeFile(path.join(dir,'catalog.json'),'{}'),/non-empty/);
  await bad(dir=>writeFile(path.join(dir,'provenance.json'),JSON.stringify({source:'snapshot',readAt:'x'})),/live_catalog_read/);
  await bad(dir=>writeFile(path.join(dir,'links.json'),'[]'),/links\.json must be an object/);
- const loaded=await loadCatalogDir(catalogDir,{viewIndexFile:d1Main});assert.equal(loaded.status,'live_catalog_read');assert.equal(loaded.baselineIdentity.catalogFilms,1);assert.deepEqual(loaded.missing,['metadata.json','watchlist.json','programme.json']);// AIR-558: the view index comes from the D1 input, so the raw object is no longer listed as missing
+ const loaded=await loadCatalogDir(catalogDir,{viewIndexFile:d1Main});assert.equal(loaded.status,'live_catalog_read');assert.equal(loaded.baselineIdentity.catalogFilms,1);assert.deepEqual(loaded.missing,['watchlist.json','programme.json']);// AIR-558: the view index comes from the D1 input, so the raw object is no longer listed as missing
 
  const found=await unmatchedFilms({exportDir,catalogDir,viewIndexFile:d1Main});
  assert.deepEqual(found.films.map(f=>f.code),['Uu1','Uu2','Uu3']);assert.equal(found.total,4);

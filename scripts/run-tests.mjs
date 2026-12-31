@@ -132,7 +132,6 @@ export const WEIGHTS={
  'discovery-ledger-install.mjs':4,
  'discovery-pipeline-d1-status.mjs':4,
  'epg-status-ledger-mode.mjs':4,
- 'metadata-cache.mjs':4,
  'migration-pattern-limit.mjs':4,
  'prediction-domain.mjs':4,
  'prediction-overlay-index.mjs':4,

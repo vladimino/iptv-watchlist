@@ -320,7 +320,7 @@ function pipeline({metadataSteps=2,busyOnce=false,fail=null,windowBusy=null,jour
    state.sync=next;
    return {body:{runId:next.runId,stage:'complete'}};
   }
-  if(pathname==='/api/sync/metadata'){
+  if(pathname==='/api/sync/epg'&&state.sync?.stage==='metadata'){ // several bounded actions before the commit; the run advances only through /api/sync/epg
    metadataLeft--;state.sync={...state.sync,cursor:state.sync.cursor+10,remaining:metadataLeft*10,updatedAt:at(state.now()),stage:metadataLeft>0?'metadata':'epg'};
    return {body:{runId:state.sync.runId,stage:state.sync.stage,remaining:state.sync.remaining}};
   }
@@ -372,7 +372,7 @@ async function follow(epg,env,r,runKey,extra={}){
  assert.equal(done.failure,null);assert.ok(done.lastDurableProgressAt);
  const paths=state.calls.map(c=>c.pathname);
  assert.equal(paths.filter(p=>p==='/api/sync/start').length,1,'one run is started');
- assert.deepEqual(paths.slice(0,3),['/api/sync/start','/api/sync/metadata','/api/sync/metadata']);
+ assert.deepEqual(paths.slice(0,3),['/api/sync/start','/api/sync/epg','/api/sync/epg']);
  assert.ok(paths.includes('/api/sync/epg'));
  assert.ok(state.calls.every(c=>c.caller==='internal'),'every call is the in-process executor caller');
  assert.ok(state.calls.every(c=>c.fence&&c.fence.revision===1),'every call carries the mode revision it was admitted with');

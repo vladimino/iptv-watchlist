@@ -82,7 +82,6 @@ export function r2References(store,retirement){
  const refs=[],has=(record,value)=>record&&String(record.tmdbId??'')===value;
  for(const [value,kind] of [[retirement.movieId,'movie'],[retirement.tvId,'tv_number']]){
   for(const [key,list] of [['watchlist.json',store.watchlist?.films],['programme.json',store.programme?.films]])for(const record of list||[])if(has(record,value))refs.push({key,field:'films[].tmdbId',id:String(record.id),value,kind});
-  for(const [key,body] of [['metadata.json',store.metadata],['titles.json',store.titles]])for(const [id,record] of Object.entries(body||{}))if(has(record,value))refs.push({key,field:'['+id+'].tmdbId',id,value,kind});
   const catalog=store.discoveredFilms||{};
   for(const record of Array.isArray(catalog)?catalog:Object.values(catalog))if(has(record,value))refs.push({key:'epg/discovered-films.json',field:'tmdbId',id:String(record.id),value,kind});
   for(const [id,decision] of Object.entries(store.discoveryResolution||{}))if(decision&&typeof decision==='object'&&has(decision,value))refs.push({key:'epg/discovery-resolution.json',field:'['+id+'].tmdbId',id,value,kind});

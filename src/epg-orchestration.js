@@ -10,7 +10,7 @@
 // before `close_admission` fails at its next boundary and cannot persist R2 state against the Cloudflare driver.
 // Every authoritative published-EPG commit carries `epgFence` (the mode document's revision at admission), asserted in the same
 // D1 batch by src/published-epg.js, so a commit admitted before the owner closed admission cannot land after it.
-// The executor reuses the existing pipeline: one action is one `/api/sync/start` or one `/api/sync/metadata|epg` step, called
+// The executor reuses the existing pipeline: one action is one `/api/sync/start` or one `/api/sync/epg` step, called
 // in-process through postSync with the caller `internal`. It never fetches a source itself and never repeats a publication
 // blind: after an unknown outcome the next action reads sync.json and the D1 pointer first. The cron `ensure` reconciles the
 // R2 compatibility mirrors of the published D1 generation (idempotent, generation-fenced) and, separately, creates at most one
@@ -282,7 +282,7 @@ const EpgOrchestration=(()=>{
    return {status:200,body:await switchMode(env,body)};
   }catch(error){return {status:200,body:{action:body.action,refused:classifyThrown(error)==='step_failed'?'d1_unavailable':classifyThrown(error)}};}
  }
- // The external path's gate for /api/sync/start|metadata|epg (the MCP tools epg_sync_start and epg_sync_step were retired by AIR-971): `switch_in_progress`
+ // The external path's gate for /api/sync/start|epg (the MCP tools epg_sync_start and epg_sync_step were retired by AIR-971): `switch_in_progress`
  // while admission is closed, `external_writer_fenced` once the switch to Cloudflare has completed, whatever an old Task prompt
  // sends. The table not applied means the executor does not exist: the external path is unchanged and carries no fence.
  async function externalGate(env){
@@ -424,8 +424,7 @@ function frozenDay(run){
   // AIR-484: a durable `stage: seal` at its first phase that no control claim covers (the claim CAS or the reply was lost) is handed over
   // on restart; the producer never runs a seal unit. A run already past `ledger` is a legacy or claimed run and continues where it is.
   if(run.stage==='seal'&&run.seal?.phase==='ledger'&&started===runKey&&control.handoff?.sealRunId!==run.runId)return {runId:run.runId,run,sealed:true};
-  const path=run.stage==='metadata'?'/api/sync/metadata':'/api/sync/epg';
-  const response=await postSync(fe,null,path,{runId:run.runId},'internal');
+  const response=await postSync(fe,null,'/api/sync/epg',{runId:run.runId},'internal');
   const reply=await body(response);
   const after=await loadJSON(fe,'sync.json');
   // AIR-484 / ADR 0144: this very action moved the run from the EPG stage into the seal. Only that observed transition hands the seal over.

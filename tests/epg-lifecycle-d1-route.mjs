@@ -147,7 +147,6 @@ const plainOf=value=>JSON.parse(JSON.stringify(value));
   sourceConfig:()=>({watchlist:'https://letterboxd.example/u/watchlist/',letterboxdUsername:'u'}),
   requirePausePresence:async()=>false,sealedPublishAvailable:async()=>false,ratingsGate:async()=>({active:false}),
  });
- vm.runInContext("globalThis.MetadataCache=globalThis.MetadataCache||{loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>true};",context);
  // owed (pending marks, nothing visible): beginSync returns the SAME run, never starts a new one over an undelivered Event
  // ONE module instance, as in the bundle: the checkpoint base registry is identity-keyed, so the Worker and the adapter must share it.
  context.EpgCheckpointD1=Checkpoint;vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy'),context);

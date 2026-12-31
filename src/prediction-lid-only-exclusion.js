@@ -30,7 +30,7 @@ export function lidCandidate(id){
 }
 
 // The Films a set of lids nominates: the trusted `letterboxd` claim holder and the proof row's Film. One statement, TWO bound parameters whatever the chunk (each is one JSON array read by `json_each`): Cloudflare D1 binds at
-// most 100 parameters per statement (ADR 0078, `src/metadata-cache.js`), so a placeholder list per lid is never used.
+// most 100 parameters per statement (ADR 0078), so a placeholder list per lid is never used.
 const NOMINATE_SQL="SELECT e.value AS lid, e.film_id AS film FROM film_external_id e WHERE e.scheme='letterboxd' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?)) UNION SELECT a.lid AS lid, a.film_id AS film FROM film_lid_admission a WHERE a.lid IN (SELECT value FROM json_each(?))";
 
 // THE cohort statement (also run by the aggregate for one Film). `?` = a JSON array of Film ids. -> one row per input Film id that is in the cohort (`origin`). Bounded: redirect chains stop at MAX_HOPS, the reverse walk

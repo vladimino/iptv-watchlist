@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createD1Adapter} from '../scripts/d1-adapter.mjs';
 import {createPredictionBinding, runPredictionDomainProduction} from '../scripts/prediction-domain-production.mjs';
-import {PRODUCTION_ACCOUNT_ID} from '../scripts/metadata-cache-production.mjs';
+import {PRODUCTION_ACCOUNT_ID} from '../scripts/production-operator.mjs';
 import {fingerprintContentHash, fingerprintPointerAgrees, openLease, writeLease} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';

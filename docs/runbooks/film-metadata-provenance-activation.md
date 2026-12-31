@@ -22,6 +22,8 @@ ADR 0214 decision 15 requires a drain before the flip: no Workflow instance or p
 
 Use wall time, never CPU time or an observed successful duration. The writers that reach `writeFilmFacts` (and so write `film_metadata`), their entry points and the bounds that the code and the platform actually impose:
 
+> Since AIR-821 the `metadata` sync stage and `POST /api/sync/metadata` no longer exist; rows below that name them are historical.
+
 | Writer path | Entry point | Bound used |
 | --- | --- | --- |
 | EPG metadata sync (`metadata_sync`, producer adapters, localization projection) | `iptv-epg` Workflow, `EpgOrchestration.run` `step.do` (`src/epg-orchestration.js`), `metadataSyncStep` (`src/worker.js`); also the hourly cron `scheduled` handler | no `step.do` config in the repo, so the platform default applies: per attempt **timeout 10 min**, 5 retries, 10 s delay, exponential backoff ([Cloudflare: Sleeping and retrying](https://developers.cloudflare.com/workflows/build/sleeping-and-retrying/), recorded in [the M1 limits evidence](../evidence/d1-migration/air-374-m1-workflow-limits-2026-11-14.md)). A cron invocation is bounded at 15 min of wall time ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md)) |

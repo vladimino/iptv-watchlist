@@ -461,9 +461,6 @@ export const FILES={
  "canonical-footer-export.mjs": {
   "suite": "core"
  },
- "canonical-mirror-put.mjs": {
-  "suite": "core"
- },
  "canonical-dictionary-producer-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -1928,9 +1925,6 @@ export const FILES={
   "suite": "core"
  },
  "removal-ratings-cooldown.mjs": {
-  "suite": "core"
- },
- "upstream-cooldown-metadata.mjs": {
   "suite": "core"
  },
  "upstream-cooldown-mode-production.mjs": {
@@ -3729,12 +3723,6 @@ export const FILES={
   "suite": "core"
  },
  "memory-bucket.mjs": {
-  "suite": "core"
- },
- "metadata-cache-production.mjs": {
-  "suite": "core"
- },
- "metadata-cache.mjs": {
   "suite": "core"
  },
  "metadata-sync-retirement.mjs": {

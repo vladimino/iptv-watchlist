@@ -463,7 +463,7 @@ function seedFilm(file,id,tmdb,lid){
 function viewIndexSeam(ctx){installViewIndexFixture(ctx);ctx.RatingsD1=new Proxy({ratingsMutableKey:()=>false,projectView:async(env,written)=>{const key='enrichment/view-index.json',got=await env.BUCKET.get(key),view=got?await got.json():{};for(const r of written)for(const id of [...(r.links.letterboxd?[String(r.links.letterboxd)]:[]),...(r.links.tmdb?['tmdb_'+r.links.tmdb]:[])]){const item={...(view[id]||{})};if(r.rating)item.actualRating=r.rating.value;if(r.watched)item.watched=r.watched.value;if(r.watchlist)item.watchlist=r.watchlist.value;view[id]=item;}await env.BUCKET.put(key,JSON.stringify(view));return {owned:true,changed:written.length};}},{get:(t,n)=>n in t?t[n]:async()=>({owned:false,handled:false,changed:0})});}
 function loadScanWorker(env,LetterboxdFacts){
  const workerCtx=vm.createContext({env,Response,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,console,CanonicalRatedAdmission:M,LetterboxdFacts,fetch:async()=>{throw new Error('unexpected fetch');}});
- vm.runInContext(scoped('src/metadata-cache.js','MetadataCache')+'\n'+fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8')+'\n'+fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),workerCtx);
+ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8')+'\n'+fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),workerCtx);
 installViewIndexFixture(workerCtx);
  workerCtx.ratingsGate=async()=>({active:false,storage:'unsupported'});
  workerCtx.persistWatchlist=async()=>{};
