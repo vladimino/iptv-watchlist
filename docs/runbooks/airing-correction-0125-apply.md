@@ -1,6 +1,6 @@
 # Apply migration 0125 (airing correction record, intent and context)
 
-**Status: applied on 31 December 2026 (14:27 UTC, schema 125). Do not re-run.** [Apply evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md): one attempt through the D1 `/query` API instead of the `wrangler` command below. The first context write of a natural EPG sync and an independent acceptance of the apply are not yet recorded. The sections below are the plan as approved. The apply followed the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied on 31 December 2026 (14:27 UTC, schema 125). Do not re-run.** [Apply evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md): one attempt through the D1 `/query` API instead of the `wrangler` command below. Accepted by the Product Owner on 31 December 2026. The first context write of a natural EPG sync is not yet observed. The sections below are the plan as approved. The apply followed the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
