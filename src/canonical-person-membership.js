@@ -414,12 +414,12 @@ async function sameFilmNameProof(db, ids) {
   }
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x2 WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x2.value,'$[0]') AND t.person_id=json_extract(x2.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0) AND (SELECT COUNT(*) FROM (SELECT 1 FROM person_search_term x WHERE x.kind='name' AND x.term=json_extract(x2.value,'$[0]') LIMIT " + (PERSON_NAMESAKE_CAP + 1) + "))<=" + PERSON_NAMESAKE_CAP + ")=?", [boundedJson(named), named.length]));
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
-  // an edge of the Russian-name rule stands on each side still holding its spelling, their role on the Film and no third holder of any spelling on it
+  // an edge of the Russian-name rule stands on each side still holding its spelling, their role on the Film and no third holder of any spelling on any Film the two share
   for (const edge of group.edges.filter(item => item.russian)) {
     const {ids: pair, terms, variants, filmId, role} = edge.russian;
     statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]')))=2", [JSON.stringify(pair.map((id, at) => [terms[at], id]))]));
     statements.push(assertion('(SELECT COUNT(DISTINCT person_id) FROM film_person_credit_record WHERE person_id IN (?,?) AND film_id=? AND role=?)=2', [...pair, filmId, role]));
-    statements.push(assertion("NOT EXISTS (SELECT 1 FROM json_each(?) v CROSS JOIN person_search_term t ON t.kind='name' AND t.term=v.value CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id AND c.film_id=? WHERE t.person_id NOT IN (?,?))", [JSON.stringify(variants), filmId, ...pair]));
+    statements.push(assertion("NOT EXISTS (SELECT 1 FROM json_each(?) v CROSS JOIN person_search_term t ON t.kind='name' AND t.term=v.value CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id WHERE t.person_id NOT IN (?,?) AND EXISTS (SELECT 1 FROM film_person_credit_record a WHERE a.person_id=? AND a.film_id=c.film_id) AND EXISTS (SELECT 1 FROM film_person_credit_record b WHERE b.person_id=? AND b.film_id=c.film_id))", [JSON.stringify(variants), ...pair, ...pair]));
   }
   return {human: {links: group.edges}, statements};
 }

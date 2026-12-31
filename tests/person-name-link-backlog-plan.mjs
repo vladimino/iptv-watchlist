@@ -75,7 +75,7 @@ for (const [what, part] of [['the backlog credits', 'AS unlinked FROM json_each'
   ['the TMDB id guard of the merge', "AND scheme='tmdb_person' AND trusted=1 AND conflicting=0 AND value<>"], ['the duplicate facts', 'e.conflicting AS conflicting FROM json_each'],
   ['the holders of a name who have a Film', 'CROSS JOIN person_search_term t ON'],
   ['the claims held elsewhere', 'WHERE e.record_id>='], ['the TMDB spellings', "WHERE r.record_id GLOB 'person:tmdb_*'"], ['the holders of a spelling', 'SELECT t.term AS term,t.person_id AS person_id FROM json_each'],
-  ['the Films and roles of the namesakes', 'c.film_id AS film_id,c.role AS role FROM json_each'], ['the third-namesake guard of the merge', 'CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id AND c.film_id='],
+  ['the Films and roles of the namesakes', 'c.film_id AS film_id,c.role AS role FROM json_each'], ['the third-namesake guard of the merge', 'CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id WHERE t.person_id NOT IN'],
   ['the no-Film guard of the merge', 'NOT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id='], ['the one-holder guard of the merge', 'COUNT(DISTINCT t.person_id) FROM person_search_term']]) {
   assert.ok(statements.some(text => text.includes(part)), 'captured: ' + what);
 }

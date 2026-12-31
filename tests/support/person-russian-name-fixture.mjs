@@ -11,9 +11,10 @@ export const MERGED = [
   ['veronica-ngo', 'Veronica Ngo', 'Вероника Нго', 91378, 'Ngô Thanh Vân', ['Вероника Нго']],
   ['lee-el', 'Lee El', 'Ли Эль', 1257661, '이엘', ['Ли Эль']],
 ];
-// refused: a third namesake on the Film, shown or only a stored alias; another role; two Letterboxd candidates; declared different
+// refused: a third namesake on the Film, shown or only a stored alias, or on a later Film the two share; another role; two Letterboxd candidates; declared different
 export const REFUSED = [
   ['third', 'Aa Third', 'Олег Третий', 501, '甲', ['Олег Третий']],
+  ['later', 'Aa Later', 'Юрий Поздний', 506, '己', ['Юрий Поздний']],
   ['hidden', 'Aa Hidden', 'Яков Скрытый', 505, '戊', ['Яков Скрытый']],
   ['role', 'Aa Role', 'Иван Ролев', 502, '乙', ['Иван Ролев']],
   ['pair', 'Aa Two', 'Петр Двоев', 503, '丙', ['Петр Двоев']],
@@ -27,6 +28,10 @@ for (const [slug, latin, , id, , spellings] of [...MERGED, ...REFUSED]) {
 }
 // a third holder of the name on the Film, as a director; a second Letterboxd candidate
 people.push([tm(900), 'Олег Третий', 'director', film('third')], [lb('hidden-third'), ['Zz Hidden', 'Яков Скрытый'], 'director', film('hidden')], [lb('pair-again'), 'Petr Again', 'actor', film('pair')]);
+// the two of «later» also share a second Film, as directors, where a third holder of the name is credited
+films.push([film('z-second'), 'z-second']);
+people.push([lb('later-third'), ['Zz Later', 'Юрий Поздний'], 'actor', film('z-second')]);
+const SHARED = [[lb('later'), film('z-second'), 'director', 7], [tm(506), film('z-second'), 'director', 8]];
 // one TMDB id on two People: the Letterboxd record claims it, the TMDB record was admitted by a credit write without a key row; no shared name. The second pair is outside the programme.
 export const CLAIMS = [[lb('lee-jun-hyuk'), 'Lee Jun-hyuk', tm(1254630), 'Ли Джун Хёк', 'claim-in'], [lb('far-away'), 'Far Away', tm(777), 'Далеко', 'claim-out']];
 for (const [a, latin, b, russian, slug] of CLAIMS) {
@@ -35,7 +40,7 @@ for (const [a, latin, b, russian, slug] of CLAIMS) {
 }
 
 export async function russianNameWorld() {
-  const file = await duplicatesWorld({films, people, published: [...MERGED, ...REFUSED].map(item => item[0]).concat('claim-in')});
+  const file = await duplicatesWorld({films, people, credits: SHARED, published: [...MERGED, ...REFUSED].map(item => item[0]).concat('claim-in')});
   const ai = value => JSON.stringify({validated: true, kind: 'ru_translation', model: 'm', promptVersion: 'p', inputDigest: 'd', acceptedValue: value});
   const names = [...MERGED, ...REFUSED].map(([slug, , russian]) => [lb(slug), russian]).concat([[lb('pair-again'), 'Петр Двоев']]);
   exec(file, names.map(([id, value]) => `INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (${q(id)},'ai',${q(value)},'1',${q(ai(value))},'r',${q(AT)},${q(AT)});`).join(''));

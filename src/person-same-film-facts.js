@@ -188,6 +188,7 @@ export async function readRussianMatches(db, anchors) {
   };
   const variantsOf = (id, fold) => [...new Set([...russianVariants(fold), names.get(id).all.get(fold)])];
   const sharedSlot = (left, right) => [...(slots.get(left) || [])].sort().find(slot => slots.get(right)?.has(slot)) ?? null;
+  const filmsOf = id => new Set([...(slots.get(id) || [])].map(slot => slot.split('\n')[0]));
   const candidates = new Map(), found = new Map(), asked = new Set();
   // a pair has at least one side without a TMDB id, so only such People start the search, and nothing else of the others is read
   await identify(anchors);
@@ -217,8 +218,9 @@ export async function readRussianMatches(db, anchors) {
           add(candidates, other, id);
           if (!asked.has(other)) next.add(other);
           const [filmId, role] = slot.split('\n');
-          // any third holder of the name on this Film, in any role, leaves the pair to the owner
-          if ([...namesakes].some(third => third !== id && third !== other && [...(slots.get(third) || [])].some(item => item.startsWith(filmId + '\n')))) continue;
+          // any third holder of the name on any Film the two share, in any role, leaves the pair to the owner
+          const both = [...filmsOf(id)].filter(each => filmsOf(other).has(each));
+          if ([...namesakes].some(third => third !== id && third !== other && both.some(each => filmsOf(third).has(each)))) continue;
           const ids = [id, other].sort();
           found.set(ids.join('\u0000'), {ids, terms: ids.map(each => names.get(each).all.get(fold)), variants: variantsOf(id, fold), filmId, role});
         }
