@@ -1447,9 +1447,9 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 
 The only writer is the Person Enrichment writer, in the fenced batch of the name or portrait effect whose response stated the gender. The effective gender is computed at read time ([canonical Person](../domain/canonical-person.md#gender)).
 
-## Airing correction record and context (migration 0125, not applied)
+## Airing correction record and context (migration 0125, applied 31 Dec 2026)
 
-[`migrations/0125_airing_correction.sql`](../../../migrations/0125_airing_correction.sql) (AIR-1318; [ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), Accepted) follows a complete version 124 and adds three STRICT tables, no row ([apply runbook](../../runbooks/airing-correction-0125-apply.md)). The three are probed by `airingTablesPresent` (`src/airing-context.js`); while any is absent the feature does nothing.
+[`migrations/0125_airing_correction.sql`](../../../migrations/0125_airing_correction.sql) (AIR-1318; [ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), Accepted) follows a complete version 124 and adds three STRICT tables, no row ([apply runbook](../../runbooks/airing-correction-0125-apply.md)). Applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md)); read the live version for the present state. The three are probed by `airingTablesPresent` (`src/airing-context.js`); while any is absent the feature does nothing.
 
 `airing_context`, primary key `(channel_id, start_ms)`, `WITHOUT ROWID`:
 

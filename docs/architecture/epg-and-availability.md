@@ -106,7 +106,7 @@ The batch that moves the published pointer also copies the outgoing run's alread
 
 ## Airing context of title-matched showings ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md))
 
-The scan keeps only title and times in the programme. For a showing it attaches to a Film by title it also keeps what else the XMLTV record carried, with the same-title candidate Films, in `airing_context` ([schema](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied)). The scan step writes it itself and drops it before the seal, so nothing passes between Workflow steps and nothing enters the programme document. It is inert while the tables of migration `0125` are absent and never fails a publication. The owner's correction that uses the context is not implemented yet.
+The scan keeps only title and times in the programme. For a showing it attaches to a Film by title it also keeps what else the XMLTV record carried, with the same-title candidate Films, in `airing_context` ([schema](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026)). The scan step writes it itself and drops it before the seal, so nothing passes between Workflow steps and nothing enters the programme document. It is inert while the tables of migration `0125` are absent and never fails a publication. The owner's correction that uses the context is not implemented yet.
 
 ## Pruning old generations ([ADR 0314](../adr/0314-old-published-epg-generations-lose-their-content-rows.md))
 
