@@ -55,7 +55,7 @@ const WORLD = [
 
 async function fill(file) {
   const db = d1Standin(file);
-  await backfill(db, statements => db.batch(statements.map(([text, params]) => db.prepare(text).bind(...params))), {apply: true});
+  await backfill(db, statements => db.batch(statements.map(([text, params]) => db.prepare(text).bind(...params))), {apply: true, pause: 0});
   return file;
 }
 const world = template => { const file = copyOf(template); exec(file, WORLD); return file; };
