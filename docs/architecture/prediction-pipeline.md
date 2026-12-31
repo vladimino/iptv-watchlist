@@ -218,7 +218,7 @@ flowchart LR
 
 ## Queue writes
 
-Retired with AIR-892: the Worker has no writer and no reader of the stored prediction queue (`enrichment/prediction-queue.json` or the `prediction_queue` table). Selection is computed from D1 at the `film_id` route. How the queue was written is recorded in [ADR 0064](../adr/0064-prediction-queue-conditional-writes.md).
+Retired with AIR-892: the Worker has no writer and no reader of the stored prediction queue (`enrichment/prediction-queue.json` or the `prediction_queue` table). Selection is computed from D1 at the `film_id` route. The R2 queue object was [deleted on 31 December 2026](../evidence/prediction/air-1304-r2-queue-and-run-diagnostics-deletion-2026-12-31.md). How the queue was written is recorded in [ADR 0064](../adr/0064-prediction-queue-conditional-writes.md).
 
 ## Target prediction ownership (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
 
