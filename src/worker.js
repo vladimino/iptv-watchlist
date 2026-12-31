@@ -3869,8 +3869,12 @@ async function epgSync(env,run){
   const cache=await loadJSON(env,'epg/discovered-films.json',catalogProjected?{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}:null)||{},watchlistTmdb=new Set(run.watchlist.map(f=>String(f.tmdbId)));const catalogFilms=Object.values(cache),cacheCount=catalogFilms.length;
   epgBoundary(run.runId,'epg_scan_inputs','exit',{elapsedMs:Date.now()-now,items:run.watchlist.length,count:cacheCount});
   epgBoundary(run.runId,'epg_scan_parse','enter');
-  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration)});
+  // ADR 0333 decision 16: the context of title-matched showings is collected only while the tables of migration 0125 exist.
+  const keepContext=typeof AiringContext!=='undefined'&&await AiringContext.airingTablesPresent(env);
+  const result=await scanEPG(r.body,[...run.watchlist,...catalogFilms.filter(f=>!watchlistTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))],now,{policies:channelPolicy.map||null,degraded:channelPolicy.mode==='degraded',onDeclarations:epgDeclarationRegistrar(env,registration),airingContext:keepContext});
   epgBoundary(run.runId,'epg_scan_parse','exit',{elapsedMs:Date.now()-now,items:result.films?.length,count:result.discovery?.length});
+  // Written by this step itself and dropped at once: no context passes between Workflow steps or into the seal.
+  if(result.airingContext){await AiringContext.writeAiringContext(env,result.airingContext,now);result.airingContext=null;}
   return {now,cache,result,cacheCount};},value=>({policyMode:value.result.stats.policyMode,policyRevision:channelPolicy.revision,films:value.result.films.length,discovery:value.result.discovery?.length??0,catalog:value.cacheCount}));
  const now=scanned.now,result=scanned.result;let cache=scanned.cache;scanned=null;if(result.stats.epgEnd<now-72*3600000)throw new Error('EPG does not cover the current window');
  if(result.stats.policy){if(channelPolicy.mode==='filtered')result.stats.policy={...result.stats.policy,revision:channelPolicy.revision,digest:channelPolicy.digest,registration:registration.value};else if(channelPolicy.mode==='degraded')result.stats.policy={...result.stats.policy,reason:channelPolicy.reason};}

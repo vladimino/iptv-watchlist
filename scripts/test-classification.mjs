@@ -97,6 +97,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-893 / ADR 0245 decisions 10 and 12. Numbered 0124: refusals, populated predecessor over the real chain, only three tables and their triggers dropped, D1 engine."
  },
+ "airing-context.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333 decisions 16 and 18. XMLTV context of title-matched showings: bounded, inert before 0125, changed rows only, expiry, a failed write never fails the publication."
+ },
+ "migration-0125-airing-correction.mjs": {
+  "suite": "core",
+  "note": "AIR-1318 / ADR 0333. Numbered 0125: refusals, existing objects unchanged, append-only press record, bounded context, D1 engine."
+ },
  "migration-0123-person-gender.mjs": {
   "suite": "core",
   "note": "AIR-1291. Numbered 0123 person_gender_source: refusals, existing objects unchanged, D1 engine."

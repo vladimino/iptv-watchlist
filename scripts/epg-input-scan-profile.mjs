@@ -1,5 +1,6 @@
 // AIR-750: offline memory profile of the `epg_input_scan` callback of `epgSync` (src/worker.js), on synthetic objects sized like production.
-// Run after `npm run build`:  node --expose-gc scripts/epg-input-scan-profile.mjs [--catalog 13500] [--cacheMB 8] [--programmes 150000] [--watchlist 396] [--chunk 65536]
+// Run after `npm run build`:  node --expose-gc scripts/epg-input-scan-profile.mjs [--catalog 13500] [--cacheMB 8] [--programmes 150000] [--watchlist 396] [--chunk 65536] [--matched 0] [--airingContext]
+// AIR-1318: `--matched N` makes N programmes air a watchlist film, with the optional XMLTV fields; `--airingContext` collects their context (ADR 0333), measured retained and at the peak.
 // It reproduces only the callback: parse `epg/discovered-films.json` (one document), build the catalog-only film list exactly as the
 // callback does (`{...f,catalogOnly:true}`), then run the built Worker's `scanEPG` over a chunked XMLTV stream. No network, no R2, no private
 // data. Node heapUsed is an allocation proxy, not the 128 MB workerd isolate limit (which also counts external memory); the numbers rank
@@ -10,6 +11,7 @@ import {webcrypto} from 'node:crypto';
 
 const args=process.argv.slice(2),value=(name,fallback)=>{const i=args.indexOf(name);return i>=0?args[i+1]:fallback;};
 const CATALOG=Number(value('--catalog','13500')),CACHE_MB=Number(value('--cacheMB','8')),PROGRAMMES=Number(value('--programmes','150000')),WATCH=Number(value('--watchlist','396')),CHUNK=Number(value('--chunk','65536'));
+const MATCHED=Number(value('--matched','0')),CONTEXT=args.includes('--airingContext'),every=MATCHED?Math.floor(PROGRAMMES/MATCHED):0;
 const MB=bytes=>Math.round(bytes/1048576*10)/10;
 if(!fs.existsSync('dist/server/index.js')){console.error('Run npm run build first');process.exit(2);}
 if(!global.gc){console.error('Run with --expose-gc');process.exit(2);}
@@ -30,7 +32,9 @@ const xmlTime=t=>new Date(t).toISOString().replace(/[-:T]/g,'').slice(0,14)+' +0
 function* xmlParts(){
  const now=Date.now();yield '<?xml version="1.0"?><tv>';
  for(let c=0;c<1306;c++)yield `<channel id="ch${c}"><display-name>Channel ${c}</display-name></channel>`;
- for(let i=0;i<PROGRAMMES;i++){const start=now-70*3600000+(i%4000)*150000,known=i%10===0,title=known?`Original Catalog Film ${i%CATALOG} (${1950+(i%CATALOG)%70})`:`Unknown Film ${i%20000} (${1990+i%30})`;
+ for(let i=0;i<PROGRAMMES;i++){const start=now-70*3600000+(i%4000)*150000;
+  if(every&&i%every===0&&i/every<MATCHED){yield `<programme start="${xmlTime(start)}" stop="${xmlTime(start+100*60000)}" channel="ch${i%1306}"><title>Original Watch Film ${(i/every)%WATCH}</title><sub-title>Подзаголовок фильма ${i}</sub-title><desc>${'описание '.repeat(60)}</desc><category lang="ru">Боевик</category><date>1999</date><episode-num system="onscreen">${i%7}</episode-num></programme>`;continue;}
+  const known=i%10===0,title=known?`Original Catalog Film ${i%CATALOG} (${1950+(i%CATALOG)%70})`:`Unknown Film ${i%20000} (${1990+i%30})`;
   yield `<programme start="${xmlTime(start)}" stop="${xmlTime(start+100*60000)}" channel="ch${i%1306}"><title>${title}</title><desc>${pad(300)}</desc></programme>`;}
  yield '</tv>';
 }
@@ -48,7 +52,8 @@ t0=Date.now();peak=0;
 const films=[...watchlist,...Object.values(cache).filter(f=>!watchTmdb.has(String(f.tmdbId))).map(f=>({...f,catalogOnly:true}))];
 out.push({...snap('after catalog-only list'),peakMB:MB(peak),ms:Date.now()-t0});
 t0=Date.now();peak=0;
-const result=await ctx.scanEPG(xmlStream(),films,now,{policies:null});
-out.push({...snap('after scanEPG'),peakMB:MB(peak),ms:Date.now()-t0,films:result.films.length,discovery:result.discovery?.length??0,uncertain:result.uncertain?.length??0});
+const result=await ctx.scanEPG(xmlStream(),films,now,{policies:null,airingContext:CONTEXT});
+out.push({...snap('after scanEPG'),peakMB:MB(peak),ms:Date.now()-t0,films:result.films.length,discovery:result.discovery?.length??0,uncertain:result.uncertain?.length??0,matchedShows:result.films.reduce((n,f)=>n+f.shows.length,0),contexts:result.airingContext?.length??0,contextMB:MB((result.airingContext||[]).reduce((n,r)=>n+Buffer.byteLength(r.context),0))});
+if(result.airingContext){out.push(snap('context held'));result.airingContext=null;out.push(snap('context dropped'));}
 clearInterval(sampler);
 console.log(JSON.stringify({catalog:CATALOG,cacheDocMB:MB(catalogBody.length),programmes:PROGRAMMES,watchlist:WATCH,stages:out},null,1));
