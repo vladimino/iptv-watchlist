@@ -674,7 +674,7 @@ The per-tick Person counters (`personAttempted`, `personCommitted`, `personNames
 
 This section adds no diagram. The diagrams above are unchanged: after the C1 credits unit, on a Film with Letterboxd credits and a trusted TMDB id, C1 reads the TMDB credit list as evidence and links the two sources' Persons through the reversible membership ledger; no TMDB credit is written. A Film admitted as TMDB TV does the same with the series' aggregate credits ([ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md), Accepted). Contract: [canonical Person](../reference/domain/canonical-person.md#linking-the-letterboxd-and-tmdb-records-of-one-human-air-1013), [Catalog Enrichment credits](../reference/domain/catalog-enrichment.md#credits).
 
-**English name and backlog (AIR-1311, Proposed, default off).** A non-Latin `original_name` is also compared by the `en-US` name of the same Film; a bounded run on the 15-minute firing covers stored Letterboxd credits without a TMDB id, with a preview first ([contract](../reference/domain/canonical-person.md#the-english-name-and-its-backlog-air-1311)). The link now also respects the owner's «different people».
+**English name and backlog (AIR-1311, Accepted for the name rule, default off).** A non-Latin `original_name` is also compared by the `en-US` name of the same Film; a bounded run on the 15-minute firing covers stored Letterboxd credits without a TMDB id, with a preview first ([contract](../reference/domain/canonical-person.md#the-english-name-and-its-backlog-air-1311)). The link now also respects the owner's «different people».
 
 ## Owner check of one Letterboxd code ([ADR 0300](../adr/0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md))
 

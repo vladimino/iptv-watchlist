@@ -298,7 +298,7 @@ The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-li
 
 ### The English name and its backlog (AIR-1311)
 
-[ADR 0276 amendment](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md#amendment-proposed-air-1311-a-non-latin-original_name-is-compared-by-the-en-us-name-too) (**Proposed**). Switch: `PERSON_NAME_LINK_ENGLISH` ([flags](../feature-flags.md)).
+[ADR 0276 amendment](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md#amendment-accepted-air-1311-a-non-latin-original_name-is-compared-by-the-en-us-name-too) (**Accepted** for the name rule). Switch: `PERSON_NAME_LINK_ENGLISH` ([flags](../feature-flags.md)).
 
 - **Matcher.** A TMDB credit may carry `englishName`; it is compared only when `originalName` has no Latin letter. `needsEnglishNames` says whether an `en-US` request can add anything; `withEnglishNames` joins the two answers of one Film by TMDB id.
 - **Credits step (`on`).** After the usual answer, one `movie/<id>/credits?language=en-US` request (a series: `aggregate_credits` without a language) for a Film that needs it. A failure of it is a failure of the link and backs off like one.
