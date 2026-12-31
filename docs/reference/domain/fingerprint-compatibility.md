@@ -15,6 +15,8 @@ This page is the contract for keeping a stored fingerprint, and the predictions 
 
 A record keeps the versions that produced it. A kept record is judged compatible; it is never re-stamped.
 
+`predictionPromptVersion` is `2`: the `prediction_prompt` transition 1 → 2 is `global` (the Worker executor's prompt showed placeholder values that the model copied). Every prediction made at version 1 is stale with `prompt_global_change`; a current fingerprint is reused (`prediction_only`). The version is shared by every producer of predictions.
+
 ## Transition declaration
 
 Each version change on one axis (`fingerprint_schema`, `fingerprint_prompt` or `prediction_prompt`) has one declaration in an append-only registry in the Worker code:

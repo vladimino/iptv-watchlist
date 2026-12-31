@@ -6,9 +6,9 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
+import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
-import {ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
+import {ARM_FACTS_SYSTEM,ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
 import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs';
 
@@ -376,6 +376,24 @@ async function onPromptCases({env,copy,sql,prompts}){
  }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
 }
 
+// The values the first prompt version showed as examples, which Gemma copied into saved predictions.
+const ECHO={predictedRating:4,probability4Plus:.5,ratingBasis:'до 3',probability4PlusBasis:'',matchSignals:['до 3','до 4.5','2-4','4',''],mainRisk:'до 3',moodLabels:['2-4','3-4','2-4 по-русски'],
+ tasteSignals:[{direction:'supports|against|neutral',signal:'до 3'},{direction:'supports',signal:'2-4'}],risks:[{risk:'до 2',severity:'low'}],uncertainties:['до 2']};
+const ECHO_FACTS={setup:'',goals:'unknown',events:['до 6'],scenes:['до 4'],ending:'unknown',tone:'',plotMechanics:[['0-4 из: heist,scam','источник']],execution:{pace:['slow|medium|fast','источник']},
+ moodLabels:['2-4 по-русски'],strengths:['до 3'],risks:['unknown'],confidence:'low|medium|high'};
+function placeholderCases(){
+ const facts=cleanFacts(ECHO_FACTS),metadata={synopsis:'A heist.'},sources={wiki:null,wikiChars:0,web:[],webChars:0};
+ for(const key of ['events','scenes','moodLabels','strengths','risks'])assert.deepEqual(facts[key],[],key);
+ assert.deepEqual([facts.goals,facts.ending,facts.plotMechanics],['','',[]]);
+ const {prediction,assessment}=buildPrediction(ECHO,{facts,sources,confidence:'low',model:'m',metadata});
+ assert.deepEqual([prediction.matchSignals,prediction.mainRisk,prediction.moodLabels],[[],null,['без ярлыка','не определено']]);
+ assert.deepEqual([assessment.tasteSignals,assessment.risks,assessment.uncertainties],[[],[],[]]);
+ assert.notEqual(assessment.ratingBasis,'до 3');
+ const real=['До финала план держится на расчёте','Две-три линии сходятся в развязке'];
+ assert.deepEqual(buildPrediction({...ECHO,matchSignals:real},{facts,sources,confidence:'low',model:'m',metadata}).prediction.matchSignals,real,'ordinary text stays');
+ for(const [system,pattern] of [[FACTS_SYSTEM,/до \d|2-4|0-4|\{"setup"|"источник"\]/],[PREDICT_SYSTEM,/до \d|2-4|\{"ratingBasis"|0\.0/],[ARM_FACTS_SYSTEM,/до \d|2-4|"источник"\]/]])assert.doesNotMatch(system,pattern);
+}
+
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
 async function searchCases(){
  const answer=body=>({websearch:async()=>Response.json(body)}),film={title:'A',year:2000};
@@ -427,6 +445,7 @@ export async function executorCase({file,profileHash}){
  const huge=cleanFacts({setup:'x'.repeat(50000),events:Array(99).fill('y'.repeat(9000)),secret:'raw',execution:{pace:['fast',1],junk:['z']}});
  assert.ok(!('secret' in huge)&&!('junk' in huge.execution)&&JSON.stringify(huge).length<8000);
  await searchCases();await pageCases();
+ placeholderCases();
  provenanceCases();
  const copy=file+'.executor';fs.copyFileSync(file,copy);
  await runtimeEndToEnd({file:copy,db:d1Standin(copy),profileHash,scenario:async({env,tool})=>{
@@ -533,6 +552,17 @@ export async function executorCase({file,profileHash}){
    }
 
    await onPromptCases({env,copy,sql,prompts});
+
+   // a model that only echoes placeholders still yields an item the submit validators accept (empty lists), so nothing is retried and paid again;
+   // placeholders in already stored research never reach the next call
+   const honest=env.AI.run;
+   env.AI.run=async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?ECHO_FACTS:ECHO),usage:{prompt_tokens:10,completion_tokens:10}};};
+   for(const result of (await run({size:3})).results)assert.deepEqual([result.failed,result.issues,result.prediction.matchSignals],[null,[],[]],JSON.stringify(result));
+   sql(copy,"UPDATE film_prediction_research SET facts_json=json_set(facts_json,'$.events',json_array('до 6'),'$.scenes',json_array('до 4')) WHERE film_id='film:1'");
+   prompts.length=0;
+   await computeFilm(env,{film:{filmId:'film--1',plan:'fingerprint_and_prediction',modelMetadata:{title:'Target Film',original:'Target Film',tmdbUri:'https://www.themoviedb.org/movie/1',year:2020,genres:['Drama'],synopsis:'A crew plans a heist. '}},profile:{body:{}},filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+   for(const messages of prompts)assert.doesNotMatch(messages[1].content,/до [46]/);
+   env.AI.run=honest;
 
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;

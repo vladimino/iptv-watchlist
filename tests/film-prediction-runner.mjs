@@ -693,7 +693,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
 {
  const spec=JSON.parse(fs.readFileSync('tests/fixtures/fingerprint-compatibility/cases.json','utf8')),profileSpec=JSON.parse(fs.readFileSync('tests/fixtures/profile-compatibility/cases.json','utf8'));
  const OPTIONS={vocabulary:{...plain(legacy('FINGERPRINT_SCHEMA_BASE')),domains:profileSpec.vocabulary.genreDomains},digest:sha256Hex};
- const REGISTRY=[...plain(legacy('FINGERPRINT_TRANSITIONS')),...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
+ const REGISTRY=[...plain(legacy('FINGERPRINT_TRANSITIONS')).filter(t=>t.axis!=='prediction_prompt'),...spec.registries.fingerprintPrompt,...spec.registries.predictionPrompt];
  const rule=vm.runInContext('predictionTransitionCompatibility',vmContext);
  const registryIssue=vm.runInContext('fingerprintRegistryIssue',vmContext)(REGISTRY,OPTIONS);
  assert.equal(registryIssue,null,'the approved registry of the specification is valid');
