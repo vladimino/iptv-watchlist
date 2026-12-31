@@ -182,29 +182,11 @@ const comparableOriginals = person => (person.originals || []).filter(name => !C
 // AIR-1311: two People who hold one trusted TMDB person id are the same human by the name link (ADR 0276), which may have compared the `en-US` name, so their originals do not contradict each other.
 const sharesTmdb = (left, right) => left.keys.some(key => key.scheme === 'tmdb_person' && right.keys.some(other => other.scheme === 'tmdb_person' && other.value === key.value));
 
-// Owner's rule of 2026-12-31 (AIR-1311): one folded name wholly inside the other, by WHOLE words. The shorter word set has at least two words and every one of them is a word of the longer name.
-export function namesContain(left, right) {
-  const a = new Set(String(left).split(' ').filter(Boolean)), b = new Set(String(right).split(' ').filter(Boolean));
-  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
-  return small.size >= 2 && [...small].every(word => big.has(word));
-}
-
-// AIR-1311: the originals of two People matched by a contained name. A name in another script says nothing about a Latin one (張國榮 and Leslie Cheung); within Latin, or within the other scripts, they must still agree.
-const LATIN = /\p{Script=Latin}/u;
-function containedOriginalsDiffer(left, right) {
-  const [a, b] = [comparableOriginals(left), comparableOriginals(right)];
-  return [name => LATIN.test(name), name => !LATIN.test(name)].some(script => {
-    const x = a.filter(script), y = b.filter(script);
-    return x.length && y.length && !x.some(one => y.some(other => one === other || namesContain(one, other)));
-  });
-}
-
 // AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK, never a crowded one), originals, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
-// AIR-1311 (the owner's two more rules): `candidates` (Map id -> Set of ids) holds, for People matched by a contained name, EVERY other Person of the same Film and role whose name equals, holds or is held by theirs;
-// two are linked when each is the other's only one. `filmHolders` (Map name -> ids of the People of that name who have a Film) links a Person with no Film to the only such Person.
+// AIR-1311 (the owner's rule for a Person with no Film): `filmHolders` (Map name -> ids of the People of that name who have a Film) links a Person with no Film to the only such Person.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
-export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false, candidates = new Map(), filmHolders = new Map()} = {}) {
+export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false, filmHolders = new Map()} = {}) {
   const list = [...persons].sort((a, b) => text(a.id, b.id));
   const shared = (left, right) => sorted(left).find(value => right.includes(value)) ?? null;
   const parent = new Map(list.map(item => [item.id, item.id]));
@@ -225,24 +207,8 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
   // the People each Person is linked to by one name and one Film
   const partners = new Map();
   for (const edge of linked.values()) for (const [a, b] of [edge.personIds, [...edge.personIds].reverse()]) partners.set(a, (partners.get(a) || new Set()).add(b));
-  const onlyPartner = (id, other) => [...(partners.get(id) || [])].every(value => value === other);
   const byId = new Map(list.map(item => [item.id, item]));
   const join = (key, edge) => { linked.set(key, edge); const [a, b] = edge.personIds; parent.set(find(b), find(a)); };
-  const containedPairs = new Set();
-  for (const left of list) {
-    const found = candidates.get(left.id);
-    if (found?.size !== 1) continue;
-    const right = byId.get([...found][0]);
-    if (!right || right.id < left.id) continue;
-    const back = candidates.get(right.id);
-    if (back?.size !== 1 || !back.has(left.id) || !onlyPartner(left.id, right.id) || !onlyPartner(right.id, left.id)) continue;
-    const credit = sorted(left.credits || []).find(value => (right.credits || []).includes(value));
-    const names = sorted(left.names).flatMap(a => sorted(right.names).filter(b => a !== b && namesContain(a, b)).map(b => [a, b]))[0];
-    if (!credit || !names) continue;
-    const [filmId, role] = credit.split('\u0000');
-    containedPairs.add(left.id + '\u0000' + right.id);
-    join(left.id + '\u0000' + right.id, {basis: 'co_credit', personIds: [left.id, right.id], names, filmId, role});
-  }
   for (const item of list) {
     if (item.films.length || !item.names.length) continue;
     const targets = new Set(item.names.flatMap(name => [...(filmHolders.get(name) || [])]));
@@ -269,8 +235,8 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
       : members.some(item => item.split) ? 'undone'
       : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
       // two original names that do not match are two people, however alike the displayed (possibly machine-written) name is
-      : pairs.some(([left, right]) => { if (sharesTmdb(left, right)) return false; if (containedPairs.has(left.id + '\u0000' + right.id)) return containedOriginalsDiffer(left, right); const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
-      : pairs.some(([left, right]) => shared(left.names, right.names) === null && !containedPairs.has(left.id + '\u0000' + right.id)) ? 'names_differ'
+      : pairs.some(([left, right]) => { if (sharesTmdb(left, right)) return false; const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
+      : pairs.some(([left, right]) => shared(left.names, right.names) === null) ? 'names_differ'
       : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
       : null;
     return {personIds: ids, edges: edges.filter(edge => ids.includes(edge.personIds[0])), refused};

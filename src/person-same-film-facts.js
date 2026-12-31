@@ -4,7 +4,7 @@ import {many} from './film-person-authority.js';
 import {isNativeRow, nativeKeyOf} from './canonical-person-key.js';
 import {PersonSearchIndex} from './person-search-index-access.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
-import {AUTO_NAME_MASK, ORIGINAL_NAME_MASK, MERGE_PERSON_CAP, NAMESAKE_PAGE, PERSON_NAMESAKE_CAP, namesContain} from './domain/canonical-person-membership.js';
+import {AUTO_NAME_MASK, ORIGINAL_NAME_MASK, MERGE_PERSON_CAP, NAMESAKE_PAGE, PERSON_NAMESAKE_CAP} from './domain/canonical-person-membership.js';
 
 export const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
 
@@ -27,57 +27,20 @@ export async function readDifferentPersonPairs(db, ids) {
   }
   return {pairs: found, ids: current};
 }
-// AIR-1311, contained names. Two People who both hold a TMDB id are either one already or two different humans, so one side of a pair always holds none: the search starts from those (`LOOSE_SQL`), not from every cast.
-const ANCHOR_FILMS_SQL = 'SELECT DISTINCT c.film_id AS film_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value';
-// `+e.scheme` keeps the Person's records as the outer loop (D1 has no statistics; see src/person-name-link-backlog.js)
-const LOOSE_SQL = "SELECT DISTINCT c.person_id AS person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value WHERE c.record_id NOT GLOB 'person:tmdb_*' AND NOT EXISTS (SELECT 1 FROM person_record m WHERE m.person_id=c.person_id AND m.record_id GLOB 'person:tmdb_*') AND NOT EXISTS (SELECT 1 FROM person_record m CROSS JOIN person_record_external_id e ON e.record_id=m.record_id WHERE m.person_id=c.person_id AND +e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0)";
-const CO_CREDIT_SQL = 'SELECT DISTINCT c.person_id AS person_id,d.person_id AS other_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value CROSS JOIN film_person_credit_record d ON d.film_id=c.film_id AND d.role=c.role WHERE d.person_id<>c.person_id';
-// the casts of this many People are compared at a time, so that only the matches are kept
-const CAST_PAGE = 200;
-// -> {candidates: Map(id -> Set(id)), ids: Set}: `ids` are the People of a contained-name pair with one side among `anchors`; `candidates` holds for each of them every Person of one of their Films and roles
-// whose name equals, holds or is held by theirs (any indexed name: more candidates only refuse more).
-export async function readContained(db, anchors) {
-  const films = [...new Set((await pagedRows(db, anchors, list => many(db, ANCHOR_FILMS_SQL, [list]))).map(row => row.film_id))];
-  const loose = [...new Set((await pagedRows(db, films, list => many(db, LOOSE_SQL, [list]))).map(row => row.person_id))];
-  const names = new Map(), candidates = new Map(), ids = new Set(), asked = new Set(), anchored = new Set(anchors);
-  const readNames = async people => {
-    const missing = people.filter(id => !names.has(id));
-    for (const id of missing) names.set(id, []);
-    for (const row of await pagedRows(db, missing, list => { const query = PersonSearchIndex.namesOfMany(list); return many(db, query.sql, query.params); })) names.get(row.person_id).push(row.term);
-  };
-  const ask = async people => {
-    for (const page of chunks(people, CAST_PAGE)) {
-      for (const id of page) asked.add(id);
-      const rows = await many(db, CO_CREDIT_SQL, [JSON.stringify(page)]);
-      await readNames([...new Set(rows.flatMap(row => [row.person_id, row.other_id]))]);
-      for (const {person_id: id, other_id: other} of rows) {
-        const pairs = names.get(id).flatMap(a => names.get(other).map(b => [a, b]));
-        if (!pairs.some(([a, b]) => a === b || namesContain(a, b))) continue;
-        candidates.set(id, (candidates.get(id) || new Set()).add(other));
-        if ((anchored.has(id) || anchored.has(other)) && pairs.some(([a, b]) => a !== b && namesContain(a, b))) { ids.add(id); ids.add(other); }
-      }
-    }
-  };
-  await ask(loose);
-  await ask([...ids].filter(id => !asked.has(id)));
-  return {candidates, ids};
-}
 // AIR-1311: who has a Film among the holders of these names (the names of People with no Film; none of them held by more than PERSON_NAMESAKE_CAP People).
 const FILM_HOLDERS_SQL = "SELECT t.term AS term,t.person_id AS person_id FROM json_each(?) j CROSS JOIN person_search_term t ON t.kind='name' AND t.term=j.value WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=t.person_id)";
 // TMDB's own `original_name` of a member record (kind `original_name`, AIR-1013). The `original` of the search index is derived from the credit names and prefers a Cyrillic one, so it is only the fallback.
 const SOURCE_ORIGINALS = 'SELECT r.person_id AS person_id,a.value AS value ' + OF_RECORDS + " CROSS JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='original_name'";
 const CYRILLIC = /\p{Script=Cyrillic}/u;
-// -> {persons, dismissed, natives: Map(id -> Map(scheme -> Set(value))), heldElsewhere(ids, keys), candidates, filmHolders}. `contained` also reads the contained-name pairs and their People (AIR-1311).
-export async function readSameFilmFacts(db, given, {contained = false} = {}) {
-  const matches = contained ? await readContained(db, given) : {candidates: new Map(), ids: new Set()};
-  const ids = [...new Set([...given, ...matches.ids])].sort();
+// -> {persons, dismissed, natives: Map(id -> Map(scheme -> Set(value))), heldElsewhere(ids, keys), filmHolders}
+export async function readSameFilmFacts(db, ids) {
   const records = await pagedRows(db, ids, list => many(db, 'SELECT r.person_id AS person_id,r.record_id AS record_id ' + OF_RECORDS, [list]));
   const keyRows = await pagedRows(db, ids, list => many(db, 'SELECT r.person_id AS person_id,e.record_id AS record_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting ' + OF_RECORDS + ' CROSS JOIN person_record_external_id e ON e.record_id=r.record_id', [list]));
   const names = await pagedRows(db, ids, list => { const query = PersonSearchIndex.namesOfMany(list); return many(db, query.sql, query.params); });
-  const films = await pagedRows(db, ids, list => many(db, 'SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,c.role AS role FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value', [list]));
+  const films = await pagedRows(db, ids, list => many(db, 'SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value', [list]));
   const split = new Set((await pagedRows(db, ids, list => many(db, 'SELECT DISTINCT r.person_id AS person_id ' + SPLIT_RECORDS, [list]))).map(row => row.person_id));
   const different = await readDifferentPersonPairs(db, ids);
-  const persons = new Map(ids.map(id => [id, {id, names: [], originals: [], films: [], credits: [], keys: [], rejected: [], split: split.has(id)}]));
+  const persons = new Map(ids.map(id => [id, {id, names: [], originals: [], films: [], keys: [], rejected: [], split: split.has(id)}]));
   const natives = new Map(ids.map(id => [id, new Map()]));
   for (const row of records) {
     const key = nativeKeyOf(row.record_id);
@@ -110,11 +73,7 @@ export async function readSameFilmFacts(db, given, {contained = false} = {}) {
     if (value) sourced.set(row.person_id, (sourced.get(row.person_id) || new Set()).add(value));
   }
   for (const [id, values] of sourced) persons.get(id).originals = [...values];
-  for (const row of films) {
-    const person = persons.get(row.person_id);
-    if (!person.films.includes(row.film_id)) person.films.push(row.film_id);
-    person.credits.push(row.film_id + '\u0000' + row.role);
-  }
+  for (const row of films) persons.get(row.person_id).films.push(row.film_id);
   const filmHolders = new Map();
   const filmless = [...new Set([...persons.values()].filter(person => !person.films.length).flatMap(person => person.names))];
   for (const row of await pagedRows(db, filmless, list => many(db, FILM_HOLDERS_SQL, [list]))) filmHolders.set(row.term, (filmHolders.get(row.term) || new Set()).add(row.person_id));
@@ -127,7 +86,7 @@ export async function readSameFilmFacts(db, given, {contained = false} = {}) {
     for (const row of await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))', [JSON.stringify([...nativeKeys.keys()])])) hold(nativeKeys.get(row.record_id), row.person_id);
   }
   const heldElsewhere = (set, keys) => keys.some(key => [...(holders.get(key.scheme + '\n' + key.value) || [])].some(id => !set.includes(id)));
-  return {persons: [...persons.values()], dismissed: different.pairs, currentIds: different.ids, natives, heldElsewhere, candidates: matches.candidates, filmHolders};
+  return {persons: [...persons.values()], dismissed: different.pairs, currentIds: different.ids, natives, heldElsewhere, filmHolders};
 }
 
 // Every Person credited on these Films, any role and any billing place: the ONE holder rule of the duplicate candidates, for the Admin read and the hourly merge alike.

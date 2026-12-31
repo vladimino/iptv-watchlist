@@ -9,11 +9,11 @@ import {adminLiveFilmIds} from './admin-live-reader.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readyVerdict,READY_SQL} from './person-search-index-access.js';
 import {mergePersons} from './canonical-person-membership.js';
-import {readContained,readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
+import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
 import {evidenceDigest,judgeSameFilmName} from './domain/canonical-person-membership.js';
 
 export const PERSON_DUPLICATE_PROJECTION='person_duplicate_merge';
-// The version of the merge rules (AIR-1311 added two): a state judged under another one is judged again, once.
+// The version of the merge rules (AIR-1311 added one: a Person with no Film): a state judged under another one is judged again, once.
 export const PERSON_DUPLICATE_RULE=2;
 export const personAutoMergeOn=env=>env?.PERSON_AUTO_MERGE==='on';
 
@@ -60,12 +60,9 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
   const keys=(await many(db,FILM_SQL,[runId])).map(row=>row.film_id);
   out.films=keys.length;
   const filmIds=keys.length?await adminLiveFilmIds(env,keys):[];
-  const people=await readFilmPeople(db,filmIds);
-  // AIR-1311: the contained-name pairs share no full name, so their People are added, with their namesakes
-  const contained=[...(await readContained(db,people)).ids];
-  const names=await readNamesakes(db,[...people,...contained]);
-  const involved=new Set([...names.filter(row=>row.auto).flatMap(row=>row.ids),...contained]);
-  const groups=involved.size?judgeSameFilmName(await readSameFilmFacts(db,[...involved].sort(),{contained:true})):[];
+  const names=await readNamesakes(db,await readFilmPeople(db,filmIds));
+  const involved=new Set(names.filter(row=>row.auto).flatMap(row=>row.ids));
+  const groups=involved.size?judgeSameFilmName(await readSameFilmFacts(db,[...involved].sort())):[];
   out.refused=groups.filter(group=>group.refused).length;
   pending=groups.filter(group=>!group.refused).map(group=>group.personIds);
  }

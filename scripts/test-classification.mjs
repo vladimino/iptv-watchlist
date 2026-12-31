@@ -2871,7 +2871,7 @@ export const FILES={
  },
  "person-duplicate-two-rules.mjs": {
   "suite": "core",
-  "note": "AIR-1311: the two further merge rules (a contained name on one Film and role; no Film beside the one namesake with Films) on the owner's cases, every refusal, undo, the writer's own proof and the rerun for the new rules."
+  "note": "AIR-1311: the two further merge rules on the owner's cases (a contained name in the name link; no Film beside the one namesake with Films in the hourly merge), their refusals, undo, the writer's own proof and the rerun."
  },
  "admin-person-bundle.mjs": {
   "suite": "core",
