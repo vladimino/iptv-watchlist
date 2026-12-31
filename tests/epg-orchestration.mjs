@@ -1958,4 +1958,85 @@ for(const stage of ['epg','seal']){
   const stopped=await h.epg.act(h.env,ctxAt(now+H));assert.equal(stopped.reason,'quarantined');
  }
 }
+// AIR-1307 (gap G2a): the 15-minute tick (`startMissed`) continues today's claimed run whose instance is proven dead or was never confirmed created.
+{
+ const due=Date.parse('2026-11-07T16:00:00Z'),half=()=>0.5,first='epg_20261107_0';
+ // The ticks after the 16:08 hourly claim: minutes 11, 26, 41 and 56.
+ const t=n=>due+(11+15*n)*MIN;
+ const setup=async()=>{
+  const h=cloudflare();await h.epg.ensure(h.env,{now:due+8*MIN});
+  const count={d1:0},DB=h.env.DB;
+  h.env.DB={prepare:sql=>{count.d1++;return DB.prepare(sql);},batch:x=>DB.batch(x),exec:x=>DB.exec(x)};
+  h.context.CanonicalProducerWorkflow={reconcileProducerChain:async()=>{throw new Error('the 15-minute tick must not start the producer');}};
+  h.context.PublishedEpg.repairMirrors=async()=>{throw new Error('the 15-minute tick repairs no mirror');};
+  const tick=async n=>{count.d1=0;const result=await h.epg.startMissed(h.env,{now:t(n),random:half});return {...result,d1:count.d1};};
+  return {...h,tick,count};
+ };
+ const running=async h=>{const c=await control(h);h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,phase:'running'})+"', revision=revision+1 WHERE key='control'");};
+ const revision=async h=>(await h.epg.readControl(h.env)).revision;
+ // A terminal instance: the first tick counts it once, the second creates the successor, further ticks spend nothing.
+ for(const ended of ['errored','terminated']){
+  const h=await setup();await running(h);h.wf.instances.set(first,ended);
+  const counted=await h.tick(0);
+  assert.equal(counted.reason,'cooldown',ended);assert.equal(h.wf.creates.length,1,'not before the cooldown');
+  const cooling=await control(h);assert.equal(cooling.budget.total,1);assert.equal(cooling.phase,'stopped');
+  const held=await h.epg.startMissed(h.env,{now:Date.parse(cooling.cooldownUntil)-1});
+  assert.equal(held.reason,'cooldown');assert.equal(h.wf.creates.length,1);
+  const next=await h.tick(1);
+  assert.equal(next.started,true);assert.equal(next.instanceId,'epg_20261107_1');assert.equal(h.wf.creates.length,2);
+  const after=await revision(h);
+  for(const n of [2,3,4])assert.equal((await h.tick(n)).d1,1,'a live successor costs the one control read');
+  assert.equal(h.wf.creates.length,2);assert.equal(await revision(h),after);assert.equal((await control(h)).budget.total,1);
+ }
+ // A live or unreadable status: one read, no write, no create, no budget, also under an unfinished seal claim.
+ for(const claimed of [false,true])for(const status of ['running','waiting','queued','paused','complete','unreadable']){
+  const h=await setup();await running(h);
+  if(claimed){const c=await control(h);h.state.sync={runId:'r',stage:'seal',seal:{phase:'ledger'}};h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,handoff:{sealRunId:'r',fromSeries:0,toSeries:0}})+"', revision=revision+1 WHERE key='control'");}
+  if(status==='unreadable')h.env.EPG_WORKFLOW={...h.wf,get:async()=>{throw new Error('platform');}};else h.wf.instances.set(first,status);
+  const before=await revision(h);
+  for(const n of [0,1,2]){const r=await h.tick(n);assert.equal(r.started,false,status);assert.equal(r.d1,1,status);}
+  assert.equal(h.wf.creates.length,1,status);assert.equal(await revision(h),before,status);
+ }
+ // The claim was written but the instance was never created: the same id is created on the first tick.
+ {
+  const h=await setup();h.wf.instances.clear();
+  const r=await h.tick(0);
+  assert.equal(r.started,true);assert.equal(r.instanceId,first);assert.equal((await control(h)).budget.total,1);
+  await h.tick(1);assert.equal(h.wf.creates.length,2);assert.equal((await control(h)).budget.total,1);
+ }
+ // A failed create (`stopped`, `create_uncertain`): the next series after the cooldown; an instance that does exist is never duplicated.
+ {
+  const h=cloudflare(),create=h.wf.create;
+  h.wf.create=async()=>{throw new Error('network');};
+  await h.epg.ensure(h.env,{now:due+8*MIN,random:half});
+  h.wf.create=create;
+  h.wf.instances.set(first,'running');
+  assert.equal((await h.epg.startMissed(h.env,{now:t(0)})).started,false);assert.equal(h.wf.creates.length,0);
+  h.wf.instances.delete(first);
+  const r=await h.epg.startMissed(h.env,{now:t(0)});
+  assert.equal(r.instanceId,'epg_20261107_1');assert.equal((await control(h)).budget.total,1);
+ }
+ // An already counted unconfirmed create in `starting` (a seal hand-off, for example): the same id again, with no write and no second charge.
+ {
+  const h=await setup();h.wf.instances.clear();
+  const c=await control(h);
+  h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,stopReason:'create_uncertain',cooldownUntil:at(t(0)+MIN),budget:{...c.budget,consecutive:1,total:1}})+"', revision=revision+1 WHERE key='control'");
+  const before=await revision(h);
+  assert.equal((await h.tick(0)).reason,'cooldown');assert.equal(h.wf.creates.length,1);
+  const r=await h.tick(1);
+  assert.equal(r.started,true);assert.equal(r.instanceId,first);assert.equal(h.wf.creates.length,2);assert.equal(await revision(h),before);
+ }
+ // Quarantine, a finished run, any other stop, an earlier day and a time before the due time stay with the hourly tick.
+ for(const patch of [{quarantine:{reason:'budget_exhausted',scope:'run'}},{doneAt:at(due),phase:'done'},{phase:'stopped',stopReason:'step_cap'},{runKey:'2026-11-06'}]){
+  const h=await setup();h.wf.instances.set(first,'errored');
+  const c=await control(h);h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,...patch})+"', revision=revision+1 WHERE key='control'");
+  const before=await revision(h),r=await h.tick(0);
+  assert.equal(r.started,false,JSON.stringify(patch));assert.equal(r.d1,1);assert.equal(await revision(h),before);assert.equal(h.wf.creates.length,1);
+ }
+ // The `11-59/15` branch of the Worker never starts the Producer.
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ const branch=worker.slice(worker.indexOf('controller.cron===CatalogEnrichmentRunner.CRON'),worker.indexOf('controller.cron===LetterboxdSync.CRON'));
+ assert.match(branch,/EpgOrchestration\.startMissed\(/);
+ assert.doesNotMatch(branch,/EpgOrchestration\.ensure\(|CanonicalProducerWorkflow/);
+}
 console.log('epg-orchestration: ok');

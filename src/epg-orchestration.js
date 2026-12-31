@@ -781,18 +781,36 @@ function frozenDay(run){
   }catch(error){producer={ran:false,reason:error?.code||'error'};}
   return {...result,mirrors,...(certificate&&(certificate.ran===true||certificate.owed===true||certificate.unreadable===true||certificate.reason==='step_lease_held')?{certificate}:{}),producer};
  }
- // AIR-993: start only. Acts when today's run is due and nothing has claimed it; a failed or running instance, the certificate and the Producer chain stay with the hourly `ensure`.
+ // AIR-993 / AIR-1307 (gap G2a): the 15-minute tick. It takes a due start that nothing has claimed, and continues today's claimed run whose Workflow instance is
+ // proven dead (`errored`, `terminated`, `absent`) or was never confirmed created. It never runs mirrors, the certificate or the Producer chain. An earlier day's
+ // run stays with the hourly tick. A live, finished, quarantined or healthy run costs the one control read; the instance status is not a D1 read.
+ const DEAD=['errored','terminated','absent'],RECOVERABLE_STOPS=['create_uncertain','instance_errored','instance_terminated'];
  async function startMissed(env,{now=Date.now(),random=Math.random}={}){
   const {dayKey,due}=policy().dailyDue(now,schedule());
   if(!due)return {started:false,reason:'not_due'};
   const stored=await readControl(env);
-  // An earlier day's unfinished run is recovered by the hourly tick only, so its failure budget is not spent four times as fast.
-  if(stored.malformed||stored.record?.runKey===dayKey||!['idle','done'].includes(stored.record?.phase))return {started:false,reason:'claimed'};
-  const result=await ensureWorkflow(env,{now,random});
-  console.log(JSON.stringify({event:'epg_missed_start',started:result.started===true,reason:result.reason||null}));
+  if(stored.malformed)return {started:false,reason:'claimed'};
+  const c=stored.record;
+  let recovery=false;
+  if(c.runKey===dayKey){
+   if(c.doneAt||c.quarantine||!c.instanceId)return {started:false,reason:'claimed'};
+   const stopped=c.phase==='stopped';
+   if(stopped){
+    if(!RECOVERABLE_STOPS.includes(c.stopReason))return {started:false,reason:'claimed'};
+    if(Date.parse(c.cooldownUntil||'')>now)return {started:false,reason:'cooldown',until:c.cooldownUntil};
+   }else if(!['starting','running','waiting'].includes(c.phase))return {started:false,reason:'claimed'};
+   // A terminal record was written from terminal evidence; every other one needs the platform's answer now. Live or unreadable: nothing is read or written.
+   if(!stopped||c.stopReason==='create_uncertain'){
+    const status=await instanceStatus(env.EPG_WORKFLOW,c.instanceId);
+    if(!DEAD.includes(status))return {started:false,reason:'claimed'};
+   }
+   recovery=true;
+  }else if(!['idle','done'].includes(c.phase))return {started:false,reason:'claimed'};
+  const result=await ensureWorkflow(env,{now,random,recovery});
+  console.log(JSON.stringify({event:recovery?'epg_recovery_tick':'epg_missed_start',started:result.started===true,reason:result.reason||null}));
   return result;
  }
- async function ensureWorkflow(env,{now=Date.now(),random=Math.random}={}){
+ async function ensureWorkflow(env,{now=Date.now(),random=Math.random,recovery=false}={}){
   let mode;
   try{mode=await readMode(env);}catch{return {started:false,reason:'mode_unreadable'};}
   if(!mode.schema)return {started:false,reason:'external'};
@@ -826,6 +844,15 @@ function frozenDay(run){
     if(claim&&control.stopReason==='status_unknown'&&Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
     const status=await instanceStatus(env.EPG_WORKFLOW,control.instanceId);
     if(ALIVE.includes(status))return {started:false,reason:'in_progress',instanceId:control.instanceId};
+    // AIR-1307: the 15-minute tick acts on a proven death only. An unreadable or finished status is left to the hourly tick, so it spends no budget here.
+    if(recovery&&!DEAD.includes(status))return {started:false,reason:status==='unknown'?'status_unknown':'claimed',instanceId:control.instanceId};
+    // This unconfirmed create is already counted: the 15-minute tick only repeats the create of the same id, after the cooldown, and writes nothing.
+    if(recovery&&status==='absent'&&control.phase==='starting'&&control.stopReason==='create_uncertain'&&control.epoch===mode.record.epoch){
+     if(Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
+     const created=await createSuccessor(env,{runKey:control.runKey,series:control.series,epoch:control.epoch});
+     if(created.uncertain)return {started:false,reason:'create_uncertain',instanceId:control.instanceId};
+     return {started:true,attached:!created.created,instanceId:control.instanceId,runKey:control.runKey,series:control.series};
+    }
     if(status==='unknown'){
      if(!claim)return {started:false,reason:'status_unknown',instanceId:control.instanceId};
      // A claimed seal must not stay silently unobserved: persistent uncertainty is counted under the budget and fails closed at quarantine.
