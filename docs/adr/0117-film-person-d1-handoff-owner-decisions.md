@@ -7,7 +7,7 @@
 **Related work:** [AIR-374](https://trello.com/c/ha7ais3w), [ADR 0099](0099-canonical-film-person-d1-authority.md), [ADR 0103](0103-projector-exclusive-window.md), [ADR 0110](0110-film-person-operator-copy-and-accepted-discrepancies.md), [runbook](../runbooks/film-person-open-handoff.md), [ADR 0116](0116-projector-marker-and-generation-fence-on-every-batch.md) (decision 1)  
 **Supersedes:** None. It refines [ADR 0099](0099-canonical-film-person-d1-authority.md) section 6 (recovery paragraph) only within the approved change below; ADR 0099 carries a dated note.  
 **Superseded by:** None
-**Amendment (2026-12-31):** **Proposed** (AIR-821); no Product Owner decision on this text yet; see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
+**Amendment (2026-12-31):** **Accepted** 2026-12-31 (AIR-821; [Approval source](PR_APPROVAL_COMMENT_URL)); see [the amendment](#amendment-2026-12-31-the-former-r2-mirrors-are-removed).  
 
 > Numbering note: decision 1 is now merged as ADR 0116 and is linked by number.
 
@@ -70,7 +70,7 @@ Offline tool `scripts/film-person-open-handoff.mjs` that emits (never executes) 
 
 ## Amendment (2026-12-31): the former R2 mirrors are removed
 
-**Status:** Proposed. Card: [AIR-821](https://trello.com/c/9dvgSlVo). The owner's intent is recorded on the card (31 December 2026: keep no copy); the decision on this text is pending.
+**Status:** Accepted on 2026-12-31 by the Product Owner, who accepted all three AIR-821 amendments. **Approval source:** PR_APPROVAL_COMMENT_URL. Card: [AIR-821](https://trello.com/c/9dvgSlVo).
 
 **Change.** It replaces owner decision 3 (frozen mirrors) for `titles.json`, `people.json` and `metadata.json` only: instead of staying frozen they are to be deleted, with no copy. The other objects decision 3 names (the independent programme and watchlist mirrors, immutable sources and receipts, input artifacts, the view-index retention flag) are unchanged, as are the handoff and `held` recovery rules.
 
