@@ -400,15 +400,19 @@ async function keptAssignedRows(env,programmeRunId,carry){
  let marks=null;
  try{marks=await one(database(env),ASSIGNED_MARKS_SQL);}catch{/* no Discovery authority: nothing is kept */}
  if(marks?.publication==null||marks.discovery==null)return read();
- const owner=env.BUCKET||database(env),key=JSON.stringify([programmeRunId,marks.publication,carry,marks.discovery]),at=Date.now(),held=assignedRowsMemory.get(owner);
+ const press=await airingCorrection()?.newestPress(database(env))??null;
+ const owner=env.BUCKET||database(env),key=JSON.stringify([programmeRunId,marks.publication,carry,marks.discovery,press]),at=Date.now(),held=assignedRowsMemory.get(owner);
  if(held&&held.key===key&&at>=held.at&&at-held.at<ASSIGNED_ROWS_TTL_MS)return held.rows;
  const rows=await read();
  assignedRowsMemory.set(owner,{key,at,rows});
  return rows;
 }
 export async function readCompletedProgramme(env,programmeRunId){
- const sealed=await readDocument(env,programmeRunId,'programme');
- if(!sealed)return null;
+ const stored=await readDocument(env,programmeRunId,'programme');
+ if(!stored)return null;
+ // ADR 0333 decision 14: the refused showings of the sealed document are left out; the document itself is not rewritten.
+ const correction=airingCorrection();
+ const sealed=correction?await correction.withoutRefused(database(env),stored):stored;
  const carry=await resolveCarryOver(env,programmeRunId);
  let rows;
  try{rows=await keptAssignedRows(env,programmeRunId,carry);}
@@ -554,7 +558,7 @@ async function findsCandidates(env,input,carryRunId){
  let marks;
  try{marks=await one(db,FINDS_CANDIDATES_MARKS_SQL);}
  catch(error){throw failed('published_epg_unavailable',error);}
- const key=JSON.stringify([input.programmeRunId,input.generation,carryRunId,input.predictionAuthority||'legacy',Number(input.minRating),Number(input.minProbability),marks?.profile??null]);
+ const key=JSON.stringify([input.programmeRunId,input.generation,carryRunId,input.predictionAuthority||'legacy',Number(input.minRating),Number(input.minProbability),marks?.profile??null,await airingCorrection()?.newestPress(db)??null]);
  const fresh=entry=>now>=entry.at&&now-entry.at<FINDS_CANDIDATES_TTL_MS;
  const held=(findsCandidatesCache.get(owner)||[]).find(entry=>entry.key===key&&fresh(entry));
  const widened=async ids=>{
@@ -807,10 +811,11 @@ async function airingHistoryPresent(db){
 function logHistory(event,fields){try{console.log(JSON.stringify({event,...fields}));}catch{}}
 // The pointer batch with its two optional parts. A refused fence or conflict is the ordinary answer and is never retried. Any other failure is retried without the history statement first, then without the
 // attachment statements (each batch is one transaction, so nothing of a failed attempt remains): the ordinary publish must survive. Returns what the committed attempt carried.
-async function commitPointer(db,stage,claim,authority,expected,now,ttl,attached,history){
- const attempts=[{attached,history}];
- if(history)attempts.push({attached,history:false});
- if(attached)attempts.push({attached:null,history:false});
+async function commitPointer(db,stage,claim,authority,expected,now,ttl,attached,history,answers){
+ // A batch that fails with the owner's answers is retried without them first (ADR 0333 decision 12): the catch-up applies them after the commit.
+ const attempts=answers?[{attached,history,answers},{attached,history,answers:null}]:[{attached,history,answers:null}];
+ if(history)attempts.push({attached,history:false,answers:null});
+ if(attached)attempts.push({attached:null,history:false,answers:null});
  for(let index=0;;index++){
   const attempt=attempts[index];
   const startedMs=Date.now();
@@ -822,7 +827,7 @@ async function commitPointer(db,stage,claim,authority,expected,now,ttl,attached,
   }catch(error){
    if(index===attempts.length-1||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict')throw error;
    // A lost response may hide a committed batch: a retry would then only replace this error with a fence refusal.
-   if(attempt.history&&await one(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=?',[stage.target]).catch(()=>null))throw error;
+   if((attempt.history||attempt.answers)&&await one(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=?',[stage.target]).catch(()=>null))throw error;
   }
  }
 }
@@ -850,6 +855,8 @@ async function commitPublish(db,stage,claim,authority,expected,now,ttl){
   ...(paused&&!cert?[[PAUSE_CLEAR_SQL,[stage.target]]]:[]),
   ['INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (?,?,?,?,?)',[stage.target,stage.phase,stage.publishedAt,stage.sha,stamp]],
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
+  // ADR 0333: after the copy and the history capture, so it removes what they wrote.
+  ...(stage.answers??[]),
   [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
@@ -879,6 +886,7 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   [FENCE_SQL,[]],
   ...clears,
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
+  ...(stage.answers??[]),
   ['UPDATE published_epg_generation SET payload_sha256=? WHERE programme_run_id=?',[stage.sha,stage.target]],
   [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
@@ -906,6 +914,8 @@ async function chooseLayout(db,stageId,rows,statementCap,byteCap){
  }
  return current;
 }
+// ADR 0333 decision 12. The live answers of the owner's corrections, applied to the rows a commit writes. The module is bundled as `AiringCorrection`; without it, or without its tables, nothing is planned.
+const airingCorrection=options=>options?.airingCorrection||(typeof AiringCorrection!=='undefined'?AiringCorrection:null);
 async function stageCommit(db,spec,options){
  let attachment=null,historyMissed=false;
  const now=Number.isFinite(options.now)?options.now:Date.now();
@@ -941,11 +951,22 @@ async function stageCommit(db,spec,options){
   // AIR-848: only a stage this call created WITH references (stage.refs) is planned for attachment; the same-run replacement is inert (E1a).
   const planned=stage.refs===true&&!spec.replace?await planAttachment(db,spec,options):null;
   if(planned)attachment=planned.summary;
+  const correction=spec.replace==='watchlist'?null:airingCorrection(options);
+  let applied=null,answered=false;
   try{
-   if(spec.replace)await commitReplace(db,{...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null},claim,authority,spec.replace,now,ttl);
-   else{
-    const history=spec.phase==='published'&&spec.expected!=null&&await airingHistoryPresent(db);
-    const committed=await commitPointer(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl,planned?.statements??null,history);
+   const history=!spec.replace&&spec.phase==='published'&&spec.expected!=null&&await airingHistoryPresent(db);
+   applied=correction?await correction.planPublication(db,{target:stage.target,shows:spec.logical.shows,outgoing:history?spec.expected:null}):null;
+   const answers=applied?.statements.length?applied.statements:null;
+   if(spec.replace){
+    const replacement={...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null};
+    try{await commitReplace(db,{...replacement,answers},claim,authority,spec.replace,now,ttl);answered=!!answers;}
+    catch(error){
+     if(!answers||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict'||(await one(db,'SELECT state FROM published_epg_stage WHERE programme_run_id=?',[stage.id]).catch(()=>null))?.state==='published')throw error;
+     await commitReplace(db,replacement,claim,authority,spec.replace,now,ttl);
+    }
+   }else{
+    const committed=await commitPointer(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl,planned?.statements??null,history,answers);
+    answered=!!committed.answers;
     if(planned?.statements&&!committed.attached)attachment={...attachment,fallback:true};
     if(history&&!committed.history)historyMissed=true;
    }
@@ -960,6 +981,12 @@ async function stageCommit(db,spec,options){
     ]).catch(()=>{});
    }
    throw error;
+  }
+  // ADR 0333 decision 12: presses newer than those applied (all of them when the batch carried none of the planned ones) reach the served run by the press path. It never fails the publication.
+  if(applied&&(spec.replace||spec.phase==='published')){
+   const missed=applied.newest===null||applied.statements.length>0&&!answered;
+   const press=missed?null:await correction.newestPress(db);
+   if(missed||press>applied.newest)await correction.catchUp(db,{since:missed?null:applied.newest});
   }
  }
  const after=await readAuthority(db);

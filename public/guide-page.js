@@ -20,7 +20,7 @@ const GuideModel = (() => {
     const chosen = Object.entries(effective(filters, facts)).filter(([, value]) => value !== 'all');
     return chosen.length ? shows.filter(show => chosen.every(([name, value]) => show[name] === (value === 'yes' ? 1 : 0))) : shows;
   }
-  // `flags` of a show: {basis, matchReason}, sent only for a `title_duration` match (ADR 0284 Amendment 1); absent otherwise.
+  // `flags` of a show: {basis, matchReason} for a `title_duration` match (ADR 0284 Amendment 1) and `correct: 1` on a show the owner can correct (ADR 0333); absent otherwise.
   function flatten(index) {
     const films = Array.isArray(index?.films) ? index.films : [], seen = new Set(), out = [];
     for (const channel of Array.isArray(index?.channels) ? index.channels : []) {
@@ -29,7 +29,7 @@ const GuideModel = (() => {
         if (!Number.isFinite(start) || !film) continue;
         const show = {start: start * 1000, end: Number.isFinite(end) ? end * 1000 : null, filmId: String(film[0]), runtime: film[1] ?? null,
           channelId: String(channel.channelId), channelName: String(channel.name || channel.channelId), basis: flags?.basis ?? null, matchReason: flags?.matchReason ?? null,
-          watchlist: fact(film[2]), watched: fact(film[3]), rare: fact(film[4])};
+          watchlist: fact(film[2]), watched: fact(film[3]), rare: fact(film[4]), correct: flags?.correct === 1};
         const id = idOf(show);
         if (seen.has(id)) continue;
         seen.add(id);
@@ -141,6 +141,9 @@ const GuidePage = (() => {
   const expanded = new Set();
   let scenarios = null, applying = 0;
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
+  // ADR 0333: the one press «Не тот фильм» that can still be undone: {show, title, requestId, state, press, undoId, focus}. No list of past answers.
+  const CORRECTION_URL = '/api/airing-correction';
+  let correction = null;
   // ADR 0294: `favourites` is meaningful only while `favouritesState` is 'ready'. `choosing` is true while the default channel waits for the first answer.
   let favourites = new Set(), favouritesState = 'loading', favouritesTurn = 0, saving = false, saveFailed = null, choosing = false;
 
@@ -343,7 +346,8 @@ const GuidePage = (() => {
     choosing = false;
     if (!index) return;
     const has = id => index.channels.some(item => String(item.channelId) === id);
-    if (!channel || picked && !has(channel)) {
+    // The channel of a press stays while its «Отменить» is offered, also when that was its only show.
+    if (!channel || picked && !has(channel) && correction?.show.channelId !== channel) {
       if (favouritesState === 'loading') {channel = null; choosing = true; return;}
       channel = firstFavourite() ?? groups()[0]?.[1].channels[0]?.id ?? null;
       if (!channel) return;
@@ -551,6 +555,53 @@ const GuidePage = (() => {
     if (node.textContent !== text) node.textContent = text;
   }
 
+  async function postCorrection(body) {
+    try {
+      const response = await fetch(CORRECTION_URL, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body)});
+      const answer = await response.json();
+      return response.ok && Number.isInteger(answer.press) ? {press: answer.press} : {code: answer.code || 'failed'};
+    } catch {return {code: 'failed'};}
+  }
+  // A read started before the press does not show it.
+  async function reread() {
+    if (indexPromise) await indexPromise;
+    if (await readIndex()) readCards();
+  }
+  // A repeat keeps the request id, so it appends nothing when the first one did arrive.
+  async function detach(press) {
+    correction = press;
+    press.state = 'sending';
+    paint();
+    const answer = await postCorrection({action: 'detach', requestId: press.requestId, channelId: press.show.channelId, startMs: press.show.start, filmId: press.show.filmId});
+    if (correction !== press) return reread();
+    press.state = answer.press ? 'done' : answer.code === 'airing_gone' ? 'gone' : 'failed';
+    press.press = answer.press;
+    press.focus = true;
+    paint();
+    if (press.state !== 'failed') await reread();
+  }
+  async function undo(press) {
+    press.state = 'undoing';
+    press.undoId ??= crypto.randomUUID();
+    paint();
+    const answer = await postCorrection({action: 'undo', requestId: press.undoId, press: press.press});
+    if (correction === press) {
+      if (answer.press) correction = null;
+      else {press.state = 'undo_failed'; press.focus = true;}
+      paint();
+    }
+    if (answer.press) await reread();
+  }
+  function correctionBlock() {
+    if (!correction || correction.state === 'sending' || correction.show.channelId !== channel) return null;
+    const {state, show, title} = correction;
+    const of = `${madrid(show.start, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})}${title ? ` от фильма «${title}»` : ''}`;
+    const text = {done: `Показ ${of} отвязан.`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
+      undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`}[state];
+    const action = state === 'done' || state === 'undo_failed' ? ['data-guide-undo', 'Отменить'] : state === 'failed' ? ['data-guide-resend', 'Повторить'] : null;
+    return block('correction', `<div class="guide-note guide-correction${state === 'done' || state === 'undoing' ? '' : ' guide-warning'}" role="status"><span>${escape(text)}</span>${action ? `<button type="button" class="catalog-button" ${action[0]}>${action[1]}</button>` : ''}</div>`);
+  }
+
   const block = (key, html) => [key, html];
   function status() {
     const out = [], reasons = index?.reasons || [];
@@ -570,6 +621,9 @@ const GuidePage = (() => {
     const current = list(), {from, to} = M.range(current, view), time = now();
     const blocks = status(), warning = hooks.warning?.();
     if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
+    let pressed = correctionBlock();
+    // With no show to list, the press stands above the empty note.
+    if (pressed && !current.length) blocks.push(pressed);
     if (channel && !whole().length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
     if (gap() === 'loading') return [...blocks, block('empty', '<p class="guide-empty" role="status">Загружаем «Особо жду»…</p>')];
     if (gap() === 'rare') return [...blocks, block('empty', '<div class="guide-empty" role="alert"><p>Фильтр «Редкие гости» сейчас недоступен. Это не пустая программа.</p><button type="button" class="catalog-button" data-guide-retry>Повторить</button></div>')];
@@ -581,6 +635,8 @@ const GuidePage = (() => {
     let day = null;
     for (let i = from; i < to; i++) {
       const show = current[i], key = M.idOf(show);
+      // Where the detached show was.
+      if (pressed && M.compare(show, correction.show) > 0) {blocks.push(pressed); pressed = null;}
       if (dayKey(show.start) !== day) {
         day = dayKey(show.start);
         blocks.push(block('day' + day, `<h3 class="guide-day"><span>${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</span></h3>`));
@@ -588,6 +644,7 @@ const GuidePage = (() => {
       const card = cards.get(show.filmId) || stale.get(show.filmId) || null;
       blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time)}</div>`));
     }
+    if (pressed) blocks.push(pressed);
     blocks.push(more('later', 'data-guide-later', 'Более поздние'));
     if (to === current.length) blocks.push(note('horizon-end', 'Позже показы пока не известны. ' + HORIZON + '.'));
     return blocks;
@@ -598,6 +655,8 @@ const GuidePage = (() => {
       const open = expanded.has(item.dataset.key), button = item.querySelector('[data-guide-more]');
       item.classList.toggle('is-open', open);
       if (button) {button.textContent = open ? 'Свернуть' : 'Ещё'; button.setAttribute('aria-expanded', String(open));}
+      const wrong = item.querySelector('[data-guide-wrong]');
+      if (wrong) wrong.disabled = correction?.state === 'sending' && M.idOf(correction.show) === item.dataset.key;
     }
     for (const bar of root.querySelectorAll('[data-guide-progress]')) {
       const start = Number(bar.dataset.start), end = Number(bar.dataset.end);
@@ -619,7 +678,10 @@ const GuidePage = (() => {
     }
     paintChannels();
     paintWindow();
+    // A repaint that moves the answer of a press would drop the focus from its action.
+    const focused = $('.guide-correction')?.contains(document.activeElement);
     reconcile($('.guide-feed'), feedBlocks());
+    if (focused && correction) correction.focus = true;
     dress();
     if (restore && index && !gap() && !choosing) {
       if (restore.anchor) place(restore.anchor);
@@ -629,6 +691,14 @@ const GuidePage = (() => {
     else if (opening && index && !gap() && !choosing) {
       openAtNow();
       if (cardsRead()) opening = false;
+    }
+    // The answer of a press is brought into view once, with the focus on its action.
+    const answer = correction?.focus ? $('.guide-correction') : null;
+    if (answer) {
+      correction.focus = false;
+      release();
+      answer.scrollIntoView({block: 'nearest'});
+      answer.querySelector('button')?.focus({preventScroll: true});
     }
     arm();
   }
@@ -705,6 +775,16 @@ const GuidePage = (() => {
       dress();
       return;
     }
+    const wrong = target.closest?.('[data-guide-wrong]');
+    if (wrong) {
+      if (correction?.state === 'sending') return;
+      release();
+      const item = wrong.closest('.guide-item'), show = {start: Number(item.dataset.start), channelId: item.dataset.channelId, filmId: item.dataset.filmId};
+      detach({show, title: (card => card?.title || card?.originalTitle || '')(cards.get(show.filmId) || stale.get(show.filmId)), requestId: crypto.randomUUID()});
+      return;
+    }
+    if (target.closest?.('[data-guide-undo]')) {undo(correction); return;}
+    if (target.closest?.('[data-guide-resend]')) {detach(correction); return;}
     if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}
     if (target.closest?.('[data-guide-earlier]')) {
@@ -924,6 +1004,7 @@ const GuidePage = (() => {
   function hide() {
     applying++;
     active = false;
+    correction = null;
     clearTimeout(timer);
     clearTimeout(saveTimer);
     restore = null;

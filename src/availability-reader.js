@@ -335,13 +335,18 @@ const GUIDE_HEAD_SQL=WINDOW_HEAD_SQL+','+CARRY_RUN+' AS carry';
 const ROW_COLUMNS='SELECT s.canonical_film_id AS stored,s.start_ms AS start,s.end_ms AS end,s.source_lid AS sourceLid,s.source_tmdb AS sourceTmdb';
 const GUIDE_ROWS_SQL=ROW_COLUMNS+',s.channel_id AS channelId,s.channel AS channel,s.match_reason AS matchReason,s.basis AS basis,s.film_id AS storageId '+GUIDE_ROWS+' LIMIT ?';
 // The freshness hint of the section: pinned run, generation, carry run, replay mark. Compared as a whole by the client; not a correctness condition.
-const epochOf=(marker,head)=>JSON.stringify([marker.programmeRunId,marker.generation,head.carry??null,!!head.replayed]);
+// ADR 0333 decision 15: the newest press number joins the epoch, so a press shows at once. The module is bundled as `AiringCorrection`; while it or its tables are absent the epoch is as before.
+const epochOf=(marker,head)=>JSON.stringify([marker.programmeRunId,marker.generation,head.carry??null,!!head.replayed,...(head.press?[Number(head.press)]:[])]);
+async function guideHeadSql(db){
+ const present=typeof AiringCorrection!=='undefined'&&await AiringCorrection.correctionTablesPresent(db);
+ return present?GUIDE_HEAD_SQL+',(SELECT MAX(seq) FROM airing_press) AS press':GUIDE_HEAD_SQL;
+}
 // The epoch alone, one statement, for an answer that carries no show (the card route).
 export async function readGuideEpoch(env){
  const db=database(env);
  if(!db)return {status:'unavailable',http:503,reason:'canonical_read_unavailable'};
  let head;
- try{head=await one(db,GUIDE_HEAD_SQL);}
+ try{head=await one(db,await guideHeadSql(db));}
  catch(error){return {status:'unavailable',http:503,reason:/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable'};}
  const marker=markerOf(head);
  if(!markerUsable(marker))return {status:'unavailable',http:503,reason:marker?.mode==='d1'&&marker.cutover==='open'?'no_published_generation':'published_marker_invalid'};
@@ -386,7 +391,7 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  const seek=sql=>narrow&&only.index?sql.replace('INDEXED BY published_epg_show_by_generation','INDEXED BY '+only.index):sql;
  try{
   answers=await readBatch(db,[
-   [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
+   [guide?await guideHeadSql(db):WINDOW_HEAD_SQL,[],'one'],
    [guide?seek(GUIDE_ROWS_SQL).replace(' LIMIT ?',narrow+' LIMIT ?'):ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...scope,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
    ...identitySetSpecs(guide?seek(GUIDE_STORED)+narrow:WINDOW_STORED,scope,rowMax),
