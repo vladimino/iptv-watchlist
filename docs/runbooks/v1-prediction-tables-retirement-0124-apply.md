@@ -1,6 +1,6 @@
 # Apply migration 0124 (retire the unread prediction tables)
 
-**Status: not applied.** The Product Owner assigned number 0124 on 31 December 2026. The assignment, a merge and a deploy are not an apply: the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied on 31 December 2026 ([evidence](../evidence/d1-migration/air-893-0124-apply-2026-12-31.md)). Do not run it again.** The steps below are the procedure as reviewed; the evidence records where the execution differed. The Product Owner assigned number 0124 on 31 December 2026. The assignment, a merge and a deploy are not an apply: the apply needed its own owner operation approval. It followed the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
