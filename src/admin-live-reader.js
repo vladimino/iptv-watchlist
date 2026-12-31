@@ -8,7 +8,7 @@
 import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
 import {judgeSameFilmName} from './domain/canonical-person-membership.js';
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
+import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
 import {parseTypedFilmId} from './film-aggregate-resolver.js';
@@ -381,8 +381,15 @@ async function nameFacts(env,list,{aliases=false,names:wantNames=true,keys:wantK
  }
  if(wantNames)try{
   const some=originalFor?found.filter(id=>originalFor([id,...recordIdsOf(id)])):null;
-  const original=some===null?PERSON_ORIGINAL_SQL('k.value'):some.length?'CASE WHEN k.value IN (SELECT value FROM json_each(?)) THEN '+PERSON_ORIGINAL_SQL('k.value')+' END':'NULL';
-  const rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+original+' AS original FROM json_each(?) k',some?.length?[json(some),...live]:live);
+  let rows;
+  if(await personNameTablePresent(db)){
+   // ADR 0334: the stored or fallback row, without the original name of a Person the caller did not ask it for.
+   const wanted=some===null?null:new Set(some);
+   rows=(await readPersonNameRows((sql,params)=>read(db,sql,params),found)).map(row=>wanted&&!wanted.has(row.person_id)?{...row,original:null,stored_original:null}:row);
+  }else{
+   const original=some===null?PERSON_ORIGINAL_SQL('k.value'):some.length?'CASE WHEN k.value IN (SELECT value FROM json_each(?)) THEN '+PERSON_ORIGINAL_SQL('k.value')+' END':'NULL';
+   rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+original+' AS original FROM json_each(?) k',some?.length?[json(some),...live]:live);
+  }
   names=new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage)]));
   if(aliases)named=groupBy(await read(db,"SELECT r.person_id AS person_id,a.value AS value FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value INNER JOIN person_record_alias a ON a.record_id=r.record_id WHERE a.kind='name' ORDER BY r.person_id,a.record_id,a.value",live),'person_id');
  }catch(error){

@@ -32,7 +32,7 @@
 //    external. A failing identity read is the typed `unavailable` verdict; a failing title read leaves the identity verdict intact
 //    with a typed `unavailable` display, never a fabricated title.
 import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath} from './film-aggregate-resolver.js';
-import {database,many,readBatch} from './film-person-authority.js';
+import {database,many,personNameTablePresent,personNameTableSpecs,readBatch} from './film-person-authority.js';
 import {replacedMovieSuccessor} from './film-former-ids.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
 import {filmPersonPathSpecs,withPersonPaths} from './person-path.js';
@@ -164,7 +164,7 @@ function sectionsOf(filmId,item,canonical){
 // which keeps each part's own failure to itself.
 async function detailBase(env,result,fence,extra=true){
  try{
-  const credits=filmCreditsRead(result.filmId,result.seedAnswers?.[0]?.mode);
+  const credits=filmCreditsRead(result.filmId,result.seedAnswers?.[0]?.mode,{stored:await personNameTablePresent(database(env),result.seedAnswers[1])});
   const base=filmDetailRead(result.filmId,{withCredits:result.seedAnswers[0].mode==='legacy'});
   const added=extra?filmPageDetailSpecs(result.filmId,{characters:result.seedAnswers[0].mode==='canonical'}):[];
   // AIR-1317: what the addresses of the credited Persons ride in the same batch.
@@ -197,7 +197,7 @@ export async function filmDetailVerdict(env,segment,deps={}){
  const budget=deps.budget||createStatementBudget();
  if(!deps.budget&&!budget.reserve(IDENTITY_FENCE_STATEMENTS))
   return {...base,verdict:'unavailable',reason:'budget_exceeded',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
- const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget,seed:{specs:[PERSON_MODE_SPEC]}}));
+ const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget,seed:{specs:[PERSON_MODE_SPEC,...personNameTableSpecs(database(env))]}}));
  let result;
  try{
   result=await identity(parsed.input);

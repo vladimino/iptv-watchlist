@@ -19,7 +19,7 @@
 // published EPG d1/open, Watchlist d1 with open writes for the source): one statement per snapshot keeps the shared statement budget. A missing table, a
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
-import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
+import {CREDIT_SELECTION_SQL,CREDIT_SELECTION_NAMELESS_SQL,CREDIT_IS_CANONICAL_SQL,missingSelectedNameFacts,completeCreditNames,personNameTablePresent,storedNameColumns,storedNameValue,database} from './film-person-authority.js';
 import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT} from './film-aggregate-resolver.js';
@@ -235,6 +235,16 @@ export const DISPLAY_SQL="WITH RECURSIVE anc(id,parent,depth) AS (SELECT ?,NULL,
  +'(SELECT json_group_array(json_array(source,value,source_version,provenance_json,observed_at)) FROM (SELECT source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=? ORDER BY source LIMIT ?)) AS sources,'
  +"(SELECT json_group_array(json_array(status,source,source_version,provenance_json,value,authority,updated_at)) FROM film_dimension WHERE film_id=? AND dimension='localization') AS dimension,"
  +'(SELECT json_group_array(json_array(person_id,role,ordinal,name,probe_full,name_facts,original)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits';
+const NAME_FACT_COLUMNS=['person_id','record_id','d_record','d_status','d_source','d_authority','d_value','d_provenance','d_observed','s_source','s_value','s_provenance','s_version','s_observed','s_spans','original'];
+// ADR 0334: the same statement with each holder's stored name in place of the facts, so a name write still moves the section. The capped selection is one common table, read once for the credits and for
+// the facts of the holders without a row; the name is one correlated value, not another FROM level: the statement is already near the parser's nesting bound. Its parameters stand after the ancestry's.
+const DISPLAY_BODY="SELECT (SELECT json_object('originalTitle'";
+export const STORED_DISPLAY_SQL=DISPLAY_SQL.replace(DISPLAY_BODY,()=>', capped AS MATERIALIZED ('+CREDIT_SELECTION_NAMELESS_SQL+') '+DISPLAY_BODY)
+ .replace('(SELECT json_group_array(json_array(person_id,role,ordinal,name,probe_full,name_facts,original)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits',
+  ()=>'(SELECT json_group_array(json_array(person_id,role,ordinal,name,probe_full,'+storedNameValue('capped.person_id')+','+CREDIT_IS_CANONICAL_SQL+')) FROM capped) AS credits,'
+  // The facts stand in the same statement, so the after-read fences them too. `''||` keeps `original` as text inside json_array.
+  +'(SELECT json_group_array(json_array('+NAME_FACT_COLUMNS.map(column=>column==='original'?"''||f.original":'f.'+column).join(',')+')) FROM ('+missingSelectedNameFacts('capped')+') AS f) AS name_facts');
+const NAME_FACT_COLUMNS_OF=row=>Object.fromEntries(NAME_FACT_COLUMNS.map((column,index)=>[column,row[index]]));
 // AIR-648 pre-activation gate (owner review of PR #1008, 25 Nov 2026). The owner entries this section consumes are the authority of the owner title only when the owner-review marker
 // says so IN THE SAME SNAPSHOT: mode d1 (the rows are the authority, not an R2 mirror), writes open or held (a held marker still serves its rows), and the generation of EVERY consumed
 // owner row equal to the marker generation (a whole-document commit stamps all rows with the new generation, so a different one is a torn or moved read), every consumed payload valid JSON, and the ancestry and entries inside their bounds. Only then does the caller pass
@@ -257,8 +267,11 @@ const METADATA_FIELDS=['year','runtime','synopsis','poster','url','genres'];
 async function displaySection(db,fence,resolution,policy){
  const filmId=resolution.filmId;
  const params=[filmId,OWNER_ANCESTORS_MAX+1,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX+2,filmId,filmId,OWNER_ENTRIES_MAX+1,filmId,LOCALIZATION_SOURCES_MAX+1,filmId,filmId,CREDITS_MAX+1,filmId,CREDITS_MAX+1];
- const read=x=>({film:json(x.film),metadata:json(x.metadata),ancestors:list(x.ancestors).map(a=>({id:String(a[0]),parent:a[1]==null?null:String(a[1]),depth:Number(a[2])})).sort((l,r)=>l.depth-r.depth||(l.id<r.id?-1:l.id>r.id?1:0)),ownerMarker:json(x.ownerMarker),owner:list(x.owner).sort((l,r)=>JSON.stringify(l)<JSON.stringify(r)?-1:JSON.stringify(l)>JSON.stringify(r)?1:0),sources:list(x.sources),dimension:list(x.dimension),credits:list(x.credits)});
- const s=read(await row(db,DISPLAY_SQL,params));
+ const read=x=>({film:json(x.film),metadata:json(x.metadata),ancestors:list(x.ancestors).map(a=>({id:String(a[0]),parent:a[1]==null?null:String(a[1]),depth:Number(a[2])})).sort((l,r)=>l.depth-r.depth||(l.id<r.id?-1:l.id>r.id?1:0)),ownerMarker:json(x.ownerMarker),owner:list(x.owner).sort((l,r)=>JSON.stringify(l)<JSON.stringify(r)?-1:JSON.stringify(l)>JSON.stringify(r)?1:0),sources:list(x.sources),dimension:list(x.dimension),credits:list(x.credits),nameFacts:list(x.name_facts)});
+ const stored=await personNameTablePresent(db),sql=stored?STORED_DISPLAY_SQL:DISPLAY_SQL;
+ // The stored statement binds the selection's four parameters after the ancestry's four.
+ const bound=stored?[...params.slice(0,4),...params.slice(-4),...params.slice(4,-4)]:params;
+ const s=read(await row(db,sql,bound));
  const metadata=s.metadata;
  const token={metadata:metadata?.contentSha256??metadata?.updatedAt??null,ancestry:digestOf(s.ancestors),ownerReview:digestOf({marker:s.ownerMarker,entries:s.owner}),localization:digestOf({sources:s.sources,dimension:s.dimension})};
  // Metadata fields: ADR 0214 per-field provenance is not delivered, so a missing or null value is `unknown`, never `absent` (no explicit-null provenance exists).
@@ -295,11 +308,17 @@ async function displaySection(db,fence,resolution,policy){
   }
  }
  const truncated=s.credits.length>CREDITS_MAX||s.credits.some(c=>Number(c[4])===1);
- const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:s.credits.slice(0,CREDITS_MAX).map(c=>({personId:String(c[0]),role:String(c[1]),ordinal:Number(c[2]),name:(n=>typeof n==='string'&&n?n:null)(canonicalCreditName({name:c[3],name_facts:c[5],original:c[6]},declaredLanguage).name)}))};
+ let named=s.credits.slice(0,CREDITS_MAX).map(c=>({person_id:c[0],role:c[1],ordinal:c[2],name:c[3],...(stored?{...storedNameColumns(c[5]),canon:c[6]}:{name_facts:c[5],original:c[6]})}));
+ if(stored){
+  const complete=completeCreditNames(named,s.nameFacts.map(NAME_FACT_COLUMNS_OF));
+  if(complete.moved)throw sectionError('generation_moved');
+  named=complete.rows;
+ }
+ const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:named.map(c=>({personId:String(c.person_id),role:String(c.role),ordinal:Number(c.ordinal),name:(n=>typeof n==='string'&&n?n:null)(canonicalCreditName(c,declaredLanguage).name)}))};
  const statuses=[...Object.values(fields).map(f=>f.status),credits.status];
  const status=statuses.includes('conflict')?'conflict':statuses.every(x=>x==='present')?'present':'partial';
  const section={status,source:'d1:film_metadata',token,fields,credits,ancestry,ownerEvidence:proof.proven?{status:'proven',generation:proof.generation,writes:proof.writes}:{status:'unproven',reason:proof.reason}};
- const after=async()=>{if(!fence.redeem())return false;return digestOf(read(await row(db,DISPLAY_SQL,params)))===digestOf(s);};
+ const after=async()=>{if(!fence.redeem())return false;return digestOf(read(await row(db,sql,bound)))===digestOf(s);};
  return {section,after};
 }
 

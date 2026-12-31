@@ -7,7 +7,7 @@
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 // AIR-804 keep: the episode transport ack (`warning_delivered_at` / `error_delivered_at` / `final_delivered_at`, `attempts`, `next_attempt_at`) stays. Owed work is those NULL marks (and the owed index / backoff), not absence of `event_record` (ADR 0240 decision 2, class (c)). Tick `delivered_at` / `delivery_attempts` are leftover unused after AIR-927; no DROP here.
 import {readSchemaFact} from './schema-fact.js';
-import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows} from './film-person-authority.js';
 import {displayTitles} from './canonical-read-model.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -107,7 +107,7 @@ async function stuckNames(env,handle,items){
  const films=items.filter(item=>item.kind==='film'),persons=items.filter(item=>item.kind==='person');
  let titles=new Map(),names=new Map();
  if(films.length)try{titles=(await displayTitles(env,films.map(item=>item.id))).titles;}catch{/* the original title is shown */}
- if(persons.length)try{names=new Map((await many(handle,STUCK_PERSON_NAMES_SQL,[JSON.stringify(persons.map(item=>item.id))])).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));}catch{/* no name, the link stays */}
+ if(persons.length)try{const ids=persons.map(item=>item.id),rows=await personNameTablePresent(handle)?await readPersonNameRows((sql,params)=>many(handle,sql,params),ids):await many(handle,STUCK_PERSON_NAMES_SQL,[JSON.stringify(ids)]);names=new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));}catch{/* no name, the link stays */}
  return items.map(({kind,id,original,parts,attempts})=>{
   const title=titles.get(id),conflict=title?.tier==='owner_conflict',fallback=kind==='film'&&!conflict&&!title?.value&&!!original;
   const name=kind==='person'?names.get(id)??null:conflict?null:title?.value??original??null;

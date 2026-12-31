@@ -297,12 +297,15 @@ async function personFence(env){
  }catch{return {refused:'person_unavailable'};}
 }
 // The display name of the Persons the answer names, by the one name hierarchy. A Person without a stored name stays null.
-async function nameGroups(run,groups,fields){
+async function nameGroups(env,run,groups,fields){
  const ids=[...new Set(groups.flatMap(group=>fields.map(field=>group.key[field])))];
  if(!ids.length)return;
  // The alias is k: the name facts SQL has its own `j`.
  const sql='SELECT k.value AS person_id,'+FilmPersonAuthority.PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+FilmPersonAuthority.PERSON_ORIGINAL_SQL('k.value')+' AS original FROM json_each(?) k';
- const names=new Map((await run(sql,[JSON.stringify(ids)])).map(row=>[row.person_id,CanonicalPersonReadModel.canonicalCreditName(row,LocalizationSources.declaredLanguage).name??null]));
+ // ADR 0334: stored names while the table exists.
+ const table=await FilmPersonAuthority.personNameTablePresent(FilmPersonAuthority.database(env));
+ const rows=table?await FilmPersonAuthority.readPersonNameRows(run,ids):await run(sql,[JSON.stringify(ids)]);
+ const names=new Map(rows.map(row=>[row.person_id,CanonicalPersonReadModel.canonicalCreditName(row,LocalizationSources.declaredLanguage).name??null]));
  for(const group of groups)group.names=Object.fromEntries(fields.map(field=>[field,names.get(group.key[field])??null]));
 }
 
@@ -330,7 +333,7 @@ async function loadTaste(env,run,query,own){
  return {rows:personal.rows.map(row=>({...facts.get(row.film_id),...row.fields})),meta:{coverage:{...coverage,...personal.coverage},notStored:['country']},
   finish:async result=>{
    const named=query.groupBy.filter(field=>PERSON_ROLES.includes(field));
-   if(result&&named.length)await nameGroups(run,result.groups,named);
+   if(result&&named.length)await nameGroups(env,run,result.groups,named);
    if(!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return 'facts_moved';
    if(person&&!await person.unmoved().catch(()=>false))return 'person_authority_moved';
    return null;

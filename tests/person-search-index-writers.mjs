@@ -16,14 +16,15 @@ import {recordLocalizationSources} from '../src/localization-sources.js';
 import * as Members from '../src/canonical-person-membership.js';
 import {planPersonSearchMaintenance, personSearchIndexSchemaState} from '../src/person-search-index-writer.js';
 import {parityReport} from './support/person-search-parity.mjs';
+import {assertStoredNames} from './support/person-display-name-check.mjs';
 
 const AT = '2026-12-05T10:00:00.000Z', AT2 = '2026-12-06T10:00:00.000Z';
 const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood';
 const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
 const chain = migrated(91);
-const staged = migrated(91);
-exec(staged, STAGED);
+// The whole chain: the search index and the stored names (ADR 0334) are both present.
+const staged = migrated();
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-w' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const open = file => exec(file, `
@@ -53,6 +54,7 @@ const report = async (file, must = []) => {
   assert.deepEqual(found.wrong, [], 'every stored unit equals the unit rebuilt from the authority');
   assert.deepEqual(found.orphans, [], 'no unit of a Person that holds no record');
   for (const id of must) assert.ok(found.units.has(id), id + ' holds a unit');
+  assertStoredNames(file);
   return found;
 };
 const members_of = (file, id) => sql(file, `SELECT record_id FROM person_record WHERE person_id='${id}' ORDER BY 1`).map(r => r.record_id);

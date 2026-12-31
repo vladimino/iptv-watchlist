@@ -72,7 +72,7 @@ function world() {
   // a malformed fact list is an unusable read, never a guessed name
   const facts = PERSON_NAME_FACTS_SQL('g.holder') + ' AS name_facts';
   assert.ok(CREDIT_SELECTION_SQL.includes(facts));
-  const broken = {DB: d1Standin(file, {rewrite: text => text.split(facts).join("'{bad' AS name_facts")})};
+  const broken = {DB: d1Standin(file, {rewrite: text => text.split(facts).join("'{bad' AS name_facts").split('json_array(a.value,a.type,a.record_id)').join("'{bad'")})};
   await assert.rejects(() => catalogCanonicalFilmFromD1(broken, '400'), error => error.code === 'canonical_read_unavailable');
 
   // ---- 3. bounded: a probe at its bound is partial though grouping leaves fewer Persons; a full legacy probe hides later-rank rows ----
