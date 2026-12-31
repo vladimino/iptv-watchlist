@@ -590,6 +590,30 @@ for(const mark of [/CROSS JOIN person_record_external_id e ON e.record_id/,/AS f
   assert.equal(paths.get(person),body.person.path,person);
  }
  assert.deepEqual([SURVIVOR,CYR,SLUG,DIGITS,SPELLED,BARE].map(id=>paths.get(id)),['/person/190-clint-eastwood','/person/601-hugh-jackman','/person/jane-doe','/person/'+seg(DIGITS),'/person/602-zoe-obrien','/person/700']);
+ // The Latin name is chosen from a cut of the evidence in one pass: the same choice as the page's full projection, for every shape that can decide it.
+ const alias=(person,value,type,source)=>exec(links,"INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ("+[person,person,'name',value,source,type,AT].map(q).join(',')+")");
+ const cases=[
+  [611,[['Zed Zulu','aka'],['Abe Aka','aka'],['Yuri Credit','credit'],['Xavier Credit','credit']],'xavier-credit'],
+  [612,[['Zed Zulu','aka'],['Abe Aka','aka'],['伊万','aka'],['Пётр','aka']],'abe-aka'],
+  [613,[['Bob Alias','credit']],'aaron-owner'],
+  [614,[['Anna Shadowed','credit','z'],['Bob Seen','credit','z']],'bob-seen'],
+  [615,[['ANNA  Case','aka','a'],['Anna Case','credit','z'],['Bob Case','credit','z']],'bob-case'],
+  [616,[['伊万','aka'],['Пётр','credit']],''],
+  [617,[['Émile Zed','aka'],['Zoran','aka']],'zoran'],
+ ];
+ for(const [number,names] of cases){
+  const person='person:tmdb_actor/'+number;
+  await seedPerson(links,person,['Имя '+number]);
+  for(const [value,type,source] of names)alias(person,value,type,source??'tmdb');
+ }
+ exec(links,"INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,attempts,next_action,updated_at) VALUES ('person:tmdb_actor/613','localization','reviewed','owner','Aaron Owner','owner',0,'keep',"+q(AT)+")");
+ exec(links,"INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('person:tmdb_actor/614','imdb','Anna Shadowed','1','{}','r1',"+q('2026-01-01T00:00:00.000Z')+","+q(AT)+")");
+ const chosen=cases.map(([number])=>'person:tmdb_actor/'+number),spelled=await personPaths({DB:d1Standin(links)},chosen);
+ for(const [at,[number,,slug]] of cases.entries()){
+  const {body}=await detail({DB:d1Standin(links)},chosen[at]);
+  assert.equal(spelled.get(chosen[at]),body.person.path,'the same choice as the page: '+number);
+  assert.equal(body.person.path,'/person/'+number+(slug?'-'+slug:''),'case '+number);
+ }
  // A failed read is no reason to refuse an answer: no paths, and the page builds its own address.
  const warn=console.warn;console.warn=()=>{};
  try{assert.equal((await personPaths(broken(file,'person_record'),people)).size,0);}finally{console.warn=warn;}

@@ -365,10 +365,9 @@ writeAtomic('dist/server/index.js',[
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
   'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
   'const reconcileDiscoveryMovies=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovies(...args);'),
- scopedImports('src/person-path.js','PersonPath','const {database,many,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+ scopedImports('src/person-path.js','PersonPath','const {database,many,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
   'const {holderSql}=PersonKeys;\n'+
-  'const {declaredLanguage}=LocalizationResolution;\n'+
-  'const {nameFactOf,NAME_FACT_COLUMNS,originalName,projectAliases}=CanonicalPersonReadModel;'),
+  'const {originalName,foldName}=CanonicalPersonReadModel;'),
  scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+

@@ -1,10 +1,9 @@
 // AIR-1317: the address `/person/<tmdb number>-<latin name>` for a SET of Persons, so that every link of the site is the canonical one from the start.
 // One person's address (src/person-page-route.js) is read by this same code. Every Person list is one JSON bind: at most three statements per PERSON_PATH_CHUNK ids,
 // never one per Person. Reads only; nothing is stored (docs/reference/api/catalog.md, «Person page addresses»).
-import {database,many,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
 import {holderSql} from './canonical-person-key.js';
-import {declaredLanguage} from './localization-resolution.js';
-import {nameFactOf,NAME_FACT_COLUMNS,originalName,projectAliases} from './domain/canonical-person-read-model.js';
+import {originalName,foldName} from './domain/canonical-person-read-model.js';
 
 export const PERSON_PATH_CHUNK=10000;
 const CYRILLIC=/\p{Script=Cyrillic}/u,LATIN=/\p{Script=Latin}/u;
@@ -24,8 +23,11 @@ const numbersSql=ids=>'SELECT k.person_id AS person_id,k.value AS value,'+holder
  +" UNION SELECT i.id,'tmdb_person',substr(r.record_id,instr(r.record_id,'/')+1) FROM "+ids+" i CROSS JOIN person_record r ON r.person_id=i.id WHERE r.record_id GLOB 'person:tmdb_actor/*' OR r.record_id GLOB 'person:tmdb_director/*') k";
 export const PERSON_NUMBERS_SQL=numbersSql(IDS);
 export const PERSON_RECORDS_SQL='SELECT r.person_id AS person_id,r.record_id AS record_id FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value ORDER BY r.person_id,r.record_id';
-// Only for an original name that is not Latin: the stored aliases and the name facts, from which the Person page picks its Latin name.
-const latinSql=people=>'SELECT j.value AS person_id,'+PERSON_NAME_FACTS_SQL('j.value')+' AS name_facts,(SELECT json_group_array(json_array(t.record_id,t.kind,t.value,t.source,t.type)) FROM (SELECT a.record_id,a.kind,a.value,a.source,a.type FROM person_record m INNER JOIN person_record_alias a ON a.record_id=m.record_id WHERE m.person_id=j.value ORDER BY a.record_id,a.kind,a.value,a.source LIMIT 400) t) AS aliases FROM '+people;
+// Only for an original name that is not Latin: what the Person page picks its Latin name from, cut to the values that can decide it. A display name of another script cannot be
+// the answer nor, having another key, hide one, so only values with a Latin letter are sent (a superset of latinText: JS decides). Provenance is left out: only an owner's
+// reviewed fact makes a Latin value a name. The 400 cap of the Person page applies before the filter.
+const HAS_LATIN=column=>column+" GLOB '*[A-Za-zªºÀ-ʸᴀ-ᵿḀ-ỿⁱⁿₐ-ₜKÅℲⅎⅠ-ↈⱠ-ⱿꜢ-ꟿﬀ-ﬆＡ-Ｚａ-ｚ]*'";
+const latinSql=people=>'SELECT j.value AS person_id,(SELECT json_group_array(json_array(f.record_id,f.source,f.value,f.owner)) FROM (SELECT d.person_id AS record_id,d.source AS source,d.value AS value,(d.status=\'reviewed\' AND d.authority=\'owner\') AS owner FROM person_record m INNER JOIN person_dimension d ON d.person_id=m.record_id AND d.dimension=\'localization\' WHERE m.person_id=j.value UNION ALL SELECT s.person_id,s.source,s.value,0 FROM person_record m INNER JOIN person_localization_source s ON s.person_id=m.record_id WHERE m.person_id=j.value) f WHERE '+HAS_LATIN('f.value')+') AS facts,(SELECT json_group_array(json_array(t.record_id,t.kind,t.value,t.source,t.type)) FROM (SELECT a.record_id,a.kind,a.value,a.source,a.type FROM person_record m INNER JOIN person_record_alias a ON a.record_id=m.record_id WHERE m.person_id=j.value ORDER BY a.record_id,a.kind,a.value,a.source LIMIT 400) t WHERE '+HAS_LATIN('t.value')+') AS aliases FROM '+people;
 export const PERSON_LATIN_SQL=latinSql('json_each(?) j');
 // Both reads keyed by a Film (its directors and actors), so the Film page sends them in its one batch. The second takes the Persons with no name in a record or with a
 // Cyrillic original; any other one it misses is read after the batch.
@@ -35,13 +37,25 @@ export const filmPersonPathSpecs=filmId=>[
  [latinSql(FILM_PEOPLE+" j WHERE COALESCE(json_extract("+PERSON_ORIGINAL_SQL('j.value')+",'$[0]'),'') NOT GLOB '*[A-Za-z]*'"),[filmId],'many'],
 ];
 
+// latinNameOf(spelled, projectAliases(...)) in one pass: the projection keeps one item per folded value (an accepted one, then by record, source, value) and lists them by
+// that key, so only those two orders are needed here. The full projection (journal times, marks) costs several times as much for a large answer.
+const byText=(a,b)=>a<b?-1:a>b?1:0;
+const precedes=(a,b)=>(b.accepted-a.accepted||byText(a.recordId,b.recordId)||byText(a.source,b.source)||byText(a.value,b.value))<0;
 function latinOf(original,row){
  const first=original===null?null:JSON.parse(original),spelled=first?originalName([{kind:'name',value:first[0],type:first[1],recordId:first[2]}]):null;
  if(latinText(spelled))return spelled;
  if(!row)return null;
- const facts=JSON.parse(row.name_facts).map(item=>nameFactOf(Object.fromEntries(NAME_FACT_COLUMNS.map((key,index)=>[key,item[index]])),declaredLanguage));
- const aliases=JSON.parse(row.aliases).map(([recordId,kind,value,source,type])=>({recordId,kind,value,source,type}));
- return latinNameOf(spelled,projectAliases({aliases,facts,preferred:{value:null}}));
+ const kept=new Map();
+ const take=item=>{const key=foldName(item.value),held=kept.get(key);if(key&&(!held||precedes(item,held)))kept.set(key,item);};
+ for(const [recordId,kind,value,source,type] of JSON.parse(row.aliases))take({recordId,kind,value,source,type,accepted:false});
+ // A Latin value of a fact is a name only as the owner's reviewed one; any other is unverified evidence, which may still stand for its key.
+ for(const [recordId,source,value,owner] of JSON.parse(row.facts))if(value.trim())take({recordId,kind:'name',value,source,type:owner?'owner':'unverified',accepted:Boolean(owner)});
+ let name=null,aka=null;
+ for(const [key,item] of kept){
+  if(item.type==='unverified'||item.kind!=='name'||!latinText(item.value))continue;
+  if(item.type==='aka'){if(!aka||key<aka.key)aka={key,value:item.value};}else if(!name||key<name.key)name={key,value:item.value};
+ }
+ return (name||aka)?.value??null;
 }
 
 async function chunkOf(env,ids,names,found,prefetched,read=[]){
