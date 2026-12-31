@@ -240,8 +240,15 @@ function verdictCases(){
  for(const sentence of ['The story is derivative.','We have seen it all before.','This is a must-see.','Фильм вторичный.','Сюжет вторичен.','Картина грешит вторичностью.','Финал предсказуем.','The ending is predictable.','We have seen this before.','You have seen that before.','There is nothing we haven\'t seen.','Nothing we have not seen.','Мы всё это уже видели.','Обязательно к просмотру.','Reviews were mixed reviews at best.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
 }
 
+// PR 2639 review: a bare word is plot, the same word about a film is opinion.
+function contextCases(){
+ for(const sentence of ['Oscar hides the key under the floor.','Оскар Шиндлер открывает фабрику.','Воры крадут шедевр из музея.','The thieves plan to steal a masterpiece from the museum.','The village is bombed at dawn.','Кассирша чинит кассовый аппарат.','Долгие сборы задерживают отъезд.','Ведущий спасает рейтинг своего шоу.','Он самый популярный парень в школе.','Учёный мечтает получить Нобелевскую премию.','The killer follows a predictable pattern.','Курьер ездит предсказуемым маршрутом.'])assert.equal(withoutPublicOpinion(sentence),sentence);
+ for(const sentence of ['Vote average: 7.9.','A 4.2 average on the platform.','It has a score of 74 based on 30 reviews.','It was a hit with critics.','It was a disappointment commercially.','Фильм получил высокие оценки.','Отзывы критиков были преимущественно положительными.','Картина провалилась в прокате.',
+  'The film won two Oscars.','It earned an Oscar nomination.','Фильм получил «Оскар».','Картину номинировали на премию «Оскар».','The film is a masterpiece.','Фильм стал настоящим шедевром.','The movie bombed.','Кассовые сборы составили 10 миллионов.','The plot is predictable.','Фильм получил низкий рейтинг.','Это самый популярный фильм года.'])assert.equal(withoutPublicOpinion(sentence),'',sentence);
+}
+
 function filterCases(){
- verdictCases();
+ verdictCases();contextCases();
  const {paragraphs,unseen}=JSON.parse(fs.readFileSync(new URL('./fixtures/prediction-public-opinion.json',import.meta.url),'utf8'));
  for(const paragraph of paragraphs){
   const out=withoutPublicOpinion(paragraph.map(([,sentence])=>sentence).join(' '));
@@ -334,6 +341,39 @@ async function replayCases({env,run,sql,copy,count}){
   sql(copy,'UPDATE prediction_spend SET micro_usd='+micro+' WHERE '+row);
   assert.equal(calls.length,0,'nothing refused, paused or over the limit is paid');
  }finally{env.AI=saved.ai;env.DB=saved.db;globalThis.fetch=saved.fetch;env.PREDICTION_EXECUTOR='shadow';}
+}
+
+// AIR-1282: the normal path (`computeFilm`, what `on` runs). Public scores are planted in every external text and in the model's own facts; the
+// owner's rating of the target sits in the profile. What is checked is the serialized prompts and everything kept from the facts.
+async function onPromptCases({env,copy,sql,prompts}){
+ const saved={ai:env.AI,fetch:globalThis.fetch},observation='Critics note that the lead actor underplays the keeper.';
+ const dirty=planted+' 12 000 votes. 25 тысяч голосов.',kept='The crew plans a heist.';
+ env.AI={
+  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Some Film | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'B',description:dirty}],metadata:{}}),
+  run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')
+   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[dirty],risks:[dirty]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
+ };
+ globalThis.fetch=async(input,init)=>{
+  const url=String(input?.url??input);
+  return url.startsWith('https://en.wikipedia.org/')?Response.json({query:{pages:[{extract:'The keeper hides the lamp. '+dirty+'\n== Box office ==\nIt made five dollars.\n== Reception ==\n'+observation}]}}):saved.fetch(input,init);
+ };
+ try{
+  sql(copy,"DELETE FROM film_prediction_research WHERE film_id='film:1'");
+  prompts.length=0;
+  const film={filmId:'film--1',plan:'fingerprint_and_prediction',modelMetadata:{title:'Target Film',original:'Target Film',tmdbUri:'https://www.themoviedb.org/movie/1',year:2020,genres:['Drama'],synopsis:'A crew plans a heist. '+dirty}};
+  const profile={body:{calibration:'Сознательные пропуски не являются оценкой.',hardSkips:['Сознательно пропускаю пытки.'],predictionInstruction:'Target Film 1.5. Пропуск не равен низкой оценке.',anchorFilms:[{title:'Target Film',rating:1.5,reason:'own'},{title:'Other anchor',rating:5,reason:'план'}]}};
+  const out=await computeFilm(env,{film,profile,filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+  assert.ok(!out.failed,JSON.stringify(out));
+  const [extraction,prediction]=prompts.map(messages=>messages[1].content);
+  assert.ok(extraction.includes(kept)&&extraction.includes(observation)&&extraction.includes('The keeper hides the lamp.'),'concrete observations stay: '+extraction);
+  const stored=sql(copy,"SELECT facts_json FROM film_prediction_research WHERE film_id='film:1'")[0].facts_json;
+  for(const [name,text] of [['extraction',extraction],['prediction',prediction],['facts',stored],['item',JSON.stringify(out.item)]])for(const mark of [...PLANTED,'12 000 votes','25 тысяч голосов','It made five dollars'])assert.ok(!text.includes(mark),name+': '+mark);
+  assert.ok(!stored.includes('example.test/b'),'an excerpt that was opinion only is not a source');
+  for(const messages of prompts)assert.match(messages[0].content,/репутаци/);
+  // the target's own rating is nowhere in its prompt; the skip rules of the profile arrive as written and become no rating
+  assert.ok(!prediction.includes('1.5')&&!prediction.includes('"rating":1.5'),prediction);
+  for(const rule of ['Сознательные пропуски не являются оценкой.','Сознательно пропускаю пытки.','Пропуск не равен низкой оценке.','Other anchor'])assert.ok(prediction.includes(rule),rule);
+ }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
 }
 
 // The documented shape of env.AI.websearch is {items,metadata}; reading `results` once discarded every paid search.
@@ -492,6 +532,8 @@ export async function executorCase({file,profileHash}){
     assert.deepEqual([reused.item.prediction.confidence,'fingerprint' in reused.item],[confidence,false]);
    }
 
+   await onPromptCases({env,copy,sql,prompts});
+
    env.PREDICTION_EXECUTOR='on';
    const names=[],recording={do:async(name,config,work)=>{names.push(name);return work();}},model0=env.AI.run;let inFlight=0,most=0;
    env.AI.run=async(...args)=>{most=Math.max(most,++inFlight);await new Promise(resolve=>setTimeout(resolve,50));try{return await model0(...args);}finally{inFlight--;}};
@@ -503,6 +545,12 @@ export async function executorCase({file,profileHash}){
    assert.equal(count('film_prediction_version'),versions+3,JSON.stringify(real));
    assert.deepEqual([count('film_prediction_research'),count('film_tmdb_collection')],[3,3]);
    assert.equal(sql(copy,"SELECT MIN(json_extract(facts_json,'$.read.webChars')) n FROM film_prediction_research")[0].n,'The crew plans a heist.'.length,'the search text reaches the stored research');
+
+   // AIR-1282: the Watchlist bound travels to the batch start; with no ready member `on` takes nothing and pays nothing, and without it the queue is back
+   env.PREDICTION_EXECUTOR_SCOPE='watchlist';
+   const spentCalls=prompts.length+searches,bounded=await run({size:3,key:'instance-bounded'});
+   assert.deepEqual([bounded.status,prompts.length+searches],['idle',spentCalls],JSON.stringify(bounded));
+   delete env.PREDICTION_EXECUTOR_SCOPE;
 
    // an empty balance pauses the run: no Film is failed and the lease is given back
    sql(copy,'DELETE FROM film_prediction_research');creditsEmpty=true;

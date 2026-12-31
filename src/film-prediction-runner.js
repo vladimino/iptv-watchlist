@@ -420,7 +420,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   if(readiness!=='ready'&&readiness!=='not_ready')return 'invocation';
   return readiness==='ready'?null:'invocation_not_ready';
  }
- async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null}){
+ async function start({runId,size,context,profile=null,lease,dryRun=false,trigger='manual',invocation=null,only=null}){
   if(!RUN_ID.test(runId||'')||!integer(size,1)||!context||typeof context!=='object')return refuse('invalid_input','start');
   if(!dryRun&&!(profile&&/^[0-9a-f]{64}$/.test(profile.hash||'')&&integer(profile.version,1)))return refuse('invalid_input','profile');
   if(profile&&(profile.hash!==context.profileHash||profile.version!==context.profileVersion))return refuse('invalid_input','profile_context_mismatch');
@@ -455,7 +455,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const stage=dryRun?{kept:[],transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
   // a drop is an auxiliary write: with the change journal on it moves the auxiliary generation, so every later write of this start is fenced on the generation read again (the drop is not this start's conflict)
   if(stage.wrote){tally.wrote=true;authority=await requireAuxD1(db,env);}
-  const selection=await planner.select({size,context});
+  const selection=await planner.select({size,context,...(only?{only}:{})});
   // Unknown eligibility alone does not block the batch: those Films are left out and reported, the ready ones run. Any other unknown ending refuses.
   if(!selection||(selection.outcome==='unknown'&&selection.blockedBy!=='eligibility')||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
   const unknownEligibility=selection.blockedBy==='eligibility'?{unknownEligibility:selection.unknownFilms??[]}:{};
@@ -501,7 +501,8 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   // The valid held results of dead runs (every pin re-proven above): the planner leaves a staged Film out of the selection, so this run takes them as its own to commit from the stage (`useHeld`), without a new
   // generation. They join `selectedIds` but not `films`: nothing about them is asked of the model. A Film the planner no longer finds eligible or ready stays held.
   const standing=new Map((kept.length?await planner.inspect(kept.map(item=>item.filmId),context):[]).map(r=>[r.filmId,r]));
-  const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true;}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
+  // a bounded start commits only the held results of current members; the others stay held
+  const drain=kept.filter(item=>{const view=standing.get(item.filmId);return view?.eligible===true&&view.modelInputReady===true&&(!only||view.member===true);}).map(item=>({filmId:item.filmId,inputDigest:item.inputDigest,basis:item.basis,expected:item.expected,fingerprintMode:item.fingerprintMode,reuse:item.reuse??null}));
   const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)]),...(pinnedStates?{recoveryStates:pinnedStates}:{})});
   const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,...(pinnedStates?{recoveryStates:pinnedStates}:{}),lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
    selection:{outcome:selection.outcome,...unknownEligibility,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},

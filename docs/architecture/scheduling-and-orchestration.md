@@ -512,6 +512,8 @@ The run record says whom to wake; the drainer lease and the control generation s
 
 With `PREDICTION_EXECUTOR` = `on` the executor works while there are Films to predict, as Catalog Enrichment does; with `off` or `shadow` nothing below runs.
 
+`PREDICTION_EXECUTOR_SCOPE` = `watchlist` temporarily bounds that work to the Watchlist ([bound](prediction-pipeline.md#worker-executor-adr-0318-disabled)): once no member is ready, instances start idle and pay for nothing.
+
 ```mermaid
 flowchart TD
   T[two-minute cron] --> G{on, not paused, under the monthly limit, lease free, no recent abnormal stop}
