@@ -96,20 +96,22 @@ const searchWarning=(reason,facts)=>console.warn(JSON.stringify({event:'predicti
 
 const RATED="SELECT p.film_id,p.value AS rating,p.updated_at,f.original_title AS title,m.year,m.genres_json FROM personal_fact p JOIN film f ON f.id=p.film_id LEFT JOIN film_metadata m ON m.film_id=p.film_id WHERE p.kind='rating' AND p.value IS NOT NULL AND p.film_id<>?";
 const example=row=>({title:row.title,year:row.year,rating:Number(row.rating)});
-const genres=json=>json?JSON.parse(json):[];
+// The values SQLite `json_each` gave: array items, object values or a scalar; NULL matches nothing.
+const genres=json=>{if(!json)return [];const value=JSON.parse(json);return (value&&typeof value==='object'?Object.values(value):[value]).filter(genre=>genre!==null);};
+const order=(a,b)=>a<b?-1:a>b?1:0;
 // The owner's ratings of other parts of the series and, as weak context only, of Films sharing genres, taken from the high, middle and low
 // ratings so that they do not all say "liked". The target's own rating is excluded (ADR 0318 decision 6).
 const SIMILAR_BUCKETS=[rating=>rating>=4,rating=>rating===3.5,rating=>rating<=3];
-// AIR-1314: the rating history is read ONCE per Film and selected here; four SQL selections read it four times for every prediction.
+// AIR-1314: the rating history is read ONCE per Film and selected here; the SQL selections of similar Films scanned it three times for every prediction.
 export async function readExamples(env,filmId,seriesIds,limit=4){
  const db=database(env);
  const rated=await many(db,RATED,[filmId]);
  const [target]=await many(db,'SELECT genres_json FROM film_metadata WHERE film_id=?',[filmId]);
  const wanted=new Set(genres(target?.genres_json)),inSeries=new Set(seriesIds);
- const series=rated.filter(row=>inSeries.has(row.film_id)).sort((a,b)=>(a.year??-Infinity)-(b.year??-Infinity));
+ const series=rated.filter(row=>inSeries.has(row.film_id)).sort((a,b)=>order(a.year??-Infinity,b.year??-Infinity)||order(a.film_id,b.film_id));
  const seen=new Set(series.map(row=>row.film_id));
  const ranked=rated.map(row=>({row,overlap:genres(row.genres_json).filter(genre=>wanted.has(genre)).length}))
-  .sort((a,b)=>b.overlap-a.overlap||String(b.row.updated_at??'').localeCompare(String(a.row.updated_at??'')));
+  .sort((a,b)=>b.overlap-a.overlap||order(b.row.updated_at,a.row.updated_at));
  const similar=SIMILAR_BUCKETS.flatMap(inBucket=>ranked.filter(entry=>inBucket(Number(entry.row.rating))).slice(0,limit).filter(entry=>!seen.has(entry.row.film_id)&&entry.overlap>0).map(entry=>entry.row));
  return {series:series.map(example),similar:similar.map(example)};
 }
