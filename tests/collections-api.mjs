@@ -207,6 +207,41 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  assert.equal(good(await tool('collection_list',{})).total,1);
 }
 
+// ---- the first production import (31.12): 18 Films already in the catalogue; a client that does not echo `scopeKey` as the exact string ----
+{
+ const id='collection:collection-best-films-2026-20261231-v1';
+ ok(await api('/api/collections',{action:'create',id,name:'Лучшие фильмы 2026'}));
+ const films=['QFQU','tmdb:1325734','Off0','SEXE','tmdb:687163','tmdb:1339713','tmdb:1195803','tmdb:1083381','tmdb:1401459','tmdb:858024','MwlA','tmdb:969681','tmdb:1329016','nKiA','tmdb:1058424','tmdb:1286656','tmdb:1240889','tmdb:1220564'].map(key=>'film:'+key);
+ exec(file,films.map((filmId,at)=>film(filmId.slice(5),9000000+at,2026)).join(''));
+ const issue=async(idempotencyKey,collectionImportKey)=>good(await tool('admin_execute',{action:'collection_import',step:'confirm',idempotencyKey,collectionId:id,collectionImportKey,
+  collectionSource:{sourceKey:'kinopoisk-best-films',name:'Кинопоиск',url:'https://www.kinopoisk.ru/lists/movies/zarfilms2026/'},collectionItems:films.map((filmId,at)=>({itemKey:filmId,filmId,title:'Фильм '+at,year:2026}))})).confirmation;
+ const confirmation=await issue('best2026-kinopoisk-initial-20261231','best2026-kinopoisk-20261231-v1');
+ const before=dump(),stored=()=>JSON.stringify([...env.BUCKET.objects].map(([key,value])=>[key,value.text])),kept=stored();
+ const {scopeKey,expiresAt,...rest}=confirmation,scope=JSON.parse(scopeKey);
+ for(const [submitted,refusal,reason] of [
+  [{...rest,scopeKey},'invalid_request',/missing expiresAt;/],
+  [{...confirmation,extra:1},'invalid_request',/unknown extra;/],
+  [{...confirmation,scopeKey:{...scope,pin:'collection.'+'0'.repeat(32)}},'invalid_request',/changed scopeKey;/],
+  [{...confirmation,expiresAt:new Date(Date.parse(expiresAt)+60000).toISOString()},'confirmation_mismatch',/changed expiresAt;/],
+  [{...confirmation,idempotencyKey:'never-issued-000001'},'confirmation_missing',/step "confirm"/]]){
+  const answer=await go('collection_import',submitted);
+  assert.deepEqual([answer.error,answer.data.refusal],[true,refusal],JSON.stringify(answer.data));
+  assert.match(answer.data.reason,reason);
+ }
+ assert.deepEqual([dump()===before,stored()===kept],[true,true],'an invalid confirmation writes nothing');
+ // Without scopeKey, parsed into an object, re-serialized in another order, verbatim: the same run, then its replay.
+ const run=await go('collection_import',{...rest,expiresAt});
+ assert.deepEqual([good(run).counts,run.data.import.state,run.data.remaining,run.data.size],[{added:18},'processed',0,{before:0,after:18}]);
+ for(const submitted of [{...confirmation,scopeKey:scope},{...confirmation,scopeKey:JSON.stringify(scope,null,1)},confirmation])
+  assert.deepEqual(good(await go('collection_import',submitted)).counts,{added:18});
+ // Past the hour the run is refused and nothing is written.
+ const late=await issue('best2026-kinopoisk-expiry-20261231','best2026-expiry'),settled=dump(),RealDate=Date,later=RealDate.now()+61*60000;
+ globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[later]));}static now(){return later;}};
+ let expired;
+ try{expired=await go('collection_import',{...late,scopeKey:undefined});}finally{globalThis.Date=RealDate;}
+ assert.deepEqual([expired.data.refusal,dump()===settled],['confirmation_expired',true]);
+}
+
 // ---- a run of several steps: temporary failures are tried once, an outage and the confirmation expiry end it, two runs at once admit once ----
 {
  const f=world(),db=d1Standin(f),on={DB:db},reads=[];
