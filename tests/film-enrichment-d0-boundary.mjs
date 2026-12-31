@@ -53,10 +53,10 @@ function semanticInventory(data,{bundled,worker,dictionarySource}){
  assert.equal(data.bumpSites.some(item=>item.function==='setFilmMembership'&&!item.receiptScoped),true);
  assert.equal(data.bumpSites.some(item=>item.function==='mergeFilms'&&!item.receiptScoped),true);
 
- // A5. Legacy `metadata_sync` is reachable: its producer module and the Worker's own step are in the Worker script and `worker.js` calls it.
+ // A5. The legacy `metadata_sync` step is gone (AIR-821): the producer module stays bundled (Discovery admission uses its projection helpers) and `worker.js` neither calls it nor serves the route.
  assert.equal(bundled.has('src/canonical-metadata-sync-producer.js'),true);
- assert.match(worker,/CanonicalMetadataSync\.applyMetadataSync\(env,/);
- assert.match(worker,/pathname==='\/api\/sync\/metadata'/);
+ assert.doesNotMatch(worker,/CanonicalMetadataSync\.applyMetadataSync/);
+ assert.doesNotMatch(worker,/\/api\/sync\/metadata/);
 }
 const dictionarySource=fs.readFileSync('src/canonical-dictionary-producer.js','utf8').split('\n').filter(line=>!/^\s*\/\//.test(line)).join('\n');
 const workerSource=fs.readFileSync('src/worker.js','utf8');

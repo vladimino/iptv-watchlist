@@ -47,8 +47,8 @@ This table describes the historical **offline baseline/importer mapping**, not t
 | `epg/discovery-latest.json` | `candidate`, `candidate_generation`, `candidate_show` | `candidate` is latest; each generation keeps its observation. Under [ADR 0034](../../adr/0034-bounded-discovery-ledger.md) the archive `epg/discovery-archive/v1/` is a second source for `candidate`: the pointer, the manifest version named by the published active ledger and exactly its segment versions, deduplicated with active-wins. Other manifest and segment versions are `unreferenced`; the split's `sources/` copy is R2-only archive |
 | `epg/discovery-resolution.json` | `candidate_decision`, `candidate_decision_history` | R2 is the decision record |
 | `epg/discovered-films.json` | `film` and `film_external_id` when the row is a Film | The observation key stays a candidate |
-| `metadata.json` | `film_metadata`, `film_person_credit`; `film_dimension` is only the lifecycle status | R2 cache of the same catalog record |
-| `titles.json`, `people.json` | provisional `film_dimension` or `person_dimension` | R2 name cache, not the credit edges |
+| `metadata.json` (no longer read or written, AIR-821) | `film_metadata`, `film_person_credit`; `film_dimension` is only the lifecycle status | Former R2 cache of the same catalog record |
+| `titles.json`, `people.json` (no longer read or written, AIR-821) | provisional `film_dimension` or `person_dimension` | Former R2 name cache, not the credit edges |
 | Reviewed dictionaries in `data/` | reviewed dimension value and authority | Compiled into the Worker until a later writer |
 | `enrichment/films/<id>/fingerprint.json` | `fingerprint_payload` | R2 keeps the body. The immutable body `fingerprints/<hash>.json` and generation record `fingerprint-generations/<hash>-s<schema>-p<prompt>.json` of [ADR-0035](../../adr/0035-selective-fingerprint-transition-compatibility.md) that the current record names are mapped through it and add no row; other versions are `unreferenced` and stay in R2 |
 | `enrichment/films/<id>/predictions.json` | `prediction_current`, `prediction_history` | The bundle's `current` and `history` records point at version objects |
@@ -208,7 +208,7 @@ In the retired reload procedure the offline import did not write `film_sync_stat
 
 ## Metadata cache (schema v6)
 
-[ADR 0073](../../adr/0073-metadata-cache-d1-authority.md): migration `0006` adds three tables and sets the contract version to 6. A deploy does not apply it. On production `iptv` the file is applied and the marker is `d1` ([cutover](../../evidence/d1-migration/air-313-metadata-cache-cutover-2026-11-01.md)). The inserted marker is `mode` `r2`, the schema's historical value. Only `mode` `d1` is served ([ADR 0162](../../adr/0162-d1-only-authority-retire-rollback-toolchain.md)): any other marker, a missing or invalid marker, a missing cache table, a contract below 6 or a missing D1 binding fails the metadata step and does not read the object; only the local stand-in `METADATA_CACHE_DB_OPTIONAL=standin` keeps `metadata.json`.
+Since AIR-821 no code reads or writes these tables or the `metadata.json` mirror; the text below records the contract they were built for. [ADR 0073](../../adr/0073-metadata-cache-d1-authority.md): migration `0006` adds three tables and sets the contract version to 6. A deploy does not apply it. On production `iptv` the file is applied and the marker is `d1` ([cutover](../../evidence/d1-migration/air-313-metadata-cache-cutover-2026-11-01.md)). The inserted marker is `mode` `r2`, the schema's historical value. Only `mode` `d1` is served ([ADR 0162](../../adr/0162-d1-only-authority-retire-rollback-toolchain.md)): any other marker, a missing or invalid marker, a missing cache table, a contract below 6 or a missing D1 binding fails the metadata step and does not read the object; only the local stand-in `METADATA_CACHE_DB_OPTIONAL=standin` keeps `metadata.json`.
 
 | Table | Holds |
 | --- | --- |

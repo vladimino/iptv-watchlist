@@ -38,7 +38,7 @@ The O3 compatibility projection (`person`, `person_alias`, `film_person_credit`,
 
 | Path | Role now |
 | --- | --- |
-| R2 `people.json` | Frozen provisional Wikidata/Letterboxd name cache. Not a Person authority. Not deleted here ([AIR-819](https://trello.com/c/yIs9S6AZ)/[AIR-820](https://trello.com/c/TYmbu7i0)/[AIR-821](https://trello.com/c/9dvgSlVo)). |
+| R2 `people.json` | Former provisional Wikidata/Letterboxd name cache. Not a Person authority. No code reads or writes it since [AIR-821](https://trello.com/c/9dvgSlVo); deletion needs its own owner GO. |
 | Owner-review overlay (`admin/owner-reviews.json` / D1 owner-review rows) | Owner decisions. Unchanged. |
 | `person_dimension` rows with `authority`/`source` `dictionary` | Kept as stored evidence; no name authority. |
 | O3 compatibility projection | Kept, see above. |

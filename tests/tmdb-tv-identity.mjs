@@ -135,7 +135,7 @@ assert.deepEqual(plain(collisions.collisions),[{scheme:'tmdb_tv',value:'9687',fi
 // 5. R2 references: the records that carry either number are listed, the movie id and the overlapping TV number apart.
 const refs=r2References(store(),retirement.retirement);
 assert.deepEqual(refs.map(ref=>[ref.key,ref.id,ref.kind]).sort(),[
- ['epg/discovered-films.json','tmdb_9687','tv_number'],['epg/discovery-resolution.json','c1','tv_number'],['metadata.json','1IUo','movie'],['titles.json','1IUo','movie'],['watchlist.json','1IUo','movie']].sort());
+ ['epg/discovered-films.json','tmdb_9687','tv_number'],['epg/discovery-resolution.json','c1','tv_number'],['watchlist.json','1IUo','movie']].sort());
 
 // 6. The planner over a D1 stand-in and an AIR-286-shaped artifact for the four confirmed Films.
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-tmdb-tv-')),file=path.join(root,'d1.sqlite'),artifact=path.join(root,'air286');

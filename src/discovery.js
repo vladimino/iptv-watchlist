@@ -1604,7 +1604,7 @@ const CONTINUATION_DIAGNOSTICS_LIMIT=20;
 // or a log line. Ids must be server-generated UUIDs, times must parse, counts must be finite numbers.
 const DIAGNOSTIC_VOCABULARY={
  caller:['http','mcp','internal'],
- route:['/api/sync/metadata','/api/sync/epg','/api/enrichment/discovery/resolve'],
+ route:['/api/sync/epg','/api/enrichment/discovery/resolve'],
  runStage:['metadata','epg','seal','complete'],
  stage:['idle','paused','running','complete','error','busy','partial','programme_changed','awaiting_epg_discovery','backoff','missing_secret'],
  nextAction:['continue','wait','stop'],

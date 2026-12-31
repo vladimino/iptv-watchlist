@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 
@@ -28,7 +27,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
   if(href.startsWith('https://query.wikidata.org/sparql'))return Response.json({results:{bindings:[]}});
   throw new Error('Unexpected network access '+href);
  }});
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 installViewIndexFixture(context);context.RatingsD1=new Proxy({projectView:async(env,records)=>({owned:true,changed:records.length}),ratingsMutableKey:()=>false},{get:(t,n)=>n in t?t[n]:async()=>({owned:false,handled:false,changed:0})});// AIR-558: no raw view-index projection; a ratings domain stand-in owns it
 // Commits here run over a bucket with no Discovery D1 domain.
 installArchiveHeadStandin(context);
@@ -59,8 +58,8 @@ async function readyToCommit(stale=STALE){
  set('epg/published-generation.json',{phase:'published',programmeRunId:OLD});
  set('epg/resolver-continuation.json',stale);
  const start=await post('/api/sync/start');assert.equal(start.status,200,JSON.stringify(start.data));
- const runId=start.data.runId,metadata=await post('/api/sync/metadata',{runId});
- assert.equal(metadata.data.stage,'epg',JSON.stringify(metadata.data));
+ const runId=start.data.runId;
+ assert.equal(start.data.stage,'epg',JSON.stringify(start.data));
  return runId;
 }
 const step=runId=>post('/api/sync/epg',{runId});

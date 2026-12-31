@@ -267,14 +267,10 @@ if(ONLY!=='mutant'){
  const moved=registry.filter(entry=>entry.moved).map(entry=>entry.name);
  for(const name of ['GET /api/programme titles.json','GET /api/watchlist titles.json'])assert.ok(moved.includes(name),name);
  assert.ok(registry.filter(entry=>entry.class==='exception').every(entry=>!entry.moved),'an exception is never "moved"');
- // AIR-819: every code line under src/ that quotes a mirror name, by file and count. The readers are gone; what is left is the writers' own read-modify-write and mirror publication
- // (retired by AIR-820), two record names of the diagnostics export, and offline modules. A new line fails here: read the owning D1 domain (CanonicalCatalogReader) instead of the mirror.
- // A line removed by a later card lowers its number in the same change.
+ // AIR-819 and AIR-821: every code line under src/ that quotes a former mirror name, by file and count. No reader or writer is left: two record names of the diagnostics export (their values
+ // are D1), a provenance label of the retired projector and offline modules. A new line fails here: read the owning D1 domain (CanonicalCatalogReader) instead of the mirror.
  const NAMED={
-  'src/worker.js':{writers:9},// the put lock, metadataSyncStep and the EPG localization step
-  'src/metadata-cache.js':{writers:1},// MIRROR_KEY of the metadata cache mirror object
   'src/enrichment.js':{exportNames:4},// the record names of GET /api/enrichment/diagnostics/export?group=global; the values are D1
-  'src/canonical-catalog-reader.js':{registry:0},// the registry names carry the mirror inside a longer text
   'src/enrichment-projection.js':{label:1},// a provenance label of the retired projector; the store is passed in
   'src/domain/film-person-backfill.js':{offline:2},'src/domain/film-person-reader.js':{offline:1},// not bundled
  };
@@ -283,14 +279,7 @@ if(ONLY!=='mutant'){
  const codeLines=text=>text.split('\n').filter(line=>!/^\s*(?:\/\/|\*)/.test(line)&&QUOTED.test(line));
  const found=Object.fromEntries(walk('src').filter(file=>file.endsWith('.js')).map(file=>[file,codeLines(fs.readFileSync(file,'utf8')).length]).filter(([,count])=>count));
  assert.deepEqual(found,Object.fromEntries(Object.entries(NAMED).map(([file,kinds])=>[file,Object.values(kinds).reduce((sum,count)=>sum+count,0)]).filter(([,count])=>count)),'a source line names an R2 mirror outside the recorded writers and labels');
- // The Worker reads a mirror only inside the two writer steps, and only while that step may still write it (`freeze?{}:`).
  const text=fs.readFileSync('src/worker.js','utf8');
- const loads=text.split('\n').filter(line=>/loadJSON\([^)]*['"`](?:titles|people|metadata)\.json/.test(line));
- assert.equal(loads.length,4,'two writer steps, two mirrors each');
- for(const line of loads)assert.match(line,/=freeze\?\{\}:await loadJSON\(env,'(?:titles|people)\.json'\)\|\|\{\};/,'a mirror load outside the frozen writer steps');
- const step=(from,to)=>{const start=text.indexOf(from),end=text.indexOf(to,start);assert.ok(start>0&&end>start,from);return text.slice(start,end);};
- const inSteps=step('async function metadataSyncStep(','\nasync function ')+step('async function epgSync','\nasync function letterboxdTmdbOf(');
- for(const line of loads)assert.ok(inSteps.includes(line),'a mirror load outside metadataSyncStep and epgSync');
  assert.equal(/localizedTitleStore/.test(text),false,'the R2 title store is gone');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader'"));
 }

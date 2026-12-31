@@ -647,8 +647,6 @@
  "lifecycle-diagnostics.mjs": 2,
  "localization-sources.mjs": 2,
  "mcp-admin-taste-profile.mjs": 2,
- "metadata-cache-production.mjs": 2,
- "metadata-cache.mjs": 2,
  "migration-0047-catalog-enrichment.mjs": 2,
  "migration-0050-discovery-enrichment.mjs": 2,
  "migration-0053-provenance-other-language.mjs": 2,

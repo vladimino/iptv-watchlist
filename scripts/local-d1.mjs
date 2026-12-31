@@ -105,7 +105,7 @@ const q=value=>value===undefined?null:value;
 async function predictionModule(){return import(pathToFileURL(path.join(root,'src/prediction-d1.js')).href);}
 // The canonical Film/Person rows (the authority the Admin pages, the catalog titles and the identity verdicts read at marker d1) from the documents a store holds:
 // a Film per programme film with its metadata, TMDB claim and credits, a Person per credited name, and the localization rows behind the provisional titles and
-// the cached names (`titles.json` / `people.json`, the frozen mirrors). Nothing is invented: a film, person, title or name the documents do not hold gets no row.
+// the cached names (the caller's `titles` / `people` maps). Nothing is invented: a film, person, title or name the documents do not hold gets no row.
 // They are written while the marker is still r2 (the guarded activation follows), the way a baseline load fills them.
 // `claims` (TMDB id -> film.id) are the trusted TMDB claims the operator's rows already hold: the documents' Film of such an id is that Film, so the operator's
 // facts, the metadata and the credits meet on one row and the trusted claim is never written twice. The operator's row (possibly a bare stub) is completed.
@@ -143,14 +143,15 @@ export function canonicalStatements({films=[],titles={},people:names={}},{at=new
  }
  return statements;
 }
-// The same rows for a snapshot store, strictly from the documents its own R2 holds: the programme (and watchlist films the programme lacks), titles.json and people.json.
-export async function canonicalRowsFromBucket(bucket,{at=new Date().toISOString(),claims}={}){
+// The same rows for a local store, from the documents its own R2 holds (the programme, and watchlist films the programme lacks) plus the caller's provisional titles and names
+// (the dummy catalog's; a snapshot store has none).
+export async function canonicalRowsFromBucket(bucket,{at=new Date().toISOString(),claims,titles={},people={}}={}){
  const read=async key=>{const object=await bucket.get(key);if(!object)return null;try{return await object.json();}catch{return null;}};
  const programme=await read('programme.json'),watchlist=await read('watchlist.json');
  if(!Array.isArray(programme?.films))throw new LocalD1Error('programme.json is not a programme.');
  const known=new Set(programme.films.map(film=>String(film?.id)));
  const films=[...programme.films,...(Array.isArray(watchlist?.films)?watchlist.films:[]).filter(film=>film&&!known.has(String(film.id)))];
- return canonicalStatements({films,titles:await read('titles.json')||{},people:await read('people.json')||{}},{at,claims});
+ return canonicalStatements({films,titles,people},{at,claims});
 }
 
 // The synthetic rows of the dummy catalog (fixtures/local-site/catalog.json): the Personal facts, the active prediction profile, fingerprints and pointers, and the

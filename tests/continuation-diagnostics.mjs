@@ -5,7 +5,6 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 
 // AIR-151: read-only diagnostics of the MCP/HTTP EPG continuation boundary. Every step leaves one
@@ -52,7 +51,6 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
   return new Response('unexpected',{status:599});
  }});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
-vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);
 for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 vm.runInContext(mcpPublicationSources(),context);
 installViewIndexFixture(context);
@@ -283,20 +281,6 @@ assert.equal(rejected.phase,'completed');
 assert.equal(rejected.discovery,null);
 assert.deepEqual(rejected.diagnostic,{},'nothing reached advanceDiscovery');
 assertSanitized('http mismatch');
-
-// 10. A metadata step (retired by AIR-820: a run left at `metadata` only advances to `epg`) is logged but not persisted: the ring buffer is for the continuation boundary.
-seed({runStage:'metadata'});
-const metadata=await http('/api/sync/metadata','POST',{runId:RUN});
-assert.equal(metadata.status,200,'the fixture has no Letterboxd and the retired stage asks it nothing');
-assert.equal(diag(),undefined);
-assert.equal(logged().length,2);
-assert.equal(logged()[0].phase,'entered');
-assert.equal(logged()[1].route,'/api/sync/metadata');
-assert.equal(logged()[1].branch,'metadata');
-assert.equal(logged()[1].phase,'completed');
-assert.deepEqual(logged()[1].recorded,{entered:null,outcome:null},'not persisted, by design');
-assert.equal(logged()[1].error,null);
-assertSanitized('metadata step');
 
 // 11. The ring keeps the newest 20 entries, newest first, each with its own id.
 seed({lease:{id:'other',expiresAt:now+60000}});
