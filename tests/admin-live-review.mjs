@@ -159,6 +159,32 @@ assert.equal(now.titleReview.options.some(option => option.value === 'Опечт
 assert.equal(now.titleReview.reviews.at(-1).effect, 'alias_removed');
 assert.equal((await drop('req-del', 'Опечтка', 'old')).body.idempotent, true, 'the same command repeated is one removal');
 
+// ---- AIR-1160: the owner's main title is edited and removed, also when it is the only Russian one; a title another one replaced too ---------------------------------------------------------
+{
+  const only = async () => (await card_of('film:n1')).item;
+  let n1 = await only();
+  const send = (requestId, fields) => post(n1.storedId, {filmId: n1.id, requestId, mode: 'manual', expectedVersion: n1.titleReview.version, ...fields});
+  const edited = await send('n1-edit', {effect: 'promote', value: 'тест', replaces: 'Свободный'});
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  n1 = await only();
+  assert.equal(n1.preferred, 'тест');
+  assert.equal(n1.titleReview.options.some(option => option.value === 'Свободный'), false, 'an edit leaves no copy of the old text');
+  assert.equal(n1.titleReview.reviews.at(-1).replaces, 'Свободный');
+  assert.equal((await send('n1-edit', {effect: 'promote', value: 'тест', replaces: 'Свободный', expectedVersion: 'old'})).body.idempotent, true);
+  assert.equal((await send('n1-edit', {effect: 'promote', value: 'тест'})).body.reason, 'request_id_reused');
+  // a second title replaces «тест» as main: the old one stays, and it is the owner's to remove
+  assert.equal((await send('n1-second', {effect: 'promote', value: 'Второе'})).status, 200);
+  n1 = await only();
+  assert.equal((await send('n1-drop-old', {mode: 'alias', effect: 'remove_alias', value: 'тест'})).status, 200);
+  n1 = await only();
+  const gone = await send('n1-drop-main', {mode: 'alias', effect: 'remove_alias', value: 'Второе'});
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  n1 = await only();
+  assert.notEqual(n1.titleReview.preferred.status, 'reviewed', 'the Film is back to what the sources give');
+  assert.notEqual(n1.titleReview.preferred.authority, 'owner');
+  assert.equal(n1.titleReview.options.some(option => ['тест', 'Второе'].includes(option.value)), false);
+}
+
 // ---- two owner entries of one Film: no key is chosen, and the card says that a repeat does not help ---------------------------------------------------------------------------------
 sqlite(file, "INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT kind,'tmdb_949',payload_json,identity_link,identity_state,generation FROM owner_review_entry WHERE source_key='heatlid'");
 assert.equal((await card()).reason, 'two_owner_entries');

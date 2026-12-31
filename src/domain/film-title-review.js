@@ -105,7 +105,9 @@ function validateTitleReviewShape(film,command){
  const value=reviewText(command.value);
  if(!validReviewTitle(value))return titleReviewFailure('invalid_title',{maxLength:TITLE_REVIEW_MAX_LENGTH});
  if(command.basis!=null&&(typeof command.basis!=='string'||command.basis.length>TITLE_REVIEW_BASIS_MAX_LENGTH))return titleReviewFailure('invalid_basis',{maxLength:TITLE_REVIEW_BASIS_MAX_LENGTH});
- return {ok:true,value,basis:reviewBasis(command.basis),effect:effect.effect};
+ // AIR-1160: `replaces` edits a title the owner wrote: the old text leaves and `value` takes its place (main stays main, a variant stays a variant).
+ if(command.replaces!=null&&(!validReviewTitle(reviewText(command.replaces))||(effect.effect!=='preferred_changed'&&effect.effect!=='alias_added')))return titleReviewFailure('invalid_effect');
+ return {ok:true,value,basis:reviewBasis(command.basis),effect:effect.effect,replaces:command.replaces==null?null:reviewText(command.replaces)};
 }
 // Validates one command against the current Film without changing anything: the shape checks,
 // then the state checks (rejected identity, compare-and-set token, alias membership).
@@ -124,7 +126,7 @@ function validateTitleReview(film,command){
 // A replay is the same committed request sent again: same Film, mode, normalized value and
 // normalized basis under the same requestId. Anything else under that requestId is a reuse.
 function sameTitleReview(review,film,command,shape){
- return review.filmId===film.id&&review.mode===command.mode&&review.to?.value===shape.value&&(review.basis??null)===shape.basis&&(review.effect??null)===(shape.effect??null);
+ return review.filmId===film.id&&review.mode===command.mode&&review.to?.value===shape.value&&(review.basis??null)===shape.basis&&(review.effect??null)===(shape.effect??null)&&(review.replaces??null)===(shape.replaces??null);
 }
 // The previous preferred title stays selectable even when a programme alias of the same text was
 // stored first. mergeAliases keeps that first row, so the mark is written onto it.
@@ -148,15 +150,40 @@ function applyTitleAlias(film,command,at,checked){
  review.version.after=titleReviewVersion(next);
  return {ok:true,idempotent:false,changed:true,film:next,review,version:review.version.after};
 }
-// Removes one variant the owner added, and nothing else: an automatic title, the original and the preferred value are not the owner's to delete here.
+function titleReviewOwnerMain(film,value){const localization=film?.localization;return localization?.value===value&&localization.status==='reviewed'&&localization.provenance?.authority===TITLE_REVIEW_AUTHORITY;}
+// What the owner wrote and may take back or edit (AIR-1160): the main title under their authority, a variant they added, and a title of theirs that another one replaced.
+function titleReviewOwns(film,value){
+ return titleReviewOwnerMain(film,value)||reviewTitleAliases(film).some(alias=>alias.value===value&&alias.provenance?.authority===TITLE_REVIEW_AUTHORITY&&(alias.provenance.added==='alias'||alias.provenance.previousPreferred===true));
+}
+// The Film without that one text. A removed main title leaves no owner localization, so the stored and automatic titles, else the original, decide again.
+function titleReviewWithout(film,value){
+ return {...film,localization:titleReviewOwnerMain(film,value)?dimensionState('localization',{status:'missing'}):film.localization??null,aliases:(film.aliases||[]).filter(alias=>!((alias.kind||'title')==='title'&&alias.value===value))};
+}
+// Removes one title the owner wrote, and nothing else: an automatic title and the original are not the owner's to delete here.
 function applyTitleAliasRemoval(film,command,at,checked){
  const value=checked.value;
- const own=reviewTitleAliases(film).some(alias=>alias.value===value&&alias.provenance?.authority===TITLE_REVIEW_AUTHORITY&&alias.provenance.added==='alias');
- if(!own)return titleReviewFailure('not_owner_variant');
- const review={contractVersion:TITLE_REVIEW_CONTRACT_VERSION,requestId:command.requestId,filmId:film.id,at:stamp(at),mode:command.mode,authority:TITLE_REVIEW_AUTHORITY,basis:checked.basis,selectedFrom:null,effect:'alias_removed',from:{value:film.localization?.value??null,status:film.localization?.status??'missing',source:film.localization?.source??null},to:{value,status:film.localization?.status??'missing'},version:{before:checked.version,after:null}};
- const next={...film,localization:film.localization??null,aliases:(film.aliases||[]).filter(alias=>!((alias.kind||'title')==='title'&&alias.value===value)),titleReviews:[...(film.titleReviews||[]),review]};
+ if(!titleReviewOwns(film,value))return titleReviewFailure('not_owner_variant');
+ const bare=titleReviewWithout(film,value);
+ const review={contractVersion:TITLE_REVIEW_CONTRACT_VERSION,requestId:command.requestId,filmId:film.id,at:stamp(at),mode:command.mode,authority:TITLE_REVIEW_AUTHORITY,basis:checked.basis,selectedFrom:null,effect:'alias_removed',from:{value:film.localization?.value??null,status:film.localization?.status??'missing',source:film.localization?.source??null},to:{value,status:bare.localization?.status??'missing'},version:{before:checked.version,after:null}};
+ const next={...bare,titleReviews:[...(film.titleReviews||[]),review]};
  review.version.after=titleReviewVersion(next);
  return {ok:true,idempotent:false,changed:true,film:next,review,version:review.version.after};
+}
+// One edit, one audit entry: the old text is taken out and the new one is applied to what is left. A new text the Film already has as a variant changes nothing.
+function applyTitleReplacement(film,command,at,checked,shape){
+ const old=shape.replaces;
+ if(!titleReviewOwns(film,old)||(shape.effect==='preferred_changed')!==titleReviewOwnerMain(film,old))return titleReviewFailure('not_owner_variant');
+ if(old===checked.value)return {ok:true,idempotent:false,changed:false,film,review:null,version:checked.version};
+ const bare=titleReviewWithout(film,old);
+ const {replaces,...plain}=command;
+ const applied=applyTitleReview(bare,{...plain,expectedVersion:titleReviewVersion(bare)},at);
+ if(!applied.ok||!applied.changed)return applied.ok?{...applied,film,version:checked.version}:applied;
+ const review=applied.review;
+ review.replaces=old;
+ review.from={value:old,status:film.localization?.status??'missing',source:film.localization?.source??null};
+ review.version={before:checked.version,after:null};
+ review.version.after=titleReviewVersion(applied.film);
+ return {...applied,version:review.version.after};
 }
 // Applies one review. The result carries the next Film, the audit entry and the new version.
 // A repeated requestId with the same payload replays the earlier outcome without a second change,
@@ -171,6 +198,7 @@ function applyTitleReview(film,command,at){
  }
  const checked=validateTitleReview(film,command);
  if(!checked.ok)return checked;
+ if(shape.replaces!==null)return applyTitleReplacement(film,command,at,checked,shape);
  if(shape.effect==='alias_added')return applyTitleAlias(film,command,at,checked);
  if(shape.effect==='alias_removed')return applyTitleAliasRemoval(film,command,at,checked);
  const {value,basis,selected}=checked;
