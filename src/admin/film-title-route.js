@@ -21,11 +21,13 @@ function filmTitleStored(doc,storedId,requestId,version,applied){
  const slice=doc&&doc.films&&doc.films[storedId];
  const review=(slice&&slice.titleReviews||[]).find(item=>item&&item.requestId===requestId);
  if(!(review&&review.version&&review.version.after===version))return false;
+ const replaced=applied&&applied.review&&applied.review.replaces;
+ if(replaced&&((slice.aliases||[]).some(alias=>alias&&alias.value===replaced)||slice.localization?.value===replaced))return false;
  if(applied&&applied.review&&applied.review.effect==='alias_added'){
   const value=applied.review.to&&applied.review.to.value;
   return (slice.aliases||[]).some(alias=>alias&&alias.value===value);
  }
- if(applied&&applied.review&&applied.review.effect==='alias_removed')return !(slice.aliases||[]).some(alias=>alias&&alias.value===applied.review.to.value);
+ if(applied&&applied.review&&applied.review.effect==='alias_removed')return !(slice.aliases||[]).some(alias=>alias&&alias.value===applied.review.to.value)&&slice.localization?.value!==applied.review.to.value;
  return true;
 }
 async function filmTitlePersist(env,snapshot,next){

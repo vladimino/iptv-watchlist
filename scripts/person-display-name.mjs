@@ -2,10 +2,12 @@
 // `backfill` is a dry run (reads only) unless --apply --confirm apply-person-display-name-backfill. `compare` only reads.
 // Never run by a deploy or a schedule; a production run is a separate owner operation approval (docs/runbooks/person-display-name.md).
 // The backfill writes only the name row, under the writer seam's own input fence, for every Person with a member record and without a current row, programme actors first.
-// A repeat resumes by itself: a Person with a current row is not read again. A page a concurrent writer moves is read once more and otherwise left for the next run.
-//   node scripts/person-display-name.mjs backfill [--limit <persons>] [--page <persons>]
+// A repeat resumes by itself: a Person with a current row is not written again. A page a concurrent writer moves is read once more and otherwise left for the next run.
+// The selection is read in bounded, indexed pieces with a pause between them (one statement over every published row overloaded D1, 31 December 2026):
+// the current published generation in pages of show rows, its actors a few Films at a time, then every member record in Person pages.
+//   node scripts/person-display-name.mjs backfill [--limit <persons>] [--page <persons>] [--pause <ms>]
 //   node scripts/person-display-name.mjs backfill --apply --confirm apply-person-display-name-backfill
-//   node scripts/person-display-name.mjs compare [--limit <persons>] [--after <personId>]
+//   node scripts/person-display-name.mjs compare [--limit <persons>] [--after <personId>] [--pause <ms>]
 // Credentials: D1_BACKFILL_ACCOUNT_ID, D1_BACKFILL_API_TOKEN (the existing D1 operator variables).
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter, renderSql} from './d1-adapter.mjs';
@@ -20,9 +22,14 @@ export const CONFIRMATION = 'apply-person-display-name-backfill';
 export const DEFAULT_PAGE = 100;
 export const MAX_PAGE = 500;
 export const MAX_STATEMENT_BYTES = 90000;
+export const SHOW_PAGE = 1000;
+export const FILM_CHUNK = 50;
+export const DEFAULT_PAUSE_MS = 250;
 const MISSING = person => 'NOT EXISTS (SELECT 1 FROM person_display_name n WHERE n.person_id=' + person + ' AND n.rules_version=' + PERSON_NAME_RULES_VERSION + ')';
-export const PROGRAMME_ACTORS_SQL = "SELECT DISTINCT r.person_id AS id FROM (SELECT DISTINCT canonical_film_id AS id FROM published_epg_show WHERE canonical_film_id IS NOT NULL) f CROSS JOIN film_person_credit_record c ON c.film_id=f.id AND c.role='actor' CROSS JOIN person_record r ON r.record_id=c.record_id WHERE " + MISSING('r.person_id') + ' ORDER BY r.person_id';
-export const MISSING_PAGE_SQL = 'SELECT DISTINCT r.person_id AS id FROM person_record r WHERE r.person_id>? AND ' + MISSING('r.person_id') + ' ORDER BY r.person_id LIMIT ?';
+export const CURRENT_GENERATION_SQL = 'SELECT programme_run_id AS run FROM published_epg_authority WHERE id=1 AND programme_run_id IS NOT NULL';
+export const SHOW_PAGE_SQL = 'SELECT s.canonical_film_id AS film, s.start_ms AS start, s.rowid AS at FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id=? AND (s.start_ms, s.rowid)>(?, ?) ORDER BY s.start_ms, s.rowid LIMIT ?';
+export const FILM_ACTORS_SQL = "SELECT DISTINCT r.person_id AS id FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role='actor' CROSS JOIN person_record r ON r.record_id=c.record_id WHERE " + MISSING('r.person_id');
+export const MISSING_OF_SQL = 'SELECT j.value AS id FROM json_each(?) j WHERE ' + MISSING('j.value') + ' ORDER BY j.value';
 export const PERSONS_PAGE_SQL = 'SELECT DISTINCT person_id AS id FROM person_record WHERE person_id>? ORDER BY person_id LIMIT ?';
 
 const bytes = ([sql, params]) => new TextEncoder().encode(renderSql(sql, params)).length;
@@ -52,25 +59,48 @@ async function writePage(db, write, ids, report, retry = true) {
   report.written += images.length;
 }
 
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// The member records with an actor credit in a Film of the current published generation and without a current row, in Person order.
+async function programmeActors(read) {
+  const run = (await read(CURRENT_GENERATION_SQL, []))[0]?.run;
+  if (!run) return [];
+  const films = new Set();
+  let cursor = [Number.MIN_SAFE_INTEGER, 0];
+  for (;;) {
+    const shows = await read(SHOW_PAGE_SQL, [run, ...cursor, SHOW_PAGE]);
+    for (const show of shows) if (show.film !== null) films.add(show.film);
+    if (shows.length < SHOW_PAGE) break;
+    cursor = [shows.at(-1).start, shows.at(-1).at];
+  }
+  const ids = [...films].sort(), actors = new Set();
+  for (let at = 0; at < ids.length; at += FILM_CHUNK) {
+    for (const row of await read(FILM_ACTORS_SQL, [JSON.stringify(ids.slice(at, at + FILM_CHUNK))])) actors.add(row.id);
+  }
+  return [...actors].sort();
+}
+
 // `db` answers many(); `write(statements)` runs [sql, params] pairs in one atomic batch.
-export async function backfill(db, write, {apply = false, limit = Infinity, page = DEFAULT_PAGE} = {}) {
+export async function backfill(db, write, {apply = false, limit = Infinity, page = DEFAULT_PAGE, pause = DEFAULT_PAUSE_MS, sleep = wait} = {}) {
   if (!Number.isInteger(page) || page < 1 || page > MAX_PAGE) throw new Error('page_invalid');
   if (!await personNameTablePresent(db)) throw new Error('person_display_name_absent');
   const report = {apply, selected: 0, programmeActors: 0, written: 0, refused: 0, oversized: [], complete: false};
   const take = async ids => {
     const chosen = ids.slice(0, Math.max(0, limit - report.selected));
     report.selected += chosen.length;
-    if (apply && chosen.length) await writePage(db, write, chosen, report);
+    if (apply && chosen.length) { await sleep(pause); await writePage(db, write, chosen, report); }
     return chosen.length;
   };
-  const actors = (await many(db, PROGRAMME_ACTORS_SQL)).map(row => row.id);
+  const read = async (sql, params) => { await sleep(pause); return many(db, sql, params); };
+  const actors = await programmeActors(read);
   for (let at = 0; at < actors.length && report.selected < limit; at += page) report.programmeActors += await take(actors.slice(at, at + page));
   const first = new Set(actors);
   let after = '';
   while (report.selected < limit) {
-    const ids = (await many(db, MISSING_PAGE_SQL, [after, page])).map(row => row.id);
-    if (!ids.length) { report.complete = apply && !report.refused && !report.oversized.length; break; }
-    after = ids.at(-1);
+    const persons = (await read(PERSONS_PAGE_SQL, [after, page])).map(row => row.id);
+    if (!persons.length) { report.complete = apply && !report.refused && !report.oversized.length; break; }
+    after = persons.at(-1);
+    const ids = (await read(MISSING_OF_SQL, [JSON.stringify(persons)])).map(row => row.id);
     await take(apply ? ids : ids.filter(id => !first.has(id)));
   }
   return report;
@@ -84,10 +114,11 @@ const answers = async (db, ids) => {
 };
 
 // Reads only. A difference is read once more, because a writer may have moved the Person between the two reads.
-export async function compare(db, {limit = Infinity, after = '', page = DEFAULT_PAGE} = {}) {
+export async function compare(db, {limit = Infinity, after = '', page = DEFAULT_PAGE, pause = DEFAULT_PAUSE_MS, sleep = wait} = {}) {
   if (!await personNameTablePresent(db)) throw new Error('person_display_name_absent');
   const report = {persons: 0, equal: 0, missing: 0, different: 0, differences: [], cursor: after, complete: false};
   while (report.persons < limit) {
+    await sleep(pause);
     const ids = (await many(db, PERSONS_PAGE_SQL, [report.cursor, Math.min(page, limit - report.persons)])).map(row => row.id);
     if (!ids.length) { report.complete = true; break; }
     let found = await answers(db, ids);
@@ -118,9 +149,9 @@ export function parseArgs(argv) {
     at += 1;
     if (command === 'backfill' && flag === '--confirm') confirm = value;
     else if (command === 'compare' && flag === '--after') out.options.after = value;
-    else if (flag === '--limit' || flag === '--page') {
+    else if (flag === '--limit' || flag === '--page' || flag === '--pause') {
       const number = Number(value);
-      if (!Number.isInteger(number) || number < 1) throw new Error('usage');
+      if (!Number.isInteger(number) || number < (flag === '--pause' ? 0 : 1)) throw new Error('usage');
       out.options[flag.slice(2)] = number;
     } else throw new Error('usage');
   }

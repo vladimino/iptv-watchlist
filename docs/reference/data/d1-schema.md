@@ -635,7 +635,6 @@ There is no foreign key to `published_epg_show` or `discovery_observation_show`:
 - **`catalog_enrichment_control`**: one row, `inactive`, `active` or `paused`, with `generation` and `revision`. Triggers refuse a delete, a return to `inactive` and any change that does not raise both counters.
 - **Triggers on existing tables** write only `enrichment_signal`: an insert, an update of value, trust, conflict or owner, and a delete of a `tmdb` or `letterboxd` row of `film_external_id` signal the Film, the old and the new owner and every other holder of the value; a `tmdb_retirement_decision` insert signals the decided Film and every holder of the id; a `film_redirect` insert signals both Films; a change of a `metadata` or `localization` `film_dimension` row from protected (reviewed, or owner authority) to unprotected, or its delete, signals the release; a `film_rated_admission` insert signals an `admitted` row only once the `rated` scope row is activated. There is no trigger on `film_metadata`, `film_person_credit`, `person` or `film_localization_source`, so the producer's own writes emit nothing.
 - **Scope changes fence in-flight work.** Every insert or update of a scope row raises the generation and revision of a control row that is not `inactive`.
-- **The rated-scope activation (C2, AIR-607)** writes only these tables and only through `src/catalog-enrichment-activation.js` (run by `scripts/catalog-enrichment-activation-production.mjs`, one atomic D1 batch per write unit): one guarded `catalog_enrichment_scope` row (`rated`, `activated = 1`, `enabled = 1`, the approved cutoff, revision 1), the `admitted` rows of `enrichment_signal` for the qualifying existing admissions together with the scope's cursor and bootstrap state, and the `catalog_enrichment_control` row (initialized when absent, then `inactive` to `active`). Every write asserts the approved envelope inside its own transaction: the Film/Person marker `open` at the generation read, no `staged` signal, no live `catalog_enrichment` lease, exactly one scope row, and for the control commit the done bootstrap and the scope identity. It writes no other table, no flag and no Scheduled Task.
 
 ## Discovery scope of the Catalog Enrichment Producer (schema v50, dormant)
 
@@ -1488,9 +1487,9 @@ Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no fore
 
 Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing and movie find an intent with `film_added = 1` and no press, and keep it.
 
-## Stored Person names (migration 0126, not applied)
+## Stored Person names (migration 0126, applied 31 Dec 2026)
 
-[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. `person_display_name` is a projection of the shared name policy, never an authority.
+[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. Applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-1319-0126-apply-2026-12-31.md)); read the live version for the present state. `person_display_name` is a projection of the shared name policy, never an authority.
 
 | Column | Meaning |
 | --- | --- |

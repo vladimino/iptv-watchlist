@@ -801,7 +801,7 @@ button.fc-home{cursor:pointer}button.fc-home:hover:enabled{color:var(--lime);bac
 .admin-card .fc-names,.fc-names{list-style:none;margin:4px 0 0;padding:0}.fc-names[hidden]{display:none}
 .fc-names .pc-other{flex-wrap:nowrap;gap:6px;min-height:36px;padding:0;border:0;font-size:17px}
 .fc-names .pc-other>.fc-name{flex:0 1 auto}.fc-names .pc-other>span.fc-home{flex:none}
-.pc .fc-names .pc-other-x{margin-left:auto}
+.pc .fc-names .pc-other-x{margin-left:auto}.pc .fc-names .pc-other-x+.pc-other-x{margin-left:0}.fc-main .pc-other-x,.fc-names .pc-other-x{flex:none;display:grid;place-items:center}.fc-main .fc-tools{flex:none;display:flex;margin-left:auto}
 .fc-under{display:flex;flex-wrap:wrap;gap:0 18px;align-items:center;min-height:40px;margin-left:42px}
 .fc-under .pc-link{min-height:40px}.fc-under [hidden]{display:none}
 .fc-add{width:100%;padding:2px 0}

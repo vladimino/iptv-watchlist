@@ -5,6 +5,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {writeResearch, readResearch, recordSpend, readSpend, writeFilmCollection, readSeriesFilmIds} from '../src/prediction-research-store.js';
+import {spendState} from '../src/prediction-executor.js';
 
 const M117 = fs.readFileSync('migrations/0117_prediction_research_spend_collection.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\nBEGIN;\n' + text + '\nCOMMIT;', encoding: 'utf8', maxBuffer: 1 << 28});
@@ -53,4 +54,16 @@ exec(file, "UPDATE film_external_id SET value='99' WHERE film_id='film:b' AND sc
 assert.deepEqual(await readSeriesFilmIds(env, 'film:a'), [], 'a membership of the previous TMDB record does not count');
 exec(file, "DELETE FROM film_external_id WHERE film_id='film:a'; DELETE FROM film WHERE id='film:a';");
 assert.equal(Number(sql(file, "SELECT (SELECT COUNT(*) FROM film_prediction_research)+(SELECT COUNT(*) FROM film_tmdb_collection WHERE film_id='film:a') AS n")[0].n), 0, 'rows follow their Film');
+// ADR 0318 amendment of 2026-12-31: USD 50 in each of the first two ledger months, USD 20 from the third; each month counts its own spend.
+exec(file, 'DELETE FROM prediction_spend;');
+const money = async now => {const {allowed, limit} = await spendState(env, now); return [allowed, limit];};
+assert.deepEqual(await money(NOW), [true, 50], 'an empty ledger');
+await recordSpend(env, {service: 'model', usd: 30, now: '2026-12-31T23:59:59.999Z'});
+assert.deepEqual(await money('2026-12-31T23:59:59.999Z'), [true, 50]);
+assert.deepEqual(await money('2027-01-01T00:00:00.000Z'), [true, 50]);
+await recordSpend(env, {service: 'search', usd: 30, now: '2027-01-15T00:00:00.000Z'});
+assert.deepEqual(await money('2027-01-31T23:59:59.999Z'), [true, 50], 'above 20 in the second month');
+assert.deepEqual(await money('2027-02-01T00:00:00.000Z'), [true, 20]);
+await recordSpend(env, {service: 'model', usd: 20, now: '2027-02-01T00:00:00.000Z'});
+assert.deepEqual(await money('2027-02-01T00:00:00.000Z'), [false, 20]);
 console.log('prediction research store: migration 0117, inert before apply, facts, spend, series membership, cascade');
