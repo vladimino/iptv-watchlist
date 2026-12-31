@@ -23,8 +23,8 @@ function world(table){
  const statements=[];
  const env=baseEnv(bucket,{DB:d1Standin(file,{onQuery:async text=>{statements.push(text);}})});
  const index=async()=>{const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status?part=index'),env);assert.equal(response.status,200);return plain(await response.json());};
- const refresh=()=>vm.runInContext('refreshDisplayCounts',ctx)(env,{now:T0});
- return {file,env,index,refresh,statements,ctx,bucket};
+ const pauses=[],refresh=()=>vm.runInContext('refreshDisplayCounts',ctx)(env,{now:T0,pause:async ms=>{pauses.push(ms);}});
+ return {file,env,index,refresh,pauses,statements,ctx,bucket};
 }
 
 // Without the table: the computation on read answers as before and the writer does nothing.
@@ -39,7 +39,7 @@ function world(table){
 // The row: replaced as a whole, never by an older computation, served with its time; a bad row is unknown.
 const counts=Object.fromEntries(CATALOGUE_COUNTS.map((name,i)=>[name,100-i]));
 {
- const {env,index,file,statements,refresh}=world(true);
+ const {env,index,file,statements,refresh,pauses}=world(true);
  assert.equal((await readCatalogueCounts(env,T0)).state,'empty');
  assert.equal(Object.hasOwn(await index(),'summary'),false,'no row yet: the computation on read');
  const at=new Date(T0-60000).toISOString();
@@ -57,6 +57,7 @@ const counts=Object.fromEntries(CATALOGUE_COUNTS.map((name,i)=>[name,100-i]));
  assert.equal((await readCatalogueCounts(env,T0+4*3600000)).stale,true);
  // An unreadable computation (no programme, no catalog in this world) keeps the previous row and its time.
  assert.equal((await refresh()).written,false);
+ assert.deepEqual(pauses,[30000],'AIR-1315: one more attempt after a pause, not a loop');
  assert.equal((await readCatalogueCounts(env,T0)).computedAt,at);
  exec(file,"UPDATE display_count_summary SET counts_json='{}'");
  const bad=await index();
@@ -93,3 +94,13 @@ const counts=Object.fromEntries(CATALOGUE_COUNTS.map((name,i)=>[name,100-i]));
  assert.equal(body.summary.previousProfile,false);
 }
 console.log('display counts: inert without the table, one row per group, GET reads it, unknown is never zero');
+// AIR-1315: a first attempt that could not read is followed by one that writes.
+{
+ const {ctx,env,refresh,pauses}=world(true),real=ctx.footerStatus;let calls=0;
+ ctx.footerStatus=async()=>(calls+=1)===1?{degraded:['catalog']}:{collection:{state:'ok',total:4,watched:1,rated:1,watchlist:1},coverage:{confirmedFilmsTotal:3,currentPredictionsTotal:1,windowFilmsTotal:2,windowCurrentPredictions:1,cacheOffWindowTotal:1,pendingOffWindowTotal:1}};
+ const first=ctx.footerStatus;ctx.footerStatus=async(e,part,capped,compute)=>{const answer=await first();if(compute)Object.assign(compute.tally,{profileVersion:7,stalePredictions:1});return answer;};
+ assert.equal((await refresh()).written,true);assert.equal(calls,2);assert.deepEqual(pauses,[30000]);
+ assert.equal((await readCatalogueCounts(env,T0)).state,'ok');
+ ctx.footerStatus=real;
+}
+console.log('display-counts retry: ok');
