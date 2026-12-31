@@ -31,7 +31,7 @@
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
-import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readNamesakes, readRussianMatches, readSameFilmFacts} from './person-same-film-facts.js';
+import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, ownerRefusalFence, readNamesakes, readRussianMatches, readSameFilmFacts} from './person-same-film-facts.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
@@ -394,15 +394,6 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
   const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.incident.links}} : {})});
   return {identity, facts, plan, survivor, recordIds, outsideSql, nb, human, parent, digest, owner, proposed, proof: byName ? byName.statements : []};
-}
-
-// The owner's «different» and an undone merge, asserted inside the batch of an automatic merge.
-export function ownerRefusalFence(ids, facts) {
-  const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
-  return [
-    {sql: 'NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', params: [JSON.stringify(ids)]},
-    {sql: "NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", params: [current, current]},
-  ];
 }
 
 // ---- AIR-1310: one full name and one shared Film ----

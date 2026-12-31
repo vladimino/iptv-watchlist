@@ -8,8 +8,8 @@ import {backgroundHeld} from './background-pause.js';
 import {adminLiveFilmIds} from './admin-live-reader.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readyVerdict,READY_SQL} from './person-search-index-access.js';
-import {mergePersons,ownerRefusalFence} from './canonical-person-membership.js';
-import {readFilmPeople,readNamesakes,readRussianMatches,readSameFilmFacts,readSameTmdbGroups} from './person-same-film-facts.js';
+import {mergePersons} from './canonical-person-membership.js';
+import {ownerRefusalFence,readFilmPeople,readNamesakes,readRussianMatches,readSameFilmFacts,readSameTmdbGroups} from './person-same-film-facts.js';
 import {evidenceDigest,judgeSameFilmName,judgeSameTmdbId} from './domain/canonical-person-membership.js';
 
 export const PERSON_DUPLICATE_PROJECTION='person_duplicate_merge';

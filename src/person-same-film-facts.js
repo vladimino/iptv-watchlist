@@ -27,6 +27,15 @@ export async function readDifferentPersonPairs(db, ids) {
   }
   return {pairs: found, ids: current};
 }
+// The owner's «different» and an undone merge, asserted inside the batch of an automatic merge.
+export function ownerRefusalFence(ids, facts) {
+  const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
+  return [
+    {sql: 'NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', params: [JSON.stringify(ids)]},
+    {sql: "NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", params: [current, current]},
+  ];
+}
+
 // AIR-1311: who has a Film among the holders of these names (the names of People with no Film; none of them held by more than PERSON_NAMESAKE_CAP People).
 const FILM_HOLDERS_SQL = "SELECT t.term AS term,t.person_id AS person_id FROM json_each(?) j CROSS JOIN person_search_term t ON t.kind='name' AND t.term=j.value WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=t.person_id)";
 // TMDB's own `original_name` of a member record (kind `original_name`, AIR-1013). The `original` of the search index is derived from the credit names and prefers a Cyrillic one, so it is only the fallback.
