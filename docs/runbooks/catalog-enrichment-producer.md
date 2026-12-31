@@ -17,7 +17,7 @@ Operational reference for the [Catalog Enrichment Producer](../reference/domain/
 
 ## Activating the rated scope (C2, AIR-607)
 
-Retired (AIR-822, [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D9). The first activation was executed once and is recorded in the [dated evidence](../evidence/catalog-enrichment/air-607-rated-scope-activation-2026-11-28.md). The rated-scope activation operator and the scope bootstrap are removed from the repository: there is no operation that creates a Film scope or bootstraps one. The live rated trigger and the stored scope rows are unchanged.
+Retired (AIR-822, [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D9). The first activation was executed once and is recorded in the [dated evidence](../evidence/catalog-enrichment/air-607-rated-scope-activation-2026-11-28.md). The rated-scope activation operator and the scope bootstrap are removed from the repository: the repository holds no operator that activates the rated scope or bootstraps a Film scope. The live rated trigger and the stored scope rows are unchanged.
 
 ## Reading the state
 
