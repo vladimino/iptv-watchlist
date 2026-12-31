@@ -791,7 +791,7 @@ export async function executorCase({file,profileHash}){
 
    sql(copy,"INSERT INTO prediction_spend (month,service,calls,micro_usd,updated_at) VALUES ('2000-01','model',1,1,'2000-01-01T00:00:00.000Z')");
    sql(copy,"UPDATE prediction_spend SET micro_usd=20000000 WHERE service='search'");
-   assert.deepEqual(await run({}),{status:'paused',reason:'spend_limit'},'20 USD after the first month');
+   assert.deepEqual(await run({}),{status:'paused',reason:'spend_limit'},'20 USD after the first two months');
 
    // AIR-1231: the backfill has its own variable and reads one bounded page
    assert.deepEqual(await run({task:'collections'}),{status:'off'});
