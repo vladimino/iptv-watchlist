@@ -80,11 +80,30 @@ async function mcpAdminConfirm(spec,args,env){
  return mcpAdminAnswer(body);
 }
 
-async function mcpAdminRun(spec,confirmation,env){
- if(!AdminActions.validateConfirmation(confirmation))return mcpAdminRefusal('invalid_request',400);
- const stored=await mcpAdminStored(env,confirmation.idempotencyKey);
- if(!stored)return mcpAdminRefusal('confirmation_missing',409);
- if(stored.action!==spec.name||mcpAdminCanonical(stored.confirmation)!==mcpAdminCanonical(confirmation))return mcpAdminRefusal('confirmation_mismatch',409);
+// `scopeKey` is JSON inside a JSON string: a client that retypes the confirmation drops it, parses it into an object or reorders it (AIR-1260). It only repeats facts the issuer holds, so a missing one, or one
+// with the same JSON value, is restored from the stored issuance. Another value stays as sent and is refused; no other field is restored.
+function mcpAdminRestoreScope(submitted,issued){
+ if(typeof issued?.scopeKey!=='string')return submitted;
+ let value=submitted.scopeKey;
+ if(typeof value==='string')try{value=JSON.parse(value);}catch{return submitted;}
+ return value===undefined||mcpAdminCanonical(value)===mcpAdminCanonical(JSON.parse(issued.scopeKey))?{...submitted,scopeKey:issued.scopeKey}:submitted;
+}
+// What a refused submission got wrong: field names only, never a value.
+function mcpAdminWrongFields(submitted,issued){
+ if(!issued)return 'Send the whole "confirmation" object step "confirm" returned, unchanged.';
+ const names=[...new Set([...Object.keys(issued),...Object.keys(submitted)])];
+ const missing=names.filter(name=>submitted[name]===undefined),unknown=names.filter(name=>issued[name]===undefined),
+  changed=names.filter(name=>submitted[name]!==undefined&&issued[name]!==undefined&&mcpAdminCanonical(submitted[name])!==mcpAdminCanonical(issued[name]));
+ return 'The confirmation differs from the one step "confirm" returned:'+[['missing',missing],['unknown',unknown],['changed',changed]].filter(([,list])=>list.length).map(([label,list])=>' '+label+' '+list.slice(0,12).map(name=>name.slice(0,40)).join(', ')+';').join('')+' send it unchanged.';
+}
+
+async function mcpAdminRun(spec,submitted,env){
+ const key=submitted.idempotencyKey,stored=typeof key==='string'&&new RegExp(mcpAdminKey.pattern).test(key)?await mcpAdminStored(env,key):null;
+ const confirmation=mcpAdminRestoreScope(submitted,stored?.confirmation);
+ if(!AdminActions.validateConfirmation(confirmation))return mcpAdminRefusal('invalid_request',400,{reason:mcpAdminWrongFields(submitted,stored?.confirmation)});
+ if(!stored)return mcpAdminRefusal('confirmation_missing',409,{reason:'No confirmation is stored under this "idempotencyKey": run step "confirm" first.'});
+ if(stored.action!==spec.name)return mcpAdminRefusal('confirmation_mismatch',409,{reason:'This confirmation was issued for action "'+stored.action+'".'});
+ if(mcpAdminCanonical(stored.confirmation)!==mcpAdminCanonical(confirmation))return mcpAdminRefusal('confirmation_mismatch',409,{reason:mcpAdminWrongFields(submitted,stored.confirmation)});
  if(!spec.issue&&!(Date.now()<=Date.parse(stored.confirmation.expiresAt))&&!await spec.applied(stored,env))return mcpAdminRefusal('confirmation_expired',409);
  const response=await spec.run(stored.confirmation,env,stored);
  const body=await response.json();
@@ -117,7 +136,7 @@ const mcpAdminTools=()=>[
    const {action,...rest}=args;
    return mcpAdminToolAnswer(()=>spec.preview.read(rest,env));
   }},
- {definition:{name:'admin_execute',title:'Admin action execute',description:'Changes owner data. step "confirm": issues a confirmation of one exact scope (a new idempotencyKey and the keys admin_preview lists under confirm for the action: the subject, the chosen change, and any version or pin preview returned). step "run": takes only that confirmation, executes exactly it and returns the receipt and a readback; after a lost reply, repeat the same call.',
+ {definition:{name:'admin_execute',title:'Admin action execute',description:'Changes owner data. step "confirm": issues a confirmation of one exact scope (a new idempotencyKey and the keys admin_preview lists under confirm for the action: the subject, the chosen change, and any version or pin preview returned). step "run": takes only "action", "step" and "confirmation" (the whole "confirmation" object step "confirm" returned, unchanged; none of the confirm keys again), executes exactly it and returns the receipt and a readback; after a lost reply, repeat the same call.',
    inputSchema:{type:'object',properties:mcpAdminExecuteSchema,required:['action','step'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
   handler:async(args,{env,principal})=>{
    // The publication already refused everyone but the verified configured owner; a call without that principal is refused again.
