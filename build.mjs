@@ -438,12 +438,12 @@ writeAtomic('dist/server/index.js',[
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {decodeCursor}=CanonicalPersonReadModel;\n'+
   'const {personFaultReason,resolvePersonInput,translatePersonSearchInput}=PersonSearchReader;'),
- scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,FILM_MISSING_NAME_FACTS_SQL,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch}=FilmPersonAuthority;\n'+
+ scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,missingSelectedNameFacts,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
  scopedImports('src/film-tmdb-detail.js','FilmTmdbDetail','const {database,many,one}=FilmPersonAuthority;\nconst {holderSql}=PersonKeys;\n'),
  scopedImports('src/film-detail-route.js','FilmDetailRoute','const {removedFilmIds}=FilmRemoval;\n'+'const {replacedMovieSuccessor}=FilmFormerIds;\n'+'const {filmPageDetailSpecs,missingSchema,withFilmPageDetail}=FilmTmdbDetail;\n'+'const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement,filmPagePath}=FilmAggregateResolver;\n'+
-  'const {database,many,readBatch,PERSON_NAME_TABLE_SPEC}=FilmPersonAuthority;\n'+
+  'const {database,many,personNameTablePresent,personNameTableSpecs,readBatch}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
   'const {filmPersonPathSpecs,withPersonPaths}=PersonPath;\n'+
   'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),

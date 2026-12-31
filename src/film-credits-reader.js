@@ -3,7 +3,7 @@
 // embedded cast cannot disagree about who is named. Portraits are read for the served holders in chunks, never per person. It only reads.
 // - Any other Person authority (or a database without the authority table) answers {state:'legacy'}: the caller keeps the credits it reads today.
 // - A failed or moved read is `unavailable`, never an empty list. A failed portrait read keeps the names and says `unavailable` for the portraits.
-import {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,FILM_MISSING_NAME_FACTS_SQL,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch} from './film-person-authority.js';
+import {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,missingSelectedNameFacts,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch} from './film-person-authority.js';
 import {projectCastRows} from './canonical-catalog-reader.js';
 import {effectivePortrait} from './domain/canonical-person-read-model.js';
 
@@ -13,7 +13,9 @@ const MODE_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=
 const SELECT_SQL=`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL}) c`;
 // ADR 0334: the stored names in place of the facts; the fallback facts ride in the same batch.
 const STORED_SELECT_SQL=`SELECT s.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=s.person_id) AS holder_revision FROM (${storedCreditSelection(CANONICAL_CREDIT_SELECTION_NAMELESS_SQL)} ORDER BY c.rank,c.ordinal,c.person_id) s`;
-const creditSpecs=(filmId,cap,stored)=>[[stored?STORED_SELECT_SQL:SELECT_SQL,[filmId,cap,filmId,cap],'many'],...(stored?[[FILM_MISSING_NAME_FACTS_SQL,[filmId],'many']]:[])];
+// The same capped selection as a common table: a FROM level around it would pass the parser's nesting bound.
+const STORED_FACTS_SQL=`WITH picked AS (${CANONICAL_CREDIT_SELECTION_NAMELESS_SQL}) `+missingSelectedNameFacts('picked');
+const creditSpecs=(filmId,cap,stored)=>{const bound=[filmId,cap,filmId,cap];return [[stored?STORED_SELECT_SQL:SELECT_SQL,bound,'many'],...(stored?[[STORED_FACTS_SQL,bound,'many']]:[])];};
 // null: a holder lost its records between the selection and its facts.
 const namedRows=(rows,facts)=>{if(!facts)return rows;const complete=completeCreditNames(rows,facts);return complete.moved?null:complete.rows;};
 export const FILM_CREDITS_PORTRAIT_SQL='SELECT r.person_id AS holder,p.record_id,p.source,p.status,p.reference,p.license,p.license_url,p.attribution,p.observed_at FROM person_record r JOIN person_portrait_source p ON p.record_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?)) ORDER BY r.person_id,p.record_id,p.source';

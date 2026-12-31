@@ -21,7 +21,7 @@
 | previous (or rolled back) | after 0126 | writes no row; the triggers delete the row of a changed Person, so nothing goes stale |
 | with AIR-1319 | after 0126, before the backfill | a Person without a row is derived live |
 
-An isolate keeps only a positive probe answer (five minutes), so it starts using the table at its next probe after the apply.
+An isolate keeps only a positive probe answer (ten minutes), so it starts using the table at its next probe after the apply.
 
 ## Steps
 

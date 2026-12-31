@@ -156,6 +156,17 @@ const rows = file => new Set(sql(file, 'SELECT person_id FROM person_display_nam
   const retried = await backfill(db, racing, {apply: true});
   assert.deepEqual([retried.written, retried.refused], [4, 0]);
   assertStoredNames(file, 'after a race');
+  // a page above the adapter's batch limit is halved; one Person above it is reported and the run goes on
+  exec(file, 'DELETE FROM person_display_name');
+  const limit = max => statements => { if (statements.length > max) throw Object.assign(new Error('too large'), {kind: 'batch_too_large'}); return writeBatch(statements); };
+  const sizes = [];
+  await backfill(db, statements => { sizes.push(statements.length); return writeBatch(statements); }, {apply: true});
+  exec(file, 'DELETE FROM person_display_name');
+  const halved = await backfill(db, limit(Math.max(...sizes) - 1), {apply: true});
+  assert.deepEqual([halved.written, halved.oversized, halved.complete], [4, [], true]);
+  exec(file, 'DELETE FROM person_display_name');
+  const none = await backfill(db, limit(0), {apply: true});
+  assert.deepEqual([none.written, none.oversized.length, none.complete], [0, 4, false]);
   await assert.rejects(backfill(d1Standin(before), writeBatch), /person_display_name_absent/);
   assert.throws(() => parseArgs(['backfill', '--apply']), /confirm/);
   assert.equal(parseArgs(['backfill', '--apply', '--confirm', CONFIRMATION]).options.apply, true);

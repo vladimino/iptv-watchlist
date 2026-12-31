@@ -10,7 +10,7 @@
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter, renderSql} from './d1-adapter.mjs';
 import {PRODUCTION_DATABASE_ID, PRODUCTION_DATABASE_NAME, productionTarget} from './published-epg-production.mjs';
-import {CANONICAL_CAST_FACTS_SQL, PERSON_NAME_RULES_VERSION, PERSON_STORED_NAMES_SQL, canonicalCastFacts, many, personNameTablePresent} from '../src/film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL, PERSON_NAME_RULES_VERSION, PERSON_NAME_ROWS_SQL, canonicalCastFacts, many, personNameTablePresent} from '../src/film-person-authority.js';
 import {canonicalCreditName} from '../src/domain/canonical-person-read-model.js';
 import {declaredLanguage} from '../src/localization-resolution.js';
 import {planPersonNameWrite, planPersonSearchInputFence, readPersonSearchWorld} from '../src/person-search-index-writer.js';
@@ -33,14 +33,16 @@ async function writePage(db, write, ids, report, retry = true) {
   const images = ids.filter(id => world.membersOf(id).length).map(id => world.imageOf(id));
   if (!images.length) return;
   const statements = [...images.flatMap(image => planPersonSearchInputFence(image, fenced.assertSql)), planPersonNameWrite(images)];
-  if (statements.some(statement => bytes(statement) > MAX_STATEMENT_BYTES)) {
+  // A page above the statement or batch bound is halved; the adapter refuses such a batch before it sends it.
+  const split = async () => {
     if (images.length === 1) { report.oversized.push(images[0].personId); return; }
     const half = Math.ceil(ids.length / 2);
     await writePage(db, write, ids.slice(0, half), report);
     await writePage(db, write, ids.slice(half), report);
-    return;
-  }
+  };
+  if (statements.some(statement => bytes(statement) > MAX_STATEMENT_BYTES)) return split();
   try { await write(statements); } catch (error) {
+    if (error?.kind === 'batch_too_large') return split();
     // Only a refused statement is known to have written nothing; any other failure has an unknown outcome and stops the run.
     if (error?.kind && error.kind !== 'statement') throw error;
     if (retry) return writePage(db, write, ids, report, false);
@@ -76,7 +78,7 @@ export async function backfill(db, write, {apply = false, limit = Infinity, page
 
 const answers = async (db, ids) => {
   const list = JSON.stringify(ids);
-  const stored = new Map((await many(db, PERSON_STORED_NAMES_SQL, [list])).map(row => [row.person_id, canonicalCreditName(row, declaredLanguage)]));
+  const stored = new Map((await many(db, PERSON_NAME_ROWS_SQL, [list])).map(row => [row.person_id, canonicalCreditName(row, declaredLanguage)]));
   const live = new Map(canonicalCastFacts(await many(db, CANONICAL_CAST_FACTS_SQL, [list])).map(row => [row.person_id, canonicalCreditName({...row, name: null}, declaredLanguage)]));
   return ids.map(id => ({id, state: !stored.has(id) ? 'missing' : JSON.stringify(stored.get(id)) === JSON.stringify(live.get(id)) ? 'equal' : 'different'}));
 };

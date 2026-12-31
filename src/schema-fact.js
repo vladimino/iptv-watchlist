@@ -7,6 +7,11 @@ export const SCHEMA_FACT_TTL_MS=600000;
 // A wrapper of a D1 binding (meter, timer, request scope) answers this symbol with the binding it wraps; without it the wrapper would be its own cache key and the fact would live only as long as the wrapper.
 // The value `false` opts a binding out: every probe is sent (a tool that accounts for each statement).
 export const D1_BINDING=Symbol.for('iptv.d1.binding');
+// True while a positive answer is kept: a caller that batches its probe with other reads then leaves the statement out.
+export function schemaFactKept(db,key){
+ const hit=globalThis[Symbol.for('iptv.schemaFacts')]?.get(db?.[D1_BINDING]??db)?.get(key);
+ return !!hit&&Date.now()-hit.at<SCHEMA_FACT_TTL_MS;
+}
 export async function readSchemaFact(db,key,read,keep=value=>value===true){
  const cache=(globalThis[Symbol.for('iptv.schemaFacts')]??=new WeakMap());
  const binding=db?.[D1_BINDING]??db;

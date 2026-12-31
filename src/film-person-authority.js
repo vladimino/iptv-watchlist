@@ -6,7 +6,7 @@
 export const FILM_PERSON_MIN_VERSION=13;
 export const FILM_PERSON_TABLES=['film_person_authority','film_person_cas','film_person_baseline','canonical_revision'];
 import {removalAware} from './film-removal-sql.js';
-import {readSchemaFact} from './schema-fact.js';
+import {readSchemaFact,schemaFactKept} from './schema-fact.js';
 const STATES=['legacy','r2','prepared','open','held'];
 // The states a caller may be in and the single move each allows. The migration's trigger enforces the same table in SQL.
 export const FILM_PERSON_TRANSITIONS={r2:['prepared'],prepared:['r2','open'],open:['held'],held:['open']};
@@ -382,16 +382,23 @@ export function canonicalCastFacts(rows){
 // Raise the version with any change of the name policy, the declared-language rule or the original-name order (tests/person-display-name-rules.mjs).
 export const PERSON_NAME_RULES_VERSION=1;
 export const PERSON_NAME_CHUNK=500;
-// A bound column probe of one table, never a scan of sqlite_master; only the positive answer is kept (src/schema-fact.js).
-export const PERSON_NAME_TABLE_SPEC=["SELECT name FROM pragma_table_info('person_display_name')",[],'many'];
-export async function personNameTablePresent(db){
- return readSchemaFact(db,'person_display_name.table',async()=>(await many(db,PERSON_NAME_TABLE_SPEC[0])).length>0);
+// A column probe of one table, never a scan of sqlite_master; only the positive answer is kept (src/schema-fact.js).
+const NAME_TABLE_FACT='person_display_name.table';
+const NAME_TABLE_SQL="SELECT name FROM pragma_table_info('person_display_name')";
+// `answered`: the rows of the probe, when the caller sent it in its own batch (personNameTableSpecs).
+export async function personNameTablePresent(db,answered){
+ return readSchemaFact(db,NAME_TABLE_FACT,async()=>(answered??await many(db,NAME_TABLE_SQL)).length>0);
 }
+export const personNameTableSpecs=db=>schemaFactKept(db,NAME_TABLE_FACT)?[]:[[NAME_TABLE_SQL,[],'many']];
 const STORED_COLUMNS='n.preferred_name AS preferred_name,n.original_name AS stored_original,n.name_status AS stored_status,n.conflicts_json AS conflicts_json';
 const CURRENT=person=>`EXISTS (SELECT 1 FROM person_display_name n WHERE n.person_id=${person} AND n.rules_version=${PERSON_NAME_RULES_VERSION})`;
-export const PERSON_STORED_NAMES_SQL=`SELECT u.value AS person_id,${STORED_COLUMNS} FROM json_each(?) u CROSS JOIN person_display_name n ON n.person_id=u.value WHERE n.rules_version=${PERSON_NAME_RULES_VERSION}`;
+// A reader takes a stored name only in canonical mode, proven by the statement that reads it: in any other mode every name is what it was without the table.
+const CANONICAL_NAMES=`${CREDIT_MODE} IS 'canonical'`;
+// Every current row, whatever the mode: for the comparison and the test oracle, never for a reader.
+export const PERSON_NAME_ROWS_SQL=`SELECT u.value AS person_id,${STORED_COLUMNS} FROM json_each(?) u CROSS JOIN person_display_name n ON n.person_id=u.value WHERE n.rules_version=${PERSON_NAME_RULES_VERSION}`;
+export const PERSON_STORED_NAMES_SQL=`${PERSON_NAME_ROWS_SQL} AND ${CANONICAL_NAMES}`;
 // The programme cast also needs the role id and the Person revision it keeps a name under.
-export const PERSON_STORED_HOLDERS_SQL=`SELECT u.value AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.value) AS holder_revision,${STORED_COLUMNS} FROM json_each(?) u CROSS JOIN person_display_name n ON n.person_id=u.value CROSS JOIN person p ON p.id=u.value WHERE n.rules_version=${PERSON_NAME_RULES_VERSION}`;
+export const PERSON_STORED_HOLDERS_SQL=`SELECT u.value AS person_id,p.role_id AS role_id,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=u.value) AS holder_revision,${STORED_COLUMNS} FROM json_each(?) u CROSS JOIN person_display_name n ON n.person_id=u.value CROSS JOIN person p ON p.id=u.value WHERE n.rules_version=${PERSON_NAME_RULES_VERSION} AND ${CANONICAL_NAMES}`;
 // One row per requested id, in the shape canonicalCreditName reads: the stored name, else the facts of the set-based fallback. `run(sql,params)` answers rows.
 export async function readPersonNameRows(run,personIds){
  const ids=[...new Set(personIds)],found=new Map();
@@ -401,14 +408,15 @@ export async function readPersonNameRows(run,personIds){
  return ids.map(id=>found.get(id)??{person_id:id,name:null,name_facts:'[]',original:null});
 }
 // The stored name of one holder as one JSON value (NULL without a current row), for a statement that cannot take another FROM level.
-export const storedNameValue=person=>`(SELECT json_array(n.name_status,n.preferred_name,n.original_name,n.conflicts_json) FROM person_display_name n WHERE n.person_id=${person} AND n.rules_version=${PERSON_NAME_RULES_VERSION})`;
+// `''||` drops the JSON subtype, so an enclosing json_array keeps the value as text.
+export const storedNameValue=person=>`(SELECT ''||json_array(n.name_status,n.preferred_name,n.original_name,n.conflicts_json) FROM person_display_name n WHERE n.person_id=${person} AND n.rules_version=${PERSON_NAME_RULES_VERSION} AND ${CANONICAL_NAMES})`;
 export const storedNameColumns=value=>{if(value==null)return {stored_status:null};const [stored_status,preferred_name,stored_original,conflicts_json]=JSON.parse(value);return {stored_status,preferred_name,stored_original,conflicts_json};};
 export const CREDIT_IS_CANONICAL_SQL=`(${CREDIT_MODE} IS 'canonical')`;
 // A credit selection with the stored name beside each holder; `canon` says the statement read the canonical representation (only those rows have a name to derive).
-export const storedCreditSelection=selection=>`SELECT c.*,${CREDIT_MODE} IS 'canonical' AS canon,${STORED_COLUMNS} FROM (${selection}) c LEFT JOIN person_display_name n ON n.person_id=c.person_id AND n.rules_version=${PERSON_NAME_RULES_VERSION}`;
-// The fallback facts of the holders credited on the given Films that have no current row, as ONE statement, so it can ride in the reader's own batch. `films` is a SQL condition on c.film_id.
-const missingCreditFacts=(films,roles)=>CANONICAL_CAST_FACTS_SQL.replace('FROM json_each(?) u ',()=>`FROM json_each((SELECT json_group_array(person_id) FROM (SELECT DISTINCT m.person_id AS person_id FROM film_person_credit_record c CROSS JOIN person_record m ON m.record_id=c.record_id WHERE ${films} AND c.role IN (${roles}) AND NOT ${CURRENT('m.person_id')}))) u `);
-export const FILM_MISSING_NAME_FACTS_SQL=missingCreditFacts('c.film_id=?',"'director','actor'");
+export const storedCreditSelection=selection=>`SELECT c.*,${CREDIT_MODE} IS 'canonical' AS canon,${STORED_COLUMNS} FROM (${selection}) c LEFT JOIN person_display_name n ON n.person_id=c.person_id AND n.rules_version=${PERSON_NAME_RULES_VERSION} AND ${CANONICAL_NAMES}`;
+// The fallback facts of the holders of ONE capped credit selection that have no current row, as ONE statement, so it can ride in the reader's own batch. It reads members only for the credits the
+// reader shows. `table` is a common table of the statement with `rank` and `person_id`; nothing is answered outside canonical mode.
+export const missingSelectedNameFacts=table=>CANONICAL_CAST_FACTS_SQL.replace('FROM json_each(?) u ',()=>`FROM json_each((SELECT json_group_array(person_id) FROM (SELECT DISTINCT c.person_id AS person_id FROM ${table} AS c WHERE c.rank>=0 AND ${CANONICAL_NAMES} AND NOT ${CURRENT('c.person_id')}))) u `);
 // The same fallback as a second statement, sent only when some row needs it. `run(sql,params)` answers rows.
 export async function fillCreditNames(run,rows){
  const ids=[...new Set(rows.filter(row=>row.stored_status==null&&Number(row.canon??1)&&Number(row.rank??0)>=0).map(row=>row.person_id))],facts=[];

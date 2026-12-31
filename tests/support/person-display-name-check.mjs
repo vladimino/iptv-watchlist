@@ -1,6 +1,6 @@
 // ADR 0334: the oracle of the stored Person names. Every Person that holds a record must have a current row whose answer equals the live derivation a reader makes.
 import assert from 'node:assert/strict';
-import {CANONICAL_CAST_FACTS_SQL, PERSON_STORED_NAMES_SQL, canonicalCastFacts} from '../../src/film-person-authority.js';
+import {CANONICAL_CAST_FACTS_SQL, PERSON_NAME_ROWS_SQL, canonicalCastFacts} from '../../src/film-person-authority.js';
 import {canonicalCreditName} from '../../src/domain/canonical-person-read-model.js';
 import {declaredLanguage} from '../../src/localization-sources.js';
 import {sql} from '../prediction-d1-flow-lib.mjs';
@@ -10,7 +10,7 @@ const run = (file, text, ids) => sql(file, text.replace('json_each(?)', () => 'j
 export function nameReport(file) {
   const ids = sql(file, 'SELECT DISTINCT person_id FROM person_record ORDER BY 1').map(row => row.person_id);
   const live = new Map(canonicalCastFacts(run(file, CANONICAL_CAST_FACTS_SQL, ids)).map(row => [row.person_id, canonicalCreditName({...row, name: null}, declaredLanguage)]));
-  const stored = new Map(run(file, PERSON_STORED_NAMES_SQL, ids).map(row => [row.person_id, canonicalCreditName(row, declaredLanguage)]));
+  const stored = new Map(run(file, PERSON_NAME_ROWS_SQL, ids).map(row => [row.person_id, canonicalCreditName(row, declaredLanguage)]));
   return {ids, live, stored};
 }
 export function assertStoredNames(file, label = '') {
