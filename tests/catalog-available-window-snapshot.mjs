@@ -58,7 +58,7 @@ const get=async(search='')=>{
 
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222';
 const profile={version:1,profileHash:'p1'};
-const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:null,tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:2});
+const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:null,tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:3});
 const current=()=>({prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:['investigation'],execution:{payoff:'strong'}}});
 const show=(start)=>({channelId:'c1',channel:'One',start,end:start+2*hour});
 const film=(id,tmdbId,shows,extra={})=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmdb:'+tmdbId,title:'Film '+id,original:'Original '+id,year:2020,runtime:100,genres:extra.genres||['Драма'],poster:null,url:'https://www.themoviedb.org/movie/'+tmdbId,directors:[{id:'tmdb_director/1',name:'Director'}],actors:[{id:'tmdb_actor/2',name:'Actor'}],shows,showsProgrammeRunId:G1,...extra});

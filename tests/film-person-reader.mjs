@@ -37,7 +37,7 @@ const store={
  discoveryResolution:{'news|2024':{status:'excluded_nonfilm',reason:'show_label'},'heat|1995':{status:'ambiguous',tmdbId:'1656',retryAt:new Date(NOW+DAY).toISOString(),attempts:2},'duel|2005':{status:'verified',conflictingTmdbIds:['20','10']},__canonicalizedAt:'2026-10-20T00:00:00.000Z'},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_999:{id:'tmdb_999',tmdbId:'999',title:'Heat',original:'Heat',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
  fingerprints:{'28nq':{fingerprintSchemaVersion:2,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq',plotMechanics:['heist']}},
- predictions:{'28nq':{current:{tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:2,predictedRating:4},history}},
+ predictions:{'28nq':{current:{tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:2,predictionPromptVersion:3,predictedRating:4},history}},
  sync:{failures:[{id:'abc',error:'Letterboxd HTTP 503'}]},
  profile:{version:3,profileHash:'profile-a'},
  now:NOW

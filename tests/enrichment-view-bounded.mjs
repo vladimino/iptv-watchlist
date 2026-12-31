@@ -203,7 +203,7 @@ assert.equal(empty.films.w1.actualRating,1,'startedOnly still overlays current W
  const now=Date.now();
  const fixtureRecords=new Map([
   ['programme.json',JSON.stringify({runId:'r2',films:[{id:'A',tmdbId:'101',title:'A',genres:['Драма'],shows:[{start:now}]}],watchlistCount:1})],
-  ['enrichment/view-index.json',JSON.stringify({A:{prediction:{predictedRating:4,probability4Plus:.72,tasteProfileVersion:1,tasteProfileHash:'h',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:2},fingerprintHash:'f',fingerprint:{fingerprintHash:'f',plotMechanics:['heist']},impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1,plotMechanics:['heist']}}})],
+  ['enrichment/view-index.json',JSON.stringify({A:{prediction:{predictedRating:4,probability4Plus:.72,tasteProfileVersion:1,tasteProfileHash:'h',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:3},fingerprintHash:'f',fingerprint:{fingerprintHash:'f',plotMechanics:['heist']},impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1,plotMechanics:['heist']}}})],
   ['enrichment/profile/current.json',JSON.stringify({version:1,profileHash:'h',updatedAt:new Date(now).toISOString(),profile:{horrorPreferences:'Rules matter'},lineage:[]})]
  ]);
  const fixtureEnv={BUCKET:{get:async key=>fixtureRecords.has(key)?{json:async()=>JSON.parse(fixtureRecords.get(key)),text:async()=>fixtureRecords.get(key)}:null}};

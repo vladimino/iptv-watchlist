@@ -88,7 +88,7 @@ let computed=null,computedAsked=null;
 const overlayOf=(over={})=>({computed:true,census:'not_read',membership:{},retries:{},counts:{provenEligible:null,eligible:null,unclassified:null,deferred:1,exhausted:0,recoveryWaiting:0,staged:0},frontier:null,sample:[],sampleFrontier:[],sampleDeferred:[],sampleExhausted:[],programmeRunId:null,lastCheckAt:null,lastBatch:null,refreshedAt:null,...over});
 context.PredictionComputedDiagnostics={readerFor:()=>computed===undefined?null:{operation:async({filmId})=>filmId(),healthOverlay:async records=>{computedAsked=records;return computed;}}};
 const profile={version:1,profileHash:'p1'};
-const prediction=(extra={})=>({predictedRating:4.2,probability4Plus:.7,confidence:'high',matchSignals:['x'],mainRisk:'y',moodLabels:['мрачный'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:2,generatedAt:ago(2*D),...extra});
+const prediction=(extra={})=>({predictedRating:4.2,probability4Plus:.7,confidence:'high',matchSignals:['x'],mainRisk:'y',moodLabels:['мрачный'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:3,generatedAt:ago(2*D),...extra});
 const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
 const current=(extra={})=>({prediction:prediction(extra),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint});
 function film(id,extra){return {id,title:'Film '+id,original:'Film '+id,titleRu:'Фильм '+id,titleStatus:'verified',genres:['Драма'],metadataAt:ago(D),synopsis:'s',peopleVersion:1,directors:[],actors:[],shows:[],...extra};}

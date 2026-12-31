@@ -15,7 +15,7 @@ This page is the contract for keeping a stored fingerprint, and the predictions 
 
 A record keeps the versions that produced it. A kept record is judged compatible; it is never re-stamped.
 
-`predictionPromptVersion` is `2`: the `prediction_prompt` transition 1 → 2 is `global` (the Worker executor's prompt showed placeholder values that the model copied). Every prediction made at version 1 is stale with `prompt_global_change`; a current fingerprint is reused (`prediction_only`). The version is shared by every producer of predictions.
+`predictionPromptVersion` is `2`: the `prediction_prompt` transition 1 → 2 is `global` (the Worker executor's prompt showed placeholder values that the model copied). Every prediction made at version 1 is stale with `prompt_global_change`; a current fingerprint is reused (`prediction_only`). The version is `3` since [AIR-1285](https://trello.com/c/wmZJXesD): the `prediction_prompt` transition 2 → 3 is also `global` (the executor's prediction call reads the strengths and risks of the stored facts), with the same outcome. The version is shared by every producer of predictions.
 
 ## Transition declaration
 

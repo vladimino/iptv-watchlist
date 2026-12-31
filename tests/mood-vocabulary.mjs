@@ -17,8 +17,8 @@ assert.deepEqual(idsOf('античный'),['historical']);assert.deepEqual(idsO
 for(const value of ['семья','семьи','семье','семью','семьёй','семей','семейный','семейная','брачный','отец и сын'])assert.deepEqual(idsOf(value),['family'],value);
 const union=JSON.parse(vm.runInContext('JSON.stringify(canonicalMoodFacet({moodLabels:["мрачный"],fingerprintHash:"same"},{moodLabels:["тёплый"],fingerprintHash:"same"}))',ctx));
 assert.deepEqual(union.moodIds,['dark','warm']);assert.equal(union.mappingVersion,2);
-assert.equal(vm.runInContext('FINGERPRINT_SCHEMA_VERSION+"/"+FINGERPRINT_PROMPT_VERSION+"/"+PREDICTION_PROMPT_VERSION',ctx),'2/1/2');
-assert.equal(vm.runInContext('indexedPredictionCurrent({fingerprintHash:"abc",prediction:{tasteProfileVersion:1,tasteProfileHash:"h",fingerprintHash:"abc",fingerprintSchemaVersion:2,predictionPromptVersion:2}},{version:1,profileHash:"h"})',ctx),true);
+assert.equal(vm.runInContext('FINGERPRINT_SCHEMA_VERSION+"/"+FINGERPRINT_PROMPT_VERSION+"/"+PREDICTION_PROMPT_VERSION',ctx),'2/1/3');
+assert.equal(vm.runInContext('indexedPredictionCurrent({fingerprintHash:"abc",prediction:{tasteProfileVersion:1,tasteProfileHash:"h",fingerprintHash:"abc",fingerprintSchemaVersion:2,predictionPromptVersion:3}},{version:1,profileHash:"h"})',ctx),true);
 const probe={filmId:'probe',moodLabels:['Романтический','Чёрный юмор'],plotMechanics:['heist']};
 assert.equal(await vm.runInContext('contentHash('+JSON.stringify(probe)+')',ctx),await vm.runInContext('contentHash('+JSON.stringify(probe)+')',ctx));
 assert.equal(vm.runInContext('String(contentHash).includes("MOOD_MAPPING_VERSION")',ctx),false);

@@ -348,10 +348,12 @@ async function replayCases({env,run,sql,copy,count}){
 async function onPromptCases({env,copy,sql,prompts}){
  const saved={ai:env.AI,fetch:globalThis.fetch},observation='Critics note that the lead actor underplays the keeper.';
  const dirty=planted+' 12 000 votes. 25 тысяч голосов.',kept='The crew plans a heist.';
+ const strength='Every step of the plan pays off.',risk='The rival has no goal of its own.';
+ const factsOf=content=>JSON.parse(content.split('\nФАКТЫ:\n')[1]);
  env.AI={
   websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Some Film | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'B',description:dirty}],metadata:{}}),
   run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')
-   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[dirty],risks:[dirty]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
+   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[strength,dirty],risks:[risk,dirty]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
  };
  globalThis.fetch=async(input,init)=>{
   const url=String(input?.url??input);
@@ -373,6 +375,17 @@ async function onPromptCases({env,copy,sql,prompts}){
   // the target's own rating is nowhere in its prompt; the skip rules of the profile arrive as written and become no rating
   assert.ok(!prediction.includes('1.5')&&!prediction.includes('"rating":1.5'),prediction);
   for(const rule of ['Сознательные пропуски не являются оценкой.','Сознательно пропускаю пытки.','Пропуск не равен низкой оценке.','Other anchor'])assert.ok(prediction.includes(rule),rule);
+  // AIR-1285: the strengths and risks of the facts reach the prediction call without the planted opinions
+  assert.deepEqual([factsOf(prediction).strengths,factsOf(prediction).risks],[[strength],[risk]]);
+  assert.match(prompts[1][0].content,/strengths и risks в фактах/);
+  // a recomputation reads the stored research: one model call, the reused fingerprint, the stored lists scrubbed again and an empty one left out
+  sql(copy,"UPDATE film_prediction_research SET facts_json=json_set(facts_json,'$.strengths',json_array('"+strength+"','IMDb 7.9/10'),'$.risks',json_array()) WHERE film_id='film:1'");
+  prompts.length=0;
+  const again=await computeFilm(env,{film:{...film,plan:'prediction_only',fingerprint:out.item.fingerprint},profile,filmId:'film:1',write:true,now:()=>new Date().toISOString()});
+  assert.ok(!again.failed&&!again.item.fingerprint,JSON.stringify(again));
+  assert.equal(prompts.length,1,'no facts call');
+  assert.deepEqual([factsOf(prompts[0][1].content).strengths,'risks' in factsOf(prompts[0][1].content)],[[strength],false]);
+  assert.ok(!prompts[0][1].content.includes('1.5'),'the target rating stays out');
  }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
 }
 

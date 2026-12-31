@@ -30,8 +30,8 @@ const heistOnly=withEvidence({evidence:{plotMechanics:{heist:[item('metadata',['
 
 assert.equal(call('FINGERPRINT_SCHEMA_VERSION'),2);
 assert.equal(call('FINGERPRINT_PROMPT_VERSION'),1);
-assert.equal(call('PREDICTION_PROMPT_VERSION'),2);
-assert.equal(call('FINGERPRINT_TRANSITIONS').length,2); // ADR 0324 schema transition, then the global prediction-prompt one
+assert.equal(call('PREDICTION_PROMPT_VERSION'),3);
+assert.equal(call('FINGERPRINT_TRANSITIONS').length,3); // ADR 0324 schema transition, then the global prediction-prompt ones
 assert.equal(call('fingerprintCurrent')(legacy),true);
 assert.equal(call('fingerprintCurrent')(heistOnly),true);
 assert.deepEqual(issuesOf(legacy),[]);
