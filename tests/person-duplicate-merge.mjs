@@ -72,7 +72,9 @@ assert.equal(access.seen.written, 0);
   // With nothing left to the owner, the auto line is not followed by «no duplicates».
   assert.doesNotMatch(ctx.api.adminDuplicatesMarkup({...ctx.api.adminDuplicates, pairs: [], dismissed: []}), /дублей нет/);
   assert.match(ctx.api.adminDuplicatesMarkup({...ctx.api.adminDuplicates, pairs: [], auto: [], dismissed: [['a', 'b']]}), /дублей нет/);
-  assert.match(host.innerHTML, /2 фильма · 2 фильма<\/span>/, 'both counts of a pair, on the role line');
+  assert.match(host.innerHTML, /2 фильма vs 2 фильма<\/span>/, 'both counts of a pair, on the role line');
+  assert.match(host.innerHTML, /<p class="pl-manual">Проверить вручную<\/p><ul/, 'the manual lines start under their own caption');
+  assert.doesNotMatch(ctx.api.adminDuplicatesMarkup({...ctx.api.adminDuplicates, autoListed: false}), /pl-manual/, 'only when the auto list is unfolded');
 }
 
 // ---- off and held: nothing is read or written ----
