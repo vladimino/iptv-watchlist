@@ -82,7 +82,9 @@ export async function advanceNameLinkBacklog(rawEnv,{now=Date.now(),clock=Date.n
  if(!db||schema.verdict!=='ready'||schema.mode!=='canonical')return {...out,state:'inactive'};
  const state=await readState(db,mode);
  if(state.done)return {...out,state:'rested'};
- const found=new Set(state.seen.found),missed=new Set(state.seen.missed),pairs=new Set(state.seen.pairs);
+ const found=new Set(state.seen.found);
+ const missed=new Set(state.seen.missed);
+ const pairs=new Set(state.seen.pairs);
  const save=async()=>{state.updatedAt=new Date(now).toISOString();state.seen={found:[...found],missed:[...missed],pairs:[...pairs]};await writeState(db,state);};
  const slugOf=record=>record.slice(record.indexOf('/')+1);
  // a preview stores no id, so a Person already found on an earlier Film is not asked about again, as after a real link
