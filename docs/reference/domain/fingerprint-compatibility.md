@@ -178,7 +178,7 @@ The transition registry is the code constant `FINGERPRINT_TRANSITIONS` in `src/e
 **Queue.** Retired with AIR-892: no stored queue records `fingerprintCompatibility`. Historically, every refresh evaluated each film that has a fingerprint, from the index facet, under the transition rule and, for comparison only, under exact equality, and recorded `fingerprintCompatibility` next to the profile block of [prediction compatibility](prediction-compatibility.md#prediction-queue):
 
 ```json
-{"mode": "selective", "evaluatorVersion": 1, "registryDigest": "<sha256>", "target": {"fingerprintSchemaVersion": 2, "fingerprintPromptVersion": 1, "predictionPromptVersion": 1},
+{"mode": "selective", "evaluatorVersion": 1, "registryDigest": "<sha256>", "target": {"fingerprintSchemaVersion": 2, "fingerprintPromptVersion": 1, "predictionPromptVersion": 2},
  "films": 5, "unindexed": 0, "strict": {"current": 0, "stale": 4}, "selective": {"current": 2, "compatible": 0, "stale": 2},
  "reasons": {"exact": 2, "fingerprint_not_current": 2}, "fingerprintReasons": {"transition_unaffected": 2, "transition_impacted": 2},
  "migration": {"none": 0, "compatible": 2, "partial": 2, "full": 0, "global": 0},
