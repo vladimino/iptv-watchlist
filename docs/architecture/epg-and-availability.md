@@ -104,6 +104,10 @@ flowchart LR
 
 The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and nothing deletes the rows. They are read by `analytics_query` on `/mcp/site` ([datasets `watchlist` and `airings`](../reference/api/mcp.md#analytics-on-mcpsite)). Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
 
+## Airing context of title-matched showings ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md))
+
+The scan keeps only title and times in the programme. For a showing it attaches to a Film by title it also keeps what else the XMLTV record carried, with the same-title candidate Films, in `airing_context` ([schema](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied)). The scan step writes it itself and drops it before the seal, so nothing passes between Workflow steps and nothing enters the programme document. It is inert while the tables of migration `0125` are absent and never fails a publication. The owner's correction that uses the context is not implemented yet.
+
 ## Pruning old generations ([ADR 0314](../adr/0314-old-published-epg-generations-lose-their-content-rows.md))
 
 After a publication, one bounded step (`PublishedEpg.pruneOldGenerations`, the `prune` unit of the seal publish step and the unstaged publish path) deletes the `published_epg_show`, `published_epg_member` and `published_epg_document` rows of generations outside the kept set. Headers, stage rows and `airing_history` stay. It is delivered **off**: it runs only with the [`PUBLISHED_EPG_PRUNE`](../reference/feature-flags.md) variable `on`, which needs a separate owner approval. It deletes nothing unless the published-EPG authority is `d1` and its cutover `open`, checked again inside every delete batch. This page records no live value.

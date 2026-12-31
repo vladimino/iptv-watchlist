@@ -135,6 +135,8 @@ writeAtomic('dist/server/index.js',[
  scopedEpgPriority(),
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
+ // ADR 0333: the airing context the EPG scan keeps for a later correction of a title match.
+ scoped('src/airing-context.js','AiringContext'),
  // ADR 0315: the stored summary of display counts.
  scoped('src/display-counts.js','DisplayCounts'),
  // ADR 0291 amendment 5: the owner-edited settings, read by the EPG fetch, the notification pass and the settings page.

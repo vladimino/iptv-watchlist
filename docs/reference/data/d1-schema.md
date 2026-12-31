@@ -1447,3 +1447,31 @@ The schema does not check the order or number of `recent_days`, the 60-day arith
 
 The only writer is the Person Enrichment writer, in the fenced batch of the name or portrait effect whose response stated the gender. The effective gender is computed at read time ([canonical Person](../domain/canonical-person.md#gender)).
 
+## Airing correction record and context (migration 0125, not applied)
+
+[`migrations/0125_airing_correction.sql`](../../../migrations/0125_airing_correction.sql) (AIR-1318; [ADR 0333](../../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), Accepted) follows a complete version 124 and adds two STRICT tables, no row ([apply runbook](../../runbooks/airing-correction-0125-apply.md)). Both are probed by `airingTablesPresent` (`src/airing-context.js`); while either is absent the feature does nothing.
+
+`airing_context`, primary key `(channel_id, start_ms)`, `WITHOUT ROWID`:
+
+| Column | Meaning |
+| --- | --- |
+| `channel_id`, `start_ms`, `end_ms` | the title-matched showing |
+| `context_json` | at most 2048 bytes: `title`, and when the XMLTV record carries them `subTitle`, `description` (at most 700 characters, cut first), `categories`, `date`, `episodeNum` (`system`, `value`), and `candidates` (same-title Films: `id`, `tmdbId`, `title`, `year`) |
+
+Writer: the EPG scan step, after the scan (`writeAiringContext`): a new or changed row only, in chunks of 200, then one delete of rows whose airing ended more than 72 hours ago. It is not part of the publication batch; a failure is logged (`airing_context_write_failed`) and skipped. A success logs `airing_context_write` (`rows`, `changed`, `expired`).
+
+`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. **No writer or reader yet** (the press is a later slice).
+
+| Column | Meaning |
+| --- | --- |
+| `seq` | press number, never reused |
+| `request_id` | unique; a retry of the same press must add nothing |
+| `kind`, `undoes_seq` | `choose`, `detach` or `undo`; an `undo` names the one press it undoes |
+| `pressed_at`, `channel_id`, `channel`, `start_ms`, `end_ms`, `anchor_start_ms` | when, which airing, and the first answered start (the answer anchor with the channel) |
+| `epg_title`, `basis`, `match_reason` | what the refused row said |
+| `refused_film_key`, `refused_film_id` | the refused row's `film_id` storage key and its canonical `film.id`, NULL when the row had none |
+| `chosen_film_id`, `film_added` | the chosen `film.id` (only for `choose`) and whether this press added the Film |
+| `context_json` | a copy of the airing context, NULL when none was available |
+| `removed_shows_json`, `removed_history_json` | the show rows of the pinned run and the history rows the press removed |
+
+Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no foreign key to `film`: a Film merge deletes film rows.
