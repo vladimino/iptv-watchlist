@@ -1,9 +1,9 @@
 # ADR 0334: The derived Person name is stored, maintained with its inputs, and read by every bulk name reader
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-31; option: as written, Person search and catalog cards stay on live derivation)
 **Original decision date:** not decided (on 2026-12-31 the Product Owner chose to store each name when it is written, to read it on every screen that builds many names, to derive missing or outdated names live, and to compare only after the backfill and after each rule change; this record is not yet accepted)
 **Recorded at:** 2026-12-31
-**Approval source:** not documented
+**Approval source:** [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2658#issuecomment-8255492402)
 **Related work:** [AIR-1319](https://trello.com/c/iE7Tqyuk), [AIR-1294](https://trello.com/c/XmIlMkk3)
 **Supersedes:** None. Extends [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (display-name hierarchy unchanged) and reuses the maintenance seam of [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (Person search unchanged)
 **Superseded by:** None
