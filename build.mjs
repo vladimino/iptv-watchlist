@@ -773,9 +773,9 @@ writeAtomic('dist/server/index.js',[
   'const {registerOwnerDecision,applyRegisteredDecision}=CanonicalPersonOwnerEditor;\n'+
   'const {previewSplit,legitimateTrust}=CanonicalPersonMembership;\n'+
   'const {previewMergeCommand,previewUndoCommand,confirmMergeCommand,confirmUndoCommand,readMergeLedger}=CanonicalPersonOwnerMerge;\n'+
-  'const {recordPersonState}=CanonicalPersonState;\n'+
+  'const {recordPersonState,OWNER_RETRACT_MAX}=CanonicalPersonState;\n'+
   'const {readCanonicalPerson}=CanonicalPersonReader;\n'+
-  'const {foldName}=CanonicalPersonReadModel;\n'+
+  'const {foldName,ownerNameRemovable}=CanonicalPersonReadModel;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+

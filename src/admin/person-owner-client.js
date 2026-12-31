@@ -5,10 +5,11 @@ async function adminOwnerCall(person, payload, deps) {
   return adminPost('/people/' + encodeURIComponent(person.personId) + '/name-review', {personId: person.personId, ...payload}, {fetch: deps.fetch});
 }
 // -> {state: 'saved', result} | {state: 'refused', code} (nothing was written) | {state: 'unknown', code}
-async function adminSavePersonName(person, value, deps, action = 'prefer') {
-  const name = String(value ?? '').replace(/\s+/g, ' ').trim();
+async function adminSavePersonName(person, value, deps, action = 'prefer', replaces = '') {
+  // A name to delete is sent as stored: it addresses a row, it is not new text.
+  const name = action === 'remove_name' ? String(value ?? '') : String(value ?? '').replace(/\s+/g, ' ').trim();
   if (!name) return {state: 'refused', code: 'person_owner_input_invalid'};
-  const input = {action, personId: person.personId, revision: person.revision, value: name};
+  const input = {action, personId: person.personId, revision: person.revision, value: name, ...(replaces ? {replaces} : {})};
   const shown = await adminOwnerCall(person, {ownerPreview: input}, deps);
   if (!(shown.ok && shown.body && shown.body.ok && shown.body.preview)) {
     const code = adminOwnerFailureCode(shown);
@@ -42,46 +43,65 @@ function adminPersonOwnerMount(host, person, deps) {
   const read = () => { const field = host.querySelector('[data-owner-value]'); if (field && typeof field.value === 'string') state.draft = {value: field.value}; return state.draft ? state.draft.value : ''; };
   const answer = (phase, fields) => { Object.assign(state, {phase}, fields); paint(); };
   // `chosen` is a variant of the list («Сделать главным»); without it the field is added: a variant, or the main name when the Person has none.
-  async function write(chosen) {
+  async function write(chosen, removed) {
     if (state.phase === 'busy') return;
-    const typed = read(), picked = typeof chosen === 'string';
-    const value = String(picked ? chosen : typed).replace(/\s+/g, ' ').trim();
+    const typed = read(), picked = typeof chosen === 'string', removing = typeof removed === 'string';
+    const editing = !picked && !removing ? state.editing || '' : '';
+    const value = removing ? removed : String(picked ? chosen : typed).replace(/\s+/g, ' ').trim();
+    if (editing && value === editing) { stopEditing(); return answer('result', {result: {state: 'unchanged'}}); }
     const since = deps.touched ? deps.touched() : 0;
     state.phase = 'busy'; paint();
     // The command is chosen after the re-read of the last save: the Person may have got its main name from it.
     if (settling) await settling;
     const main = (person.name && person.name.value) || '';
-    const action = picked || !main ? 'prefer' : 'add_alias';
+    const action = removing ? 'remove_name' : editing ? (editing === main ? 'prefer' : 'add_alias') : picked || !main ? 'prefer' : 'add_alias';
     if (action === 'add_alias' && value === main) return answer('result', {result: {state: 'current'}});
-    const outcome = await adminSavePersonName(person, value, deps, action);
+    const outcome = await adminSavePersonName(person, value, deps, action, editing);
     // A variant the Person already has, perhaps one the list leaves out: it is listed, so it can be made the main one.
-    if (action === 'add_alias' && outcome.state === 'refused' && outcome.code === 'person_owner_already_effective') {
+    if (action === 'add_alias' && !editing && outcome.state === 'refused' && outcome.code === 'person_owner_already_effective') {
       state.extra = person.extraVariants = [...(state.extra || []), value]; state.draft = {value: ''};
       return answer('result', {result: {state: 'listed'}});
     }
     if (outcome.state === 'saved') {
       // Read before the paint: the answer takes the focus, which is not the owner turning to something else.
       const untouched = !deps.touched || deps.touched() === since;
-      if (!picked) state.draft = {value: ''};
-      answer('result', {result: action === 'add_alias' && outcome.result.state === 'applied' ? {...outcome.result, state: 'added'} : outcome.result});
-      if (deps.saved) return (settling = deps.saved(outcome, untouched, action));
+      // A deleted or edited value leaves the list of refused additions, and an edit of it ends.
+      if (removing || editing) state.extra = person.extraVariants = (state.extra || []).filter(item => item !== (removing ? value : editing));
+      if (editing || (removing && state.editing === value)) stopEditing();
+      else if (!picked && !removing) state.draft = {value: ''};
+      const said = outcome.result.state !== 'applied' ? outcome.result.state : removing ? 'removed' : action === 'add_alias' && !editing ? 'added' : 'applied';
+      answer('result', {result: {...outcome.result, state: said}});
+      // A deleted or edited name may be the main line itself: the whole editor is painted again over the re-read card.
+      if (deps.saved) return (settling = (removing || editing) ? Promise.resolve(deps.saved(outcome, untouched, action, Boolean(editing))).then(() => { read(); paint(); }) : deps.saved(outcome, untouched, action));
       if (deps.reload) { if (deps.keep) deps.keep(outcome.result); await deps.reload(); }
       return;
     }
     state.phase = outcome.state; state.error = {code: outcome.code};
     if (!paint() && deps.lost) deps.lost(state.phase === 'unknown' ? ADMIN_OWNER_UNKNOWN_TEXT : adminOwnerRefusalText(outcome.code));
   }
+  const stopEditing = () => { state.editing = ''; state.draft = {value: ''}; state.open = false; };
+  const focusField = () => { const field = host.querySelector('[data-owner-value]'); if (field && field.focus) field.focus(); };
   const onClick = async event => {
     const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;
     const act = target && target.getAttribute('data-owner-act');
     if (!act) {
       const spell = event.target && event.target.closest ? event.target.closest('[data-person-spellings]') : null;
       if (spell && spell.getAttribute('data-person-spellings') !== null) { read(); state.spellings = !state.spellings; paint(); return undefined; }
+      const pencil = event.target && event.target.closest ? event.target.closest('[data-owner-edit]') : null;
+      const old = pencil && pencil.getAttribute('data-owner-edit');
+      if (old) {
+        if (state.phase === 'busy') return undefined;
+        Object.assign(state, {phase: 'idle', editing: old, draft: {value: old}}); paint(); return focusField();
+      }
+      const cross = event.target && event.target.closest ? event.target.closest('[data-owner-remove]') : null;
+      const gone = cross && cross.getAttribute('data-owner-remove');
+      if (gone) return write(undefined, gone);
       const pick = event.target && event.target.closest ? event.target.closest('[data-owner-variant]') : null;
       const value = pick && pick.getAttribute('data-owner-variant');
       return value ? write(value) : undefined;
     }
-    if (act === 'open') { state.open = true; paint(); const field = host.querySelector('[data-owner-value]'); if (field && field.focus) field.focus(); return undefined; }
+    if (act === 'open') { state.open = true; paint(); return focusField(); }
+    if (act === 'cancel') { if (state.phase === 'busy') return undefined; stopEditing(); state.phase = 'idle'; paint(); return undefined; }
     if (act === 'add') return write();
     if (act === 'reload' && deps.reload) await deps.reload();
   };

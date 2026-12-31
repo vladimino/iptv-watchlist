@@ -40,7 +40,7 @@ if (on(1)) {
   assert.equal(id, await M.ownerCommandId({...n}), 'the id is a function of the input alone');
   assert.notEqual(id, await M.ownerCommandId({...n, value: 'Другой'}));
   assert.notEqual(id, await M.ownerCommandId({...n, revision: 3}), 'the revision the owner saw is part of the command');
-  assert.deepEqual([...M.OWNER_ACTIONS], ['prefer', 'add_alias', 'reject', 'reverse', 'detach'], '"different" is no action');
+  assert.deepEqual([...M.OWNER_ACTIONS], ['prefer', 'add_alias', 'remove_name', 'reject', 'reverse', 'detach'], '"different" is no action');
 }
 
 // ---- 2. the preview writes nothing ----

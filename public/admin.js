@@ -305,7 +305,8 @@ function adminRefreshSaved(person) {
     }
     const merge = document.querySelector('[data-merge-editor]');
     if (merge) merge.setAttribute('data-merge-revision', person.revision);
-    const name = person.name && person.name.value;
+    // After a delete (AIR-1320) there may be no Russian name: the original takes the heading and the list row.
+    const name = (person.name && person.name.value) || person.originalName;
     const title = document.querySelector('#admin-detail-title');
     if (name && title) title.textContent = name;
     const original = document.querySelector('[data-person-original]');
@@ -317,7 +318,12 @@ function adminRefreshSaved(person) {
   });
 }
 // A name is saved: the Person leaves the list without a name. The next one is opened only when the owner has done nothing since the press and the saved card is still the open one; otherwise that card is only refreshed.
-function adminNameSaved(person, outcome, untouched, action) {
+function adminNameSaved(person, outcome, untouched, action, edited) {
+  // AIR-1320: a deleted or edited name keeps the owner on the card.
+  if (action === 'remove_name' || edited) {
+    adminNote((action === 'remove_name' ? 'Имя удалено: ' : 'Сохранено: ') + outcome.value);
+    return adminState().id === person.personId ? adminRefreshSaved(person) : null;
+  }
   // A variant leaves the name as it is: the Person stays where they are.
   if (action === 'add_alias') {
     adminNote('Вариант добавлен: ' + outcome.value);
@@ -339,7 +345,7 @@ function adminMountOwnerEditor(host, model) {
   const detail = model && model.detail;
   if (!slot || !detail || !detail.person) return;
   adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), narrow: adminNarrow, touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
-    saved: (outcome, untouched, action) => adminNameSaved(detail.person, outcome, untouched, action)});
+    saved: (outcome, untouched, action, edited) => adminNameSaved(detail.person, outcome, untouched, action, edited)});
 }
 
 // AIR-982 S6b-2: the merge and undo of the Person card. After an applied command the retired People leave the list and the card of the one that stays is read from the server.

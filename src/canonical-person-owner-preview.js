@@ -25,9 +25,9 @@ import {readOwnerPersonSnapshot} from './canonical-person-owner.js';
 import {planOwnerCommand} from './canonical-person-owner-commands.js';
 import {registerOwnerDecision, applyRegisteredDecision} from './canonical-person-owner-editor.js';
 import {previewSplit, legitimateTrust} from './canonical-person-membership.js';
-import {recordPersonState} from './canonical-person-state.js';
+import {recordPersonState, OWNER_RETRACT_MAX} from './canonical-person-state.js';
 import {readCanonicalPerson} from './canonical-person-reader.js';
-import {foldName} from './domain/canonical-person-read-model.js';
+import {foldName, ownerNameRemovable} from './domain/canonical-person-read-model.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {measureStatements} from './film-search-index-writer.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -36,7 +36,7 @@ import {previewMergeCommand, previewUndoCommand, confirmMergeCommand, confirmUnd
 
 export const OWNER_PREVIEW_CONTRACT = 'person-owner-preview/1';
 export const OWNER_RESULT_CONTRACT = 'person-owner-result/1';
-export const OWNER_ACTIONS = Object.freeze(['prefer', 'add_alias', 'reject', 'reverse', 'detach']);
+export const OWNER_ACTIONS = Object.freeze(['prefer', 'add_alias', 'remove_name', 'reject', 'reverse', 'detach']);
 // The S2 reference (docs/evidence/d1-migration/person-search-index-s2-writer-seam-2026-12-21.md) less the writer's own reserve of 60 statements and 100 000 bytes.
 export const OWNER_UNIT_BOUND = Object.freeze({statements: 890, bytes: 900000});
 export const OWNER_VALUE_MAX = 200;
@@ -45,6 +45,9 @@ const KEY_SCHEMES = new Set(['tmdb_person', 'imdb_nm', 'wikidata', 'letterboxd_p
 const PERSON_ID = /^person:.+/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const PLACEHOLDER_AT = '2026-01-01T00:00:00.000Z';
+const isName = action => action === 'prefer' || action === 'add_alias' || action === 'remove_name';
+// A stored name is addressed by its exact text, never re-normalized.
+const storedText = value => { if (typeof value !== 'string' || !value || value.length > 300) throw invalid(); return value; };
 const invalid = () => failed('person_owner_input_invalid');
 // The provenance an owner name write carries: it names the command (the replay marker) and the preview digest the owner confirmed.
 const ownerProvenance = (id, digest) => ({authority: 'owner', source: 'owner', ownerCommand: id, previewDigest: digest});
@@ -68,8 +71,13 @@ export function normalizeOwnerInput(raw) {
   if (!OWNER_ACTIONS.includes(raw.action) || !isPersonId(raw.personId) || !Number.isSafeInteger(raw.revision) || raw.revision < 0) throw invalid();
   const base = {action: raw.action, personId: raw.personId, revision: raw.revision};
   if (raw.action === 'prefer' || raw.action === 'add_alias') {
+    only(raw, ['action', 'personId', 'revision', 'value', 'replaces']);
+    // AIR-1320: `replaces` edits a name the owner wrote: the old text leaves and `value` takes its place (main stays main, a variant stays a variant).
+    return {...base, value: nameText(raw.value), ...(raw.replaces === undefined ? {} : {replaces: storedText(raw.replaces)})};
+  }
+  if (raw.action === 'remove_name') {
     only(raw, ['action', 'personId', 'revision', 'value']);
-    return {...base, value: nameText(raw.value)};
+    return {...base, value: storedText(raw.value)};
   }
   if (raw.action === 'detach') {
     only(raw, ['action', 'personId', 'revision', 'recordIds']);
@@ -137,6 +145,62 @@ export function checkUnitBound(statements, units, limit = OWNER_UNIT_BOUND) {
   return bound;
 }
 
+// ---- AIR-1320: what deleting or editing one owner name takes out ------------------------------------------------------------------------------------------
+const MEMBER_ROWS = 2000;
+const ownerSourceOf = text => { try { const value = JSON.parse(text ?? 'null'); return value?.authority === 'owner' ? value.source : null; } catch { return null; } };
+// Read only, over the member records of the holder. -> {records: the retract list of `recordPersonState`, revisions}. `main`: the value is the Person's owner name, so EVERY owner localization goes (an older owner value
+// must not take its place) and the other values stay as replaced names. A value that is not the owner's to delete is `person_owner_name_not_own`.
+async function retractPlan(env, holder, value, main) {
+  const {db, recordIds} = holder;
+  const ids = JSON.stringify(recordIds);
+  const [dimensions, sources, aliases, legacy] = await Promise.all([
+    many(db, "SELECT person_id AS record_id,authority,status,value FROM person_dimension WHERE dimension='localization' AND person_id IN (SELECT value FROM json_each(?))", [ids]),
+    many(db, 'SELECT person_id AS record_id,value FROM person_localization_source WHERE person_id IN (SELECT value FROM json_each(?)) LIMIT ' + MEMBER_ROWS, [ids]),
+    many(db, "SELECT record_id,value,source FROM person_record_alias WHERE record_id IN (SELECT value FROM json_each(?)) AND kind='name' LIMIT " + MEMBER_ROWS, [ids]),
+    many(db, "SELECT person_id AS record_id,value,provenance_json FROM person_alias WHERE person_id IN (SELECT value FROM json_each(?)) AND kind='name' LIMIT " + MEMBER_ROWS, [ids]),
+  ]);
+  if (sources.length === MEMBER_ROWS || aliases.length === MEMBER_ROWS || legacy.length === MEMBER_ROWS) throw failed('film_person_bounded');
+  const folded = foldName(value);
+  const same = row => foldName(row.value) === folded;
+  const owned = row => row.authority === 'owner' && row.status === 'reviewed';
+  const contributors = [
+    ...aliases.filter(same).map(row => ({source: row.source})),
+    ...sources.filter(same).map(row => ({source: 'source', fact: 'other'})),
+    ...dimensions.filter(same).map(row => ({source: row.authority, fact: owned(row) ? 'owner' : 'other'})),
+  ];
+  if (!main && !ownerNameRemovable(contributors)) throw failed('person_owner_name_not_own');
+  // A replaced-name row goes only when no source holds the value: otherwise it may be the last trace that the value is theirs.
+  const held = contributors.some(item => (item.fact ? item.fact === 'other' : item.source !== 'owner' && item.source !== 'previous'));
+  const goes = source => source === 'owner' || (source === 'previous' && !held);
+  const records = [];
+  const revisions = {};
+  for (const recordId of recordIds) {
+    const mine = row => row.record_id === recordId;
+    const dimension = dimensions.find(row => mine(row) && owned(row) && (main || same(row)));
+    const item = {
+      id: recordId,
+      dimension: Boolean(dimension),
+      aliases: aliases.filter(row => mine(row) && same(row) && goes(row.source)).map(row => [row.value, row.source]),
+      legacy: legacy.filter(row => mine(row) && same(row) && goes(ownerSourceOf(row.provenance_json))).map(row => [row.value, ownerSourceOf(row.provenance_json)]),
+      keep: dimension && !same(dimension) ? dimension.value : null,
+    };
+    if (!item.dimension && !item.aliases.length && !item.legacy.length) continue;
+    revisions[recordId] = await revisionOf(db, recordId);
+    records.push({...item, expectedRevision: revisions[recordId]});
+    if (records.length > OWNER_RETRACT_MAX) throw failed('film_person_bounded');
+  }
+  if (!records.length) throw failed('person_owner_name_not_own');
+  return {records, revisions};
+}
+// The same delta on the modelled search unit (the preview's bound; the writer plans its own).
+function retractProbe(world, records) {
+  for (const item of records) {
+    if (item.dimension) world.setLocalization(item.id, null);
+    for (const [value, source] of item.aliases) world.removeAlias(item.id, value, source);
+    if (item.keep) world.upsertAlias(item.id, {kind: 'name', value: item.keep, source: 'previous', type: 'name', observed_at: PLACEHOLDER_AT}, {mode: 'ignore'});
+  }
+}
+
 // ---- the five previews --------------------------------------------------------------------------------------------------------------------------------
 
 async function previewName(env, input, id, holder) {
@@ -149,23 +213,41 @@ async function previewName(env, input, id, holder) {
   const name = detail.name;
   const folded = foldName(input.value);
   const before = {value: name.value ?? null, tier: name.tier ?? 'missing', source: name.source ?? null, conflicts: (name.conflicts || []).map(item => item.value)};
-  // The name this command replaces stays a variant the owner can switch back to: the same batch stores it as an alias.
-  const replaced = input.action === 'prefer' && before.value !== null && foldName(before.value) !== folded ? before.value : null;
+  const old = input.action === 'remove_name' ? input.value : input.replaces;
+  const oldIsMain = old !== undefined && before.tier === 'owner' && before.value !== null && foldName(before.value) === foldName(old);
+  // An edit keeps the place of the old text: the main name is edited by `prefer`, a variant by `add_alias`.
+  if (input.replaces !== undefined && oldIsMain !== (input.action === 'prefer')) throw failed('person_owner_decision_state');
+  if (input.replaces === input.value) throw failed('person_owner_already_effective');
+  const plan = old === undefined ? null : await retractPlan(env, holder, old, oldIsMain);
+  // The name this command replaces stays a variant the owner can switch back to: the same batch stores it as an alias. An edited text is not kept.
+  const replaced = input.action === 'prefer' && input.replaces === undefined && before.value !== null && foldName(before.value) !== folded ? before.value : null;
   let unitProbe, effects;
-  if (input.action === 'prefer') {
-    if (name.value !== null && name.tier === 'owner' && foldName(name.value) === folded) throw failed('person_owner_already_effective');
+  if (input.action === 'remove_name') {
+    effects = {
+      carrier: {recordId: carrierId, revision: carrierRevision},
+      retract: plan.records,
+      removed: {value: input.value, main: oldIsMain},
+      note: 'Удаляется только написанное владельцем; имена источников остаются.',
+    };
+    unitProbe = world => retractProbe(world, plan.records);
+  } else if (input.action === 'prefer') {
+    if (input.replaces === undefined && name.value !== null && name.tier === 'owner' && foldName(name.value) === folded) throw failed('person_owner_already_effective');
     const others = before.tier === 'owner' ? sortedUnique([before.value, ...before.conflicts].filter(value => value !== null && foldName(value) !== folded)) : sortedUnique(before.conflicts.filter(value => foldName(value) !== folded));
     effects = {
       carrier: {recordId: carrierId, revision: carrierRevision},
       name: {before, after: {value: input.value, tier: 'owner', otherOwnerValues: before.tier === 'owner' ? others : []}},
       note: 'Одно владельческое имя записывается на запись-носитель; самое новое решение владельца выигрывает, прежние значения остаются в списке имён.',
     };
+    if (plan) effects.retract = plan.records;
     unitProbe = world => {
+      if (plan) retractProbe(world, plan.records);
       world.setLocalization(carrierId, {status: 'reviewed', source: 'owner', authority: 'owner', value: input.value, provenance_json: JSON.stringify(ownerProvenance(id, '0'.repeat(64))), observed_at: PLACEHOLDER_AT});
       if (replaced !== null) world.upsertAlias(carrierId, {kind: 'name', value: replaced, source: 'previous', type: 'name', observed_at: PLACEHOLDER_AT}, {mode: 'ignore'});
     };
   } else {
-    const same = detail.aliases.some(item => foldName(item.value) === folded) || !!(await one(db, "SELECT 1 AS x FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id WHERE r.person_id=? AND a.kind='name' AND a.value=?", [input.personId, input.value]));
+    // An edit of the letter case only meets the very text it replaces; a source holding it still counts.
+    const caseOnly = input.replaces !== undefined && foldName(input.replaces) === folded;
+    const same = caseOnly ? detail.aliases.some(item => foldName(item.value) === folded && !item.removable) : detail.aliases.some(item => foldName(item.value) === folded) || !!(await one(db, "SELECT 1 AS x FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id WHERE r.person_id=? AND a.kind='name' AND a.value=?", [input.personId, input.value]));
     if (same) throw failed('person_owner_already_effective');
     effects = {
       carrier: {recordId: carrierId, revision: carrierRevision},
@@ -173,12 +255,16 @@ async function previewName(env, input, id, holder) {
       name: {before, after: {value: before.value, tier: before.tier, otherOwnerValues: []}},
       note: 'Вариант имени добавляется как алиас записи-носителя; предпочтительное имя не меняется.',
     };
-    unitProbe = world => world.upsertAlias(carrierId, {kind: 'name', value: input.value, source: 'owner', type: 'name', observed_at: PLACEHOLDER_AT}, {mode: 'ignore'});
+    if (plan) effects.retract = plan.records;
+    unitProbe = world => {
+      if (plan) retractProbe(world, plan.records);
+      world.upsertAlias(carrierId, {kind: 'name', value: input.value, source: 'owner', type: 'name', observed_at: PLACEHOLDER_AT}, {mode: 'ignore'});
+    };
   }
   const index = await planPersonSearchMaintenance(db, {assertSql: fenced.assertSql, personIds: [input.personId], apply: unitProbe});
   const bound = checkUnitBound(index ? index.statements : null, index ? index.units : 0);
   const overlay = await readOverlayDispositions(env, input.personId).catch(() => ({state: 'unavailable', entries: []}));
-  return {pins: {[input.personId]: holder.revision, [carrierId]: carrierRevision}, effects, bound, overlay};
+  return {pins: {[input.personId]: holder.revision, [carrierId]: carrierRevision, ...(plan ? plan.revisions : {})}, effects, bound, overlay};
 }
 
 async function previewKeyRow(env, input, id, holder) {
@@ -260,7 +346,7 @@ export async function previewOwnerCommand(env, raw) {
   await gateCanonical(env);
   const id = await ownerCommandId(input);
   const holder = await readHolder(env, input);
-  const part = input.action === 'prefer' || input.action === 'add_alias' ? await previewName(env, input, id, holder) : input.action === 'detach' ? await previewDetach(env, input, id, holder) : await previewKeyRow(env, input, id, holder);
+  const part = isName(input.action) ? await previewName(env, input, id, holder) : input.action === 'detach' ? await previewDetach(env, input, id, holder) : await previewKeyRow(env, input, id, holder);
   const body = {contract: OWNER_PREVIEW_CONTRACT, action: input.action, commandId: id, input, ...part, confirmable: true};
   return {...body, digest: await digestOf(body)};
 }
@@ -270,6 +356,8 @@ export async function previewOwnerCommand(env, raw) {
 // The effect of a name command under this id, if it is already stored: the owner localization row of a member record (`prefer`) or the alias row (`add_alias`) whose provenance names the command. -> {previewDigest} | null.
 async function storedNameCommand(env, input, id) {
   const db = database(env);
+  // A delete leaves no mark: a repeat of it answers stale, and nothing is written.
+  if (input.action === 'remove_name') return null;
   if (input.action === 'prefer') {
     const row = await one(db, "SELECT d.provenance_json FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? AND json_valid(COALESCE(d.provenance_json,'null'))=1 AND json_extract(d.provenance_json,'$.ownerCommand')=? LIMIT 1", [input.personId, id]);
     return row ? {previewDigest: JSON.parse(row.provenance_json).previewDigest ?? null} : null;
@@ -287,12 +375,13 @@ async function writeName(env, input, id, preview, at) {
   const route = await writerRoute(env);
   if (route.writer !== 'canonical') return {state: 'skipped', reason: 'film_person_route_not_open'};
   const provenance = ownerProvenance(id, preview.digest);
-  const person = input.action === 'prefer'
-    ? {localization: {status: 'reviewed', source: 'owner', sourceVersion: 'owner_editor', provenance, value: input.value, updatedAt: at, attempts: 0, nextAction: 'none'}, ...replacedAlias(input, preview.effects.name.before.value)}
+  const person = input.action === 'remove_name' ? {} : input.action === 'prefer'
+    ? {localization: {status: 'reviewed', source: 'owner', sourceVersion: 'owner_editor', provenance, value: input.value, updatedAt: at, attempts: 0, nextAction: 'none'}, ...(input.replaces === undefined ? replacedAlias(input, preview.effects.name.before.value) : {})}
     : {aliases: [{kind: 'name', value: input.value, provenance}]};
+  const retract = preview.effects.retract;
   let written;
   try {
-    written = await recordPersonState(env, {id: preview.effects.carrier.recordId, expectedRevision: preview.effects.carrier.revision, at, requestId: id, person, holder: {personId: input.personId, expectedRevision: input.revision}});
+    written = await recordPersonState(env, {id: preview.effects.carrier.recordId, expectedRevision: preview.effects.carrier.revision, at, requestId: id, person, ...(retract ? {retract} : {}), holder: {personId: input.personId, expectedRevision: input.revision}});
   } catch (error) {
     // The fence of the batch refused on a PRECONDITION or a revision (the holder moved or the carrier changed after the check); an authority fence (`film_person_fence`, `letterboxd_epoch_fence`) is not a stale decision and surfaces as itself. A concurrent confirm of this very command is a replay; anything else is stale, and nothing was written.
     if (/^film_person_(revision_conflict|precondition)$/.test(String(error?.code || ''))) {
@@ -322,7 +411,7 @@ export async function confirmOwnerCommand(env, {input: raw, digest, now = () => 
   const id = await ownerCommandId(input);
   const result = fields => ({contract: OWNER_RESULT_CONTRACT, action: input.action, commandId: id, previewDigest: digest, ...fields});
   // 1. REPLAY: the effect of this very command is already stored. The digest must be the one the stored command carries.
-  const byName = input.action === 'prefer' || input.action === 'add_alias';
+  const byName = isName(input.action);
   let replay = null;
   if (byName) replay = await storedNameCommand(env, input, id);
   else {
