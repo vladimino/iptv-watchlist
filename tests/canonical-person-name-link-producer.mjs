@@ -9,6 +9,7 @@ import {migratedCopy} from './schema-template.mjs';
 import {tools,movie,upstream,lbPage} from './catalog-enrichment-fixtures.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
+import * as S2 from '../src/catalog-enrichment-sources.js';
 import {BUDGET,countingEnv} from '../src/catalog-enrichment-drain.js';
 import {STEP_BUDGET} from '../src/catalog-enrichment-workflow.js';
 import {mutatePerson} from '../src/canonical-mutations.js';
@@ -394,3 +395,32 @@ for(const [label,tm,reason] of [['unreadable credits',tmdbUnreadable,'name_link_
  assert.ok(creditRows(w.file).every(row=>row.status==='complete'));
 }
 console.log('canonical person name link in the C1 credits step (AIR-1013): ok');
+
+// ---- AIR-1311: a non-Latin `original_name` is compared by the `en-US` name, only when switched on and only for a Film that needs it ----
+for(const flag of [undefined,'preview','on']){
+ const w=await prepared();
+ w.env.PERSON_NAME_LINK_ENGLISH=flag;
+ let english=0;
+ const sources={fetchLetterboxd:S2.fetchLetterboxd,fetchTmdb:S2.fetchTmdb,fetchTmdbTv:S2.fetchTmdbTv,fetchWikidata:S2.fetchWikidata,
+  fetchTmdbEnglishCredits:async()=>{english++;return {status:'ok',credits:{status:'ok',items:[{role:'actor',key:'100',name:'Jet Li',originalName:'李连杰'}]}};}};
+ const lb=lbPage({actors:castOf(['Jet Li'])}),tm=tmdbMovie([{id:100,name:'Джет Ли',original_name:'李连杰',order:0}],[{id:12,name:'Лана',original_name:'Lana',job:'Director'}]);
+ const [done]=await quiet(()=>step(w,upstream({lb,tm}),at(11),{sources}));
+ assert.equal(english,flag==='on'?1:0,String(flag)+' '+JSON.stringify(done.report));
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM person_record_external_id WHERE record_id='person:actor/jet-li' AND scheme='tmdb_person'")[0].n,flag==='on'?1:0,String(flag));
+}
+{
+ const w=await prepared();
+ w.env.PERSON_NAME_LINK_ENGLISH='on';
+ const sources={fetchLetterboxd:S2.fetchLetterboxd,fetchTmdb:S2.fetchTmdb,fetchTmdbTv:S2.fetchTmdbTv,fetchWikidata:S2.fetchWikidata,fetchTmdbEnglishCredits:async()=>{throw new Error('not asked when every name already matches');}};
+ const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo'])}),tm:tmdbMovie([{id:100,name:'Нео',original_name:'Neo',order:0},{id:101,name:'Ли',original_name:'李连杰',order:1}],[])}),at(11),{sources}));
+ assert.equal(done.report.nameLink.state,'done',JSON.stringify(done.report));
+}
+// AIR-1311: a failed or unreadable `en-US` request does not hold back the links of the original names, and the link is tried again
+for(const failure of [{status:'transport',reason:'network_error'},{status:'failed',reason:'not_found'},{status:'ok',credits:{status:'unreadable',items:[]}}]){
+ const w=await prepared();
+ w.env.PERSON_NAME_LINK_ENGLISH='on';
+ const sources={fetchLetterboxd:S2.fetchLetterboxd,fetchTmdb:S2.fetchTmdb,fetchTmdbTv:S2.fetchTmdbTv,fetchWikidata:S2.fetchWikidata,fetchTmdbEnglishCredits:async()=>failure};
+ const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo','Jet Li'])}),tm:tmdbMovie([{id:100,name:'Нео',original_name:'Neo',order:0},{id:101,name:'Джет Ли',original_name:'李连杰',order:1}],[])}),at(11),{sources}));
+ assert.equal(done.report.nameLink.claimed,1,JSON.stringify(done.report));
+ assert.ok(liveRow(w.file).some(row=>row.status==='due'&&row.retry_at),JSON.stringify(liveRow(w.file)));
+}

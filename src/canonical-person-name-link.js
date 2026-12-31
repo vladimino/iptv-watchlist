@@ -2,13 +2,14 @@
 // role (src/domain/person-name-link.js). The TMDB credits of the Film need not be stored: the response is the evidence. The evidence is kept as a bridge assertion `tmdb_person=<id>` on the Letterboxd record
 // (ADR 0236 decision 2), so (a) when the TMDB Person exists the two are merged through the ordinary reversible ledger (`mergePersons`, basis `external_bridge`), and (b) when it does not yet exist, the claim of
 // the key makes the later admission of its TMDB record join this Person (src/canonical-person-shadow.js `planRecord`). Never automatic: a rejected row of the pair, a split or reverted merge of one of its
-// records (the only stored forms of an owner `different`, ADR 0242), another TMDB identity on the Letterboxd side, another Letterboxd identity on the TMDB side, the id asserted by a third Person, disagreeing
+// records (ADR 0242), the owner's «Это разные люди» of the two People (`person_duplicate_dismissal`, AIR-1311), another TMDB identity on the Letterboxd side, another Letterboxd identity on the TMDB side, the id asserted by a third Person, disagreeing
 // IMDb or Wikidata keys, and any ambiguity. Every batch re-proves those facts and the revisions read. Replay writes nothing. A failure is reported, never thrown, so the caller's credit writes are not blocked;
 // the next run of the same Film decides again from stored facts. There is no queue, flag, state table or migration, and nothing here runs on a GET.
 import {database,failed,many,one} from './film-person-authority.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {writeRecordEvidence} from './canonical-person-evidence-writer.js';
 import {mergePersons} from './canonical-person-membership.js';
+import {readDifferentPersonPairs} from './person-same-film-facts.js';
 import {evidenceDigest} from './domain/canonical-person-membership.js';
 import {matchCreditNames} from './domain/person-name-link.js';
 
@@ -46,7 +47,8 @@ async function readFacts(db,filmId,pairs){
  const asserted=await many(db,"SELECT e.value,r.person_id FROM person_record_external_id e JOIN person_record r ON r.record_id=e.record_id WHERE e.scheme='tmdb_person' AND e.value IN "+IN_LIST+" AND e.trusted=1 AND e.conflicting=0",[JSON.stringify(unique(pairs.map(pair=>pair.tmdbId)))]);
  const split=new Set((await many(db,"SELECT m.record_id FROM person_merge_member m JOIN person_merge p ON p.merge_id=m.merge_id WHERE m.record_id IN "+IN_LIST+" AND p.kind='split'",[all])).map(row=>row.record_id));
  const credits=new Set((await many(db,'SELECT record_id,role FROM film_person_credit_record WHERE film_id=? AND record_id IN '+IN_LIST,[filmId,JSON.stringify(letterboxd)])).map(row=>row.record_id+'\n'+row.role));
- return {holderOf,revisions,members,rows,asserted,split,credits};
+ const different=await readDifferentPersonPairs(db,unique(holderOf.values()));
+ return {holderOf,revisions,members,rows,asserted,split,credits,different};
 }
 
 // What may be done with one matched pair, from the stored facts alone.
@@ -59,6 +61,7 @@ function judge(pair,facts){
  if(rights.length>1)return {status:'conflicts',reason:'tmdb_records_split'};
  const letterboxd=lefts[0],tmdb=rights[0]??null;
  if(tmdb===letterboxd)return {status:'already',letterboxd};
+ if(tmdb&&facts.different.pairs.has([letterboxd,tmdb].sort().join('\u0000')))return {status:'conflicts',reason:'declared_different'};
  const rowsOf=person=>facts.rows.filter(row=>row.person_id===person),membersOf=person=>facts.members.filter(row=>row.person_id===person).map(row=>row.record_id);
  const mine=rowsOf(letterboxd),theirs=tmdb?rowsOf(tmdb):[];
  if([...mine,...theirs].some(row=>Number(row.conflicting)===1&&((row.scheme==='tmdb_person'&&row.value===tmdbId)||(row.scheme==='letterboxd_person'&&row.value===slug))))return {status:'conflicts',reason:'rejected'};
@@ -75,7 +78,9 @@ function judge(pair,facts){
  if(!role)return {status:'skipped',reason:'not_credited'};
  const stored=mine.some(row=>row.scheme==='tmdb_person'&&row.value===tmdbId&&trustedRow(row));
  if(!tmdb&&stored)return {status:'already',letterboxd};
- return {status:tmdb?'linked':'claimed',letterboxd,tmdb,role,recordId:recordOfRole(slug,role),stored};
+ // the ids the two holders are known by (their own and the retired ones), for the in-batch fence on the owner's «different»
+ const current=[...facts.different.ids].filter(([,now])=>now===letterboxd||now===tmdb);
+ return {status:tmdb?'linked':'claimed',letterboxd,tmdb,role,recordId:recordOfRole(slug,role),stored,current};
 }
 
 // The facts of `judge`, asserted again inside the writing batch (the revisions of both Persons are fenced by the writers themselves).
@@ -84,6 +89,7 @@ function guardsFor(filmId,tmdbId,scheme,pair,plan,fence){
  return [
   ...fence,
   anchorGuard(filmId,tmdbId,scheme),
+  ...(plan.tmdb?[{sql:"NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))",params:[JSON.stringify(plan.current),JSON.stringify(plan.current)]}]:[]),
   {sql:'EXISTS (SELECT 1 FROM film_person_credit_record WHERE film_id=? AND record_id=? AND role=?)',params:[filmId,plan.recordId,plan.role]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN "+IN_LIST+") AND conflicting=1 AND ((scheme='tmdb_person' AND value=?) OR (scheme='letterboxd_person' AND value=?)))",params:[holders,pair.tmdbId,pair.slug]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_merge_member m JOIN person_merge p ON p.merge_id=m.merge_id WHERE m.record_id IN "+IN_LIST+" AND p.kind='split')",params:[JSON.stringify([...left,...right])]},
@@ -112,7 +118,7 @@ async function apply(env,{filmId,tmdbId,scheme,at,canWrite,guards:fence=[]},pair
 
 // THE PER-FILM ENTRY POINT (C1 credits step, and the later backfill over existing Films: it depends on no tick, lease or plan). `letterboxd` and `tmdb` are the complete credit lists of the two sources for this Film
 // ([{role,key,name,nameOnly?}] and [{role,key,name,originalName}]); `tmdbId` is what the TMDB list answers for: the Film's trusted TMDB movie, or with `tmdbScheme:'tmdb_tv'` its TV anchor (ADR 0283). The Letterboxd credits must already be stored.
-// `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation; a failing pair does not use it up, and at most four times `limit` are attempted), and `canWrite` (optional, async) is asked before
+// `preview:true` writes nothing and answers what would be linked or claimed. `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation; a failing pair does not use it up, and at most four times `limit` are attempted), and `canWrite` (optional, async) is asked before
 // every writing batch (a pair has two: the evidence and the merge); `guards` (optional, [{sql,params}]) are the caller's fence, asserted inside every batch; the rest are returned as `deferred` and are decided again by the next run. A merge the stored evidence refuses (`person_merge_unproven`) is a conflict, not a failure: a retry cannot change it.
 // Returns {state: 'done'|'inactive'|'unanchored'|'unavailable', linked, claimed, already, skipped, conflicts, ambiguous, failed, deferred}; it throws only for an invalid call.
 export async function linkFilmCreditNames(env,input){
@@ -136,6 +142,8 @@ export async function linkFilmCreditNames(env,input){
   const ref={slug:pair.slug,tmdbId:pair.tmdbId};
   const plan=judge(pair,facts);
   if(plan.status!=='linked'&&plan.status!=='claimed'){out[plan.status].push({...ref,...(plan.reason?{reason:plan.reason}:{personId:plan.letterboxd})});continue;}
+  // AIR-1311: a preview reports what the stored facts allow and writes nothing
+  if(input.preview){out[plan.status].push({...ref,personId:plan.letterboxd});continue;}
   if((limit!==null&&(writes>=limit||attempts>=limit*4))||(input.canWrite&&!await input.canWrite())){out.deferred.push(ref);continue;}
   attempts+=1;
   try{

@@ -714,6 +714,9 @@ export const FILES={
  "canonical-person-name-link.mjs": {
   "suite": "core"
  },
+ "canonical-person-name-link-english.mjs": {
+  "suite": "core"
+ },
  "canonical-person-name-link-producer.mjs": {
   "suite": "core"
  },

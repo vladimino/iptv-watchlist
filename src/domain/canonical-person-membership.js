@@ -179,6 +179,9 @@ export function connectedStep({links = [], personOfRecord = {}, personIds = [], 
 const CYRILLIC = /\p{Script=Cyrillic}/u;
 const comparableOriginals = person => (person.originals || []).filter(name => !CYRILLIC.test(name));
 
+// AIR-1311: two People who hold one trusted TMDB person id are the same human by the name link (ADR 0276), which may have compared the `en-US` name, so their originals do not contradict each other.
+const sharesTmdb = (left, right) => left.keys.some(key => key.scheme === 'tmdb_person' && right.keys.some(other => other.scheme === 'tmdb_person' && other.value === key.value));
+
 // AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK, never a crowded one), originals, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
@@ -215,7 +218,7 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
       : members.some(item => item.split) ? 'undone'
       : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
       // two original names that do not match are two people, however alike the displayed (possibly machine-written) name is
-      : pairs.some(([left, right]) => { const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
+      : pairs.some(([left, right]) => { if (sharesTmdb(left, right)) return false; const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
       : pairs.some(([left, right]) => shared(left.names, right.names) === null) ? 'names_differ'
       : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
       : null;
