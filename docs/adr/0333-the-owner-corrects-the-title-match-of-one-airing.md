@@ -86,7 +86,7 @@ Study of the recorded presses once enough exist.
 
 ## Amendment 1 (2026-12-31): the record that a Film is being added has its own table
 
-**Status:** Proposed; the owner decision is pending.
+**Status:** Accepted (owner), 2026-12-31. **Approval source:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2656#issuecomment-8254668832). Selected: a third table for the record made before the admission; dropping the record-before-admission requirement was rejected. The decision authorizes no apply.
 
 Decision 10 requires that "this press added the Film" is recorded before the admission, as in ADR 0313 decision 5, so that it survives a failure between the admission and the press record. The press table is append-only and takes a row only for a finished press or undo, and the Discovery intent of ADR 0313 belongs to an observation, which an airing does not have.
 
