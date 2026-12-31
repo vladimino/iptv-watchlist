@@ -169,7 +169,7 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Amendment 7 (Accepted, AIR-1311): an equal Russian name on one Film and role merges, however the Latin names differ
 
-**Accepted** 2026-12-31 by the Product Owner, who answered «да» to one rule ([approval source](APPROVAL_URL)). The acceptance covers that rule only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies.
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to one rule ([approval source](https://github.com/vladimino/iptv-watchlist/pull/2659#issuecomment-8255470147)). The acceptance covers that rule only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies.
 
 **Problem.** Pairs such as «Shido Nakamura» with a TMDB record, both shown as «Сидо Накамура» on one Film and role, stayed with the owner: their original or Latin names differ.
 
