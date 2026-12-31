@@ -217,7 +217,7 @@ async function creditRows(db,ids,{sql,stored}){
 }
 async function creditsOf(env,ids,credits){
  const found=new Map(ids.map(id=>[id,{credited:0,people:[]}]));
- for(const row of await creditRows(database(env),ids,credits)){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.stored_status!=null?row.stored_original:row.original)});}
+ for(const row of await creditRows(database(env),ids,credits)){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.canon!=null?credit.original:row.original)});}
  return found;
 }
 const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS)].map(([id,entry])=>[id,entry.people]));
