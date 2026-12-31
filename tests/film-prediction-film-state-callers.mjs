@@ -62,6 +62,8 @@ async function scoredWorld(films=6,options={}){
  for(const [table,rows] of Object.entries(recorded.rows))if(table!=='prediction_serving'&&table!=='prediction_queue')for(const row of rows)
   sql(w.file,`INSERT OR REPLACE INTO ${table} (${Object.keys(row).join(',')}) VALUES (${Object.values(row).map(q).join(',')})`);
  for(const [key,value] of recorded.records)w.records.set(key,value);
+ // recorded at prediction prompt version 1; the pointers are read as written under the current one
+ sql(w.file,`UPDATE prediction_pointer SET prediction_prompt_version=2,display_json=replace(display_json,'"predictionPromptVersion":1','"predictionPromptVersion":2')`);
  return w;
 }
 

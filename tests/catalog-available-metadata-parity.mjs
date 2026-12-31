@@ -41,7 +41,7 @@ const db=d1Standin(file,{onQuery(text){statements.push(text);if(hooks.query)hook
 const G1='22222222-2222-4222-8222-222222222222';
 const now=Date.now(),hour=3600000;
 const show=start=>({channelId:'c1',channel:'One',start,end:start+hour});
-const prediction={predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:null,moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:1};
+const prediction={predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:null,moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:2};
 const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:[],execution:{payoff:'strong',pacing:'unknown'}};
 const current=()=>({prediction,fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint});
 const film=(id,tmdbId,shows,extra={})=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmdb:'+tmdbId,title:'Film '+id,original:'Heat',year:1995,runtime:100,genres:['Драма'],poster:null,url:'https://www.themoviedb.org/movie/'+tmdbId,shows,showsProgrammeRunId:G1,...extra});

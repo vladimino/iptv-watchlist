@@ -147,7 +147,8 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
   research={facts:{...withoutPublicOpinion(cleanFacts(facts)),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
   if(write)await serial(()=>patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()})));
  }
- const {read,...facts}=research.facts,sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
+ // stored research goes through the same shaping as a fresh answer, so a stored placeholder never reaches the next call
+ const {read,...stored}=research.facts,facts=cleanFacts(stored),sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
  // a reused fingerprint keeps its own confidence: this run's research did not produce it
  const confidence=['low','medium','high'].includes(fingerprint?.confidence)?fingerprint.confidence:'low';
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
