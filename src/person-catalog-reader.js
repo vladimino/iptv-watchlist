@@ -14,6 +14,7 @@
 //  - HELD ORDER. Ordering the whole catalog by a count costs about a million rows on production, so a browse count order (not `subscribed`) is computed once and held in isolate memory, at most an hour; a page only
 //    reads its own cards. A slot is one query shape; its version holds what the owner changes (personal facts, Watchlist, removed and merged Films, Person merges, programme Films, authority generations), so those
 //    rebuild it at once. Requests that need the same version share one computation. Nothing is written to any store.
+import {personPaths} from './person-path.js';
 import {notRemoved} from './film-removal-sql.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {NAMED_PERSONS_SQL,PersonSearchError,comparePersonSearchText,encodePersonSearchCursor,femalePersons,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
@@ -230,8 +231,9 @@ async function cards(ctx,people,authorities){
  const counts=new Map(rows.map(row=>[row.person_id,row]));
  const portraits=await personPortraits(ctx.db,ids);
  const female=await femalePersons(ctx.db,ids);
+ const paths=await personPaths(ctx.env,ids);
  const count=value=>value==null?null:Number(value);
- return named.map(item=>({personId:item.personId,name:text(item.name),originalName:text(item.originalName),roles:[...item.roles],...(female.has(item.personId)?{gender:'female'}:{}),
+ return named.map(item=>({personId:item.personId,...(paths.has(item.personId)?{path:paths.get(item.personId)}:{}),name:text(item.name),originalName:text(item.originalName),roles:[...item.roles],...(female.has(item.personId)?{gender:'female'}:{}),
   counters:{films:count(counts.get(item.personId)?.films),watched:count(counts.get(item.personId)?.watched)},portrait:portraits?.get(item.personId)??{...UNREAD_PORTRAIT}}));
 }
 

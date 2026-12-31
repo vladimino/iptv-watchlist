@@ -187,6 +187,10 @@ for(const [name,setup] of Object.entries(overlays)){
  assert.match(card,/<a class="credit-link" data-person-link href="\/person\/person%3Ah%2F1">Борис<\/a><button type="button" class="credit-filter" data-credit-kind="directors" data-credit-id="director\/2"/);
  assert.match(card,/<span class="credit-name">Анна<\/span><button/,'a credit without a canonical Person is text with its filter');
  assert.match(card,/href="\/person\/person%3Aactor%2F404">Вне списка<\/a><\/span><\/p>/);
+ // AIR-1317: the address the answer carries is the link, from a card credit and from a tile of the Film page.
+ assert.match(w.run(`credits({directors:[{id:'director/2',name:'Борис',holder:'person:h/1',path:'/person/1-boris'}],actors:[]})`),/href="\/person\/1-boris">Борис<\/a>/);
+ assert.equal(w.run(`typedCredits({sections:{credits:{state:'resolved',authority:'canonical',people:[{role:'actor',roleId:'actor/1',personId:'person:h/1',path:'/person/1-boris',name:{value:'Борис'}}],roles:{}}}}).actors.people[0].path`),'/person/1-boris');
+ assert.match(w.run(`PersonCard.card({personId:'person:h/1',path:'/person/1-boris',name:'Борис'})`),/href="\/person\/1-boris"/);
  assert.match(read('styles.css'),/\.movie-card \.credit-filter\{position:relative;z-index:1\}/,'the control is above the card link');
 }
 {

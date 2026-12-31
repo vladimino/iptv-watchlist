@@ -95,11 +95,11 @@ const PersonPage=(()=>{
  // The mark and target rules of the film cards (public/app.js letterboxdTarget), from the trusted claims the API sends.
  const letterboxdHTML=film=>typeof letterboxdLink==='function'?letterboxdLink({letterboxdLid:film.letterboxdLid,tmdbId:film.tmdbId,canonicalIdentity:film.tmdbId?'tmdb:'+film.tmdbId:''},{catalog:true}):'';
  // A director with a canonical Person id (`directorIds`, aligned with `directors`) is a link to the Person; without one the name is plain text (ADR 0271 decision 1).
- function directorHTML(name,personId){
-  const href=text(personId)?PersonCard.href(personId):null;
+ function directorHTML(name,personId,path){
+  const href=text(personId)?PersonCard.href(personId,path):null;
   return href?`<a class="credit-link" data-person-link href="${esc(href)}">${esc(name)}</a>`:esc(name);
  }
- const creditsHTML=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.map((name,index)=>directorHTML(name,film.directorIds?.[index])).join(', '):'',esc(Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):'')].filter(Boolean).join(' · ');
+ const creditsHTML=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.map((name,index)=>directorHTML(name,film.directorIds?.[index],film.directorPaths?.[index])).join(', '):'',esc(Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):'')].filter(Boolean).join(' · ');
  // ADR 0322: in the filmography and on /films the tag is only for a rare Film with a current or upcoming show (the programme mark of the answer).
  const rareHTML=film=>film?.rarity?.status==='rare'&&(film.programme==='archive'||film.programme==='soon')&&typeof rareTag==='function'?rareTag():'';
  function filmHTML(film,gender){

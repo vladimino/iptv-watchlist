@@ -192,10 +192,10 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.deepEqual(shape(feed),[['find',1,0],['anticipated',1,1],[EVA,3,3],[BRUCE,1,1]]);
  assert.equal(feed.groups.reduce((sum,group)=>sum+group.count,0),feed.total);
  const [,anticipated,eva,bruce]=feed.groups;
- assert.deepEqual([eva.kind,eva.person,rowIds(eva),bruce.person.name,rowIds(bruce)],['person',{id:EVA,name:'Ева Грин'},[4,2,1],'Брюс Уиллис',[3]]);
- assert.deepEqual(anticipated.items[0].also,[{kind:'person',person:{id:BRUCE,name:'Брюс Уиллис'}}]);
+ assert.deepEqual([eva.kind,eva.person,rowIds(eva),bruce.person.name,rowIds(bruce)],['person',{id:EVA,name:'Ева Грин',path:'/person/1'},[4,2,1],'Брюс Уиллис',[3]]);
+ assert.deepEqual(anticipated.items[0].also,[{kind:'person',person:{id:BRUCE,name:'Брюс Уиллис',path:'/person/2'}}]);
  assert.deepEqual(eva.items[1].also,[{kind:'find'}],'its own merged id is not listed again');
- assert.deepEqual([bruce.items[0].also,bruce.items[0].addedLater],[[{kind:'person',person:{id:EVA,name:'Ева Грин'}}],true]);
+ assert.deepEqual([bruce.items[0].also,bruce.items[0].addedLater],[[{kind:'person',person:{id:EVA,name:'Ева Грин',path:'/person/1'}}],true]);
  for(const key of [EVA,OLD])assert.deepEqual((await get('/api/notifications?group='+encodeURIComponent(key))).items.map(item=>item.id),[4,2,1],key);
  assert.deepEqual((await get('/api/notifications?unread=1')).groups.map(group=>group.key),['anticipated',EVA,BRUCE]);
  // The group mark is bounded by what the client has seen, and leaves every other group alone.
