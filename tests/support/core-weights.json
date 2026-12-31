@@ -172,6 +172,7 @@
  "film-search-reader.mjs": 12,
  "letterboxd-sync-resource-class.mjs": 12,
  "migration-0121-retire-v1-show-tables.mjs": 12,
+ "migration-0124-retire-v1-prediction-tables.mjs": 12,
  "person-search-reader.mjs": 12,
  "personal-stage-a-link-fence.mjs": 12,
  "canonical-epg-person-producer.mjs": 11,

@@ -503,6 +503,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {sha256Hex}=Sha256Sync;\nconst {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile}=PredictionProfileStore;\nconst {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ // AIR-893: the diagnostics export of the relational film predictions.
+ scoped('src/film-prediction-export.js','FilmPredictionExport'),
  // AIR-1192: the owner-only taste-profile store switch (MCP ops tool).
  scopedImports('src/taste-profile-store-operator.js','TasteProfileStoreOperator','const {sha256Hex}=Sha256Sync;\nconst {chunkText,readStoreHeader,readStoreProfile,storeAbsent}=PredictionProfileStore;\nconst {canonicalContentHash,commitProfileStore,readPredictionAuthority}=PredictionD1;'),
  scopedImports('src/started-finished-d1.js','StartedFinished','const {database,many}=FilmPersonAuthority;\n'+

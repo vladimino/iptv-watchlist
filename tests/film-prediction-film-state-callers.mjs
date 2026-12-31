@@ -52,16 +52,18 @@ const pointers=w=>sql(w.file,'SELECT film_id,display_json FROM prediction_pointe
 const history=w=>sql(w.file,'SELECT film_id,replaced_at,r2_key FROM prediction_lineage ORDER BY film_id,replaced_at');
 const intents=w=>sql(w.file,'SELECT cohort_id,film_id,state,mode,fingerprint_token FROM prediction_recovery_intent ORDER BY film_id,created_at');
 const revision=w=>sql(w.file,'SELECT revision FROM prediction_recovery_revision')[0].revision;
-const domainImage=w=>JSON.stringify(['prediction_pointer','prediction_fingerprint','prediction_lineage','prediction_queue','prediction_lease','prediction_run','prediction_domain_authority'].map(t=>sql(w.file,'SELECT * FROM '+t)));
+const domainImage=w=>JSON.stringify(['prediction_pointer','prediction_fingerprint','prediction_lineage','prediction_lease','prediction_run','prediction_domain_authority'].map(t=>sql(w.file,'SELECT * FROM '+t)));
 const r2Image=w=>JSON.stringify([...w.records.entries()].sort(([a],[b])=>a.localeCompare(b)));
 // Every film scored once by the retired legacy runner: the rows and R2 documents it left, recorded before AIR-892 removed it.
 const q=v=>v===null?'NULL':typeof v==='number'?String(v):"'"+String(v).replaceAll("'","''")+"'";
 async function scoredWorld(films=6,options={}){
  const w=await world(films,options);
  const recorded=JSON.parse(fs.readFileSync(new URL('./fixtures/film-prediction-film-state-legacy.json',import.meta.url),'utf8'));
- for(const [table,rows] of Object.entries(recorded.rows))if(table!=='prediction_serving')for(const row of rows)
+ for(const [table,rows] of Object.entries(recorded.rows))if(table!=='prediction_serving'&&table!=='prediction_queue')for(const row of rows)
   sql(w.file,`INSERT OR REPLACE INTO ${table} (${Object.keys(row).join(',')}) VALUES (${Object.values(row).map(q).join(',')})`);
  for(const [key,value] of recorded.records)w.records.set(key,value);
+ // recorded at prediction prompt version 1; the pointers are read as written under the current one
+ sql(w.file,`UPDATE prediction_pointer SET prediction_prompt_version=2,display_json=replace(display_json,'"predictionPromptVersion":1','"predictionPromptVersion":2')`);
  return w;
 }
 

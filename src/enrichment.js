@@ -20,12 +20,14 @@ function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
 const FINGERPRINT_SCHEMA_VERSION=2;
 const FINGERPRINT_PROMPT_VERSION=1;
-const PREDICTION_PROMPT_VERSION=1;
+const PREDICTION_PROMPT_VERSION=2;
 // ADR-0035 section 3: the append-only transition registry, one contiguous chain per axis from version 1. A version constant
 // above changes only together with its declaration here.
 const FINGERPRINT_TRANSITIONS=[
  // ADR 0324: three plot mechanics; `global`, so every schema 1 fingerprint is generated again.
- {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]}
+ {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]},
+ // The Worker executor's prompt showed placeholder values that the model copied into saved predictions; `global`, fingerprints are kept.
+ {transitionSchemaVersion:1,axis:'prediction_prompt',from:1,to:2,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]}
 ];
 // The fingerprint vocabulary of schema version 1, frozen: the base the evaluator derives every later schema from by applying
 // the registry. MECHANICS, EXECUTION, GENERAL_EXECUTION and PROFILE_GENRE_DOMAINS below stay the live contract of the
@@ -3716,6 +3718,13 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    return json({exportedAt:new Date().toISOString(),group,records});
   }catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
+  // AIR-893: the relational film predictions live in D1 (ADR 0245), not in R2 objects. Only a D1 prediction domain answers; the local stand-in has none.
+  if(group==='predictions'){
+   const served=typeof PredictionD1!=='undefined'&&typeof FilmPredictionExport!=='undefined'&&await PredictionD1.servesD1(env);
+   const page=served?await FilmPredictionExport.exportFilmPredictions(env,{cursor:url.searchParams.get('cursor')||null,limit:24}):{records:[],nextCursor:null};
+   if(page.invalidCursor)return json({error:'Invalid export group or cursor'},400);
+   return json({exportedAt:new Date().toISOString(),group,records:page.records,nextCursor:page.nextCursor});
+  }
   const prefixes={films:'enrichment/films/',sources:'enrichment/sources/',profiles:'enrichment/profile/versions/',runs:'enrichment/runs/'},prefix=prefixes[group],cursor=url.searchParams.get('cursor')||undefined;
   if(!prefix||cursor&&cursor.length>4000)return json({error:'Invalid export group or cursor'},400);
   // AIR-893 (ADR 0245 section 11): the mutable R2 copies of Predictions are retired and may be stale. While D1 serves the domain, runs come from D1 and films list only the immutable objects.

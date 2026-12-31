@@ -106,7 +106,7 @@ Authority is per domain, not per database. A domain is D1-authoritative only whi
 | --- | --- | --- | --- |
 | Canonical Film/Person | `film_person_authority` `d1`/`open` | D1, fenced adapters (the retired projector was compare-only; removed in AIR-537 slice 3) | Immutable sources, frozen `titles.json` / `people.json` mirrors (not a fallback; no ordinary runtime reader since AIR-819); recovery artifacts of the one-off localization repair under `film-localization-repair/air-664/` (immutable intent and outcome objects of [ADR 0225](../adr/0225-one-off-localization-repair-checkpoint-in-r2.md), never read as Film values) |
 | Metadata cache | `metadata_cache_authority` `d1` | D1 working set | Frozen: no writer since the retirement of `metadata_sync` (AIR-820). `metadata.json` mirror has no ordinary runtime reader (AIR-819). The D1 rows themselves are read only by the retired `metadata` stage, reachable again only by a code revert ([readers](../runbooks/metadata-sync-retirement.md#readers-of-the-frozen-d1-metadata_cache)) |
-| Mutable predictions | `prediction_domain_authority` `d1` | D1 queue, lease, profile and current/history pointers | Immutable fingerprint, prediction and profile version bodies |
+| Mutable predictions | `prediction_domain_authority` `d1` and `prediction_serving` `film_id` ([pipeline](prediction-pipeline.md)) | D1: versions and current pointer by `film.id`, fingerprints, lineage, lease, runs and profile | Earlier immutable fingerprint, prediction and profile bodies; unread mutable copies |
 | Published EPG and watchlist | `published_epg_authority` `d1`/`open` | D1 generation | Compatibility mirrors, raw XMLTV inputs, seal payloads and receipts |
 | Letterboxd admission coordination | `letterboxd_admission_authority` `d1` generation 2 since the AIR-608 flip ([flip evidence](../evidence/d1-migration/air-608-a2-flip-2026-11-28.md); still `d1`/generation 2 on 30 November 2026). The `r2` reading in the [28 November window note](../evidence/d1-migration/air-603-window-apply-2026-11-28.md) is before that flip | D1 admission coordinator. Rated candidates and chunk intent, receipt and candidates documents are `ratings_document` ([ADR 0222](../adr/0222-letterboxd-import-coordination-documents-in-d1.md)). An R2 put of those keys runs only after a fresh legacy proof | `verified-films.json` is frozen evidence (freeze ETag in the re-audit). Raw archives, preview objects, import receipts and admin issuance records stay R2 |
 | Discovery | discovery marker `d1`/`open` | D1 ledger, decisions, admission, continuation and lease | Immutable observation segments, archive and R2 ledger copies; the tombstone `epg/discovery-archive/v1/current.json` (never deleted; the archive pointer is the D1 head row, [Discovery archive head](../reference/data/discovery-archive-head.md)) |
@@ -145,6 +145,10 @@ Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived
 ## Film release facts
 
 The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-applied-30-dec-2026)). The schema (0120) is applied; no writer or reader exists yet.
+
+## Retired prediction tables (schema 0124)
+
+`prediction_current`, `prediction_history` and `prediction_queue` own nothing: film predictions are the relational `film_prediction_*` model and the queue is computed ([ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)). Migration 0124 dropped them with their rows and no archive on 31 December 2026 ([schema](../reference/data/d1-schema.md#retired-prediction-tables-migration-0124)).
 
 ## Retired v1 show tables (schema 0121)
 

@@ -142,6 +142,8 @@ const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-tmdb-tv-')),file=path.join
 const sqlite=(sql,json=false)=>{const r=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+sql,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
 const rows=sql=>{const out=sqlite(sql,true).trim();return out?JSON.parse(out):[];};
 for(const name of ['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity'])sqlite(fs.readFileSync('migrations/'+name+'.sql','utf8'));
+// The preserved prediction count reads the current relational pointer (ADR 0245); this world stops at 0003, so it declares the columns the count needs.
+sqlite('CREATE TABLE film_prediction_pointer (film_id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT, updated_at TEXT NOT NULL)');
 const T='2026-10-29T00:00:00.000Z';
 fs.mkdirSync(path.join(artifact,'tmdb'),{recursive:true});
 let seed=`INSERT INTO profile_version(version,profile_hash,created_at,r2_key,content_sha256) VALUES(1,'h','${T}','k','s');
@@ -155,7 +157,7 @@ INSERT INTO film_dimension(film_id,dimension,status,source,source_version,proven
 INSERT INTO film_dimension(film_id,dimension,status,value,updated_at) VALUES('${item.filmId}','localization','reviewed','Ru ${item.lid}','${T}');
 INSERT INTO watchlist_film VALUES('${item.filmId}','${T}');
 INSERT INTO film_person_credit VALUES('${item.filmId}','person:actor/a','actor',0),('${item.filmId}','person:tmdb_actor/1','actor',1);
-INSERT INTO prediction_current(film_id,taste_profile_version,predicted_rating,updated_at) VALUES('${item.filmId}',1,4.0,'${T}');
+INSERT INTO film_prediction_pointer(film_id,state,reason,updated_at) VALUES('${item.filmId}','conflict','fixture','2026-01-01T00:00:00.000Z');
 INSERT INTO actual_rating VALUES('${item.filmId}',4.5,'letterboxd','${T}');\n`;
  fs.writeFileSync(path.join(artifact,'tmdb',item.movieId+'.json'),JSON.stringify({tmdbId:item.movieId,kind:'movie',fetchedAt:'2026-10-30T09:44:00.000Z',status:404,letterboxd:{url:item.letterboxdUrl,checkedAt:'2026-10-30T10:33:00.000Z',status:200,links:['tv/'+item.tvId]}}));
  fs.writeFileSync(path.join(artifact,'tmdb','tv-'+item.tvId+'.json'),JSON.stringify({tmdbId:item.tvId,kind:'tv',fetchedAt:'2026-10-30T10:15:00.000Z',response:{id:Number(item.tvId),original_name:'Series '+item.lid}}));
@@ -164,7 +166,7 @@ seed+=`INSERT INTO film_redirect VALUES('film:old-1IUo','film:1IUo','${T}');`;
 sqlite(seed);
 const db=sqliteReader(file);
 const ids=CONFIRMED_RETIREMENTS.map(item=>item.filmId),numbers=CONFIRMED_RETIREMENTS.flatMap(item=>[item.movieId,item.tvId]);
-const snapshotOf=()=>['film','film_external_id','film_dimension','film_person_credit','prediction_current','actual_rating','watchlist_film','film_redirect','person'].map(table=>[table,rows(`select * from ${table}`).map(row=>JSON.stringify(row)).sort()]);
+const snapshotOf=()=>['film','film_external_id','film_dimension','film_person_credit','film_prediction_pointer','actual_rating','watchlist_film','film_redirect','person'].map(table=>[table,rows(`select * from ${table}`).map(row=>JSON.stringify(row)).sort()]);
 const planOnce=async()=>{const state=await d1State(db,ids);return buildPlan({domain,artifactDir:artifact,films:state.films,holders:await d1Holders(db,numbers),preserved:state.preserved,at:AT});};
 const beforeAll=snapshotOf();
 let plan=await planOnce();
@@ -232,7 +234,7 @@ plan=await planOnce();
 assert.deepEqual([plan.films.find(item=>item.filmId==='film:daU4').status,plan.films.find(item=>item.filmId==='film:daU4').reasons],['owner_review',['movie_id_mismatch']]);
 assert.deepEqual([plan.films.find(item=>item.filmId==='film:g97G').status,plan.films.find(item=>item.filmId==='film:g97G').reasons],['refused',['evidence_tv_entry']]);
 // A Film missing from D1 is refused, and only the four confirmed Films are ever planned.
-sqlite(`DELETE FROM film_person_credit WHERE film_id='film:1IUo';DELETE FROM prediction_current WHERE film_id='film:1IUo';DELETE FROM actual_rating WHERE film_id='film:1IUo';DELETE FROM watchlist_film WHERE film_id='film:1IUo';DELETE FROM film_redirect WHERE to_film_id='film:1IUo';DELETE FROM film_dimension WHERE film_id='film:1IUo';DELETE FROM film_external_id WHERE film_id='film:1IUo';DELETE FROM film WHERE id='film:1IUo';`);
+sqlite(`DELETE FROM film_person_credit WHERE film_id='film:1IUo';DELETE FROM film_prediction_pointer WHERE film_id='film:1IUo';DELETE FROM actual_rating WHERE film_id='film:1IUo';DELETE FROM watchlist_film WHERE film_id='film:1IUo';DELETE FROM film_redirect WHERE to_film_id='film:1IUo';DELETE FROM film_dimension WHERE film_id='film:1IUo';DELETE FROM film_external_id WHERE film_id='film:1IUo';DELETE FROM film WHERE id='film:1IUo';`);
 plan=await planOnce();
 assert.deepEqual(plan.films.find(item=>item.filmId==='film:1IUo').reasons,['film_missing']);
 assert.deepEqual(plan.films.map(item=>item.filmId),ids);

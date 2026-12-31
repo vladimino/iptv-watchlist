@@ -15,6 +15,8 @@ This page is the contract for keeping a stored fingerprint, and the predictions 
 
 A record keeps the versions that produced it. A kept record is judged compatible; it is never re-stamped.
 
+`predictionPromptVersion` is `2`: the `prediction_prompt` transition 1 → 2 is `global` (the Worker executor's prompt showed placeholder values that the model copied). Every prediction made at version 1 is stale with `prompt_global_change`; a current fingerprint is reused (`prediction_only`). The version is shared by every producer of predictions.
+
 ## Transition declaration
 
 Each version change on one axis (`fingerprint_schema`, `fingerprint_prompt` or `prediction_prompt`) has one declaration in an append-only registry in the Worker code:
@@ -176,7 +178,7 @@ The transition registry is the code constant `FINGERPRINT_TRANSITIONS` in `src/e
 **Queue.** Retired with AIR-892: no stored queue records `fingerprintCompatibility`. Historically, every refresh evaluated each film that has a fingerprint, from the index facet, under the transition rule and, for comparison only, under exact equality, and recorded `fingerprintCompatibility` next to the profile block of [prediction compatibility](prediction-compatibility.md#prediction-queue):
 
 ```json
-{"mode": "selective", "evaluatorVersion": 1, "registryDigest": "<sha256>", "target": {"fingerprintSchemaVersion": 2, "fingerprintPromptVersion": 1, "predictionPromptVersion": 1},
+{"mode": "selective", "evaluatorVersion": 1, "registryDigest": "<sha256>", "target": {"fingerprintSchemaVersion": 2, "fingerprintPromptVersion": 1, "predictionPromptVersion": 2},
  "films": 5, "unindexed": 0, "strict": {"current": 0, "stale": 4}, "selective": {"current": 2, "compatible": 0, "stale": 2},
  "reasons": {"exact": 2, "fingerprint_not_current": 2}, "fingerprintReasons": {"transition_unaffected": 2, "transition_impacted": 2},
  "migration": {"none": 0, "compatible": 2, "partial": 2, "full": 0, "global": 0},

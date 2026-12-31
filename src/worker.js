@@ -4057,7 +4057,7 @@ const at=controller.scheduledTime||Date.now();
 const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
 if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(unlessHeld('enrichment',()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));
-// AIR-993: a daily EPG start that the hourly tick missed (D1 overload) is taken here within minutes instead of an hour later.
+// AIR-993 / AIR-1307: a daily EPG start that the hourly tick missed, or a dead or never-created instance of today's run, is taken here within minutes instead of an hour later.
 if(typeof EpgOrchestration!=='undefined')execution.waitUntil(unlessHeld('epg',()=>EpgOrchestration.startMissed(env,{now:Date.now()})).catch(()=>{}));
 execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));
 // AIR-1311: one bounded page of the backlog of the English-name link. Inert unless PERSON_NAME_LINK_ENGLISH is `preview` or `on`; it asks the owner's pause of `people` itself.

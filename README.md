@@ -33,8 +33,8 @@ Public Letterboxd watchlist + configured XMLTV programme
 
 D1 discovery ledger/decisions --> verified catalog Film records
 R2 immutable discovery observation segments --> D1 discovery workflow
-D1 profile, prediction queue and pointers --> external ChatGPT model runner
-Immutable fingerprint/prediction bodies --> R2 objects
+D1 profile and Film facts --> Worker prediction executor (Workers AI, when switched on)
+Prediction executor --> D1 fingerprints, versions and current pointers
 D1 metadata working cache --> R2 compatibility mirror
 D1 mutable ratings/viewing state --> R2 immutable ratings events
 D1 owner reviews --> R2 compatibility mirror
@@ -42,7 +42,7 @@ D1 owner reviews --> R2 compatibility mirror
 
 The Worker publishes a coherent EPG generation in D1 before switching the D1 published pointer. While D1 is the active EPG authority, published R2 JSON is a compatibility mirror, not a fallback source of truth. Candidate scoring and TMDB detail verification are separate: an ambiguous match does not automatically become a canonical film. Discovery continues in bounded chunks **only after explicit requests**.
 
-Scheduling and orchestration are **domain-specific**: some processes are driven by external ChatGPT Scheduled Tasks, while Cloudflare Cron/Workflows may own an activated domain independently. Check the live producer mode, Task registry and Worker read model; deploy alone neither invokes external Tasks nor proves a production data job succeeded. Fenced writer transitions, cron guards and recovery are documented in [scheduling](docs/architecture/scheduling-and-orchestration.md), [deployment](docs/runbooks/deployment.md), and [MCP contract](docs/reference/api/mcp.md).
+Scheduling and orchestration are **domain-specific**: Cloudflare Cron/Workflows own each activated domain independently, and the former external ChatGPT Scheduled Tasks are retired. Check the live producer mode, Task registry and Worker read model; deploy alone neither invokes external Tasks nor proves a production data job succeeded. Fenced writer transitions, cron guards and recovery are documented in [scheduling](docs/architecture/scheduling-and-orchestration.md), [deployment](docs/runbooks/deployment.md), and [MCP contract](docs/reference/api/mcp.md).
 
 Letterboxd ratings refresh is a distinct, gated operation. HTTP 403 must not be bypassed; previously successful rating generations are retained when a new fetch cannot complete. See the [ratings contract](docs/reference/integrations/letterboxd-ratings.md).
 

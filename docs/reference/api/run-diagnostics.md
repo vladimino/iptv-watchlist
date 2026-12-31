@@ -4,7 +4,7 @@
 
 ## Retired
 
-The step diagnostics were written by the legacy runner, which [AIR-892](https://trello.com/c/WAA8ncQs) removed. The Worker neither writes nor reads `enrichment/run-diagnostics/`: `GET /api/enrichment/status` has no `diagnostics` field, and its `recentRuns`, like `GET /api/enrichment/runs`, lists the D1 run records (`prediction_run`). A `running` row that does not hold the live runner lease is shown as `interrupted`; nothing is written. Outside D1 authority both lists are empty.
+The step diagnostics were written by the legacy runner, which [AIR-892](https://trello.com/c/WAA8ncQs) removed. The stored objects were [deleted on 31 December 2026](../../evidence/prediction/air-1304-r2-queue-and-run-diagnostics-deletion-2026-12-31.md). The Worker neither writes nor reads `enrichment/run-diagnostics/`: `GET /api/enrichment/status` has no `diagnostics` field, and its `recentRuns`, like `GET /api/enrichment/runs`, lists the D1 run records (`prediction_run`). A `running` row that does not hold the live runner lease is shown as `interrupted`; nothing is written. Outside D1 authority both lists are empty.
 
 **Row shape.** A listed row is the run summary, not the old diagnostic row:
 
