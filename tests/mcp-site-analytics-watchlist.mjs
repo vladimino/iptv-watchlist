@@ -129,6 +129,23 @@ const none=await query('watchlist',{groupBy:['aired'],metrics:[{op:'countKnown',
 assert.deepEqual([none.groups,none.unknown.groupBy,none.coverage.airing],[[],{aired:5},{state:'unavailable',reason:'airing_history_not_applied'}]);
 assert.equal((await query('watchlist',{filters:[{field:'aired',op:'eq',value:'no'}]})).total.n,0);
 
+// AIR-1272: rarity of the shared reader. An unfilled projection is named in coverage and refuses a filter; it never reads as no rare films.
+const unfilled=await query('watchlist',{groupBy:['rarity']});
+assert.deepEqual([unfilled.groups,unfilled.unknown.groupBy,unfilled.coverage.rarity],[[],{rarity:5},{state:'unavailable',reason:'not_filled'}]);
+const refusedRare=(await call({dataset:'watchlist',filters:[{field:'rarity',op:'eq',value:'rare'}]})).structuredContent;
+assert.deepEqual([refusedRare.error,refusedRare.message],['filter_unavailable','rarity cannot be read now: not_filled']);
+const stamp=new Date().toISOString(),covered=Array.from({length:60},(_,n)=>day(-n));
+sqlite(file,'DELETE FROM film_airing_rarity_state;DELETE FROM notification_pass;'
+ +`INSERT INTO film_airing_rarity_state (id,fill_started_at,fill_paged_at,fill_completed_at,history_since,last_success_at,maintained_published_at,strict_from_day,early_covered_days) VALUES (1,${q(stamp)},${q(stamp)},${q(stamp)},${q(day(-59))},${q(stamp)},${q(stamp)},${q(day(1))},${q(JSON.stringify(covered))});`
+ +`INSERT INTO notification_pass (id,baseline_at,last_success_at) VALUES (1,${q(stamp)},${q(stamp)});`
+ +`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day,rare_from) VALUES (${q(F(1))},${q(JSON.stringify([1,2,3,4,5,6].map(n=>day(-n))))},${q(day(-1))},${q(day(54))});`
+ +`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day,stale) VALUES (${q(F(3))},${q(JSON.stringify([day(-1)]))},${q(day(-1))},1);`
+ +`INSERT INTO film_airing_rarity (film_id,recent_days,latest_day) VALUES (${q(F(5))},${q(JSON.stringify([day(-2)]))},${q(day(-2))});`);
+const rarity=await query('watchlist',{groupBy:['rarity']});
+assert.deepEqual([by(rarity,'rarity'),rarity.unknown.groupBy,rarity.coverage.rarity],[{rare:2,not_rare:1},{rarity:2},{state:'ok',known:3}]);
+assert.deepEqual(await films('watchlist',[{field:'rarity',op:'eq',value:'rare'}]),[F(2),F(5)],'F2 is first known on air, F5 has one day');
+assert.deepEqual(await films('watchlist',[{field:'rarity',op:'ne',value:'rare'}]),[F(1)],'unknown is not not_rare');
+
 // Events not on D1: add dates are unknown; the adds dataset refuses.
 sqlite(file,'DROP TRIGGER event_authority_one_way;DROP TRIGGER event_authority_chain;');
 sqlite(file,"UPDATE event_authority SET mode='r2',generation=0,switched_at=NULL WHERE id=1;");
