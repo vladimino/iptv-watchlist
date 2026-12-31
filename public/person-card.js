@@ -20,7 +20,7 @@ const PersonCard=(()=>{
  // A summary carries the name as text; a Film credit carries it as {value}.
  function name(person){return text(person?.name?.value??person?.name)||text(person?.originalName)||'Имя неизвестно';}
  // Null for an id that has no address: a lone surrogate cannot be percent-encoded.
- function href(personId){try{return '/person/'+encodeURIComponent(String(personId));}catch{return null;}}
+ function href(personId){try{return ReturnHome.personPath(personId);}catch{return null;}}
  // License attribution under a portrait that needs it; empty otherwise. Not placed inside a card link.
  function attribution(value){
   const url=portraitUrl(value);

@@ -37,7 +37,7 @@ export function list(body){
  exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('ok'),items:each(personSummary)},'list',{next:string,total:count,programme,fallbackSort:oneOf('name')});
  assert.ok(body.items.every(item=>item.name!==null||item.originalName!==null),'the list never holds an unnamed Person');
 }
-const personHead=(value,at)=>personSummary(value,at,{latinName:nullable(string)});
+const personHead=(value,at)=>personSummary(value,at,{latinName:nullable(string),path:string});
 export function detail(body){
  if(body.verdict==='found')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,personId:string,person:personHead},'detail');
  if(body.verdict==='redirected')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,requestedId:string,personId:string,person:personHead},'detail');

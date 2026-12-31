@@ -193,7 +193,7 @@ for(const unreadOnly of [false,true]){
 
  const group={key:EVA.id,kind:'person',person:EVA,count:12,unread:12,items:[item(7,{film:{title:'<b>"x"',titleState:'resolved',year:2007},addedLater:true,also:[{kind:'find'}],find:{predictedRating:4.5}})],next:'c'};
  const html=N.groupHtml(group,{now:NOW,home:'/?q=a',unreadView:true});
- assert.match(html,/<a href="\/person\/person%3Atmdb_actor%2F1">Ева Грин<\/a>/);
+ assert.match(html,/<a href="\/person\/1">Ева Грин<\/a>/);
  assert.match(html,/Любимая персона · 12 непрочитанных</);
  assert.match(html,/Пометить группу прочитанной/);
  assert.match(html,/осталось 11/);
