@@ -91,7 +91,7 @@ function xmltvCategories(programmeXml){
 // A field the record does not carry is absent. Over the bound the description is cut first, then candidates and the other optional fields go.
 const AIRING_CONTEXT_BYTES=2048;
 const clipText=(value,max)=>value.length>max?value.slice(0,max).replace(/[\ud800-\udbff]$/,''):value;
-function airingContextJson(xml,title,candidates){
+function airingContextJson(xml,title,candidates,matchedId){
  const out={title:clipText(title,200)};
  const subTitle=field(xml,'sub-title'),description=field(xml,'desc'),categories=xmltvCategories(xml),date=field(xml,'date');
  const episodes=[...xml.matchAll(/<episode-num\b([^>]*)>([^<]*)<\/episode-num>/g)].slice(0,4).map(([,attrs,text])=>({system:clipText(attr(attrs,'system'),40)||null,value:clipText(plain(text),60)}));
@@ -100,15 +100,15 @@ function airingContextJson(xml,title,candidates){
  if(categories.length)out.categories=categories.map(value=>clipText(value,60));
  if(date)out.date=clipText(date,20);
  if(episodes.length)out.episodeNum=episodes;
- // Sorted by id, so an unchanged record gives the same text whatever order the catalog was read in.
- if(candidates.length)out.candidates=candidates.map(film=>({id:String(film.id),tmdbId:film.tmdbId?String(film.tmdbId):null,title:clipText(String(film.title||''),80),year:Number(film.year)||null})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).slice(0,8);
+ // The matched Film first, so neither the cap nor the trim drops it; the rest by id, so an unchanged record gives the same text whatever order the catalog was read in.
+ if(candidates.length)out.candidates=candidates.map(film=>({id:String(film.id),tmdbId:film.tmdbId?String(film.tmdbId):null,title:clipText(String(film.title||''),80),year:Number(film.year)||null})).sort((a,b)=>(b.id===String(matchedId))-(a.id===String(matchedId))||(a.id<b.id?-1:a.id>b.id?1:0)).slice(0,8);
  const encoder=new TextEncoder();
  for(;;){
   const json=JSON.stringify(out),over=encoder.encode(json).length-AIRING_CONTEXT_BYTES;
   if(over<=0)return json;
   if(out.description){out.description=clipText(out.description,Math.max(0,out.description.length-Math.max(16,Math.ceil(over/2))));if(!out.description)delete out.description;}
   else if(out.candidates?.length>1)out.candidates.pop();
-  else{const key=['candidates','categories','episodeNum','subTitle','date','title'].find(name=>name in out);if(!key)return '{}';delete out[key];}
+  else{const key=['categories','episodeNum','subTitle','date','candidates','title'].find(name=>name in out);if(!key)return '{}';delete out[key];}
  }
 }
 // ADR 0301 (owner decision 2026-12-25): series and show titles are not films. This rule runs only at the film-search stage
@@ -552,7 +552,7 @@ async function scanEPG(stream,watchlist,now,options={}){
  if(startAt<now+EPG_HOT_FUTURE_MS&&duration>=55&&duration<=300)rawDiscovery.add(key+'|'+(titleYear||''));const screenReason=valid.length!==1?nonFilmEPGReason(title,xml):null,serialReason=valid.length!==1&&!screenReason&&!candidates.length?serialEpisodeReason(title,serialGuard):null;if(screenReason||serialReason){if(duration>=55&&duration<=300){filteredNonMovies.add(key+'|'+(titleYear||''));if(serialReason){if(!serialFiltered.has(serialReason))serialFiltered.set(serialReason,new Set());serialFiltered.get(serialReason).add(key+'|'+(titleYear||''));}}continue;}
  if(valid.length!==1||valid[0]?.catalogOnly){if(candidates.length){if(decision.reason==='identity_collision')identityCollision++;uncertain.set(`${channelId}:${startAt}`,{title,channel,start:startAt,reason:decision.reason||(valid.length>1?'ambiguous':'insufficient_year_or_duration')});}if(duration>=55&&duration<=300&&key&&key.length>=3&&key.length<=160){const discoveryKey=key+'|'+(titleYear||''),previous=discovery.get(discoveryKey),description=field(xml,'desc'),categories=xmltvCategories(xml);if(claimSlot(channelId,startAt,'o:'+discoveryKey,title,channel)!=='new')continue;const dashStem=candidates.length?null:serialDashStem(title);if(dashStem)dashInfo.set(discoveryKey,{stem:dashStem,maxMinutes:Math.max(dashInfo.get(discoveryKey)?.maxMinutes??0,duration)});const shown={channelId,channel,start:startAt,end:endAt,epgTitle:title};showMeta.set(shown,{title:parts.title,description:description&&description!=='Нет описания'?description.slice(0,700):null,confirmedTmdbId:valid.length===1&&valid[0].catalogOnly?String(valid[0].tmdbId):null,categories});if(previous){previous.shows.push(shown);previous.airings++;previous.lastAiring=Math.max(previous.lastAiring,startAt);if(!previous.description&&description&&description!=='Нет описания')previous.description=description.slice(0,700);if(title!==previous.title&&!previous.rawTitles.includes(title)&&previous.rawTitles.length<8)previous.rawTitles.push(title);if(categories.length)previous.categories=[...new Set([...(previous.categories||[]),...categories])].slice(0,8);}else discovery.set(discoveryKey,{key:discoveryKey,confirmedTmdbId:valid.length===1&&valid[0].catalogOnly?String(valid[0].tmdbId):null,title:parts.title,rawTitles:[title],normalizedTitle:key,year:titleYear,duration:Math.round(duration),description:description&&description!=='Нет описания'?description.slice(0,700):null,categories,firstAiring:startAt,lastAiring:startAt,airings:1,shows:[shown]});}continue;}
  const f=valid[0];if(claimSlot(channelId,startAt,'f:'+f.id,title,channel)!=='new')continue;if(!matched.has(f.id))matched.set(f.id,{...f,title:/[а-яё]/i.test(title)?epgShownTitle(title):f.original,shows:[]});if(!/[а-яё]/i.test(matched.get(f.id).title)&&/[а-яё]/i.test(title))matched.get(f.id).title=epgShownTitle(title);const hint=showMatchBasis(titleYear,{key,title:parts.title,normalizedTitle:key,year:titleYear,duration:Math.round(duration),durations:[Math.round(duration)]},candidates.filter(film=>film?.tmdbId).map(film=>({tmdbId:film.tmdbId,title:film.title,original:film.original,aliases:film.aliases,year:film.year,runtime:film.runtime,trusted:film.canonicalIdentity==='tmdb:'+film.tmdbId})));matched.get(f.id).shows.push({channelId,channel,start:startAt,end:endAt,epgTitle:title,basis:hint.basis,matchReason:hint.hint?hint.reason:null});
- if(airingContext){try{airingContext.push({channelId,start:startAt,end:endAt,context:airingContextJson(xml,title,candidates)});}catch{/* best effort: the context never fails the scan */}}
+ if(airingContext){try{airingContext.push({channelId,start:startAt,end:endAt,context:airingContextJson(xml,title,candidates,f.id)});}catch{/* best effort: the context never fails the scan */}}
  }
  }
  }finally{reader.releaseLock();}

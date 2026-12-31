@@ -50,7 +50,7 @@ Owner direction of 31 December 2026: the correction is made in «Програм�
 
 ### 6. Failure
 
-18. Both tables are probed. While they are absent, nothing is offered and publication is unchanged. A press that cannot read or write them is refused whole. Publication and the completed read never fail because of this feature: unreadable answers or a failed context write are logged and skipped, and the next publication applies the answers.
+18. Both tables are probed (three with Amendment 1). While they are absent, nothing is offered and publication is unchanged. A press that cannot read or write them is refused whole. Publication and the completed read never fail because of this feature: unreadable answers or a failed context write are logged and skipped, and the next publication applies the answers.
 
 ## Alternatives considered
 
@@ -71,7 +71,7 @@ Owner direction of 31 December 2026: the correction is made in «Програм�
 
 ## Recovery and migration boundary
 
-One new numbered migration (two tables; number not reserved) whose apply needs a separate owner approval. After a code revert the next publication matches by title again; the records stay and removed history rows of past airings are not restored automatically. This ADR authorizes no production operation.
+One new numbered migration (two tables, three with Amendment 1; number not reserved) whose apply needs a separate owner approval. After a code revert the next publication matches by title again; the records stay and removed history rows of past airings are not restored automatically. This ADR authorizes no production operation.
 
 ## Evidence
 
@@ -83,3 +83,15 @@ One new numbered migration (two tables; number not reserved) whose apply needs a
 ## Follow-ups
 
 Study of the recorded presses once enough exist.
+
+## Amendment 1 (2026-12-31): the record that a Film is being added has its own table
+
+**Status:** Proposed; the owner decision is pending.
+
+Decision 10 requires that "this press added the Film" is recorded before the admission, as in ADR 0313 decision 5, so that it survives a failure between the admission and the press record. The press table is append-only and takes a row only for a finished press or undo, and the Discovery intent of ADR 0313 belongs to an observation, which an airing does not have.
+
+- The migration has a third table, `airing_press_intent`, append-only: request, answer anchor (channel and start), TMDB movie id, whether the Film is added, time.
+- A press that may add a Film writes it under the Discovery lease before the admission; if it cannot be written, nothing else is written. A repeat of the same request reads it and does not recompute it. The press record carries the same request id.
+- A new request for the same airing and movie keeps "added" from an earlier intent that has no press record, so «Отменить» can still remove the Film (the counterpart of ADR 0313 decision 7).
+- Where this record says two tables (decision 18, the migration boundary), all three are meant.
+

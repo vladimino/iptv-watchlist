@@ -1,6 +1,9 @@
 // AIR-1318 / ADR 0333 decisions 16 and 18: the EPG scan keeps the XMLTV context of title-matched showings. The Worker's own `scanEPG` and `epgSync` over a synthetic feed and a scratch
 // sqlite D1; nothing calls Cloudflare.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {webcrypto} from 'node:crypto';
 import vm from 'node:vm';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
@@ -8,7 +11,6 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerdD1} from './support/workerd-d1.mjs';
 import {writeAiringContext} from '../src/airing-context.js';
-import {scoped} from '../scripts/bundle-scope.mjs';
 
 const xmltv = time => new Date(time).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
 const HOUR = 3600000;
@@ -41,19 +43,36 @@ const stream = xml => new Response(xml).body;
   for (const row of on.airingContext) assert.ok(Buffer.byteLength(row.context) <= 2048);
   assert.deepEqual(Object.keys(bare.context), ['title', 'candidates'], 'an absent field is absent');
   // Every field at its cap with many same-title Films stays within the bound, whatever the order of the candidates.
-  const many = Array.from({length: 40}, (_, i) => ({...film, id: 'tmdb_' + (500 + i), tmdbId: '165', title: 'Очень длинное название '.repeat(8)}));
+  const many = [film, ...Array.from({length: 40}, (_, i) => ({...film, id: 'tmdb_' + (500 + i), tmdbId: '165', catalogOnly: true, title: 'Очень длинное название '.repeat(8)}))];
   const heavy = feed(programme('Heat (1995)', start, '<sub-title>' + 'ы'.repeat(900) + '</sub-title><desc>' + 'ж'.repeat(5000) + '</desc>' + Array.from({length: 8}, (_, i) => '<category>' + 'ю'.repeat(100) + i + '</category>').join('') + '<episode-num system="x">' + 'э'.repeat(200) + '</episode-num>'));
   const [first] = (await scan(stream(heavy), many, Date.now(), {airingContext: true})).airingContext;
   const [second] = (await scan(stream(heavy), [...many].reverse(), Date.now(), {airingContext: true})).airingContext;
   assert.ok(first && Buffer.byteLength(first.context) <= 2048);
   assert.equal(second.context, first.context);
+  // The matched Film leads the candidates, so neither the cap nor the trim drops it, although its id sorts last.
+  const namesakes = [...many.slice(1), {...film, id: 'zz_matched', title: 'Я'.repeat(300)}];
+  for (const xmlFeed of [heavy, feed(programme('Heat (1995)', start))]) {
+    const [row] = (await scan(stream(xmlFeed), namesakes, Date.now(), {airingContext: true})).airingContext;
+    assert.ok(Buffer.byteLength(row.context) <= 2048);
+    assert.equal(JSON.parse(row.context).candidates[0].id, 'zz_matched');
+  }
 }
 
-// The publication step: `epgSync` over a scratch D1 at version 124 (tables absent), then at 125.
+// The publication step: the built bundle's `epgSync` over a scratch D1 at version 124 (tables absent), then at 125. The bundle, not the sources, so a module missing from it fails here.
+execFileSync('node', ['build.mjs'], {stdio: 'ignore'});
+const bundle = fs.readFileSync('dist/server/index.js', 'utf8').replace(/export \{[^}]+\};/g, '').replace('export const DiscoveryContinuation=', 'globalThis.DiscoveryContinuation=').replace('export default', 'globalThis.worker=');
+// The run checkpoint of a scratch database is not cut over and this test does not look at it: the one write of the run is dropped.
+const SAVE = 'const saveJSONUnbracketed=async(env,key,value,context=undefined)=>{\n';
+assert.ok(bundle.includes(SAVE));
+const loadBundle = () => {
+  const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {...console, log() {}}});
+  vm.runInContext(bundle.replace(SAVE, SAVE + " if(key==='sync.json')return;\n"), context);
+  // The scratch database has no published generation or Discovery ledger: the programme and catalog reads take the R2 fixtures.
+  vm.runInContext('DiscoveryAuthority.routeRead=async()=>({handled:false});PublishedEpg.currentGeneration=async()=>null;PublishedEpg.readDocumentAt=async()=>null;', context);
+  return context;
+};
 async function sync(file, xml, {fail = null} = {}) {
-  const context = loadWorker();
-  // The module as the bundle scopes it: the harness loads only the Worker's own plain sources.
-  vm.runInContext(scoped('src/airing-context.js', 'AiringContext') + ';globalThis.AiringContext=AiringContext;', context);
+  const context = loadBundle();
   const lines = []; context.console.log = line => lines.push(String(line));
   context.fetch = async url => String(url) === 'https://epg.test/guide.xml' ? new Response(xml) : new Response('', {status: 404});
   const bucket = new MemoryBucket();
@@ -61,7 +80,6 @@ async function sync(file, xml, {fail = null} = {}) {
   await seed('programme.json', {runId: 'old-run', updatedAt: '2026-11-02T00:00:00.000Z', films: [], stats: {epgEnd: start}});
   await seed('watchlist.json', {updatedAt: '2026-11-01T00:00:00.000Z', films: [film]});
   context.sealedPublishAvailable = async () => false;
-  context.PublishedEpg = {async currentGeneration() { return null; }, async readDocumentAt() { return null; }};
   let published = null;
   context.publishGenerationWithLedger = async (env, runId, holder, meta, pending) => { published = pending['programme.json']; return {authoritative: false, mirrored: false}; };
   for (const name of ['queueCommittedDiscovery', 'persistScan', 'persistEvents', 'copyEpgGeneration', 'refreshPredictionQueue']) context[name] = async () => {};
@@ -124,7 +142,14 @@ const rows = file => sql(file, 'SELECT channel_id AS c, start_ms AS s, end_ms AS
 {
   const file = migrated(125);
   const out = await sync(file, xml, {fail: text => text.replace('INTO airing_context', 'INTO airing_context_missing')});
-  assert.deepEqual(out.events.map(event => event.event), ['airing_context_write_failed']);
+  assert.deepEqual(out.events.map(({event, part}) => ({event, part})), [{event: 'airing_context_write_failed', part: 'upsert'}]);
   assert.equal(rows(file).length, 0);
+}
+// A failed upsert does not stop the expiry.
+{
+  const file = migrated(125);
+  sql(file, `INSERT INTO airing_context VALUES ('old',1,${Date.now() - 73 * HOUR},'{}')`);
+  await sync(file, xml, {fail: text => text.replace('INSERT INTO airing_context', 'INSERT INTO airing_context_missing')});
+  assert.deepEqual(rows(file), []);
 }
 console.log('airing context: bounded capture of title-matched showings, inert without migration 0125, changed rows only, expiry, a failed write never fails the publication');

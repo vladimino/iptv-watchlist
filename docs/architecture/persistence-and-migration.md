@@ -152,7 +152,7 @@ The Film metadata domain owns the release date and status of a Film in `film_rel
 
 ## Airing correction record and context (schema 0125, not applied)
 
-The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` will be the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) and has no writer yet. Both are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied), applied only after 0124 and under its own owner approval.
+The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` will be the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) and `airing_press_intent` the append-only record of a Film about to be added by one; neither has a writer yet. All three are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied), applied only after 0124 and under its own owner approval.
 
 ## Retired v1 show tables (schema 0121)
 

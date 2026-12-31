@@ -1,14 +1,23 @@
-# Apply migration 0125 (airing correction record and context)
+# Apply migration 0125 (airing correction record, intent and context)
 
 **Status: not applied.** The Product Owner assigned number 0125 on 31 December 2026. The assignment, a merge and a deploy are not an apply: the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
 - Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 124 ([0124](v1-prediction-tables-retirement-0124-apply.md), applied 31 December 2026: [evidence](../evidence/d1-migration/air-893-0124-apply-2026-12-31.md)). The pull request of this file must not merge before its acceptance.
-- File [`migrations/0125_airing_correction.sql`](../../migrations/0125_airing_correction.sql): SHA-256 `dcf9f6d0336cf9d56499b2c8e4c9c58af2b41862d746970a0dbde078b7758377`, git blob `96efc77378c344bc0f968f52a20ed845482a1ef2`.
-- The guard, two new STRICT tables, one index, three triggers and the version raise. No existing object or row is touched. Apply the whole file as one batch; never statement by statement.
-- Accountable Controller and execution actor: the Controller of the stream that delivers this file.
-- Risk class: additive. The deployed code probes for both tables and does nothing while they are absent, so it may be deployed before the apply.
+- File [`migrations/0125_airing_correction.sql`](../../migrations/0125_airing_correction.sql): SHA-256 `cbd5824d15aea49215c7aca1f27474af53ba7c0477b9b9bef069527213196bdf`, git blob `cb18447d9df35437f68763cdb36607e10c78509c`.
+- The guard, three new STRICT tables, two indexes, six triggers and the version raise (expected write set below). Apply the whole file as one batch; never statement by statement.
+- Execution actor: the coordinating Claude Code session of the AIR-1318 delivery stream, after the owner GO; an explicit owner assignment of another actor replaces it.
+- Accountable Controller: the Controller of that stream, who accepts the readback independently of the session that ran the apply.
+- Risk class: additive. The deployed code probes for all three tables and does nothing while they are absent, so it may be deployed before the apply.
+
+## Expected write set
+
+- New tables, empty: `airing_press`, `airing_press_intent`, `airing_context`.
+- New indexes: `airing_press_by_end`, `airing_press_intent_by_airing`, and the automatic indexes of `airing_press` (`request_id`, `undoes_seq`).
+- New triggers: `airing_press_no_update`, `airing_press_no_delete`, `airing_press_no_replace`, `airing_press_intent_no_update`, `airing_press_intent_no_delete`, `airing_press_intent_no_replace`.
+- One existing row changes: `schema_contract` id 1 (`version` 124 to 125, `note`).
+- Nothing else: no other object or row is created, changed or deleted, no R2 object.
 
 ## Precheck (read only)
 
@@ -31,14 +40,14 @@ One attempt. A failed, lost or ambiguous answer stops the operation: run the pre
 
 ```sql
 SELECT id, version, note FROM schema_contract;
-SELECT type, name FROM sqlite_master WHERE tbl_name IN ('airing_press','airing_context') ORDER BY type, name;
-SELECT (SELECT COUNT(*) FROM airing_press) AS airing_press, (SELECT COUNT(*) FROM airing_context) AS airing_context;
+SELECT type, name FROM sqlite_master WHERE tbl_name IN ('airing_press','airing_press_intent','airing_context') ORDER BY type, name;
+SELECT (SELECT COUNT(*) FROM airing_press) AS airing_press, (SELECT COUNT(*) FROM airing_press_intent) AS airing_press_intent, (SELECT COUNT(*) FROM airing_context) AS airing_context;
 ```
 
-Expected: `version` 125; the two tables, the `airing_press` indexes and its three triggers; zero press rows. Context rows appear with the next natural EPG sync (log `airing_context_write`); do not start one for this. Record the bookmark and times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied) and add dated evidence.
+Expected: `version` 125; the three tables, the indexes and triggers of the write set; zero press and intent rows. Context rows appear with the next natural EPG sync (log `airing_context_write`); do not start one for this. Record the bookmark and times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied) and add dated evidence.
 
 ## Recovery
 
-A refused or failed batch leaves version 124 and all objects: find the cause first. After a successful apply a code revert leaves two unused tables; the context writer stops with the code.
+A refused or failed batch leaves version 124 and all objects: find the cause first. After a successful apply a code revert leaves three unused tables; the context writer stops with the code.
 
 Offline proof: `tests/migration-0125-airing-correction.mjs`, `tests/airing-context.mjs`.
