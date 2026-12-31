@@ -995,7 +995,7 @@ const decoy=catalogFilm('tmdb_99',99,{title:'Только в R2'});
 const catalogLease=await Authority.acquireLease(httpEnv,{programmeRunId:RUN});
 await Authority.replaceCatalog(httpEnv,{[d1Film.id]:d1Film,[tvFilm.id]:tvFilm}, {lease:catalogLease.lease});
 await Authority.releaseLease(httpEnv,catalogLease.lease);
-const prediction={predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:2};
+const prediction={predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:2,predictionPromptVersion:3};
 const catalogIndexed={prediction,fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:2,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}}};
 await httpBucket.put('epg/generations/'+RUN+'/programme.json',JSON.stringify({runId:RUN,updatedAt:new Date(catalogNow).toISOString(),watchlistCount:0,films:[],stats:{}}));
 await httpBucket.put('epg/generations/'+RUN+'/discovered-films.json',JSON.stringify({[decoy.id]:decoy}));

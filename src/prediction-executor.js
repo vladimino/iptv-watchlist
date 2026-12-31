@@ -156,7 +156,9 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  // the target leaves every profile text, the published one and a draft alike
  const forTarget=source=>scrubTarget({...source,anchorFilms:withoutTarget(source?.anchorFilms,metadata,filmId)},names);
  const body=forTarget(profile.body);
- const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
+ // AIR-1285: what the facts call noted about the making of the Film, scrubbed again (stored research may predate a pattern); an empty list is left out
+ const observations=Object.fromEntries(Object.entries(withoutPublicOpinion({strengths:facts.strengths,risks:facts.risks})).filter(([,items])=>items.length));
+ const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...observations,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
  const messagesFor=profileBody=>[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(profileBody)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],usable=candidate=>Number.isFinite(Number(candidate.predictedRating));
  const messages=messagesFor(body);
  const answer=await ask(env,now,alive,messages,usable,1800,patient,serial);

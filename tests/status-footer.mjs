@@ -21,7 +21,7 @@ const context=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
 
 installViewIndexFixture(context);
-const current=id=>({fingerprintHash:'fp-'+id,impactFeatures:{fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,fingerprintPromptVersion:1},prediction:{tasteProfileVersion:7,tasteProfileHash:'profile-7',fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,predictionPromptVersion:2}});
+const current=id=>({fingerprintHash:'fp-'+id,impactFeatures:{fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,fingerprintPromptVersion:1},prediction:{tasteProfileVersion:7,tasteProfileHash:'profile-7',fingerprintHash:'fp-'+id,fingerprintSchemaVersion:2,predictionPromptVersion:3}});
 // AIR-892: no route of the Worker reads the queue document any more (the footer-memory, footer-resilience and computed-diagnostics tests hold that). This file tests the judgement and the texts
 // built from queue facts, so the facts are handed to the footer's one loader here.
 context.footerQueueLoad=async()=>({computed:false,raw:records.get('enrichment/prediction-queue.json')??null});

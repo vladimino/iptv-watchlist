@@ -20,14 +20,16 @@ function moodDiagnostics(index){const fold=moodDiagnosticsFold();for(const item 
 // Independent R2 namespace: no enrichment write touches programme, watchlist or sync.
 const FINGERPRINT_SCHEMA_VERSION=2;
 const FINGERPRINT_PROMPT_VERSION=1;
-const PREDICTION_PROMPT_VERSION=2;
+const PREDICTION_PROMPT_VERSION=3;
 // ADR-0035 section 3: the append-only transition registry, one contiguous chain per axis from version 1. A version constant
 // above changes only together with its declaration here.
 const FINGERPRINT_TRANSITIONS=[
  // ADR 0324: three plot mechanics; `global`, so every schema 1 fingerprint is generated again.
  {transitionSchemaVersion:1,axis:'fingerprint_schema',from:1,to:2,scope:'global',changes:[{kind:'value_added',field:'plotMechanics',values:['world_discovery','causal_mosaic','hidden_design']}],selectors:[]},
  // The Worker executor's prompt showed placeholder values that the model copied into saved predictions; `global`, fingerprints are kept.
- {transitionSchemaVersion:1,axis:'prediction_prompt',from:1,to:2,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]}
+ {transitionSchemaVersion:1,axis:'prediction_prompt',from:1,to:2,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]},
+ // AIR-1285: the executor's prediction call also reads the strengths and risks of the stored facts; `global`, fingerprints and research are kept.
+ {transitionSchemaVersion:1,axis:'prediction_prompt',from:2,to:3,scope:'global',changes:[{kind:'prompt_revised'}],selectors:[]}
 ];
 // The fingerprint vocabulary of schema version 1, frozen: the base the evaluator derives every later schema from by applying
 // the registry. MECHANICS, EXECUTION, GENERAL_EXECUTION and PROFILE_GENRE_DOMAINS below stay the live contract of the

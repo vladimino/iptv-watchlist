@@ -80,8 +80,8 @@ export async function relational(file,filmId,{rating=4,content='c1',conflict=fal
  sqlite(file,"INSERT OR IGNORE INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{\"runId\":\"seed-run\",\"epoch\":1,\"submitGate\":{\"token\":\"tok\"}}')");
  const repo=R.createFilmPredictionRepository(d1Standin(file));
  const g={runId:SEED_RUN,inputDigest:'d-'+content+'-'+filmId,discriminator:0,...R.fingerprintIdentityOf({content,kind:'fixture',plotMechanics:['twist:'+content],fingerprintSchemaVersion:2}),schemaVersion:2,promptVersion:1,produced:'generated',generatedAt:T};
- const payload={filmId,predictedRating:rating,probability4Plus:0.6,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:HX('profile'),fingerprintHash:g.fingerprintHash,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:2,runId:SEED_RUN,generatedAt:T};
- const version={versionId:R.versionIdOf(payload),payloadJson:canonicalJson(payload),predictedRating:rating,probability4Plus:0.6,confidence:'medium',profileVersion:1,profileHash:HX('profile'),predictionPromptVersion:2,runId:SEED_RUN,generatedAt:T};
+ const payload={filmId,predictedRating:rating,probability4Plus:0.6,confidence:'medium',tasteProfileVersion:1,tasteProfileHash:HX('profile'),fingerprintHash:g.fingerprintHash,fingerprintSchemaVersion:2,fingerprintPromptVersion:1,predictionPromptVersion:3,runId:SEED_RUN,generatedAt:T};
+ const version={versionId:R.versionIdOf(payload),payloadJson:canonicalJson(payload),predictedRating:rating,probability4Plus:0.6,confidence:'medium',profileVersion:1,profileHash:HX('profile'),predictionPromptVersion:3,runId:SEED_RUN,generatedAt:T};
  const fence={control:{},lease:{runId:SEED_RUN,epoch:1,token:'tok'}};
  const result=await repo.commitVersion({filmId,expected:{state:'absent'},version,generation:g,basis:basis('v:'+content),generationBasis:basis('g:'+content),fence});
  if(!result.ok)throw new Error('seed commit refused: '+JSON.stringify(result));
