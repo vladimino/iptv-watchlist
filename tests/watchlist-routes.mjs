@@ -1102,8 +1102,8 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const legacyFinds=await measureRoute(legacyMade,'/api/catalog/available');
  const together=await Promise.all([canonicalMade,legacyMade].flatMap(made=>['/api/programme','/api/watchlist','/api/catalog/available'].map(pathname=>measureRoute(made,pathname))));
  const expected=[member('w1','Hot Film'),...Array.from({length:cohortSize},(_,i)=>member('c'+i,'Cohort '+i)),member('new1','New Film')].map(film=>film.id);
- const canonicalCast={directors:[{id:'d0',name:'Режиссёр 0',holder:'person:d0',original:'Режиссёр 0'}],actors:[{id:'a0',name:'Актёр 0',holder:'person:a0',original:'Актёр 0'}]};
- const laterCast={directors:[{id:'d1',name:'Режиссёр 1',holder:'person:d1',original:'Режиссёр 1'}],actors:[{id:'a1',name:'Актёр 1',holder:'person:a1',original:'Актёр 1'}]};
+ const canonicalCast={directors:[{id:'d0',name:'Режиссёр 0',holder:'person:d0',original:'Режиссёр 0',path:'/person/person%3Ad0'}],actors:[{id:'a0',name:'Актёр 0',holder:'person:a0',original:'Актёр 0',path:'/person/person%3Aa0'}]};
+ const laterCast={directors:[{id:'d1',name:'Режиссёр 1',holder:'person:d1',original:'Режиссёр 1',path:'/person/person%3Ad1'}],actors:[{id:'a1',name:'Актёр 1',holder:'person:a1',original:'Актёр 1',path:'/person/person%3Aa1'}]};
  const storedEarly={directors:[{id:'stored-d0',name:'Stored director 0'}],actors:[{id:'stored-a0',name:'Stored actor 0'}]};
  const storedLate={directors:[{id:'stored-d1',name:'Stored director 1'}],actors:[{id:'stored-a1',name:'Stored actor 1'}]};
  const storedOffer={directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}]};
