@@ -24,7 +24,7 @@ const priceOf=(model,usage)=>{
  const input=Number(usage?.prompt_tokens??NaN),output=Number(usage?.completion_tokens??NaN);
  return Number.isFinite(input)&&Number.isFinite(output)?{known:true,usd:(input*price.input+output*price.output)/1e6}:{known:false,usd:null};
 };
-export const FIRST_MONTH_LIMIT_USD=50,MONTH_LIMIT_USD=20;
+export const FIRST_RUN_LIMIT_USD=50,FIRST_RUN_MONTHS=2,MONTH_LIMIT_USD=20;
 // A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
 // Films computed at once. Their D1 writes and heartbeats still go one at a time, and their results go to the submit as one batch.
@@ -85,7 +85,9 @@ const PAUSE_STOPS=new Set(['background_paused','pause_unreadable']);
 // Any other value bounds, so a mistyped variable never spends on the whole catalog.
 export const executorScope=env=>[undefined,null,'','all'].includes(env?.PREDICTION_EXECUTOR_SCOPE)?null:'watchlist';
 export const executorMode=env=>env?.PREDICTION_EXECUTOR==='on'||env?.PREDICTION_EXECUTOR==='shadow'?env.PREDICTION_EXECUTOR:'off';
-const limitOf=spend=>spend.firstMonth===null||spend.firstMonth===spend.month?FIRST_MONTH_LIMIT_USD:MONTH_LIMIT_USD;
+// The budget of the first full-catalog run covers the first two calendar months of the ledger (December 2026 and January 2027).
+const monthIndex=month=>Number(month.slice(0,4))*12+Number(month.slice(5,7));
+const limitOf=spend=>spend.firstMonth===null||monthIndex(spend.month)-monthIndex(spend.firstMonth)<FIRST_RUN_MONTHS?FIRST_RUN_LIMIT_USD:MONTH_LIMIT_USD;
 export async function spendState(env,now){
  const spend=await readSpend(env,now);
  if(!spend)return {allowed:false,reason:'schema_missing'};
