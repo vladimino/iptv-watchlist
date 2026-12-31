@@ -26,10 +26,14 @@ export const NAME_LINK_BACKLOG_ATTEMPTS=3;
 // the size of one read of Films, not a bound of the run: the cursor is stored after each
 const PAGE=100;
 
+// The message of a failed run for the log: quoted values, ids of People and Films and URLs are removed (no personal data), then it is truncated.
+export const failureMessage=error=>String(error?.message??error??'').replace(/'[^']*'|"[^"]*"|\b(?:person|film):[^\s,;)\]]+|https?:\/\/\S+/g,'?').slice(0,200);
+
 export const nameLinkBacklogMode=env=>(['preview','on'].includes(env?.PERSON_NAME_LINK_ENGLISH)?env.PERSON_NAME_LINK_ENGLISH:'off');
 
 const FILM_SQL='SELECT id FROM film WHERE id>? ORDER BY id LIMIT ?';
-const HELD_TMDB="EXISTS (SELECT 1 FROM person_record m WHERE m.person_id=c.person_id AND m.record_id GLOB 'person:tmdb_*') OR EXISTS (SELECT 1 FROM person_record m JOIN person_record_external_id e ON e.record_id=m.record_id WHERE m.person_id=c.person_id AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0)";
+// CROSS JOIN and `+e.scheme` keep the Person's records as the outer loop: without statistics (D1 has none) SQLite took the key index on `scheme` alone and read every `tmdb_person` id once per credit, which failed every run in production.
+const HELD_TMDB="EXISTS (SELECT 1 FROM person_record m WHERE m.person_id=c.person_id AND m.record_id GLOB 'person:tmdb_*') OR EXISTS (SELECT 1 FROM person_record m CROSS JOIN person_record_external_id e ON e.record_id=m.record_id WHERE m.person_id=c.person_id AND +e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0)";
 const CREDITS_SQL='SELECT c.film_id AS film_id,c.record_id AS record_id,c.role AS role,c.person_id AS person_id,CASE WHEN '+HELD_TMDB+" THEN 0 ELSE 1 END AS unlinked FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value WHERE c.record_id GLOB 'person:actor/*' OR c.record_id GLOB 'person:director/*'";
 const NAMES_SQL="SELECT DISTINCT a.record_id AS record_id,a.value AS value FROM json_each(?) j CROSS JOIN person_record_alias a ON a.record_id=j.value AND a.kind='name' AND a.source IN ('letterboxd','legacy')";
 const ANCHOR_SQL="SELECT e.film_id AS film_id,e.value AS value FROM json_each(?) j CROSS JOIN film_external_id e ON e.film_id=j.value WHERE e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0";

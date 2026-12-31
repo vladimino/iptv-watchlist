@@ -1,0 +1,88 @@
+// AIR-1311: the query plans of the name link backlog, of the link's dismissal and TMDB-id checks and of «Возможные дубли», on the migrated schema without ANALYZE statistics, as D1 has none.
+// The first backlog query read every `tmdb_person` id once per stored credit (`person_record_external_id_by_key (scheme=?)`), and every production run failed.
+// Every statement the real code sends is captured and explained. Offline: the real migration chain and writers. No Cloudflare, TMDB or production.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {migrated} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {reindex, exec} from './support/person-search-fixture.mjs';
+import {duplicatesWorld} from './support/person-duplicates-fixture.mjs';
+import {mutateFilm, mutatePerson} from '../src/canonical-mutations.js';
+import {readAdminLivePersonDuplicates} from '../src/admin-live-reader.js';
+import {advanceNameLinkBacklog, failureMessage} from '../src/person-name-link-backlog.js';
+
+const AT = '2026-12-22T10:00:00.000Z';
+const chain = migrated();
+let copies = 0;
+const seen = new Set();
+const hooks = {onQuery: text => { seen.add(text); }, onBatch: async statements => { for (const item of statements) seen.add(item.text); }};
+const JL = 'person:actor/jet-li', JT = 'person:tmdb_actor/1336', NAMESAKE = 'person:tmdb_actor/999';
+
+// One Letterboxd credit to link on a movie (or TV) Film, its TMDB record elsewhere, and a namesake with another TMDB id.
+async function world(scheme) {
+  const file = chain.replace(/\.sqlite$/, '-bp' + (copies++) + '.sqlite');
+  fs.copyFileSync(chain, file);
+  exec(file, `
+    UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+    UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+    UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;
+    UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;
+    INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',1,'tmdb:79','A','${AT}'),('film:b',1,'tmdb:5','B','${AT}');
+    INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:a','${scheme}','79',1,0),('film:b','tmdb','5',1,0);`);
+  const env = {DB: d1Standin(file)};
+  for (const [id, name] of [[JL, 'Jet Li'], [JT, 'Li Lianjie'], [NAMESAKE, 'Jet Li']]) await mutatePerson(env, {id, expectedRevision: 0, at: AT, person: {contractVersion: 1, roleId: id.slice(7), aliases: [{kind: 'name', value: name}]}});
+  let revision = 0;
+  for (const [film, identity, people] of [['film:a', 'tmdb:79', [JL]], ['film:b', 'tmdb:5', [JT, NAMESAKE]]]) {
+    revision = Number(env.DB.sql(`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='${film}'),0) AS n`)[0].n);
+    await mutateFilm(env, {id: film, expectedRevision: revision, at: AT, film: {contractVersion: 1, canonicalIdentity: identity, originalTitle: 'F', externalIds: [], aliases: []}, credits: {upsert: people.map(personId => ({personId, role: 'actor'}))}});
+  }
+  await reindex(file, [JL, JT, NAMESAKE]);
+  exec(file, "INSERT OR REPLACE INTO person_search_state (id,state) VALUES (1,'open');");
+  return file;
+}
+
+const cast = [{id: 1336, name: 'Jet Li', original_name: '李连杰', order: 0, roles: [{character: 'x'}]}];
+const tmdb = async url => new Response(JSON.stringify(String(url).includes('/tv/') ? {id: 79, aggregate_credits: {cast, crew: []}, credits: {cast, crew: []}} : {id: 79, cast, crew: []}), {status: 200, headers: {'content-type': 'application/json'}});
+const log = console.log;
+console.log = () => {};
+try {
+  for (const scheme of ['tmdb', 'tmdb_tv']) {
+    const file = await world(scheme);
+    for (const mode of ['preview', 'on']) {
+      const out = await advanceNameLinkBacklog({DB: d1Standin(file, hooks), PERSON_NAME_LINK_ENGLISH: mode}, {now: Date.parse(AT), fetchImpl: tmdb});
+      assert.equal(out.state, 'done', scheme + ' ' + mode);
+    }
+  }
+} finally { console.log = log; }
+const duplicates = await readAdminLivePersonDuplicates({DB: d1Standin(await duplicatesWorld(), hooks)});
+assert.ok(duplicates.pairs.length, 'the duplicates queue read its facts');
+
+// the statements the plans are about were really captured
+const statements = [...seen].filter(text => !/^\s*PRAGMA/i.test(text));
+for (const [what, part] of [['the backlog credits', 'AS unlinked FROM json_each'], ['the TMDB ids of the namesakes', 'SELECT r.person_id AS person_id,e.value AS value FROM json_each'],
+  ['the TV anchor', "scheme='tmdb_tv' AND trusted=1"], ['the holders of a TMDB id', 'SELECT e.value,r.person_id FROM person_record_external_id'],
+  ['the dismissals read', 'CROSS JOIN person_duplicate_dismissal'], ['the dismissal guard of the merge', 'FROM person_duplicate_dismissal d JOIN json_each'],
+  ['the TMDB id guard of the merge', "AND scheme='tmdb_person' AND trusted=1 AND conflicting=0 AND value<>"], ['the duplicate facts', 'e.conflicting AS conflicting FROM json_each']]) {
+  assert.ok(statements.some(text => text.includes(part)), 'captured: ' + what);
+}
+
+// Allowed scans: bound lists, materialized results, the catalog, the one-row probes of the search index, and `s`, the owner's few TMDB retirement decisions.
+const SCAN_OK = /^SCAN (?:\S+ VIRTUAL TABLE INDEX|(?:\d+ )?CONSTANT ROWS?|\(subquery-\d+\)|a$|kf$|s$|sqlite_master$|person_search_(?:term|sort) USING COVERING INDEX)/;
+const schema = migrated();
+const planOf = text => {
+  const result = sqliteSync(['-bail', schema], {input: 'EXPLAIN QUERY PLAN ' + text + ';', encoding: 'utf8', maxBuffer: 1 << 26});
+  assert.equal(result.status, 0, result.stderr);
+  return String(result.stdout).split('\n').map(line => line.replace(/^[|`\-\s]+/, '').trim()).filter(line => line && line !== 'QUERY PLAN');
+};
+for (const text of statements) {
+  for (const line of planOf(text)) {
+    assert.ok(!/\(scheme=\?\)/.test(line), 'an index is searched by a scheme alone: ' + line + '\n' + text);
+    assert.ok(!line.startsWith('SCAN ') || SCAN_OK.test(line), 'a full scan: ' + line + '\n' + text);
+  }
+}
+
+assert.equal(failureMessage(new Error("D1_ERROR: D1 DB exceeded its CPU time limit and was reset.")), 'D1_ERROR: D1 DB exceeded its CPU time limit and was reset.');
+assert.equal(failureMessage(new Error("bad 'Jet Li' for person:actor/jet-li, film:a at https://x.test/y?z")), 'bad ? for ?, ? at ?');
+assert.equal(failureMessage(new Error('x'.repeat(500))).length, 200);
+console.log('person name link backlog plans: ok');
