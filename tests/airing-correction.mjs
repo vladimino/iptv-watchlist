@@ -25,7 +25,7 @@ vm.runInContext(bundle, context);
 const scope = name => vm.runInContext(name, context);
 const PublishedEpg = scope('PublishedEpg'), Correction = scope('AiringCorrection');
 const bucket = new MemoryBucket();
-const envOf = file => ({DB: d1Standin(file), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket});
+const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket});
 
 // ---- the world ----
 const FILMS = {A: ['lidA', '101', 'Heat', 1995], B: ['lidB', '102', 'Heat', 2020], C: ['lidC', '103', 'Ronin', 1998]};
@@ -64,8 +64,8 @@ const presses = file => sql(file, 'SELECT * FROM airing_press ORDER BY seq');
 // The owner's requests through the Worker's own route.
 let requests = 0;
 const ORIGIN = 'https://iptv.test';
-async function post(file, body, {origin = ORIGIN} = {}) {
-  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}), envOf(file), {waitUntil() {}});
+async function post(file, body, {origin = ORIGIN, onBatch = null} = {}) {
+  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}), envOf(file, {onBatch}), {waitUntil() {}});
   return {status: response.status, body: await response.json()};
 }
 const requestId = () => 'request-' + String(++requests).padStart(4, '0');
@@ -125,6 +125,7 @@ const sealed = async (file, run) => (await PublishedEpg.readCompletedProgramme(e
   // A retry of the same press appends nothing; the same request id for another airing is refused.
   assert.deepEqual(await detach(file, 'A', 'c1', 2, 'request-first'), answered);
   assert.equal((await detach(file, 'A', 'c2', 2, 'request-first')).body.code, 'request_conflict');
+  assert.equal((await detach(file, 'C', 'c1', 2, 'request-first')).body.code, 'request_conflict', 'the same request for another Film');
   assert.equal(presses(file).length, 1);
 
   // A past airing leaves the history too, and the undo returns it.
@@ -203,6 +204,64 @@ const sealed = async (file, run) => (await PublishedEpg.readCompletedProgramme(e
   assert.equal((await sealed(file, 'r5')).length, 1);
 }
 
+// ---- a member whose only showing is detached stays in the programme ----
+{
+  const file = world(); previous = null;
+  await publish(file, 'r1', [slot('A', 'c1', 2), slot('C', 'c3', 3, 'Ronin')]);
+  assert.equal((await detach(file, 'A', 'c1', 2)).status, 200);
+  const programme = await PublishedEpg.readCompletedProgramme(envOf(file), 'r1');
+  assert.deepEqual([...programme.films.map(film => [film.id, film.shows.length])], [['lidA', 0], ['lidC', 1]].map(x => x));
+  assert.equal(programme.films[0].availableUntil, null);
+}
+
+// ---- an undo between a read and its batch ----
+{
+  const file = world(); previous = null;
+  await publish(file, 'r1', [slot('A', 'c1', -5), slot('C', 'c3', 3, 'Ronin')], {publishedAt: -1});
+  await publish(file, 'r2', [slot('A', 'c1', -5), slot('C', 'c3', 3, 'Ronin')], {publishedAt: 0});
+  const pressed = await detach(file, 'A', 'c1', -5);
+  assert.deepEqual(history(file), []);
+  // The publication read the answer, then the owner undid it: neither the new run nor the history loses the airing.
+  const plan = Correction.planPublication;
+  Correction.planPublication = async (...args) => {
+    const out = await plan(...args);
+    Correction.planPublication = plan;
+    assert.equal(out.statements.length > 0, true);
+    assert.equal((await undo(file, pressed.body.press)).status, 200);
+    return out;
+  };
+  await publish(file, 'r3', [slot('A', 'c1', -5), slot('C', 'c3', 3, 'Ronin')], {publishedAt: 0.1});
+  assert.deepEqual(shows(file, 'r3'), [['c1', -5, 'lidA'], ['c3', 3, 'lidC']]);
+  assert.deepEqual(history(file), [['c1', -5, 'lidA']]);
+
+  // The same for the catch-up: an answer is live and its row is still there, and the undo lands before the batch.
+  const again = await detach(file, 'A', 'c1', -5);
+  sql(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_tmdb) VALUES ('r3','lidA','c1',${at(-5)},${at(-3)},'C1','Heat (1995)','title_year','101')`);
+  let undone = null;
+  await Correction.catchUp(envOf(file, {onBatch: async () => { undone ??= await undo(file, again.body.press); }}).DB);
+  assert.equal(undone.status, 200);
+  assert.ok(shows(file, 'r3').some(s => s[1] === -5), 'the undone airing is not deleted');
+}
+
+// ---- the press commits only while the run still holds the addressed row ----
+{
+  const file = world(); previous = null;
+  await publish(file, 'r1', [slot('A', 'c1', 2)], {publishedAt: -1});
+  let moved = 0;
+  const gone = await post(file, {action: 'detach', requestId: requestId(), channelId: 'c1', startMs: at(2), filmId: filmId('A')},
+    {onBatch: async () => { if (!moved++) sql(file, 'DELETE FROM published_epg_show'); }});
+  assert.deepEqual([moved, gone.status, gone.body.code, presses(file).length], [1, 409, 'airing_gone', 0], 'the row left between the read and the batch');
+  // Another publication between the read and the batch: the press is read again and applied to the new run.
+  previous = null;
+  const other = world();
+  await publish(other, 'r1', [slot('A', 'c1', 2)], {publishedAt: -1});
+  let published = 0;
+  const moving = await post(other, {action: 'detach', requestId: requestId(), channelId: 'c1', startMs: at(2), filmId: filmId('A')},
+    {onBatch: async () => { if (!published++) await publish(other, 'r2', [slot('A', 'c1', 2)], {publishedAt: 0}); }});
+  assert.deepEqual([moving.status, published, presses(other).length], [200, 2, 1], 'the first batch was refused whole');
+  assert.deepEqual([shows(other, 'r1'), shows(other, 'r2')], [[], []]);
+}
+
 // ---- without the tables of migration 0125 nothing is offered and publication is unchanged ----
 {
   const file = world(124); previous = null;
@@ -229,6 +288,23 @@ const sealed = async (file, run) => (await PublishedEpg.readCompletedProgramme(e
   const out = await Discovery.assignObservationSlots(env, {observationKey: item.key, programmeRunId: 'r1'});
   assert.deepEqual([out.outcomes.assigned, out.outcomes.slot_taken], [1, 1], JSON.stringify(out));
   assert.deepEqual(shows(file, 'r1'), [['c2', 2, 'tmdb_101']]);
+  // The replay, the other writer of assigned rows, leaves the detached airing free too.
+  sql(file, 'DELETE FROM published_epg_show');
+  const replayed = await Discovery.replayUnassignedSlots(env, {programmeRunId: 'r1'});
+  assert.deepEqual([replayed.outcomes.assigned, replayed.outcomes.guard_skipped], [1, 1], JSON.stringify(replayed));
+  assert.deepEqual(shows(file, 'r1'), [['c2', 2, 'tmdb_101']]);
+  // A press that lands between the check and the insert holds too, for the replay and for the attachment.
+  const guardReplay = Correction.discoveryGuard;
+  Correction.discoveryGuard = async (...args) => {
+    const answered = await guardReplay(...args);
+    Correction.discoveryGuard = guardReplay;
+    sql(file, "INSERT INTO airing_press (request_id,kind,pressed_at,channel_id,start_ms,end_ms,anchor_start_ms,epg_title,basis,refused_film_key) VALUES ('late-replay','detach','" + AT + "','c9',0,1,0,'x','title_year','k')");
+    return answered;
+  };
+  sql(file, 'DELETE FROM published_epg_show');
+  const late = await Discovery.replayUnassignedSlots(env, {programmeRunId: 'r1'});
+  assert.equal(late.outcomes.assigned, 0, JSON.stringify(late));
+  assert.deepEqual(shows(file, 'r1'), []);
   // A press that lands between the check and the insert holds too.
   const guard = Correction.discoveryGuard;
   Correction.discoveryGuard = async (...args) => {

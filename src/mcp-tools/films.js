@@ -97,13 +97,21 @@ async function filmography(args,{env}){
 }
 
 mcpPublish('/mcp/site',{instructions:'Films, Persons and taste: find an id with film_search or person_search first. Lists are paged: pass `next` (film_history: page.nextCursor) back as cursor. An unknown or unavailable fact is not zero, not watched and not unwatched.',tools:[
- tool('film_search','Search films','Search every known film by title or id (original, alternative, TMDB, Letterboxd), one result per film, or browse with filters. Paged by cursor, limit 1-50.',schema({
+ tool('film_search','Search films','Search every known film by title or id (original, alternative, TMDB, Letterboxd), one result per film, or browse with filters. rare=true keeps «rare guests» (at most 5 known airing days in 60) with a current or upcoming show; refused while unavailable. Paged by cursor, limit 1-50.',schema({
   q:str(200,'Title or id; omit to browse.'),limit:int(1,50,'Page size, default 25.'),cursor:str(2000,'`next` of the previous page.'),sort:oneOf(['relevance','alphabetical','recent','availability'],'Order.'),direction:oneOf(['asc','desc'],'Order direction.'),
   watchlist:bool('Watchlist members or non-members.'),watched:bool('Watched or proven not watched.'),rated:bool('Rated or proven not rated.'),ratingMin:{type:'number',minimum:0.5,maximum:5,description:'Own rating from.'},
-  yearMin:int(0,9999,'Year from.'),yearMax:int(0,9999,'Year to.'),runtimeMin:int(0,99999,'Minutes from.'),runtimeMax:int(0,99999,'Minutes to.'),genre:str(80,'Genre.'),countries:str(150,'Production countries, ISO 3166-1 codes separated by commas; a film with any of them matches.'),available:bool('Filter by availability in the programme.'),soon:bool('Filter by upcoming showings.'),
+  yearMin:int(0,9999,'Year from.'),yearMax:int(0,9999,'Year to.'),runtimeMin:int(0,99999,'Minutes from.'),runtimeMax:int(0,99999,'Minutes to.'),genre:str(80,'Genre.'),countries:str(150,'Production countries, ISO 3166-1 codes separated by commas; a film with any of them matches.'),available:bool('Filter by availability in the programme.'),soon:bool('Filter by upcoming showings.'),rare:bool('Only rare guests now in the programme.'),
  }),async(args,{env})=>{
-  const input=queryOf(args,[['q'],['limit'],['cursor'],['sort'],['direction'],['watchlist'],['watched'],['rated'],['ratingMin','rating_min'],['yearMin','year_min'],['yearMax','year_max'],['runtimeMin','runtime_min'],['runtimeMax','runtime_max'],['genre'],['countries','country'],['available'],['soon']]);
-  const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
+  const input=queryOf(args,[['q'],['limit'],['cursor'],['sort'],['direction'],['watchlist'],['watched'],['rated'],['ratingMin','rating_min'],['yearMin','year_min'],['yearMax','year_max'],['runtimeMin','runtime_min'],['runtimeMax','runtime_max'],['genre'],['countries','country'],['available'],['soon'],['rare','rare',true]]);
+  // AIR-1272: the «Редкие гости» switch of /films, `rare` with a current or upcoming show. An identity hit applies no filter, so the two are not combined.
+  if(input.rare){
+   const typed=input.q?FilmSearchReader.translateFilmSearchInput(input.q):null;
+   if(typed&&(typed.ids.length||typed.slug))return toolError('q that names a Film by id takes no rare filter.');
+   input.showing='true';
+  }
+  const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options),rarity:AiringRarityRead.rarityFilter});
+  // A refused filter is an error, never an empty list that reads as «no rare films».
+  if(input.rare&&answered.body.unavailable)return payload(503,{error:'filter_unavailable',unavailable:answered.body.unavailable});
   return payload(answered.http,answered.body);
  }),
  tool('film_get','Film details','One film: identity, metadata, credits, and the requested sections (default watchlist, availability, personal). Same body as the film page read.',schema({

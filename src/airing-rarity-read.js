@@ -81,6 +81,13 @@ export async function rareFilmsOf(env,filmIds,{nowMs=Date.now()}={}){
   return new Set(rows.map(row=>row.film_id));
  }catch{refusedLog('rarity_read_unavailable');return null;}
 }
+// The stored answer of each given canonical Film (`rare` | `not_rare` | `unknown`), for a statistic. {available:false,reason} when the projection cannot answer.
+export async function rarityStatuses(env,filmIds,{nowMs=Date.now()}={}){
+ const db=database(env),reliability=await reliabilityOf(db,nowMs);
+ if(!reliability.reliable)return {available:false,reason:reliability.reason};
+ try{return {available:true,films:(await readFilmRarity(db,filmIds,{reliability})).films};}
+ catch{refusedLog('rarity_read_unavailable');return {available:false,reason:'rarity_read_unavailable'};}
+}
 // The filter of a page statement. {available:false,reason} when the projection cannot answer (the caller refuses, never an empty list), else {available:true,predicate:{sql,params},where(column)}.
 export async function rarityFilter(env,{nowMs=Date.now()}={}){
  const reliability=await reliabilityOf(database(env),nowMs);

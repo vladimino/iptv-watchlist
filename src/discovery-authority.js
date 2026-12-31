@@ -2171,6 +2171,9 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   // ACTUAL programme membership gives the typed Letterboxd id and the storage key.
   for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
   const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
+  // ADR 0333 decision 13: the replay is the other writer of assigned rows, so it asks the same guard as the attachment, once per page.
+  const corrections=context.airingCorrection||(typeof AiringCorrection!=='undefined'?AiringCorrection:null);
+  const answers=corrections?await corrections.discoveryGuard(db,keys):null;
   const statements=[];
   for(const row of rows){
    result.observations++;
@@ -2185,7 +2188,8 @@ export async function replayUnassignedSlots(env,spec={},context={}){
     // Eligibility is the resolver's verdict alone; the row keeps the legacy storage key.
     const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=resolvedTuples.get(tupleId(tuple))||null;
     if(resolved===null){outcomes.film_absent++;continue;}
-    const statement=slotInsert(run,storageKeyOf(isMember,film,tmdb),key,tmdb,row.decision_hash,slot,{lid:tuple.lid,bound:resolved,binding,decisionFilm:film});
+    if(answers?.holds(key,slot)){outcomes.guard_skipped++;continue;}                    // the owner detached this airing: it is occupied
+    const statement=slotInsert(run,storageKeyOf(isMember,film,tmdb),key,tmdb,row.decision_hash,slot,{lid:tuple.lid,bound:resolved,binding,decisionFilm:film},answers);
     if(!slotStatementFits(statement,binding)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
     statements.push(statement);
    }

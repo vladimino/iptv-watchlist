@@ -928,7 +928,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/film-removal-owner.js','FilmRemovalOwner','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {ACTIVE_ANTICIPATION_SQL}=FilmAnticipation;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {readAvailabilityByFilm}=AvailabilityReader;\nconst {listRemovedFilms}=FilmRemoval;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
- scopedImports('src/guide-route.js','GuideRoute','const {airingTablesPresent}=AiringContext;\nconst {TITLE_MATCH_BASES}=AiringCorrection;\nconst {rareFilmsOf}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+ scopedImports('src/guide-route.js','GuideRoute','const {airingTablesPresent}=AiringContext;\nconst {TITLE_MATCH_BASES}=AiringCorrection;\nconst {rareFilmsOf,rarityFilter}=AiringRarityRead;\nconst {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
   'const {guideFilmCards}=PersonPageRoute;\n'+
   'const {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities}=PersonFilmFacts;\n'+
   'const {readSnapshot}=EpgChannelD1;'),

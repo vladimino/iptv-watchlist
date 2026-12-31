@@ -134,8 +134,11 @@ export const SHOW_DELETE_SQL='DELETE FROM published_epg_show WHERE (programme_ru
 export const HISTORY_DELETE_SQL='DELETE FROM airing_history WHERE (channel_id,start_ms,film_id) IN (SELECT '+tuple([0,1,2])+' FROM json_each(?))';
 const showKey=(run,row)=>[run,row.filmId,row.channelId,row.start];
 const historyKey=row=>[row.channelId,row.start,row.filmId];
-const showDelete=keys=>keys.length?[[SHOW_DELETE_SQL,[json(keys)]]]:[];
-const historyDelete=keys=>keys.length?[[HISTORY_DELETE_SQL,[json(keys)]]]:[];
+// `since` is the last press number the rows were chosen by: an undo landing after it may have restored one of them, so the delete then removes nothing and the answers are read again.
+const NO_LATER_UNDO=" AND NOT EXISTS (SELECT 1 FROM airing_press WHERE seq>? AND kind='undo')";
+const guarded=(sql,keys,since)=>keys.length?[since===null?[sql,[json(keys)]]:[sql+NO_LATER_UNDO,[json(keys),since]]]:[];
+const showDelete=(keys,since=null)=>guarded(SHOW_DELETE_SQL,keys,since);
+const historyDelete=(keys,since=null)=>guarded(HISTORY_DELETE_SQL,keys,since);
 
 // Rarity (decision 10): the epoch moves, so a running step's writes do not hold, and the Films are recomputed.
 const EPOCH_SQL='UPDATE film_airing_rarity_state SET repair_epoch=repair_epoch+1 WHERE id=1 AND repair_run IS NULL';
@@ -145,7 +148,8 @@ const REPAIR_SQL='SELECT repair_run FROM film_airing_rarity_state WHERE id=1';
 const run=(db,statements)=>db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));
 
 // ---- publication (decision 12) ----
-// Unconditional deletes over exact rows, to run inside the publication batch after the show rows are copied: no assertion about presses, so a press can never make a publication fail.
+// Deletes over exact rows, to run inside the publication batch after the show rows are copied: no assertion about presses, so a press can never make a publication fail. After an undo that
+// landed since the answers were read they remove nothing, and the catch-up applies the answers that are still live.
 // `shows` are the logical show rows of the stage; `outgoing` the run whose slots the same batch copies into the history (null: no capture). -> null while the tables are absent,
 // else {statements, newest}; an unreadable answer is logged and answers {statements:[], newest:null}, so the catch-up applies everything.
 export async function planPublication(db,{target,shows,outgoing=null,titleParts=scanTitleParts}){
@@ -154,11 +158,11 @@ export async function planPublication(db,{target,shows,outgoing=null,titleParts=
   if(!live)return null;
   if(!live.answers.length)return {statements:[],newest:live.newest};
   const rows=shows.map(show=>({channelId:show.channelId,start:Number(show.startMs),title:show.epgTitle,basis:show.basis,filmId:show.filmId,lid:show.sourceLid,tmdb:show.sourceTmdb}));
-  const statements=showDelete(claimedRows(live.answers,rows,titleParts).map(row=>showKey(target,row)));
+  const statements=showDelete(claimedRows(live.answers,rows,titleParts).map(row=>showKey(target,row)),live.newest);
   if(outgoing&&await historyPresent(db)){
    const captured=(await many(db,RUN_ROWS_SQL,[windows(live.answers),outgoing])).map(rowOf);
    const stored=(await many(db,HISTORY_ROWS_SQL,[windows(live.answers)])).map(rowOf);
-   statements.push(...historyDelete(historyRows(live.answers,[...captured,...stored],titleParts).map(historyKey)));
+   statements.push(...historyDelete(historyRows(live.answers,[...captured,...stored],titleParts).map(historyKey),live.newest));
   }
   return {statements,newest:live.newest};
  }catch(error){
@@ -166,20 +170,26 @@ export async function planPublication(db,{target,shows,outgoing=null,titleParts=
   return {statements:[],newest:null};
  }
 }
-// After the commit: the presses newer than `since` (all of them when null) are applied to the pinned run and the history by the press path. A failure is logged and the next publication applies them.
-export async function catchUp(db,{since=null,titleParts=scanTitleParts}={}){
+// After the commit, when presses landed since the answers were read or the batch carried none: every live answer is applied to the pinned run and the history by the press path. An undo that
+// lands between this read and its batch leaves the batch removing nothing, and the answers are read again. A failure is logged and the next publication applies them.
+const CATCH_UP_ATTEMPTS=3;
+export async function catchUp(db,{titleParts=scanTitleParts}={}){
  try{
-  const live=await readAnswers(db,{titleParts});
-  const answers=live?.answers.filter(answer=>since===null||answer.seq>since)??[];
-  if(!answers.length)return {applied:0};
-  const pinned=await one(db,"SELECT programme_run_id AS run FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
-  if(!pinned?.run)return {applied:0};
-  const shows=claimedRows(answers,(await many(db,RUN_ROWS_SQL,[windows(answers),pinned.run])).map(rowOf),titleParts);
-  const history=await historyPresent(db)?historyRows(answers,(await many(db,HISTORY_ROWS_SQL,[windows(answers)])).map(rowOf),titleParts):[];
-  if(!shows.length&&!history.length)return {applied:0};
-  const films=[...new Set(answers.flatMap(answer=>[...answer.survivors]))];
-  await run(db,[...showDelete(shows.map(row=>showKey(pinned.run,row))),...historyDelete(history.map(historyKey)),...rarityStatements(await rarityTablesPresent(db),films)]);
-  return {applied:shows.length+history.length};
+  for(let attempt=0;attempt<CATCH_UP_ATTEMPTS;attempt++){
+   const live=await readAnswers(db,{titleParts});
+   const answers=live?.answers??[];
+   if(!answers.length)return {applied:0};
+   const pinned=await one(db,"SELECT programme_run_id AS run FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
+   if(!pinned?.run)return {applied:0};
+   const shows=claimedRows(answers,(await many(db,RUN_ROWS_SQL,[windows(answers),pinned.run])).map(rowOf),titleParts);
+   const history=await historyPresent(db)?historyRows(answers,(await many(db,HISTORY_ROWS_SQL,[windows(answers)])).map(rowOf),titleParts):[];
+   if(!shows.length&&!history.length)return {applied:0};
+   const films=[...new Set(answers.flatMap(answer=>[...answer.survivors]))];
+   await run(db,[...showDelete(shows.map(row=>showKey(pinned.run,row)),live.newest),...historyDelete(history.map(historyKey),live.newest),...rarityStatements(await rarityTablesPresent(db),films)]);
+   if(!await one(db,"SELECT 1 AS ok FROM airing_press WHERE seq>? AND kind='undo' LIMIT 1",[live.newest]))return {applied:shows.length+history.length};
+  }
+  log('airing_correction_unapplied',{stage:'catch_up',message:'undo_race'});
+  return {applied:0,failed:true};
  }catch(error){
   log('airing_correction_unapplied',{stage:'catch_up',message:message(error)});
   return {applied:0,failed:true};
@@ -196,12 +206,12 @@ export async function withoutRefused(db,programme,{titleParts=scanTitleParts}={}
   const rows=programme.films.flatMap(film=>(Array.isArray(film?.shows)?film.shows:[]).map(show=>({channelId:show.channelId,start:Number(show.start??show.startMs),title:show.epgTitle,basis:show.basis,filmId:film.id,tmdb:film.tmdbId??null,show})));
   const gone=new Set(claimedRows(live.answers,rows,titleParts).map(row=>row.show));
   if(!gone.size)return programme;
-  const films=programme.films.flatMap(film=>{
-   if(!film?.shows?.some(show=>gone.has(show)))return [film];
+  const films=programme.films.map(film=>{
+   if(!film?.shows?.some(show=>gone.has(show)))return film;
    const shows=film.shows.filter(show=>!gone.has(show));
-   if(!shows.length)return [];
+   // A Film without a show left stays listed: it is still a member of the programme.
    const starts=shows.map(show=>Number(show.start??show.startMs)).filter(Number.isFinite);
-   return [{...film,shows,availableUntil:starts.length?new Date(Math.max(...starts)+ANSWER_AFTER_END_MS).toISOString():null}];
+   return {...film,shows,availableUntil:starts.length?new Date(Math.max(...starts)+ANSWER_AFTER_END_MS).toISOString():null};
   });
   return {...programme,films};
  }catch(error){
@@ -235,7 +245,7 @@ export async function discoveryGuard(db,observationKeys,{titleParts=scanTitlePar
 // ---- the press and the undo (decisions 10 and 11) ----
 const refused=(http,code)=>({http,code});
 const AUTHORITY_SQL='SELECT mode,cutover,programme_run_id AS run FROM published_epg_authority WHERE id=1';
-const PRIOR_SQL='SELECT seq,kind,undoes_seq,channel_id,start_ms FROM airing_press WHERE request_id=?';
+const PRIOR_SQL='SELECT seq,kind,undoes_seq,channel_id,start_ms,refused_film_id FROM airing_press WHERE request_id=?';
 const INSERT_COLUMNS=['request_id','kind','undoes_seq','pressed_at','channel_id','channel','start_ms','end_ms','anchor_start_ms','epg_title','basis','match_reason','refused_film_key','refused_film_id','context_json','removed_shows_json','removed_history_json'];
 const INSERT_SQL='INSERT INTO airing_press ('+INSERT_COLUMNS.join(',')+') VALUES ('+INSERT_COLUMNS.map(()=>'?').join(',')+')';
 const insert=record=>[INSERT_SQL,INSERT_COLUMNS.map(column=>record[column]??null)];
@@ -258,7 +268,7 @@ async function writable(db){
 async function attempted(db,requestId,same,write){
  for(let attempt=0;;attempt++){
   const prior=await one(db,PRIOR_SQL,[requestId]);
-  if(prior)return same(prior)?{http:200,press:Number(prior.seq)}:refused(409,'request_conflict');
+  if(prior)return await same(prior)?{http:200,press:Number(prior.seq)}:refused(409,'request_conflict');
   try{
    const answered=await write();
    if(answered)return answered;
@@ -271,7 +281,9 @@ async function attempted(db,requestId,same,write){
 export async function detachAiring(env,{requestId,channelId,startMs,filmId},{now=Date.now(),titleParts=scanTitleParts}={}){
  const db=database(env);
  if(!db||!await correctionTablesPresent(db))return refused(503,'unavailable');
- return attempted(db,requestId,prior=>prior.kind==='detach'&&prior.channel_id===channelId&&Number(prior.start_ms)===startMs,async()=>{
+ // The same press: the same showing and the same Film, also after that Film was merged.
+ const samePress=async prior=>prior.kind==='detach'&&prior.channel_id===channelId&&Number(prior.start_ms)===startMs&&(await familiesOf(db,[filmId])).get(filmId).films.has(prior.refused_film_id);
+ return attempted(db,requestId,samePress,async()=>{
   const gate=await writable(db);
   if(gate.code)return gate;
   const family=(await familiesOf(db,[filmId])).get(filmId);

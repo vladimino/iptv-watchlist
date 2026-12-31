@@ -3,7 +3,7 @@
 // It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
 import {airingTablesPresent} from './airing-context.js';
 import {TITLE_MATCH_BASES} from './airing-correction.js';
-import {rareFilmsOf} from './airing-rarity-read.js';
+import {rareFilmsOf,rarityFilter} from './airing-rarity-read.js';
 import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
 import {guideFilmCards} from './person-page-route.js';
 import {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities} from './person-film-facts.js';
@@ -136,8 +136,8 @@ export async function guideChannelLabels(env,ids,{nowMs=Date.now()}={}){
 }
 
 // AIR-1087: the server-side programme search over the same window read as the index: shows that START in [fromMs,toMs), filtered, keyset-paged by (start, channel, Film).
-// `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable.
-export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyChannelIds=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
+// `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable; `rare` keeps the Films the index marks rare, and refuses with `unavailable` while the projection gives no answer.
+export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyChannelIds=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,rare=false,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
  const read=await readGuideWindow(env,{nowMs});
  if(read.status!=='ok'&&read.status!=='partial')return {ok:false,reason:read.reason};
  const catalog=await channelCatalog(env);
@@ -158,6 +158,12 @@ export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyCh
   if(asked===null)continue;
   if(facts[name].state!=='ok')return {ok:false,reason:name+'_unavailable'};
   shows=shows.filter(show=>facts[name].of(show.filmId)===(asked?1:0));
+ }
+ // AIR-1272: the index's own set of rare Films, applied before the page is cut.
+ if(rare){
+  const films=await rareFilmsOf(env,[...new Set(shows.map(show=>show.filmId))],{nowMs});
+  if(!films)return {ok:false,reason:'filter_unavailable',unavailable:[{kind:'filter',facet:'rare',capability:'unavailable',reason:(await rarityFilter(env,{nowMs})).reason||'rarity_read_unavailable'}]};
+  shows=shows.filter(show=>films.has(show.filmId));
  }
  if(nextPerFilm){const seen=new Set();shows=shows.filter(show=>!seen.has(show.filmId)&&seen.add(show.filmId));}
  const total=shows.length;

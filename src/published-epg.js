@@ -982,11 +982,10 @@ async function stageCommit(db,spec,options){
    }
    throw error;
   }
-  // ADR 0333 decision 12: presses newer than those applied (all of them when the batch carried none of the planned ones) reach the served run by the press path. It never fails the publication.
+  // ADR 0333 decision 12: after presses newer than those read, or a batch that carried none of the planned statements, the live answers reach the served run by the press path. It never fails the publication.
   if(applied&&(spec.replace||spec.phase==='published')){
    const missed=applied.newest===null||applied.statements.length>0&&!answered;
-   const press=missed?null:await correction.newestPress(db);
-   if(missed||press>applied.newest)await correction.catchUp(db,{since:missed?null:applied.newest});
+   if(missed||await correction.newestPress(db)>applied.newest)await correction.catchUp(db);
   }
  }
  const after=await readAuthority(db);

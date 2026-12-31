@@ -123,11 +123,13 @@ flowchart TD
     publish --> catchup["Catch-up after the commit"]
     catchup --> rows
     answer --> read["Completed programme read: sealed document without refused shows"]
-    answer --> discovery["Discovery insert: the airing is occupied"]
+    answer --> discovery["Discovery insert and replay: the airing is occupied"]
 ```
 
 - **The same airing** in a later run: same channel, same normalized title (and year when both state one), a start at most 30 minutes and less than half its length from the first answered start; the nearest one wins.
 - An answer applies until 72 hours after the airing ended. The Films it refused add up; another Film matched by title is shown.
+- The completed programme read keeps a Film whose every showing was detached, with `shows: []` and `availableUntil: null`: it is still a member.
+- The publication and catch-up deletes remove nothing once an undo has landed after their answers were read; the live answers are then read again.
 - The publication statements assert nothing about presses. A batch that fails with them is committed without them and the catch-up applies them; a failed catch-up or unreadable answers are logged (`airing_correction_unapplied`, `airing_correction_unreadable`) and the next publication applies them. A publication never fails because of a press.
 - The newest press number is part of the guide epoch and of the kept assigned-row and Finds candidate keys.
 - A revert of the code leaves the records; the next publication matches by title again, and removed history rows of past airings are not restored.
