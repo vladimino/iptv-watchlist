@@ -490,9 +490,22 @@ In canonical authority the section is the bounded cast selection of the embedded
 
 **Failures.** The identity alone decides 404, 409 and 410. A failed batch is `503` `film_page_read_unavailable` and an identity that moved is `503` `identity_moved`; there is no saved copy and no fallback. A domain that is closed, held or malformed is `unavailable` in its own section with HTTP 200, and logs `{event: "film_section_refused", section, state, reason}` without an id. Because the batch is one transaction, a missing table or column of any requested domain fails the whole answer.
 
+### Person page addresses (AIR-1317)
+
+The canonical address is `/person/<tmdb number>-<latin name>`, for example `/person/1459885-lily-rose-depp`. The number decides; the name is decoration and any other name after the right number opens the same page. A Person without a Latin name has `/person/<tmdb number>`; a Person without a TMDB number has its Letterboxd slug, `/person/<slug>`. `person-detail/1` answers it as `person.path`, and the page rewrites the address to it.
+
+| Segment | Document | API |
+| --- | --- | --- |
+| the Person's number, with or without a name; the slug of a Person without a number | 200 | `found` |
+| `tmdb:<number>`, the slug of a Person with a number, the former encoded Person or role id | 302 to the address without the name, query kept | `found` (an id of another Person: `redirected`) |
+| a number or slug nobody holds | 404 | `absent` |
+
+Links in the site are built by `ReturnHome.personPath(personId)` from the id alone: the TMDB number or slug the id carries, never `person:`. A slug that starts like a number keeps the encoded id. No schema or stored value is added.
+
+
 ### Person page reads (AIR-997)
 
-`src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).
+`src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is one of the [Person page addresses](#person-page-addresses-air-1317), including a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).
 
 - **Filmography query:** `role=actor|director`, `status=watched|unmarked`, `watchlist=1`, `programme=1`, `anticipated=1`, `started=1`, `genre`, `min_prediction=3.5|4|4.5`, `order=new|old|rating|title` (default `new`), `limit` 1 to 50 (default 25), `cursor`. An empty value means absent; any other value is 400 `invalid_<parameter>`. The cursor is bound to the survivor, its membership and the whole query except `limit`, not to the id in the URL: the `next` of a `redirected` answer continues at the survivor's URL with the same filters and order, without a gap or a stale error.
 - **`anticipated=1`, `started=1`, `genre`** mean exactly what they mean on `/films`: an active «Особо жду» subscription, a «Начал просмотр» mark matched to the Film by a trusted claim, and the stored genre under the same synonym groups. An unread list is 503 `anticipation_unavailable` or `started_unavailable` (only the d1 mark store answers).

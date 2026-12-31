@@ -516,6 +516,7 @@ writeAtomic('dist/server/index.js',[
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {readCountriesByFilm,readPersonCharacters}=FilmTmdbDetail;\n'+
+  'const {holderSql}=PersonKeys;\n'+
   'const {listAnticipated}=FilmAnticipation;\n'+
   'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
   'const {normalizeFilmSearchText}=FilmSearch;\n'+

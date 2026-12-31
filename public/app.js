@@ -4321,7 +4321,7 @@ function enrichmentStuckList(event,total){
   const film=item.kind==='film',named=typeof item.name==='string'?item.name.trim():'';
   const text=film&&item.titleState==='title_conflict'?'Названия расходятся':!named?(film?'Название недоступно':'Имя неизвестно'):item.titleLabel==='original_title'?`${named}, исходное название`:named;
   const parts=(Array.isArray(item.parts)?item.parts:[]).map(part=>Object.hasOwn(STUCK_PART_TEXT,part)?STUCK_PART_TEXT[part]:null).filter(Boolean).join(', ');
-  const href=film?(canonicalFilmId(item.id)&&!item.removed?filmHref(item.id):null):'/person/'+encodeURIComponent(item.id);
+  const href=film?(canonicalFilmId(item.id)&&!item.removed?filmHref(item.id):null):ReturnHome.personPath(item.id);
   return `<li>${href?`<a href="${escapeHTML(href)}">${escapeHTML(text)}</a>`:escapeHTML(text)}${parts?` — ${parts}`:''}${eventInt(item.attempts)?` · попыток: ${item.attempts}`:''}</li>`;
  }).join('');
  return `<p class="event-group-title">Что не записано</p><ul class="event-stuck">${lines}</ul>${total>items.length?`<p class="event-note">и ещё ${(total-items.length).toLocaleString('ru')}</p>`:''}`;
