@@ -93,7 +93,7 @@ assert.equal((await call({dataset:'films',groupBy:['genre']})).structuredContent
 
 // The Person authority moves while the names are read: the answer is refused after hydration, not served.
 let moved=false;
-during=text=>{if(!moved&&text.includes('AS name_facts,')){moved=true;sqlite(file,"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;");}};
+during=text=>{if(!moved&&(text.includes('AS name_facts,')||text.includes('CROSS JOIN person_display_name'))){moved=true;sqlite(file,"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;");}};
 const fenced=await call({dataset:'films',groupBy:['director']});
 assert.ok(moved,'the names statement ran');
 assert.deepEqual([fenced.isError,fenced.structuredContent.error],[true,'person_authority_moved']);

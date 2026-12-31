@@ -12,13 +12,13 @@ import {stepWork,stepAi} from '../src/person-enrichment-producer.js';
 import {commitPersonEnrichment} from '../src/person-enrichment-writer.js';
 import {candidateOfFact,sufficient} from '../src/person-enrichment-plan.js';
 import {parityReport} from './support/person-search-parity.mjs';
+import {assertStoredNames} from './support/person-display-name-check.mjs';
 
 const AT='2026-12-05T10:00:00.000Z',LEASE='lease-1',PID='person:tmdb_actor/62';
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return String(r.stdout);};
-const base=migrated(65);let n=0;
-exec(base,fs.readFileSync('migrations/staged/person-search-index.sql','utf8'));
+const base=migrated();let n=0;
 const envOf=file=>({DB:d1Standin(file)});
 const rev=file=>Number(sql(file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
 const world=async({scope=true}={})=>{
@@ -42,7 +42,7 @@ const aliases=file=>sql(file,"SELECT record_id,value,source,type,language FROM p
 const receipts=file=>sql(file,"SELECT operation,state,planned_revision,applied_revision FROM canonical_write_receipt WHERE operation='person_enrichment_name' ORDER BY request_id");
 
 
-const units=async file=>{const found=await parityReport(d1Standin(file));assert.deepEqual(found.wrong,[],'every stored unit equals the unit rebuilt from the authority');assert.deepEqual(found.orphans,[]);return found;};
+const units=async file=>{const found=await parityReport(d1Standin(file));assert.deepEqual(found.wrong,[],'every stored unit equals the unit rebuilt from the authority');assert.deepEqual(found.orphans,[]);assertStoredNames(file);return found;};
 const names=file=>sql(file,"SELECT term FROM person_search_term WHERE person_id='"+PID+"' AND kind='name' ORDER BY term").map(row=>row.term);
 {
  const file=await world();const env=await prime(file);

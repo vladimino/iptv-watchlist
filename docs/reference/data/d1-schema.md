@@ -1487,3 +1487,18 @@ Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no fore
 | `recorded_at` | when it was recorded |
 
 Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing and movie find an intent with `film_added = 1` and no press, and keep it.
+
+## Stored Person names (migration 0126, not applied)
+
+[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. `person_display_name` is a projection of the shared name policy, never an authority.
+
+| Column | Meaning |
+| --- | --- |
+| `person_id` | the holder Person; primary key |
+| `preferred_name` | the policy's preferred name, or NULL |
+| `original_name` | the original-alphabet name, or NULL; a reader shows `preferred_name ?? original_name` |
+| `name_status` | `owner`, `external`, `provisional` or `missing` |
+| `conflicts_json` | the policy's conflicting values |
+| `rules_version` | `PERSON_NAME_RULES_VERSION` of the writer; a reader ignores any other value |
+
+The only writers are the Person maintenance seam (`src/person-search-index-writer.js`, in the fenced batch of the Person write) and the owner-approved backfill (`scripts/person-display-name.mjs`). The triggers `person_display_name_*` delete the row of every affected holder on an insert, delete or real value change of `person_record` membership, a `localization` row of `person_dimension`, `person_localization_source`, or a `name` alias in `person_record_alias` (not its observation time or provenance). A rebuild of one of these tables recreates the triggers and empties the table.

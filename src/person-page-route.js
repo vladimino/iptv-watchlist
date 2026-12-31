@@ -12,7 +12,7 @@
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,fillCreditNames,personNameTablePresent,storedCreditSelection} from './film-person-authority.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
@@ -202,14 +202,25 @@ const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(lis
 export const PERSON_PAGE_DIRECTOR_CAP=3;
 const CREDIT_ORDER="CASE WHEN c.source='legacy' THEN 0 ELSE 1 END,c.source_ordinal,c.record_id,c.source";
 const creditsSql=(role,cap)=>`SELECT u.film_id,u.person_id,NULL AS name,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='${role}' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${cap} ORDER BY u.film_id,u.ordinal`;
-const DIRECTORS_SQL=creditsSql('director',PERSON_PAGE_DIRECTOR_CAP);
+// ADR 0334: the same holders with their stored names; a second read derives only the holders without a row.
+const storedCreditsSql=(role,cap)=>storedCreditSelection(`SELECT u.film_id,u.person_id,u.ordinal,NULL AS name,NULL AS name_facts,NULL AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='${role}' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${cap}`)+' ORDER BY c.film_id,c.ordinal';
+const roleCredits=(role,cap)=>({sql:creditsSql(role,cap),stored:storedCreditsSql(role,cap)});
+const DIRECTORS=roleCredits('director',PERSON_PAGE_DIRECTOR_CAP);
 // Map(filmId -> {credited, people:[{holder,name,originalName}]}): `credited` counts holders with and without a usable name, `people` only the named ones.
-async function creditsOf(env,ids,sql){
+async function creditRows(db,ids,{sql,stored}){
+ const list=JSON.stringify(ids);
+ if(!await personNameTablePresent(db))return many(db,sql,[list]);
+ // The canonical credit table is the only representation this page reads.
+ const complete=await fillCreditNames((text,params)=>many(db,text,params),(await many(db,stored,[list])).map(row=>({...row,canon:1})));
+ if(complete.moved)throw new Error('person_names_moved');
+ return complete.rows;
+}
+async function creditsOf(env,ids,credits){
  const found=new Map(ids.map(id=>[id,{credited:0,people:[]}]));
- for(const row of await many(database(env),sql,[JSON.stringify(ids)])){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.original)});}
+ for(const row of await creditRows(database(env),ids,credits)){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(credit.original)});}
  return found;
 }
-const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people]));
+const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS)].map(([id,entry])=>[id,entry.people]));
 // The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
 const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
 async function linksOf(env,ids){
@@ -490,7 +501,7 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentat
 // `predictions` is the dependency of the other card reads: ([{filmId,genres}]) -> Map(filmId -> mark) | null.
 export const GUIDE_CARDS_MAX=24;
 export const GUIDE_CARD_ACTOR_CAP=10;
-const ACTORS_SQL=creditsSql('actor',GUIDE_CARD_ACTOR_CAP);
+const ACTORS=roleCredits('actor',GUIDE_CARD_ACTOR_CAP);
 const CARD_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.year,m.runtime,m.synopsis,m.film_id AS metadata_id FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) AND '+notRemoved('f.id');
 const UNREAD=Object.freeze({state:'unavailable'});
 function cardTitle(titled,filmId){
@@ -548,7 +559,7 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
   const [facts,titled,directors,actors,started]=await Promise.all([
    factsOf(env,found,Promise.resolve(rows),{authorities,programme:{state:'complete',marks:new Map()},predictions,directors:false}),
    orNull(canonicalDisplayTitles(env,found)),
-   gate?orNull(creditsOf(env,found,DIRECTORS_SQL)):null,gate?orNull(creditsOf(env,found,ACTORS_SQL)):null,
+   gate?orNull(creditsOf(env,found,DIRECTORS)):null,gate?orNull(creditsOf(env,found,ACTORS)):null,
    orNull(startedOf(env,found)),
   ]);
   // Closing fences: a moved authority makes its own sections unavailable, never the whole answer.

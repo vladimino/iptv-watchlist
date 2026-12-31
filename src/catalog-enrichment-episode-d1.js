@@ -7,7 +7,7 @@
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 // AIR-804 keep: the episode transport ack (`warning_delivered_at` / `error_delivered_at` / `final_delivered_at`, `attempts`, `next_attempt_at`) stays. Owed work is those NULL marks (and the owed index / backoff), not absence of `event_record` (ADR 0240 decision 2, class (c)). Tick `delivered_at` / `delivery_attempts` are leftover unused after AIR-927; no DROP here.
 import {readSchemaFact} from './schema-fact.js';
-import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows} from './film-person-authority.js';
 import {displayTitles} from './canonical-read-model.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -107,7 +107,7 @@ async function stuckNames(env,handle,items){
  const films=items.filter(item=>item.kind==='film'),persons=items.filter(item=>item.kind==='person');
  let titles=new Map(),names=new Map();
  if(films.length)try{titles=(await displayTitles(env,films.map(item=>item.id))).titles;}catch{/* the original title is shown */}
- if(persons.length)try{names=new Map((await many(handle,STUCK_PERSON_NAMES_SQL,[JSON.stringify(persons.map(item=>item.id))])).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));}catch{/* no name, the link stays */}
+ if(persons.length)try{const ids=persons.map(item=>item.id),rows=await personNameTablePresent(handle)?await readPersonNameRows((sql,params)=>many(handle,sql,params),ids):await many(handle,STUCK_PERSON_NAMES_SQL,[JSON.stringify(ids)]);names=new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));}catch{/* no name, the link stays */}
  return items.map(({kind,id,original,parts,attempts})=>{
   const title=titles.get(id),conflict=title?.tier==='owner_conflict',fallback=kind==='film'&&!conflict&&!title?.value&&!!original;
   const name=kind==='person'?names.get(id)??null:conflict?null:title?.value??original??null;
@@ -501,7 +501,10 @@ async function existingHourEventIds(handle,ids){
 // the UTC hour and the episode rows, so a new hour, a seal or a new episode reads again. A failed or capped pass is not remembered. The first minutes of an hour are not either: a tick stamped just before the boundary may still be committing.
 const hourlyDone=new WeakMap();
 export const HOURLY_SETTLE_MS=120000;
-export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
+// The isolate memo does not reach a step that runs in another isolate. The per-step pass (`frequent`) therefore asks the Events first: hours publish oldest first, so a row whose newest completed hour has its Event is not
+// aggregated. An older hour that failed to publish is left to the full pass of the reconcile cron and of a seal, which never takes this shortcut.
+const newestCompletedHour=residual=>hourKeyOf(new Date(Date.parse(hourStartOf(residual))-HOUR_MS).toISOString());
+export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX,frequent=false}={}){
  const stats={taken:0,delivered:0,failed:0};
  const handle=database(env);
  if(await episodeSchema(handle)!=='active')return {...stats,skipped:'absent'};
@@ -519,11 +522,17 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
  const cap=Math.max(1,Math.min(EPISODE_DELIVERY_MAX,Number(limit)||EPISODE_DELIVERY_MAX));
  const seenKey=currentHour+'|'+rows.map(row=>row.lower_gen+':'+row.closed_through).join(',');
  const memoKey=env.DB?.[Symbol.for('iptv.d1.binding')]??env.DB;
- if(hourlyDone.get(memoKey)===seenKey)return stats;
- let truncated=false;
+ const done=hourlyDone.get(memoKey);
+ if(done?.key===seenKey&&(frequent||done.full))return stats;
+ let truncated=false,skippedRow=false;
+ const residualOf=row=>row.closed_at?hourKeyOf(row.closed_at):currentHour;
+ const newestId=row=>episodeHourEventId(row.lower_gen,newestCompletedHour(residualOf(row)));
+ let witnessed=new Set();
+ if(frequent)try{witnessed=await existingHourEventIds(handle,rows.filter(residualOf).map(newestId));}catch{/* every row is aggregated */}
  for(const row of rows){
   if(stats.taken>=cap)return stats;
-  const residual=row.closed_at?hourKeyOf(row.closed_at):currentHour;
+  const residual=residualOf(row);
+  if(residual&&witnessed.size&&witnessed.has(newestId(row))){skippedRow=true;continue;}
   let hours;
   try{hours=await many(handle,HOUR_TICKS_QUERY,[row.lower_gen,row.closed_through,row.closed_through]);}catch{stats.failed++;continue;}
   const candidates=[];
@@ -579,6 +588,7 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    if(ok)stats.delivered++;else stats.failed++;
   }
  }
- if(!truncated&&!stats.failed&&nowMs-Date.parse(hourStartOf(currentHour))>=HOURLY_SETTLE_MS)hourlyDone.set(memoKey,seenKey);
+ // a row answered by its Event alone was not examined for older hours: such a pass is remembered for the step passes only
+ if(!truncated&&!stats.failed&&nowMs-Date.parse(hourStartOf(currentHour))>=HOURLY_SETTLE_MS)hourlyDone.set(memoKey,{key:seenKey,full:!skippedRow});
  return stats;
 }

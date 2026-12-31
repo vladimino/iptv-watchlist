@@ -23,7 +23,7 @@
 // Provider limits (official D1 limits page, ADR 0270 decision 3 and docs/evidence/d1-migration/person-search-index-s2-writer-seam-2026-12-21.md): 100 bound parameters per statement, 100 000 bytes per
 // SQL statement, 2 000 000 bytes per string or row; one `db.batch()` is ONE query against the per-invocation limit. The 60-statement canonical writer cap and the 950-statement / 1 000 000-byte
 // whole-set reference of the repository are PROJECT references, not provider limits: this module takes no position on them, plans and MEASURES the index statements, and refuses nothing for them.
-import {failed, many} from './film-person-authority.js';
+import {failed, many, PERSON_NAME_RULES_VERSION, personNameTablePresent} from './film-person-authority.js';
 import {PERSON_SEARCH_MAX_NAMES, buildPersonSearchRows, planPersonSearchReplace} from './domain/person-search-index.js';
 import {groupOfFact, nameFactOf, originalName, preferredName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -180,6 +180,18 @@ export async function readPersonSearchWorld(db, personIds, admits = []) {
 // PURE. The builder input of one Person image: the output of the S7 `preferredName` over ALL member facts, the original-alphabet name, every fact (accepted ones by tier, the rest `unverified`) and every
 // stored `name` alias. `scope_spans` is the S7 rule evaluated on the modelled membership: a Person-level fact (an AI name) whose stored scope names a record outside the Person is not a name of it.
 export function personSearchInputsOf(image) {
+  const {facts, original, preferred} = derivedName(image);
+  return {
+    personId: image.personId,
+    preferredName: preferred.value,
+    originalName: original,
+    nameFacts: facts.filter(fact => typeof fact.value === 'string').map(fact => ({value: fact.value, tier: groupOfFact(fact) ?? 'unverified'})),
+    aliases: image.aliases.map(row => ({recordId: row.record_id, kind: row.kind, value: row.value, source: row.source})),
+  };
+}
+
+// PURE. The name facts of one Person image and what the shared policy makes of them.
+function derivedName(image) {
   const members = new Set(image.members);
   const spans = provenance => {
     if (typeof provenance !== 'string') return 0;
@@ -193,15 +205,21 @@ export function personSearchInputsOf(image) {
     ...image.sources.map(row => nameFactOf({...row, origin: 'source', scope_spans: spans(row.provenance_json)}, declaredLanguage)),
   ];
   const original = originalName(image.aliases.map(row => ({kind: row.kind, value: row.value, type: row.type, recordId: row.record_id})));
-  const preferred = preferredName(facts, original);
-  return {
-    personId: image.personId,
-    preferredName: preferred.value,
-    originalName: original,
-    nameFacts: facts.filter(fact => typeof fact.value === 'string').map(fact => ({value: fact.value, tier: groupOfFact(fact) ?? 'unverified'})),
-    aliases: image.aliases.map(row => ({recordId: row.record_id, kind: row.kind, value: row.value, source: row.source})),
-  };
+  return {facts, original, preferred: preferredName(facts, original)};
 }
+
+// PURE. The row of person_display_name of one Person image (ADR 0334 decision 1), in the column order of the write.
+export function personNameRowOf(image) {
+  const {original, preferred} = derivedName(image);
+  return [image.personId, preferred.value, original, preferred.status, JSON.stringify(preferred.conflicts)];
+}
+
+// One statement for any number of rows. An equal row is not rewritten.
+const NAME_COLUMNS = ['preferred_name', 'original_name', 'name_status', 'conflicts_json', 'rules_version'];
+export const PERSON_NAME_UPSERT_SQL = 'INSERT INTO person_display_name (person_id,' + NAME_COLUMNS.join(',') + ") SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]'),json_extract(value,'$[4]')," + PERSON_NAME_RULES_VERSION
+  + ' FROM json_each(?) WHERE true ON CONFLICT(person_id) DO UPDATE SET ' + NAME_COLUMNS.map(column => column + '=excluded.' + column).join(',')
+  + ' WHERE ' + NAME_COLUMNS.map(column => column + ' IS NOT excluded.' + column).join(' OR ');
+export const planPersonNameWrite = images => [PERSON_NAME_UPSERT_SQL, [JSON.stringify(images.map(personNameRowOf))]];
 
 // PURE. The in-batch proof that the stored name image of a Person equals the modelled one: membership, localization rows, sources and name aliases, set-equal (counts and per-row existence, with `IS`
 // for NULLs). `assertSql` is the calling writer's fence builder; the seam imports no writer.
@@ -242,6 +260,12 @@ export async function planPersonSearchMaintenance(db, {assertSql, personIds, app
   const statements = [];
   for (const id of persons) statements.push(...planPersonSearchUnit(world.imageOf(id), assertSql).statements);
   if (fenceUnchanged) for (const id of sortedUnique([...world.loaded])) if (!persons.includes(id)) statements.push(...planPersonSearchInputFence(world.imageOf(id), assertSql));
+  // ADR 0334: the name row of EVERY loaded Person, changed for search or not, after the last input write and under the same input fence. Nothing while the table is absent.
+  if (await personNameTablePresent(db)) {
+    const named = sortedUnique([...world.before.keys(), ...world.persons]).filter(id => world.membersOf(id).length);
+    if (!fenceUnchanged) for (const id of named) if (!persons.includes(id)) statements.push(...planPersonSearchInputFence(world.imageOf(id), assertSql));
+    if (named.length) statements.push(planPersonNameWrite(named.map(id => world.imageOf(id))));
+  }
   return {statements, units: persons.length, persons};
 }
 
