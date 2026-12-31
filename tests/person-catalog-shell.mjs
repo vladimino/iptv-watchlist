@@ -47,11 +47,14 @@ for(const name of ['person-card','person-catalog','person-page'])for(const [ext,
 }
 
 // The shared card: one fixed 2:3 box with «Нет фото» for every state; only a safe present portrait adds an image.
-const Card=new Function(read('public/person-card.js')+'\nreturn PersonCard;')();
+const Card=new Function(read('public/return-home.js')+read('public/person-card.js')+'\nreturn PersonCard;')(),{ReturnHome}=new Function(read('public/return-home.js')+'\nreturn {ReturnHome};')();
+// AIR-1317: a link carries the TMDB number or the slug, never `person:`; a slug that reads as a number keeps the full id.
+assert.deepEqual(['person:tmdb_actor/77180','person:tmdb_director/5','person:director/park-chan-wook','person:actor/50-cent','person:actor/a b'].map(ReturnHome.personPath),
+ ['/person/77180','/person/5','/person/park-chan-wook','/person/person%3Aactor%2F50-cent','/person/person%3Aactor%2Fa%20b']);
 assert.match(read('public/person-card.css'),/\.person-portrait\{[^}]*aspect-ratio:2\/3/);
 for(const item of fixture('list-ok').items){
  const out=Card.card(item);
- assert.ok(out.includes('Нет фото')&&out.includes('href="/person/'+encodeURIComponent(item.personId)+'"'));
+ assert.ok(out.includes('Нет фото')&&out.includes('href="'+ReturnHome.personPath(item.personId)+'"'));
  assert.equal(out.includes('<img'),item.portrait.status==='present');
 }
 assert.ok(!Card.portrait({status:'present',reference:'https://example.com/a.jpg'}).includes('<img'),'an unknown host is unusable');
