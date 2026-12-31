@@ -1892,15 +1892,6 @@ export const FILES={
  "migration-0054-retire-identity-assertion.mjs": {
   "suite": "core"
  },
- "catalog-enrichment-bootstrap.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-activation.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-activation-production.mjs": {
-  "suite": "core"
- },
  "person-enrichment-activation.mjs": {
   "suite": "core"
  },

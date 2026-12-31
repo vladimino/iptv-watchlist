@@ -59,6 +59,14 @@ const install=(runnable,{kickThrows=false}={})=>{globalThis.CatalogEnrichmentRun
  assert.deepEqual(q("SELECT film_id,part FROM catalog_enrichment_state ORDER BY 1,2"),[{film_id:'film:tmdb:702',part:'film'}],'the retired Film\'s state rows are gone and the survivor starts at check_anchors');
  assert.equal(q("SELECT COUNT(*) AS c FROM film WHERE id='film:tmdb:701'")[0].c,0,'the merge committed');
  assert.deepEqual(calls,['has','kick'],'the merge wakes the producer');}
+// 7b. the survivor's check_anchors row does not depend on any membership (ADR 0244)
+{install(true);const {file,env}=fresh();
+ await mutateFilm(env,film('film:tmdb:711','711'));await mutateFilm(env,film('film:tmdb:712','712'));
+ run(file,'DELETE FROM catalog_enrichment_state;');
+ await mergeFilms(env,{from:'film:tmdb:711',to:'film:tmdb:712',expected:{from:1,to:1},at:T,evidence:{verified:true}});
+ const q=text=>JSON.parse(sqliteSync(['-json',file],{input:text+';',encoding:'utf8'}).stdout||'[]');
+ assert.deepEqual(q("SELECT film_id,part,reason,held FROM catalog_enrichment_state"),[{film_id:'film:tmdb:712',part:'film',reason:'check_anchors',held:0}]);
+ assert.deepEqual(q("SELECT * FROM catalog_enrichment_member"),[]);}
 // 8. an UNCERTAIN outcome (committed, answer lost) still wakes; the caller sees the failure
 {install(true);calls.length=0;const {file,env}=fresh();
  const real=env.DB;

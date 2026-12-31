@@ -2,7 +2,7 @@
 // Owner-only production operator of the Catalog Enrichment UNIVERSAL lifecycle activation (D6, AIR-814; ADR 0244 decisions 8 and 9).
 // THIN: it adds no write SQL of its own. `--enable`/`--disable` run the accepted `setUniversalEnabled` CAS of
 // src/catalog-enrichment-store.js; `--open-catchup` runs its `openCatchup`; both over the existing strict D1 REST
-// adapter pattern of scripts/catalog-enrichment-activation-production.mjs and scripts/published-epg-production.mjs:
+// adapter pattern of scripts/published-epg-production.mjs:
 // pinned account and database `iptv`, the owner's `D1_BACKFILL_*` credentials from the environment (never printed),
 // zero retries, strict reads, one atomic D1 batch per write unit, a Time Travel bookmark before and after a write
 // command, an independent readback inside the module itself. The catch-up PASS itself is not run by this operator:
@@ -40,7 +40,7 @@ const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
 
-// Strict reads WITH parameters (same construction as the activation operator): `createPublishedBinding` reads
+// Strict reads WITH parameters: `createPublishedBinding` reads
 // through `adapter.all`, which turns a response without a result array into [] and would let a malformed answer
 // pass for an absent row. Every read here goes through the adapter's `allStrict`.
 export const strictBinding=(binding,adapter)=>({...binding,prepare:sql=>({bind:(...params)=>{
