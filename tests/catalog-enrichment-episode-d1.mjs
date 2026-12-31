@@ -523,6 +523,30 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.ok((await at(T0+2*HOUR+15*60000))[0]>=1,'a seal changes the episode rows: read again');
  assert.deepEqual(events(file).map(e=>e.id).filter(id=>id.includes('hour')),['ceep-2-hour-20261206t10','ceep-2-hour-20261206t11']);
 }
+// ---- AIR-946: the per-step pass in an isolate with no memo reads the newest completed hour from the Events and aggregates nothing ----
+{
+ const file=migratedEpisodeD1();
+ let aggregates=0;
+ const fresh=()=>{const env=run(file);const prepare=env.DB.prepare.bind(env.DB);env.DB.prepare=text=>{if(text.includes('AS hour_key'))aggregates++;return prepare(text);};return env;};
+ const at=async(ms,frequent=true,env=fresh())=>{aggregates=0;const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:ms,frequent});return [aggregates,stats.delivered,stats.failed];};
+ const ids=()=>events(file).map(e=>e.id).filter(id=>id.includes('hour'));
+ const units={units:1,steps:1,errors:0,failedStatements:0};
+ setRun(file,1);
+ await E.openAdmission(fresh(),{now:iso(T0)});
+ tick(file,2,{counts:units,end:T0+2*60000});
+ tick(file,3,{counts:units,end:T0+HOUR+2*60000});
+ setRun(file,3);
+ sql(file,"CREATE TRIGGER fail_hour BEFORE INSERT ON event_record WHEN NEW.id='ceep-2-hour-20261206t10' BEGIN SELECT RAISE(ABORT,'refused'); END");
+ assert.deepEqual(await at(T0+2*HOUR+5*60000),[1,1,1],'a new completed hour is aggregated and published by the step pass');
+ sql(file,'DROP TRIGGER fail_hour');
+ const same=fresh();
+ assert.deepEqual(await at(T0+2*HOUR+6*60000,true,same),[0,0,0],'the newest completed hour has its Event: no tick aggregate');
+ // the full pass (reconcile, seal) is not stopped by that Event, nor by a memo left by the shortcut
+ assert.deepEqual(await at(T0+2*HOUR+7*60000,false,same),[1,1,0]);
+ assert.deepEqual(ids().sort(),['ceep-2-hour-20261206t10','ceep-2-hour-20261206t11']);
+ // a silent newest hour has no Event: the step pass aggregates, and nothing is published
+ assert.deepEqual(await at(T0+3*HOUR+5*60000),[1,0,0]);
+}
 // ---- AIR-805 bounded reads: long episode, already-delivered hours, last-hour gap still publishes; IN chunks; payload bound ----
 {
  const src=fs.readFileSync('src/catalog-enrichment-episode-d1.js','utf8');
