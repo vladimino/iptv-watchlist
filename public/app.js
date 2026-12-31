@@ -1656,8 +1656,9 @@ function evidenceConfidenceHtml(value,fingerprintHash){
  const assessed=typeof value.fingerprintHash==='string'&&/^[a-f0-9]{64}$/.test(value.fingerprintHash)?value.fingerprintHash:null;
  if(bound&&assessed!==bound)return '';
  const notes=Object.keys(EVIDENCE_CONFIDENCE_REASONS).filter(code=>value.reasonCodes.includes(code)).map(code=>EVIDENCE_CONFIDENCE_REASONS[code]);
- const visible=notes.slice(0,3).join(' '),title=notes.join(' ');
- return `<div class="evidence-confidence" data-level="${value.level}" data-status="${value.status}"${title?` title="${escapeHTML(title)}"`:''}><p class="evidence-confidence-level">Качество доказательств: <strong>${level}</strong></p>${visible?`<p class="evidence-confidence-limits">${escapeHTML(visible)}</p>`:''}</div>`;
+ // The reasons stay in the tooltip only: the owner does not want them taking space under every forecast.
+ const title=notes.join(' ');
+ return `<div class="evidence-confidence" data-level="${value.level}" data-status="${value.status}"${title?` title="${escapeHTML(title)}"`:''}><p class="evidence-confidence-level">Качество доказательств: <strong>${level}</strong></p></div>`;
 }
 const filmWhyItem=(kind,label,text)=>`<p class="film-why-item is-${kind}"><span class="film-why-mark" aria-hidden="true">${kind==='plus'?'+':'−'}</span><span><span class="visually-hidden">${label}: </span>${escapeHTML(text)}</span></p>`;
 function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predictedRating))return '';const signals=(Array.isArray(prediction.matchSignals)?prediction.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim()).slice(0,3).map(item=>item.trim());const risk=typeof prediction.mainRisk==='string'?prediction.mainRisk.trim():'';if(!signals.length&&!risk)return '';const signalText=signals.length<2?escapeHTML(signals[0]||''):signals.length===2?`${escapeHTML(signals[0])} и ${escapeHTML(signals[1])}`:`${signals.slice(0,-1).map(item=>escapeHTML(item)).join(', ')} и ${escapeHTML(signals.at(-1))}`;const note=(kind,mark,label,text)=>`<p class="film-why-item is-${kind}"><span class="film-why-mark" role="img" aria-label="${label}">${mark}</span><span>${text}</span></p>`;return `<div class="film-why">${signals.length?note('plus','+','Почему может понравиться',signalText):''}${risk?note('minus','−','Основной риск',escapeHTML(risk)):''}</div>`;}
