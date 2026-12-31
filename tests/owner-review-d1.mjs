@@ -10,7 +10,6 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {applyViewOverlay,commit,loadForRead,loadSnapshotReviews,overlayCatalogBody,OWNER_REVIEW_MAX_STATEMENT_BYTES,OWNER_REVIEW_MAX_STATEMENTS,OWNER_REVIEWS_KEY,readAuthority,readDocument,readFenced,stampLocalized} from '../src/owner-review-d1.js';
 import {publishGeneration} from '../src/published-epg.js';
-import {readAuthority as readCacheAuthority} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
@@ -68,9 +67,6 @@ function refuses(list){
  assert.equal(one(db,"SELECT mode FROM prediction_domain_authority"),'r2');
  assert.equal(one(db,"SELECT mode FROM published_epg_authority"),'r2');
  assert.equal((await readAuthority(db)).failClosed,true,'a marker in mode r2 is refused (ADR 0162)');
- await assert.rejects(readCacheAuthority(db),error=>error.code==='metadata_cache_unavailable','a metadata-cache marker in mode r2 is refused (ADR 0162)');
- db.sql("UPDATE metadata_cache_authority SET mode='d1'");
- assert.equal((await readCacheAuthority(db)).mode,'d1','schema v9 still honours the metadata-cache marker');
  assert.throws(()=>db.sql('UPDATE schema_contract SET version=7'),/schema_contract_downgrade/);
  const v6=refuses(base);
  assert.equal(one(v6,'SELECT version FROM schema_contract'),6);

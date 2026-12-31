@@ -8,7 +8,6 @@ import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as PublishedEpg from '../src/published-epg.js';
 import {CHUNK_BYTES,CHUNK_STATEMENTS,CLAIM_TTL_MS,MAX_STATEMENT_BYTES,advancedFence,currentGeneration,generationObjectKey,patchProgramme,programmeShows,publishGeneration,readAuthority,readDocument,readDocumentAt,readMembers,readShows,repairMirrors,saveWatchlist,writeMirrors} from '../src/published-epg.js';
-import {readAuthority as readCache} from '../src/metadata-cache.js';
 import {readPredictionAuthority, routeRead} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -187,10 +186,7 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  await assert.rejects(readAuthority(db),error=>error.code==='published_epg_unavailable','the inserted r2 marker is refused (ADR 0162)');
  assert.equal(one(db,'SELECT version FROM schema_contract'),8,'0008 moves a prepared version 7 contract to 8');
  await assert.rejects(currentGeneration({DB:db}),error=>error.code==='published_epg_unavailable');
- await assert.rejects(readCache(db),error=>error.code==='metadata_cache_unavailable','a metadata-cache marker in mode r2 is refused (ADR 0162)');
- db.sql("UPDATE metadata_cache_authority SET mode='d1'");
  db.sql("UPDATE prediction_domain_authority SET mode='d1'");
- assert.equal((await readCache(db)).mode,'d1','a later contract version keeps the metadata marker');
  await assert.rejects(readAuthority(db),error=>error.code==='published_epg_unavailable');
  await assert.rejects(publishGeneration({DB:db},{programmeRunId:'run-a',phase:'published',expectedProgrammeRunId:null,programme:programme('run-a',[film('film:a')]),watchlist:watch([film('film:a')])}),/published_epg_unavailable/);
 }

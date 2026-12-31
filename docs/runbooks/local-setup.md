@@ -13,7 +13,7 @@ The dev Worker runs the same strict D1 paths as production. Its generated config
 3. **Markers.** The authority markers move through the same guarded transitions that production activation uses (a trigger of the migrations refuses any other path): Film/Person `d1` open (via `prepared` and a verified baseline), prediction, owner review, ratings (`d1` open), metadata cache, filter presets, started marks, EPG checkpoint and published EPG are `d1`. The watchlist authority stays at `epg` and the prediction auxiliary documents at `r2`, as migrated; the latter stay in the local bucket.
 4. **Published generation.** The programme and watchlist documents of the bucket are published through the Worker's own published-EPG writer (`publishGeneration`: fenced, chunked, with its mirrors), then the Discovery authority is pinned to that generation. Show times are therefore D1 rows, not only R2 objects.
 
-The R2 bucket keeps what R2 still owns: the immutable prediction, fingerprint and profile bodies (the Worker verifies each D1 row against its body by SHA-256), the frozen `titles.json` and `people.json` mirrors, `sync.json`, events, and the compatibility mirrors of the published generation. The retired raw view index object `enrichment/view-index.json` is not an input: the Worker derives the view from D1 rows ([view index contract](../reference/domain/view-index-read-model.md)).
+The R2 bucket keeps what R2 still owns: the immutable prediction, fingerprint and profile bodies (the Worker verifies each D1 row against its body by SHA-256), `sync.json`, events, and the compatibility mirrors of the published generation. The retired raw view index object `enrichment/view-index.json` is not an input: the Worker derives the view from D1 rows ([view index contract](../reference/domain/view-index-read-model.md)).
 
 A store is reused only when both halves are whole: `programme.json` and `watchlist.json` in R2, the immutable R2 bodies that the D1 prediction rows name (present and hash-consistent: the active profile always, the fingerprint and pointer rows up to 500 each, ordered by film id), and a D1 at the head of the migration chain with every marker above, a pointed Discovery authority and a published generation. Anything less (a deleted directory, an older migration chain, a marker moved off `d1`, a missing or corrupt immutable body, a failed import) imports the store again. The store marker records the migration chain by a hash of the files, so adding a migration re-imports an existing store on the next `npm run dev`.
 
@@ -34,7 +34,6 @@ R2 objects:
 
 - `programme.json` and `watchlist.json`
 - `epg/published-generation.json` naming the `local-fixture` generation, with the generation copies `epg/generations/local-fixture/programme.json` and an empty `epg/generations/local-fixture/discovered-films.json`
-- `titles.json` with one provisional title (`Movie2`) and `people.json` with one cached name (`Actor2`), frozen mirrors of the D1 localization rows below
 - `sync.json`, `enrichment/profile/current.json`, `events/items/*` (an EPG, a watchlist, a started and an unstarted event)
 - the immutable bodies of the active profile, of the fingerprints of `Movie1` and `Movie2` and of the prediction of `Movie2`
 

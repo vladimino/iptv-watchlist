@@ -29,13 +29,6 @@ export async function catalogReaderGate(env){
  return {mode:source==='d1'?'d1':'existing',generation:gate.generation,state:gate.state};
 }
 
-// Frozen titles.json / people.json may be written only while the marker is not d1/open (or held / unreadable). Re-read at the write, not before an await.
-export async function canonicalMirrorsWritable(env){
- try{if((await catalogReaderGate(env)).mode==='d1')return false;}
- catch{return false;}
- return !!database(env);
-}
-
 // Read only, no gate: the stored admission and retention rows for ids (chunked by 80, two reads per chunk).
 export async function loadAdmissionRows(env,ids){
  const db=database(env);
@@ -1546,8 +1539,8 @@ export async function catalogMetadataTextByFilmId(env,filmIds,gate){
 // (owner decision 4: what stays R2 after `open`). `class` is 'freeze' (the mirror is frozen at open and the reader must read D1: moved:false is still open work) or 'exception'
 // (stays as it is: an independent mirror, an input artifact, an immutable source or receipt, view-index prediction retention). Plain data, no imports: the computed handoff readiness
 // (P6) consumes it. `moved:true` means the reader is marker-gated and reads D1 at open (proved by tests/canonical-catalog-titles.mjs, tests/canonical-catalog-metadata.mjs, tests/canonical-admin-dictionaries.mjs, tests/canonical-footer-export.mjs or tests/catalog-film.mjs).
-// AIR-819 (ADR 0244, node D8d1): the ordinary readers have no R2 arm left. The rows keep the former object names because the readiness check addresses them by name. tests/canonical-catalog-titles.mjs pins every remaining code line that
-// names a mirror object (the writers' own read-modify-write, owned by AIR-820), and tests/get-write-audit.mjs proves that no read route, page or MCP read tool reads one.
+// AIR-819 and AIR-821 (ADR 0244, nodes D8d1 and D8d3): no code reads or writes the three former mirror objects. The rows keep the former object names because the readiness check
+// addresses them by name. tests/canonical-catalog-titles.mjs pins that no code line names one, and tests/get-write-audit.mjs proves that no read route, page or MCP read tool reads one.
 export const CANONICAL_READER_REGISTRY=[
  {name:'/api/d1/* catalog routes',file:'src/catalog-d1.js',class:'freeze',moved:true},
  {name:'GET /api/programme titles.json',file:'src/worker.js',class:'freeze',moved:true},
@@ -1556,13 +1549,10 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'catalog available route metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/events film titles (AIR-721, presentation only)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'ratingsFilmLabels canonical display title',file:'src/ratings-film-labels.js',class:'freeze',moved:true},
- {name:'metadataSync titles.json, people.json and metadata.json working set (writer)',file:'src/worker.js',class:'freeze',moved:true},
- {name:'epgSync title and people localization (writer of titles.json, people.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'admin limb titles.json and people.json',file:'src/admin/limbo.js',class:'freeze',moved:true},
  {name:'admin health source list titles.json and people.json',file:'src/admin/health.js',class:'freeze',moved:true},
  {name:'footer metadata.json',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'migration export of the mirrors (group global)',file:'src/enrichment.js',class:'freeze',moved:true},
- {name:'metadata cache mirror object of the D1 metadata cache',file:'src/metadata-cache.js',class:'exception',moved:false},
  {name:'programme.json and watchlist.json (independent EPG mirrors)',file:'src/worker.js',class:'exception',moved:false},
  {name:'view-index.json prediction retention',file:'src/enrichment.js',class:'exception',moved:false},
  {name:'immutable sources, receipts and input artifacts',file:'src/worker.js',class:'exception',moved:false},

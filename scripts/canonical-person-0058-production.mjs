@@ -7,7 +7,7 @@
 //              by exact name, the Film/Person authority marker, the four legacy Person table counts, the decision and its reason.
 //   --apply    --target iptv --confirm apply --migration-sha256 <full SHA-256 from status>: ONE atomic D1 batch of the 68 statements migrationStatements() (the CASE-aware splitter of
 //              scripts/published-epg-production.mjs) extracts from the unchanged file, then an independent readback. Never split, never retried: an unclear answer is `write_uncertain` and the operator
-//              stops. The splitter of scripts/metadata-cache-production.mjs cuts a trigger body at its inner `;` and is NOT used.
+//              stops. The splitter of scripts/production-operator.mjs cuts a trigger body at its inner `;` and is NOT used.
 //
 // Rollback is forward-only (a new numbered migration with its own GO). It is NOT part of this operator.
 import {createHash} from 'node:crypto';

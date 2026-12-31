@@ -29,7 +29,6 @@ const bucket={
 const calls=[];
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,WeakMap,JSON,TextEncoder,TextDecoder,Uint8Array,atob,encodeURIComponent,decodeURIComponent,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout});
 // the collaborators of beginSync: a watchlist of two films, no cache, no ratings gate. They are stubs of the unrelated modules, not of the checkpoint.
-vm.runInContext("globalThis.MetadataCache={loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>true};",context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(fs.readFileSync('src/sources.js','utf8'),context);
 vm.runInContext(scoped('src/epg-checkpoint-d1.js','EpgCheckpointD1'),context);
 vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy'),context);

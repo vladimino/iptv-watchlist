@@ -247,16 +247,6 @@ const peopleRead=presentLocalized(structuredClone(peoplePayload),{});
 for(const list of [peopleRead.films[0].actors,peopleRead.people.actors])for(const actor of list){assert.equal(actor.name.startsWith('Owner '),true);assert.equal(actor.nameConflicts,undefined);}
 
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
-const run={};
-ctx.recordLifecycle(run,'metadata','off',{films:{compared:1,mismatched:1,displayed:0},people:{compared:0,mismatched:0,displayed:0},cache:{compared:0,mismatched:0}});
-assert.equal(run.lifecycleLocalization,undefined);
-ctx.recordLifecycle(run,'metadata','shadow',{films:{compared:1,mismatched:1,displayed:1},people:{compared:0,mismatched:0,displayed:0},cache:{compared:1,mismatched:1}});
-ctx.recordLifecycle(run,'metadata','shadow',{films:{compared:1,mismatched:0,displayed:0},people:{compared:2,mismatched:2,displayed:2},cache:{compared:0,mismatched:0}});
-assert.equal(run.lifecycleLocalization.metadata.films.compared,2);
-assert.equal(run.lifecycleLocalization.metadata.films.mismatched,1);
-assert.equal(run.lifecycleLocalization.metadata.people.mismatched,2);
-assert.equal(run.lifecycleLocalization.metadata.cache.mismatched,1);
-assert.ok(run.lifecycleLocalization.metadata.films.mismatched<=run.lifecycleLocalization.metadata.films.compared);
 const records=new Map();let puts=0;
 const bucket={get:async key=>records.has(key)?{json:async()=>structuredClone(records.get(key))}:null,put:async()=>{puts++;}};
 const generation={runId:'generation-1',updatedAt:'2026-01-01T00:00:00.000Z'};
@@ -312,12 +302,9 @@ for(const path of ['/api/programme','/api/watchlist'])await sameForEveryFlag(pat
 const sources=fs.readFileSync('src/sources.js','utf8');
 const worker=fs.readFileSync('src/worker.js','utf8');
 for(const file of [sources,worker])assert.doesNotMatch(file,/filmView|readLifecycle|backfillLifecycle|invalidatePredictionForProfile|availabilityProjection/);
-// The variable is read once, by the metadata sync; the EPG commit and the reads have no mode and no comparison header.
+// AIR-821: the metadata sync that read the variable is gone; the Worker reads no mode and no comparison header.
 assert.doesNotMatch(sources,/function lifecycleMode|X-Lifecycle-Localization/);
 assert.doesNotMatch(worker,/lifecycleMode\(|localizationResponse|X-Lifecycle-Localization|recordLifecycle\(run,'epg'/);
-assert.equal((worker.match(/metadataLocalizationMode\(env\)/g)||[]).length,1);
-const flagRead=worker.indexOf('metadataLocalizationMode(env)');
-assert.ok(flagRead>worker.indexOf('async function metadataSync(')&&flagRead<worker.indexOf('async function epgSync('));
-assert.doesNotMatch(worker.slice(worker.indexOf('async function epgSync(')),/LIFECYCLE_LOCALIZATION|localizationMode/);
+assert.doesNotMatch(worker,/metadataLocalizationMode|LIFECYCLE_LOCALIZATION|localizationMode/);
 assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-person-backfill/);
 console.log('Lifecycle localization guard passed.');

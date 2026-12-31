@@ -120,14 +120,14 @@ try{
   assert.equal(await readLocalD1Ready(env),true,'restored body '+key);
  }
 
- // 4c. A snapshot store builds its canonical Film/Person rows strictly from its own documents (programme, watchlist, titles.json, people.json).
+ // 4c. A snapshot store builds its canonical Film/Person rows strictly from its own documents (programme, watchlist) and the titles and names passed in.
  const documents=new MemoryBucket();
  const put=(key,json)=>documents.put(key,JSON.stringify(json));
  await put('programme.json',{runId:'r',films:[{id:'a',tmdbId:'11',original:'A',year:2001,runtime:90,genres:['G'],synopsis:'S',directors:[{id:'director/d1',name:'D1'}],actors:[{id:'actor/x',name:'X'},{id:'actor/x',name:'X'}]},{id:'b',tmdbId:'11',original:'B',directors:[],actors:[]}]});
  await put('watchlist.json',{films:[{id:'a'},{id:'c',title:'C',directors:[],actors:[{id:'actor/y',name:'Y'}]}]});
- await put('titles.json',{a:{title:'Название',status:'provisional',sources:['https://example.test/a']},b:{title:'skip',status:'resolved'},zzz:{title:'not in the programme',status:'provisional'}});
- await put('people.json',{'actor/x':{name:'Икс'},'actor/zzz':{name:'Nobody'},'actor/y':{name:'Игрек',status:'reviewed'}});
- const canonical=await canonicalRowsFromBucket(documents);
+ const titles={a:{title:'Название',status:'provisional',sources:['https://example.test/a']},b:{title:'skip',status:'resolved'},zzz:{title:'not in the programme',status:'provisional'}};
+ const names={'actor/x':{name:'Икс'},'actor/zzz':{name:'Nobody'},'actor/y':{name:'Игрек',status:'reviewed'}};
+ const canonical=await canonicalRowsFromBucket(documents,{titles,people:names});
  const into=table=>canonical.filter(item=>new RegExp('INTO '+table+' ').test(item.sql));
  assert.deepEqual(into('film').map(item=>item.params[0]),['film:a','film:b','film:c'],'programme films, then watchlist films the programme lacks, each once');
  assert.deepEqual(into('film_external_id').map(item=>[item.params[0],item.params[1]]),[['film:a','11']],'a TMDB id claimed by two films is trusted for the first only');

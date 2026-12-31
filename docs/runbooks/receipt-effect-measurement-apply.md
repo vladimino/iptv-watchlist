@@ -88,6 +88,8 @@ That the flip rewrites no history rests on the static write set (one `UPDATE` of
 
 D4's accepted boundary is the **exclusion of older serving writers** before the flip. The database refusal under `require` protects the data (nothing partial, nothing unmeasured); it does **not** by itself prove that an old unit's retry and reconcile path recovers, so an old in-flight unit is never accepted on that basis alone. Each scoped path below needs its own evidence; a path whose evidence cannot be read in full is **unknown, and the flip stops** (or is deferred for that path until compatibility is proven). No global drain, no wait for the D6 catch-up and no arbitrary waiting interval is imposed.
 
+> Since AIR-821 the `metadata` sync stage and `POST /api/sync/metadata` no longer exist; rows below that name them are historical.
+
 | Scoped path (origin, operation) | Entry points | Evidence of compatibility |
 | --- | --- | --- |
 | `epg` and `dictionary`, `film_facts` | `iptv-producer` Workflow (`runProducerWorkflow`, chain and retry fences), reconcile `reconcileOwnOrigin` | `canonical_producer_chain` (`owner_instance` `pw_*`, `owner_epoch`, `lease_expires_at`) joined to the instance listing: compatible only by the **instance version rule** below, else unknown |

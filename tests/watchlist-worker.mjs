@@ -7,7 +7,6 @@ import {scoped} from '../scripts/bundle-scope.mjs';import {d1Standin} from './d1
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as CatalogReader from '../src/canonical-catalog-reader.js';
 import * as Coverage from '../src/watchlist-discovery-coverage.js';
-import * as Cache from '../src/metadata-cache.js';
 import {PROGRAMME_ACTOR_LIMIT} from '../src/film-person-authority.js';
 import {resolveExistingRetentionFilm} from '../src/canonical-rated-admission-producer.js';
 
@@ -33,7 +32,6 @@ const bucket={
  list:async()=>({objects:[],truncated:false}),
 };
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,WeakMap,JSON,TextEncoder,TextDecoder,Uint8Array,atob,encodeURIComponent,decodeURIComponent,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout});
-vm.runInContext("globalThis.MetadataCache={loadMetadataWorkingSet:async()=>({records:{}}),mergeWatchlistFilm:(film,cached)=>({...film,...(cached||{})}),metadataPending:()=>globalThis.__pending===true};",context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(fs.readFileSync('src/sources.js','utf8'),context);
 vm.runInContext(scoped('src/epg-checkpoint-d1.js','EpgCheckpointD1'),context);
 vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy'),context);
@@ -47,7 +45,7 @@ const stubs=(fail=null)=>{
  context.sourceConfig=()=>({watchlist:'https://letterboxd.example/u/watchlist/',letterboxdUsername:'u'});
  context.requirePausePresence=async()=>false;context.sealedPublishAvailable=async()=>false;context.ratingsGate=async()=>({active:false});
 };
-const reset=()=>{records.clear();puts=[];fetches=[];stubs();context.__pending=false;};
+const reset=()=>{records.clear();puts=[];fetches=[];stubs();};
 const step=(extra={})=>({epgStep:{holder:'h1',modeRevision:1},epgFence:{revision:1},...extra});
 const plain=value=>JSON.parse(JSON.stringify(value));
 const code=promise=>promise.then(()=>null,error=>error.code||String(error.message));
@@ -94,20 +92,17 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  assert.equal(pinned,3);
 }
 
-// ===== 2b. review: the pinned run never fetches Letterboxd, not even in the metadata stage =====
+// ===== 2b. review: the pinned run never fetches Letterboxd; an unpinned run starts at `epg` too =====
 {
  const made=database(D1);const env={DB:made.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();
  await seed(made,[film(1),film(2)]);
- context.__pending=true;stubs('Letterboxd HTTP 503');
+ stubs('Letterboxd HTTP 503');
  const started=await run('beginSync')(step(env));
  assert.deepEqual(fetches,[],'a failing Letterboxd is never reached');
- assert.equal(started.stage,'epg','members with a not-fresh cache do not send the pinned run to the metadata stage');
- assert.equal(started.remaining,0);assert.deepEqual(plain(records.get('sync.json').pending),[]);assert.equal(records.get('sync.json').watchlist.length,2);
- // AIR-820: an unpinned run starts at `epg` too, whatever the cache would call pending
- const legacy=database('');const legacyEnv={DB:legacy.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();context.__pending=true;stubs();
+ assert.equal(started.stage,'epg');assert.equal(started.remaining,0);assert.deepEqual(plain(records.get('sync.json').pending),[]);assert.equal(records.get('sync.json').watchlist.length,2);
+ const legacy=database('');const legacyEnv={DB:legacy.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();
  const old=await run('beginSync')(step(legacyEnv));
  assert.equal(old.stage,'epg');assert.equal(old.remaining,0);assert.ok(fetches.length>0);
- context.__pending=false;
 }
 
 // ===== 3. d1 refusals are D1 faults, never an ingest failure, never Letterboxd, never the EPG generation =====
@@ -237,9 +232,7 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
   // the production shape of a retired movie id: the movie claim is untrusted, the TV claim is the identity, and the frozen cache still holds the dead number
   +filmRow('film:ret1','Retired Movie')+claim('film:ret1','letterboxd','ret1')+claim('film:ret1','tmdb','17266',0)+claim('film:ret1','tmdb_tv','9687')
   +`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,input_sha256,supersedes_seq,payload_json,recorded_at) VALUES ('r1','film:ret1','retire','ret1','17266','9687','{}','{"by":"owner","at":"2026-10-30","source":"test"}','r2_import','${'a'.repeat(64)}',NULL,'{}','${T}');`);
- const stubbed={FilmPersonAuthority:context.FilmPersonAuthority,CanonicalReadModel:context.CanonicalReadModel,MetadataCache:context.MetadataCache,CanonicalCatalogReader:context.CanonicalCatalogReader,WatchlistDiscoveryCoverage:context.WatchlistDiscoveryCoverage};
- // the pinned run does not read the cache at all: any call fails the run
- context.MetadataCache=new Proxy({},{get:(_target,name)=>()=>assert.fail('a pinned run reached MetadataCache.'+String(name))});
+ const stubbed={FilmPersonAuthority:context.FilmPersonAuthority,CanonicalReadModel:context.CanonicalReadModel,CanonicalCatalogReader:context.CanonicalCatalogReader,WatchlistDiscoveryCoverage:context.WatchlistDiscoveryCoverage};
  context.CanonicalReadModel={displayTitles:async(_env,ids)=>({titles:new Map(ids.filter(id=>id==='film:tmdb:10'||id==='film:ret1').map(id=>[id,id==='film:ret1'?{value:'Одиссея (сериал)',tier:'owner'}:{value:'Кэшированный фильм',tier:'reviewed'}]))})};
  // canonical credits: a realistic large cast for one member; every other has none
  const person=(role,i)=>({id:role+'/'+i,name:'Имя Фамилия '+i,original:'Name Surname '+i,holder:'p'+i});

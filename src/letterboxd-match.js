@@ -22,7 +22,7 @@ const ratingOf=value=>typeof value==='number'&&value>=0.5&&value<=5&&Number.isIn
 const filmsOf=value=>Array.isArray(value?.films)?value.films:[];
 const sortedStrings=values=>[...values].map(String).sort();
 
-// snapshot: {watchlist, programme, metadata, catalog, viewIndex, ratings} where ratings is a published ratings generation.
+// snapshot: {watchlist, programme, catalog, viewIndex, ratings} where ratings is a published ratings generation.
 export function buildIndex(snapshot={}){
  const targets=new Map(),titles=new Map(),catalogByTmdb=new Map();
  const target=(key,init)=>{let entry=targets.get(key);if(!entry)targets.set(key,entry={key,...init,sources:new Set(),tmdbIds:new Set(),titles:new Set(),originals:new Set(),years:new Set(),ratings:new Set()});return entry;};
@@ -35,7 +35,6 @@ export function buildIndex(snapshot={}){
  const lidFilm=(source,film,id=film?.id)=>{const lid=String(id??'');if(!isLid(lid))return null;const entry=target('lid:'+lid,{kind:'lid',id:lid});entry.sources.add(source);if(film)describe(entry,film);return entry;};
  for(const film of filmsOf(snapshot.watchlist))lidFilm('watchlist',film);
  for(const film of filmsOf(snapshot.programme))lidFilm('programme',film);
- for(const [id,film] of Object.entries(snapshot.metadata||{}))lidFilm('metadata',film,film?.id??id);
  for(const [id,rating] of Object.entries(snapshot.ratings?.ratings||{})){const entry=lidFilm('ratings_generation',null,id);if(entry&&ratingOf(rating))entry.ratings.add(rating);}
  for(const [id,view] of Object.entries(snapshot.viewIndex||{})){
   const rating=ratingOf(view?.actualRating);
@@ -59,7 +58,7 @@ export function buildIndex(snapshot={}){
  const lids=[...targets.values()].filter(entry=>entry.kind==='lid');
  return {targets,titles,catalogByTmdb,linkedLids,linkedTmdb,summary:{
   storedLids:lids.length,
-  lidsBySource:Object.fromEntries(['watchlist','programme','metadata','ratings_generation','view_index'].map(source=>[source,lids.filter(entry=>entry.sources.has(source)).length])),
+  lidsBySource:Object.fromEntries(['watchlist','programme','ratings_generation','view_index'].map(source=>[source,lids.filter(entry=>entry.sources.has(source)).length])),
   lidsWithTmdbId:lids.filter(entry=>entry.tmdbIds.size===1).length,
   lidsWithTmdbConflict:lids.filter(entry=>entry.tmdbIds.size>1).length,
   verifiedCatalogRecords:[...targets.values()].filter(entry=>entry.kind==='catalog').length,

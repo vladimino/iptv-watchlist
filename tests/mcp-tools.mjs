@@ -5,7 +5,6 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 
@@ -34,7 +33,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
   if(href.startsWith('https://query.wikidata.org/sparql'))return Response.json({results:{bindings:[]}});
   throw new Error('Unexpected network access '+href);
  }});
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/continuation.js','src/worker.js']){
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/continuation.js','src/worker.js']){
  vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 }
 vm.runInContext(mcpPublicationSources(),context);
@@ -192,7 +191,7 @@ for(const route of ['start','next','submit']){
  assert.equal(refused.body.result.isError,true);assert.match(refused.body.result.content[0].text,/over the 57344 byte limit of one call/);assert.match(refused.body.result.content[0].text,/Nothing was submitted: split the group/);assert.equal(environment.BUCKET.objects.size,0,'nothing was read or written');
  const fits=await tool(env(),'prediction_batch_submit',{taskId:'task00',runId:'run-1',epoch:1,items:big.slice(0,3)});assert.ok(!/byte limit of one call/.test(JSON.stringify(fits.body.result.content)),'a smaller group passes the size check and reaches the Worker');
 }
-const mismatch=await httpPost(env(),'/api/sync/metadata',{runId:'missing-run'});
+const mismatch=await httpPost(env(),'/api/sync/epg',{runId:'missing-run'});
 assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
 const unknown=await tool(env(),'prediction_complete',{taskId:'task00',runId:'missing-run'});
 // AIR-892: without the film.id serving marker there is no runner to hand a run tool to.
@@ -275,9 +274,6 @@ assert.equal(syncStart.body.stage,'epg','AIR-820: the metadata stage is retired'
 assert.equal(syncStart.body.remaining,0);
 const syncRunId=syncStart.body.runId;
 assert.equal((await httpPost(syncEnv,'/api/sync/start',{},{execution})).body.runId,syncRunId);
-const metadata=await httpPost(syncEnv,'/api/sync/metadata',{runId:syncRunId},{execution});
-assert.equal(metadata.status,200,JSON.stringify(metadata.body));
-assert.equal(metadata.body.stage,'epg');
 // AIR-558: this world has no D1 ratings domain, and a Letterboxd projection into the view index now refuses unless RatingsD1 owns it; stand in a domain that owns nothing else and accepts the projection.
 vm.runInContext("globalThis.RatingsD1={ratingsMutableKey:()=>false,ratingsReady:async()=>false,readOwned:async()=>({owned:false}),casOwned:async()=>({owned:false}),projectView:async()=>({owned:true,changed:0}),putOwned:async()=>({owned:false}),routeRead:async()=>({handled:false}),ratingsGate:async()=>({ok:true}),readRatingsAuthority:async()=>({ready:false,mode:'r2'})}",context);
 const committed=await httpPost(syncEnv,'/api/sync/epg',{runId:syncRunId},{execution});

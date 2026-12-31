@@ -11,7 +11,7 @@ import {METHODS,STATUSES,buildIndex,lidHypothesis,matchExport} from '../src/lett
 import {VIEW_INDEX_D1_SCHEMA,SOURCE as VIEW_INDEX_D1_SOURCE} from './view-index-d1-export.mjs';
 
 const REPO_ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
-export const SNAPSHOT_KEYS=Object.freeze({watchlist:'watchlist.json',programme:'programme.json',metadata:'metadata.json',catalog:'epg/discovered-films.json',viewIndex:'enrichment/view-index.json',ratingsPointer:'enrichment/ratings/published.json'});
+export const SNAPSHOT_KEYS=Object.freeze({watchlist:'watchlist.json',programme:'programme.json',catalog:'epg/discovered-films.json',viewIndex:'enrichment/view-index.json',ratingsPointer:'enrichment/ratings/published.json'});
 const ratingsGenerationKey=id=>'enrichment/ratings/generations/'+encodeURIComponent(id)+'.json';
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 
@@ -92,7 +92,7 @@ export async function loadSnapshot(directory,{viewIndexFile=null}={}){
 // AIR-388 B2 (ADR 0105): a directory of objects read once, read-only, from the live authorities, for matching only. It is not a fenced
 // snapshot and does not claim to be one: `provenance.json` records what was read and when, and a missing required file is an error, never a
 // silently smaller catalog. Files: catalog.json (the admitted Film records, id -> record), links.json (the trusted Letterboxd-to-TMDB link
-// index), provenance.json {source: 'live_catalog_read', readAt, ...}; optional metadata.json, watchlist.json, programme.json (a view-index.json there is never read: AIR-558).
+// index), provenance.json {source: 'live_catalog_read', readAt, ...}; optional watchlist.json, programme.json (a view-index.json there is never read: AIR-558).
 export async function loadCatalogDir(directory,{viewIndexFile=null}={}){
  const input=await requireViewIndexInput(viewIndexFile);
  const read=async(name,required)=>{
@@ -105,7 +105,7 @@ export async function loadCatalogDir(directory,{viewIndexFile=null}={}){
  if(!catalog||typeof catalog!=='object'||Array.isArray(catalog)||!Object.keys(catalog).length)throw new ReconcileError('catalog.json must be a non-empty object',2);
  if(!factLinks||typeof factLinks!=='object'||Array.isArray(factLinks))throw new ReconcileError('links.json must be an object',2);
  const objects={catalog,factLinks},missing=[];
- for(const [name,key] of [['metadata.json','metadata'],['watchlist.json','watchlist'],['programme.json','programme']]){const value=await read(name,false);if(value===undefined)missing.push(name);else objects[key]=value;}
+ for(const [name,key] of [['watchlist.json','watchlist'],['programme.json','programme']]){const value=await read(name,false);if(value===undefined)missing.push(name);else objects[key]=value;}
  return withInput({objects,missing,status:'live_catalog_read',baselineIdentity:{readAt:provenance.readAt,catalogFilms:Object.keys(catalog).length,linkAliases:Object.keys(factLinks).length}},input);
 }
 

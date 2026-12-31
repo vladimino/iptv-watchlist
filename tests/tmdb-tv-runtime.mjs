@@ -24,7 +24,7 @@ const context=vm.createContext({
   return new Response(JSON.stringify({results:{bindings:[]}}),{status:200,headers:{'content-type':'application/json'}});
  }
 });
-vm.runInContext(fs.readFileSync(WB.index,'utf8').replace(/export \{[^}]+\};/g,'').replace(/^export default \{/m,'globalThis.worker={').replace(/^export const /gm,'const ')+'\nglobalThis.api={parseFilm,metadataSync,TMDB_RETIREMENTS_KEY};',context);
+vm.runInContext(fs.readFileSync(WB.index,'utf8').replace(/export \{[^}]+\};/g,'').replace(/^export default \{/m,'globalThis.worker={').replace(/^export const /gm,'const ')+'\nglobalThis.api={parseFilm,TMDB_RETIREMENTS_KEY};',context);
 const api=context.api;
 assert.equal(api.TMDB_RETIREMENTS_KEY,RETIREMENTS_KEY);
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -74,33 +74,5 @@ function store(bucket,films,{catalog={tmdb_9687:MOVIE_9687},resolution={c9687:{s
 }
 const records=()=>[...SERIES.map(seriesRecord),HEAT];
 const bucket=store(new MemoryBucket(),records());
-// 3. The metadata refresh re-parses the stale pages: the typed link reaches metadata.json, the run's watchlist and so the
-// watchlist and programme records; the Film change keys do not move for it, so an inert deploy writes nothing for the field.
-async function refresh(pagesFor){
- pages.clear();for(const item of SERIES)pages.set(item.letterboxdUrl,pagesFor(item));
- pages.set(HEAT.url,page({name:'Heat',tmdbId:'949',links:['movie/949'],director:'michael-mann',actor:'al-pacino'}));
- const watchlist=JSON.parse(bucket.objects.get('watchlist.json').text).films.map(film=>({...film,metadataAt:OLD}));
- const syncRun={runId:'sync-1',watchlist,pending:watchlist.map(film=>film.id),cursor:0,remaining:watchlist.length,failures:[],events:[]};
- fetched=[];
- const step=await api.metadataSync({BUCKET:bucket,METADATA_CACHE_DB_OPTIONAL:'standin',FILM_PERSON_DB_OPTIONAL:'standin',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},syncRun); // ADR 0162: no D1 binding here, so the explicit local metadata-cache stand-in
- assert.equal(step.failedMetadata,0);
- assert.ok(fetched.every(href=>href.startsWith('https://letterboxd.com/')||!href.includes('themoviedb')),'no TMDB request');
- // finishSync writes the run's films to watchlist.json without their shows; the EPG commit carries them into the programme.
- const films=syncRun.watchlist.map(({shows,...film})=>film);
- const put=(key,value)=>bucket.objects.set(key,{text:JSON.stringify(value),customMetadata:{}});
- put('watchlist.json',{updatedAt:new Date().toISOString(),films});
- put('epg/generations/run-1/programme.json',{updatedAt:new Date().toISOString(),runId:'run-1',films:films.map(film=>({...film,shows:[]}))});
- return {syncRun,films};
-}
-{
- const {syncRun}=await refresh(item=>seriesPage(item));
- const metadata=JSON.parse(bucket.objects.get('metadata.json').text);
- for(const item of SERIES){
-  assert.deepEqual(plain(metadata[item.lid].tmdbLink.links),[{type:'tv',id:item.tvId}]);assert.equal(metadata[item.lid].tmdbId,item.movieId);
-  assert.deepEqual(plain(syncRun.watchlist.find(film=>film.id===item.lid).tmdbLink.attributes.ids),[item.movieId]);
- }
- assert.ok(JSON.parse(bucket.objects.get('epg/generations/run-1/programme.json').text).films.every(film=>film.tmdbLink));
-}
-
 
 console.log('tmdb-tv-runtime: ok');

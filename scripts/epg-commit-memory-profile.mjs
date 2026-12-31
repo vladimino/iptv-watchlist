@@ -225,8 +225,6 @@ await store.put('epg/discovery-archive/v1/current.json',Buffer.from(JSON.stringi
 await store.put('epg/discovery-archive/v1/manifests/manifest-frozen.json',Buffer.from(JSON.stringify(manifest)));
 await store.put('epg/discovery-archive/v1/segments/'+reentrySegment+'/write-1.json',Buffer.from(JSON.stringify(segmentBody)));
 await store.put('epg/published-generation.json',Buffer.from(JSON.stringify({programmeRunId:OLD,phase:'published'})));
-await store.put('titles.json',Buffer.from('{}'));
-await store.put('people.json',Buffer.from('{}'));
 await store.put('watchlist.json',Buffer.from(JSON.stringify({updatedAt:'2026-11-01T00:00:00.000Z',films:watch})));
 
 const dbFile=path.join(root,'epg.sqlite');

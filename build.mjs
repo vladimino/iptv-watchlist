@@ -489,7 +489,6 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/continuation.js','utf8'),
  fs.readFileSync('src/filter-presets.js','utf8'),
  scoped('src/enrichment-projection.js','EnrichmentProjection'),
- scoped('src/metadata-cache.js','MetadataCache'),
  scopedImports('src/owner-review-d1.js','OwnerReview','const {planOwnerIndexUnits}=FilmSearchIndexUnit;'),
  scoped('src/filter-presets-d1.js','FilterPresetsD1'),
  scoped('src/started-d1.js','StartedD1'),

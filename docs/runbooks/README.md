@@ -122,7 +122,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Finds display-only title exclusion: build, placement and switch (owner approval required)](finds-display-exclusion.md)
 - [Immutable prediction versions: the writer and the completed historical materialization](prediction-versions.md)
 - [EPG Film metadata input retirement: operation and rollback (AIR-818, ADR 0244 D8c; performed with owner GO, 30 December 2026)](epg-film-metadata-retirement.md)
-- [`metadata_sync` and R2 catalogue mirror writes retirement: operation and rollback (AIR-820, ADR 0244 D8d2; owner GO 29 December 2026)](metadata-sync-retirement.md)
+- [`metadata_sync` and R2 mirror retirement and the deletion rules (AIR-820, AIR-821, ADR 0244 D8d2 and D8d3)](metadata-sync-retirement.md)
 - [Copy of the matched cache-only search titles](watchlist-cache-alias-copy.md)
 - [Catalog poster hydration (retired)](catalog-poster-hydration.md)
 - [D1 backfill execution and recovery (retired executor; historical procedure)](d1-backfill.md)
