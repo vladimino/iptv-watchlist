@@ -701,7 +701,7 @@ writeAtomic('dist/server/index.js',[
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
   'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
-  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,ownerRefusalFence,readNamesakes,readRussianMatches,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,ownerRefusalFence,readNamesakes,russianOrNone,readSameFilmFacts}=PersonSameFilmFacts;\n'+
   'const {AUTO_NAME_MASK,PERSON_NAMESAKE_CAP,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-evidence-writer.js','CanonicalPersonEvidenceWriter','const {assertWritable,database,failed,one,readWriterGate}=FilmPersonAuthority;\n'+
@@ -721,6 +721,7 @@ writeAtomic('dist/server/index.js',[
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
   'const {PERSON_NAMESAKE_CAP}=DomainPersonMembership;\n'+
+  'const {failureMessage}=PersonSameFilmFacts;\n'+
   'const {linkFilmCreditNames,readTvLinkAnchor}=CanonicalPersonNameLink;\n'+
   'const {fetchTmdbEnglishCredits,fetchTmdbTv}=CatalogEnrichmentSources;\n'+
   'const {needsEnglishNames,withEnglishNames}=DomainPersonNameLink;\n'+
@@ -730,7 +731,7 @@ writeAtomic('dist/server/index.js',[
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
-  'const {ownerRefusalFence,readFilmPeople,readNamesakes,readRussianMatches,readSameFilmFacts,readSameTmdbGroups}=PersonSameFilmFacts;\n'+
+  'const {failureMessage,ownerRefusalFence,readFilmPeople,readNamesakes,readSameFilmFacts,readSameTmdbGroups,russianOrNone}=PersonSameFilmFacts;\n'+
   'const {evidenceDigest,judgeSameFilmName,judgeSameTmdbId}=DomainPersonMembership;\n'+
   'const {backgroundHeld}=BackgroundPause;\n'+
   'const adminLiveFilmIds=(...args)=>AdminLiveReader.adminLiveFilmIds(...args);'),

@@ -2,6 +2,7 @@
 // INERT unless the owner sets `PERSON_NAME_LINK_ENGLISH` to `preview` or `on`: nothing is read. The owner's pause of `people` holds it.
 // One call walks one page of Films from a stored cursor (`projection_run`). The Letterboxd side is the STORED credits and their stored names (no Letterboxd request); TMDB is asked once per Film that needs it.
 // `preview` counts and writes nothing but its own cursor row; `on` hands the same pairs to the per-Film linker (`linkFilmCreditNames`), with all its refusals. A change of mode starts a new lap; a finished lap rests.
+import {failureMessage} from './person-same-film-facts.js';
 import {database,many,one} from './film-person-authority.js';
 import {backgroundHeld} from './background-pause.js';
 import {countingEnv} from './catalog-enrichment-drain.js';
@@ -28,8 +29,7 @@ export const NAME_LINK_BACKLOG_ATTEMPTS=3;
 // the size of one read of Films, not a bound of the run: the cursor is stored after each
 const PAGE=100;
 
-// The message of a failed run for the log: quoted values, ids of People and Films and URLs are removed (no personal data), then it is truncated.
-export const failureMessage=error=>String(error?.message??error??'').replace(/'[^']*'|"[^"]*"|\b(?:person|film):[^\s,;)\]]+|https?:\/\/\S+/g,'?').slice(0,200);
+export {failureMessage};
 
 export const nameLinkBacklogMode=env=>(['preview','on'].includes(env?.PERSON_NAME_LINK_ENGLISH)?env.PERSON_NAME_LINK_ENGLISH:'off');
 

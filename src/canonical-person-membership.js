@@ -31,7 +31,7 @@
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
-import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, ownerRefusalFence, readNamesakes, readRussianMatches, readSameFilmFacts} from './person-same-film-facts.js';
+import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, ownerRefusalFence, readNamesakes, russianOrNone, readSameFilmFacts} from './person-same-film-facts.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
@@ -400,10 +400,14 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
 // The writer's proof of a same-name, same-Film merge: the judgment over exactly the listed People, and the facts it stands on asserted again inside the batch.
 async function sameFilmNameProof(db, ids) {
   // Judged over the whole chain of namesakes, not the listed People alone: a part of a group is never merged.
-  const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids), ...(await readRussianMatches(db, ids)).flatMap(match => match.ids)]);
+  const russian = await russianOrNone(db, ids);
+  const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids), ...russian.matches.flatMap(match => match.ids)]);
   const facts = await readSameFilmFacts(db, involved);
   const group = judgeSameFilmName(facts).find(item => item.personIds.includes(ids[0]));
-  if (!group || group.refused || group.personIds.join('\n') !== ids.join('\n')) throw failed('person_merge_unproven');
+  if (!group || group.refused || group.personIds.join('\n') !== ids.join('\n')) {
+    // without the Russian names a refusal proves nothing about the group: an unavailable read, tried again
+    throw failed(russian.error || facts.russianError ? 'film_person_unavailable' : 'person_merge_unproven');
+  }
   const statements = ownerRefusalFence(ids, facts).map(guard => assertion(guard.sql, guard.params));
   // an edge of a Person with no Film stands on that absence and on the one holder of the name that has Films
   const named = group.edges.filter(edge => edge.name !== null).flatMap(edge => edge.personIds.map(id => [edge.name, id]));
