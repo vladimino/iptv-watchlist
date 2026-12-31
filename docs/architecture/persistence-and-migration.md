@@ -146,6 +146,10 @@ Collections is its own D1 domain ([ADR 0321](../adr/0321-collections-are-derived
 
 The Film metadata domain owns the release date and status of a Film in `film_release`, apart from the per-field provenance list; Catalog Enrichment is its only writer, through a `release` part with its own recheck time ([ADR 0321](../adr/0321-collections-are-derived-from-provenance-and-exclusions.md) decision 5, [schema](../reference/data/d1-schema.md#release-facts-of-a-film-migration-0120-applied-30-dec-2026)). The schema (0120) is applied; no writer or reader exists yet.
 
+## Retired prediction tables (schema 0124, not applied)
+
+`prediction_current`, `prediction_history` and `prediction_queue` own nothing: film predictions are the relational `film_prediction_*` model and the queue is computed ([ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)). Their drop is [migration 0124](../reference/data/d1-schema.md#retired-prediction-tables-migration-0124), applied only under its own owner approval.
+
 ## Retired v1 show tables (schema 0121)
 
 The `0001` tables `film_show`, `film_generation`, `film_epg_last_airing` and the view `published_film_show` own nothing: availability is the published generation read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md)). No runtime statement names them (AIR-860). Migration 0121 dropped them with their rows on 30 December 2026 ([schema](../reference/data/d1-schema.md#retired-v1-show-tables-migration-0121)).

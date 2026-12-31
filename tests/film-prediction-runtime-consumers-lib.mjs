@@ -1,19 +1,11 @@
-// ADR 0245: what the consumers of the legacy queue document answer after the flip, on the built Worker and the real fenced-and-flipped schema. The queue document of the old authority stays behind,
-// frozen, and migration 0109 refuses every write of it: nothing may try to write it, fail because of it, or read the film.id runs as no progress. Offline.
+// ADR 0245: what the consumers of the legacy queue document answer after the flip, on the built Worker and the real fenced-and-flipped schema. The queue table of the old authority is dropped by 0124:
+// nothing may name it or its R2 object, fail without it, or read the film.id runs as no progress. Offline.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {sql} from './prediction-d1-flow-lib.mjs';
 
 // One top-level function of a source file, run alone over named stubs.
-
-async function seedFrozenQueue({file,env}){
- const triggers=sql(file,"SELECT name,sql FROM sqlite_master WHERE name LIKE 'prediction_serving_closes_prediction_queue_%'");
- for(const trigger of triggers)sql(file,'DROP TRIGGER '+trigger.name);
- const queue={schemaVersion:8,pending:['frozen'],hotPending:['frozen'],coldPending:[],priority:{},work:{},retries:{},priorityCount:1,coldRemaining:0,hotCount:1,coldCount:0,programmeRunId:'p1',refreshedAt:'2026-12-15T10:00:00.000Z',profileVersion:3,lastBatch:null,lastCheckAt:null,metrics:{}};
- sql(file,"INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (0,'"+JSON.stringify(queue).replaceAll("'","''")+"',1)");
- for(const trigger of triggers)sql(file,trigger.sql);
-}
 
 // ADR 0245 P12: every touch of the queue document, in the D1 table or as the R2 object, by the Worker while `watch` runs. A statement that only names a `prediction_queue_*` trigger is not a touch.
 const QUEUE_TABLE=/\b(?:FROM|INTO|UPDATE|JOIN)\s+prediction_queue\b/i,QUEUE_OBJECT='enrichment/prediction-queue.json';
@@ -33,9 +25,6 @@ async function queueTouches(env,watch){
 export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
  const at='2026-12-15T10:00:00.000Z';
  sql(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('p1','published','${at}','x','${at}');INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('p1','programme',0,'{"runId":"p1","films":[],"updatedAt":"${at}"}'),('p1','watchlist',0,'{"films":[]}')`);
- await seedFrozenQueue({file,env});
- const stored=()=>JSON.stringify(sql(file,'SELECT seq,chunk_text,generation FROM prediction_queue ORDER BY seq')),frozen=stored();
- assert.throws(()=>sql(file,"DELETE FROM prediction_queue"),/legacy_prediction_writes_closed/);
 
  let runTools;
  const lines=[],real={log:console.log,warn:console.warn,error:console.error};
@@ -88,7 +77,6 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
  assert.equal(runTools,'running','the run tools were exercised');
  const ordering=lines.filter(line=>line.includes('"prediction_ordering_reconcile"')).map(line=>JSON.parse(line));
  assert.deepEqual(ordering,[]);
- assert.equal(stored(),frozen);
 
  console.log('film prediction consumers after the flip: ok');
 }

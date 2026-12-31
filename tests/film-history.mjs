@@ -241,7 +241,7 @@ assert.equal(ctx.compareHistoryEvents({type:'diary_viewing',at:'2026-09-20',atPr
  // names the ratings tables gets the full schema.
  // ADR 0162: a ratings or prediction marker that is not d1 is refused, so a fixture that does not exercise a domain stands for it uninstalled (its tables dropped); one that does supplies its own d1 rows.
  const DROP_RATINGS='DROP TABLE IF EXISTS ratings_view;DROP TABLE IF EXISTS ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;';
- const DROP_PREDICTION=['prediction_domain_intent','prediction_run','prediction_lease','prediction_queue','prediction_lineage','prediction_pointer','prediction_fingerprint','prediction_profile','prediction_domain_cas','prediction_domain_authority'].map(name=>'DROP TABLE '+name+';').join('');
+ const DROP_PREDICTION=['prediction_domain_intent','prediction_run','prediction_lease','prediction_lineage','prediction_pointer','prediction_fingerprint','prediction_profile','prediction_domain_cas','prediction_domain_authority'].map(name=>'DROP TABLE '+name+';').join('');
  const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
  const MARKER={prepared:VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;"};
  MARKER.open=MARKER.prepared+"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";MARKER.held=MARKER.open+"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;";

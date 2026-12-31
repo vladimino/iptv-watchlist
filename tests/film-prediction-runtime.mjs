@@ -48,11 +48,11 @@ await run(db,MC.fenceStatements(0));
 sql(file,"UPDATE prediction_serving SET key_scheme='film_id', generation=1 WHERE id=1");
 await run(db,MC.reopenStatements(1));
 assert.deepEqual(await readServing(db),{installed:true,keyScheme:'film_id',generation:1,newCommits:0});
-// new writers are admitted, every legacy queue / pointer / lineage / fingerprint write is refused
+// new writers are admitted, every legacy pointer / lineage / fingerprint write is refused
 await db.batch([db.prepare(MC.writerGuardStatement(true)[0]).bind()]);
 await requireAuxD1(db,{DB:db,PREDICTION_DB_REQUIRED:'on'});
 for(const text of ['UPDATE prediction_pointer SET updated_at=updated_at','DELETE FROM prediction_pointer','DELETE FROM prediction_fingerprint',
- "INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (999,'x',1)","INSERT INTO prediction_lineage (film_id) VALUES ('x')"])
+ "INSERT INTO prediction_lineage (film_id) VALUES ('x')"])
  assert.throws(()=>sql(file,text),/legacy_prediction_writes_closed/,text);
 assert.equal((await readServing(db)).newCommits,0,'a refused legacy write is not a new commit');
 const cutover=createServingCutover(db);
