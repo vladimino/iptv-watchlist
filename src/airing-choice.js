@@ -1,18 +1,16 @@
 // ADR 0333 decisions 7 and 9: which Films of the existing catalogue the owner can choose for an airing, what an `owner` row takes from the chosen Film, and the picker's title search.
-// A Film is offered only while it needs no admission: it has a trusted TMDB movie claim (a television work has none), it is not removed, it is a Watchlist member of the served programme or
-// has a current movie admission, and it is not a Documentary or a concert recording. Choosing a Film that still needs a record (and adding one from TMDB) is a later slice.
-// Reads only. The admission-policy rules (`filmAdmissionInput`, `catalogCleanupPolicy`, `ownerPolicyExcludedTmdb`) and `FilmSearchReader` are reached late: they are globals of the Worker bundle.
+// A Film is offered only while it needs no admission: it has a trusted TMDB movie claim (a television work has none), it is not removed, and it is a Watchlist member of the served programme
+// or has a current movie admission. Choosing a Film that still needs a record (and adding one from TMDB) is a later slice.
+// Reads only. `FilmSearchReader` is reached late: it is a global of the Worker bundle.
 import {notRemoved,removalAware} from './film-removal-sql.js';
 
 export const AIRING_CHOICE_FILMS_CONTRACT='airing-correction-films/1';
 export const CHOICE_QUERY_MIN=2,CHOICE_QUERY_MAX=100;
 const CHOICE_PAGE=25,CHOICE_PAGES=4,CHOICE_ENOUGH=10,CHOICE_SHOWN=20;
 const FILM_REDIRECT_HOPS=8;
-const NOT_OFFERED_POLICIES=new Set(['documentary','concert']);
 
 const many=async(db,sql,params=[])=>(await db.prepare(sql).bind(...params).all()).results||[];
 const json=value=>JSON.stringify(value);
-const parsed=text=>{try{const value=JSON.parse(text);return value&&typeof value==='object'?value:null;}catch{return null;}};
 
 const SURVIVOR_SQL='WITH RECURSIVE up(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT up.root,r.to_film_id,up.depth+1 FROM up JOIN film_redirect r ON r.from_id=up.id WHERE up.depth<'+FILM_REDIRECT_HOPS+') SELECT root,id,depth FROM up ORDER BY depth';
 const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') AND trusted=1 AND conflicting=0 ORDER BY film_id,scheme,value";
@@ -44,31 +42,18 @@ export async function memberLids(db,programmeRunId,lids){
  return new Set((await many(db,MEMBERS_SQL,[programmeRunId,json(lids)])).map(row=>String(row.film_id)));
 }
 
-const ADMISSION_SQL="SELECT film_id,payload_json FROM discovery_admission WHERE film_id IN (SELECT value FROM json_each(?)) AND state='current' AND media_kind='movie'";
-const FACTS_SQL='SELECT f.id AS id,f.original_title AS original,m.year AS year,m.runtime AS runtime,m.genres_json AS genres,m.synopsis AS synopsis FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id';
-// Documentary or concert recording by what the catalogue holds of the Film: its stored metadata and, when it has one, its admission record.
-function notAFeature(film,facts,admission){
- const genres=[...(Array.isArray(parsed(facts?.genres))?parsed(facts.genres):[]),...(Array.isArray(admission?.genres)?admission.genres:[])];
- const movie=filmAdmissionInput({title:admission?.title||facts?.original,original:admission?.original||facts?.original,aliases:admission?.aliases,genres,genreIds:admission?.genreIds,
-  overview:admission?.overview||admission?.synopsis||facts?.synopsis||'',tmdbId:film.tmdb,year:facts?.year??admission?.year,runtime:facts?.runtime??admission?.runtime}).movie;
- return NOT_OFFERED_POLICIES.has(catalogCleanupPolicy(movie,null))||ownerPolicyExcludedTmdb(film.tmdb);
-}
+const ADMISSION_SQL="SELECT film_id FROM discovery_admission WHERE film_id IN (SELECT value FROM json_each(?)) AND state='current' AND media_kind='movie'";
 
-// -> Map film id -> {survivor, tmdb, lids, members} for the Films the owner can choose now, for the served generation `programmeRunId`.
+// -> Map film id -> {survivor, tmdb, lids, members} for the Films the owner can choose now, for the served generation `programmeRunId`. A Film that needs no admission is offered whatever its
+// genre: the admission refusals of ADR 0313 apply to a Film that still has to be admitted.
 export async function offeredFilms(db,filmIds,programmeRunId){
  const out=new Map();
  const presentable=await presentableFilms(db,filmIds);
  if(!presentable.size)return out;
  const films=[...presentable.values()];
  const members=await memberLids(db,programmeRunId,[...new Set(films.flatMap(film=>film.lids))]);
- const admissions=new Map((await many(db,ADMISSION_SQL,[json(films.map(film=>'tmdb_'+film.tmdb))])).map(row=>[row.film_id,parsed(row.payload_json)||{}]));
- const facts=new Map((await many(db,FACTS_SQL,[json(films.map(film=>film.survivor))])).map(row=>[row.id,row]));
- for(const [id,film] of presentable){
-  const admission=admissions.get('tmdb_'+film.tmdb);
-  if(!admission&&!film.lids.some(lid=>members.has(lid)))continue;
-  if(notAFeature(film,facts.get(film.survivor),admission))continue;
-  out.set(id,{...film,members});
- }
+ const admitted=new Set((await many(db,ADMISSION_SQL,[json(films.map(film=>'tmdb_'+film.tmdb))])).map(row=>row.film_id));
+ for(const [id,film] of presentable)if(admitted.has('tmdb_'+film.tmdb)||film.lids.some(lid=>members.has(lid)))out.set(id,{...film,members});
  return out;
 }
 

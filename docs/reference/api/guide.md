@@ -69,11 +69,14 @@ The owner's «Не тот фильм» on one title-matched or chosen show, the 
 | `{"action": "choose", "requestId", "press", "filmId"}` | `press` is the live detach of the airing, its newest press; `filmId` is the chosen Film. One batch appends the `choose` record, replaces what title matching holds at the airing with one `basis = 'owner'` row (member id for a Watchlist member, else `tmdb_<n>`), puts that Film into `airing_history` where a history row was removed, and marks both Films' rarity rows stale |
 | `{"action": "undo", "requestId", "press"}` | `press` is the number a detach or a choice answered. One batch appends the undo record and puts the recorded rows back into the served run and the history where the airing is free. Undoing a choice removes its `owner` row everywhere and leaves the airing detached. Older generations are not refilled |
 
+The page offers no action on a superseded press. When the reply of a `choose` is lost, it offers only «Повторить», which sends the same `requestId` and learns the outcome.
+
 Success: `200 {"contract": "airing-correction/1", "press": <number>}`. A refusal writes nothing and answers `{"error", "code"}`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_request` | Another body shape |
+| 409 | `press_superseded` | `undo` of a press while a newer live press of the airing exists: only the newest can be undone |
 | 404 | `press_not_found` | `undo` of a number that is no press, `choose` after a number that is no detach |
 | 409 | `press_undone` | `choose` after an undone detach |
 | 409 | `press_superseded` | `choose` after a detach that is no longer the newest press of the airing |
@@ -87,6 +90,6 @@ An unreadable or non-JSON request answers `403` (origin), `415` (type) or `405` 
 
 ## `GET /api/airing-correction/films?q=`
 
-The choice's title search: the [catalogue title search](catalog.md) (`q` of 2 to 100 characters), cut to the Films that can be chosen now. It writes nothing. A Film is offered when it has a trusted TMDB **movie** id (a television work has none), is not removed from the catalogue, is a Watchlist member of the served programme or has a current movie admission, and is not a Documentary or a concert recording by its stored metadata and admission record (the [admission policy](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md)). The server applies the same rule to `choose`.
+The choice's title search: the [catalogue title search](catalog.md) (`q` of 2 to 100 characters), cut to the Films that can be chosen now. It writes nothing. A Film is offered when it has a trusted TMDB **movie** id (a television work has none), is not removed from the catalogue, and is a Watchlist member of the served programme or has a current movie admission. Its genre does not matter: the admission refusals of [ADR 0313](../../adr/0313-owner-adds-a-missing-film-from-a-limb-card.md) apply to a Film that still has to be admitted. The server applies the same rule to `choose`.
 
 `200 {"contract": "airing-correction-films/1", "films": [{"filmId", "title", "originalTitle", "year"}], "more"}`: at most 20 Films; a few search pages are read until 10 are offered, and `more: true` means others may match. `400 invalid_query`; `503 unavailable` (or the search's own status and code).

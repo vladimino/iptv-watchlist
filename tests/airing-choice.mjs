@@ -106,15 +106,16 @@ const two = async () => {
   const search = async query => { const response = await fetchWorker(file, '/api/airing-correction/films?q=' + encodeURIComponent(query)); return {status: response.status, body: await response.json()}; };
   const found = await search('heat');
   assert.equal(found.status, 200, JSON.stringify(found.body));
-  assert.deepEqual(found.body.films.map(film => film.filmId).sort(), [filmId('A'), filmId('B')], 'the member and the admitted Film; no documentary, concert, television work, removed or unadmitted Film');
+  assert.deepEqual(found.body.films.map(film => film.filmId).sort(), ['A', 'B', 'D', 'E'].map(filmId), 'the member and the admitted Films, a Documentary and a concert among them (ADR 0333 decision 9); no television work, removed or unadmitted Film');
   assert.deepEqual(found.body.films.find(film => film.filmId === filmId('B')), {filmId: filmId('B'), title: 'Heat', originalTitle: 'Heat', year: 2020});
   assert.equal((await search('h')).status, 400);
   assert.equal((await fetchWorker(file, '/api/airing-correction/films?q=heat', {method: 'POST'})).status, 405);
 
   // The server refuses what the picker does not offer.
   const press = (await detach(file, 'A', 'c1', 2)).body.press;
-  for (const film of ['D', 'E', 'T', 'R', 'N']) assert.equal((await choose(file, press, film)).body.code, 'film_not_offered', film);
+  for (const film of ['T', 'R', 'N']) assert.equal((await choose(file, press, film)).body.code, 'film_not_offered', film);
   assert.equal(presses(file).length, 1);
+  assert.equal((await choose(file, press, 'D')).status, 200, 'a Documentary the catalogue already holds can be chosen');
 }
 
 // ---- the choice: the record, the `owner` row, the readers, the undo ----
@@ -177,6 +178,56 @@ const two = async () => {
   const picked = await choose(file, final.body.press, 'C');
   assert.deepEqual(shows(file, 'r2').filter(row => row[0] === 'c1'), [['c1', 2, 'lidC', 'owner']]);
   assert.equal(picked.status, 200);
+}
+
+// ---- only the newest live press of an airing can be undone ----
+{
+  // A choose whose reply was lost leaves «Отменить» on the detach: it is refused and the choice stands.
+  const file = await two();
+  const detached = await detach(file, 'A', 'c1', 2);
+  const first = await choose(file, detached.body.press, 'B');
+  assert.deepEqual([(await undo(file, detached.body.press)).body.code, presses(file).length], ['press_superseded', 2]);
+  // A choice changed elsewhere: «Отменить» of the older one does not remove the newer row.
+  const again = await detach(file, 'B', 'c1', 2);
+  const second = await choose(file, again.body.press, 'C');
+  for (const press of [first.body.press, again.body.press]) assert.equal((await undo(file, press)).body.code, 'press_superseded');
+  assert.deepEqual(shows(file, 'r2').filter(row => row[0] === 'c1'), [['c1', 2, 'lidC', 'owner']]);
+  // Newest first, each press can be undone in turn.
+  for (const press of [second.body.press, again.body.press, first.body.press, detached.body.press]) assert.equal((await undo(file, press)).status, 200, String(press));
+  assert.deepEqual(shows(file, 'r2').filter(row => row[0] === 'c1'), [['c1', 2, 'lidA', 'title_year']]);
+}
+{
+  // A choice that lands between the undo's read and its batch: the batch is refused whole and the undo reads again.
+  const file = await two();
+  const detached = await detach(file, 'A', 'c1', 2);
+  let raced = null;
+  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'undo', requestId: requestId(), press: detached.body.press})}),
+    envOf(file, {onBatch: async () => { raced ??= await choose(file, detached.body.press, 'B'); }}), {waitUntil() {}});
+  assert.equal(raced.status, 200, JSON.stringify(raced.body));
+  assert.deepEqual([response.status, (await response.json()).code], [409, 'press_superseded']);
+  assert.deepEqual(presses(file).map(row => row.kind), ['detach', 'choose']);
+}
+
+// ---- one history row per airing when it moved between the detach and the choice ----
+for (const scanRead of [true, false]) {
+  const file = world(); previous = null;
+  const shifted = -0.75, later = [slot('C', 'c3', 3, 'Ronin')];
+  await publish(file, 'r1', [slot('A', 'c1', -1), ...later], {publishedAt: -0.6});
+  await publish(file, 'r2', [slot('A', 'c1', -1), ...later], {publishedAt: -0.5});
+  assert.deepEqual(history(file), [['c1', -1, 'lidA', 'title_year']]);
+  const detached = await detach(file, 'A', 'c1', -1);
+  // The next run has no title match; its scan either read the answer (the shifted slot is in the document) or had read the answers before the press.
+  await publish(file, 'r3', later, {publishedAt: 0, ...(scanRead ? {correctionSlots: [read('c1', shifted)]} : {})});
+  const chosen = await choose(file, detached.body.press, 'B');
+  assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
+  const start = scanRead ? shifted : -1;
+  assert.deepEqual(shows(file, 'r3').filter(row => row[0] === 'c1'), [['c1', start, 'tmdb_102', 'owner']]);
+  assert.deepEqual(history(file), [['c1', start, 'tmdb_102', 'owner']]);
+  for (const [run, publishedAt] of [['r4', 0.1], ['r5', 0.2], ['r6', 0.3]]) await publish(file, run, later, {publishedAt, correctionSlots: [read('c1', shifted)]});
+  assert.deepEqual(history(file), [['c1', shifted, 'tmdb_102', 'owner']], scanRead ? 'the scan read the answer' : 'the scan had not read the answer');
+  // It moves again: still one row.
+  for (const [run, publishedAt] of [['r7', 0.4], ['r8', 0.5]]) await publish(file, run, later, {publishedAt, correctionSlots: [read('c1', -0.875)]});
+  assert.deepEqual(history(file), [['c1', -0.875, 'tmdb_102', 'owner']]);
 }
 
 // ---- publication writes the choice from the scan's slot (decision 8) ----

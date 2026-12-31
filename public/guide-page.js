@@ -588,10 +588,10 @@ const GuidePage = (() => {
     const answer = await postCorrection({action: 'undo', requestId: press.undoId, press: press.press});
     if (correction === press) {
       if (answer.press) correction = null;
-      else {press.state = 'undo_failed'; press.focus = true;}
+      else {press.state = STALE.has(answer.code) ? 'stale' : 'undo_failed'; press.focus = true;}
       paint();
     }
-    if (answer.press) await reread();
+    if (answer.press || STALE.has(answer.code)) await reread();
   }
   // The catalogue title search of the choice; an answer to an older query is dropped.
   async function searchFilms(press) {
@@ -616,11 +616,13 @@ const GuidePage = (() => {
     if (enough) pickTimer = setTimeout(() => searchFilms(press), PICK_DELAY_MS);
     dress();
   }
+  // The refusals that wrote nothing and leave the detach the newest press, so it can still be undone. After `STALE` it cannot; any other answer leaves the outcome unknown.
   const REFUSED = {film_not_offered: 'Этот фильм выбрать нельзя.', airing_gone: 'Программа уже изменилась: фильм не выбран.',
-    press_superseded: 'Программа уже изменилась: фильм не выбран.', press_undone: 'Программа уже изменилась: фильм не выбран.'};
-  // One tap, no confirmation. A repeat of the same Film keeps its request id.
+    repair_in_progress: 'Идёт восстановление истории эфиров: фильм не выбран.'};
+  const STALE = new Set(['press_superseded', 'press_undone', 'press_not_found']);
+  // One tap, no confirmation. A repeat of the same Film keeps its request id, so it learns the outcome of a lost reply and appends nothing.
   async function choose(press, filmId, title) {
-    if (press.state !== 'picking') return;
+    if (press.state !== 'picking' && press.state !== 'choose_unknown') return;
     if (press.choice?.filmId !== filmId) press.choice = {filmId, title, requestId: crypto.randomUUID()};
     press.state = 'choosing';
     press.error = null;
@@ -628,10 +630,11 @@ const GuidePage = (() => {
     const answer = await postCorrection({action: 'choose', requestId: press.choice.requestId, press: press.press, filmId});
     if (correction !== press) return reread();
     if (answer.press) {press.state = 'chosen'; press.choice.press = answer.press;}
-    else {press.state = 'picking'; press.error = REFUSED[answer.code] || 'Не удалось выбрать фильм.';}
+    else if (REFUSED[answer.code]) {press.state = 'picking'; press.error = REFUSED[answer.code];}
+    else press.state = STALE.has(answer.code) ? 'stale' : 'choose_unknown';
     press.focus = true;
     paint();
-    if (answer.press) await reread();
+    if (press.state !== 'picking') await reread();
   }
   // Back to the detached airing: it can be given another Film, or the detach undone.
   async function unchoose(press) {
@@ -641,11 +644,11 @@ const GuidePage = (() => {
     const answer = await postCorrection({action: 'undo', requestId: press.choice.undoId, press: press.choice.press});
     if (correction === press) {
       if (answer.press) {press.state = 'done'; press.choice = null;}
-      else press.state = 'unchoose_failed';
+      else press.state = STALE.has(answer.code) ? 'stale' : 'unchoose_failed';
       press.focus = true;
       paint();
     }
-    if (answer.press) await reread();
+    if (answer.press || STALE.has(answer.code)) await reread();
   }
   function pickResults() {
     const {found, error, query} = correction, note = text => `<p class="guide-pick-note">${text}</p>`;
@@ -668,12 +671,12 @@ const GuidePage = (() => {
     const picking = state === 'picking' || state === 'choosing';
     const text = {done: `Показ ${of} отвязан.`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
       undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`, picking: `Показ ${of} отвязан. Какой это фильм?`,
-      choosing: `Привязываем показ ${time}…`, chosen: `Показ ${time} теперь у${to}.`, unchoosing: `Отменяем выбор${to}…`, unchoose_failed: `Не удалось отменить выбор${to}.`}[state];
+      choosing: `Привязываем показ ${time}…`, choose_unknown: `Не удалось узнать, выбран ли фильм${choice?.title ? ` «${choice.title}»` : ''} для показа ${time}.`, stale: `Программа уже изменилась: нажатие для показа ${time} отменить нельзя.`, chosen: `Показ ${time} теперь у${to}.`, unchoosing: `Отменяем выбор${to}…`, unchoose_failed: `Не удалось отменить выбор${to}.`}[state];
     const button = (name, label) => `<button type="button" class="catalog-button" ${name}>${label}</button>`;
     const actions = state === 'done' ? button('data-guide-pick', 'Выбрать фильм') + button('data-guide-undo', 'Отменить')
       : state === 'undo_failed' || state === 'picking' ? button('data-guide-undo', 'Отменить')
       : state === 'chosen' || state === 'unchoose_failed' ? button('data-guide-unchoose', 'Отменить')
-      : state === 'failed' ? button('data-guide-resend', 'Повторить') : '';
+      : state === 'failed' ? button('data-guide-resend', 'Повторить') : state === 'choose_unknown' ? button('data-guide-rechoose', 'Повторить') : '';
     const calm = ['done', 'undoing', 'picking', 'choosing', 'chosen', 'unchoosing'].includes(state);
     const picker = picking ? '<div class="guide-pick"><input type="search" class="guide-pick-input" data-guide-focus maxlength="100" autocomplete="off" placeholder="Название фильма" aria-label="Название правильного фильма"><div class="guide-pick-results" aria-live="polite"></div></div>' : '';
     return block('correction', `<div class="guide-note guide-correction${calm ? '' : ' guide-warning'}" role="status"><span>${escape(text)}</span>${actions ? `<div class="guide-correction-actions">${actions}</div>` : ''}${picker}</div>`);
@@ -874,6 +877,7 @@ const GuidePage = (() => {
     const picked = target.closest?.('[data-guide-film]');
     if (picked) {choose(correction, picked.dataset.guideFilm, picked.dataset.title); return;}
     if (target.closest?.('[data-guide-unchoose]')) {unchoose(correction); return;}
+    if (target.closest?.('[data-guide-rechoose]')) {choose(correction, correction.choice.filmId, correction.choice.title); return;}
     if (target.closest?.('[data-guide-resend]')) {detach(correction); return;}
     if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}

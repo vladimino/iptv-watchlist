@@ -64,9 +64,11 @@ export function claimedRows(answers,rows,titleParts=scanTitleParts,members=null)
  }
  return [...out];
 }
-// The history holds one row per slot, so a shifted re-capture of the airing is a second row: every one of them goes.
-export function historyRows(answers,rows,titleParts=scanTitleParts,members=null){
- return rows.filter(row=>REMOVABLE_BASES.includes(row.basis)&&answers.some(answer=>sameAiring(answer,row,titleParts)&&takes(answer,row,members)));
+// The history holds one row per slot, so a shifted re-capture of the airing is a second row: every one of them goes. A shown choice keeps one `owner` row only, at its claimed slot
+// (`slots`: answer -> slot) when one is known.
+export function historyRows(answers,rows,titleParts=scanTitleParts,members=null,slots=new Map()){
+ const moved=(answer,row)=>!!answer.shown&&slots.has(answer)&&Number(row.start)!==Number(slots.get(answer).start);
+ return rows.filter(row=>REMOVABLE_BASES.includes(row.basis)&&answers.some(answer=>sameAiring(answer,row,titleParts)&&(takes(answer,row,members)||moved(answer,row))));
 }
 
 // The row of a choice (decision 7): the slot's coordinates and EPG title, the chosen Film's own storage key, trusted references and canonical id.
@@ -78,31 +80,35 @@ function ownerRow(slot,shown,members){
 }
 const slotId=row=>json([row.channelId,Number(row.start)]);
 const exactId=row=>json([String(row.filmId),row.channelId,Number(row.start)]);
-// The live answers over the rows of one run: what to remove, the `owner` rows to add, and the exact `owner` rows that are right (kept or added). The newest answer claims a slot first.
+// The live answers over the rows of one run: what to remove, the `owner` rows to add, the exact `owner` rows that are right (kept or added), and the slot each shown choice claims.
+// The newest answer claims a slot first.
 function runChanges(answers,rows,{slots=[],members,titleParts}){
- const remove=new Set(),add=[],keep=new Set(),written=new Set();
+ const remove=new Set(),add=[],keep=new Set(),written=new Set(),claims=new Map();
  for(const answer of [...answers].sort((a,b)=>b.seq-a.seq)){
   const best=claimed(answer,rows,slots,titleParts);
   if(!best)continue;
   const here=removableAiring(answer,rows,titleParts).filter(row=>Number(row.start)===Number(best.start));
   for(const row of here)if(takes(answer,row,members))remove.add(row);
+  if(answer.shown)claims.set(answer,best);
   if(!answer.shown||written.has(slotId(best)))continue;
   written.add(slotId(best));
   const desired=ownerRow(best,answer.shown,members);
   keep.add(exactId(desired));
   if(!here.some(row=>row.basis==='owner'&&exactId(row)===exactId(desired)))add.push(desired);
  }
- return {remove:[...remove],add,keep};
+ return {remove:[...remove],add,keep,claims};
 }
-// The same over history rows. A chosen Film takes the place of a removed history row (decision 10), at the removed slot nearest to the answer's start, unless it is held there already.
-function historyChanges(answers,rows,{members,titleParts,startedBy=Infinity}){
- const remove=historyRows(answers,rows,titleParts,members),gone=new Set(remove),add=[];
+// The same over history rows. A chosen Film takes the place of a removed history row (decision 10): at the slot the run claims for it once that has started, else, with no slot known,
+// at the removed slot nearest to the answer's start.
+function historyChanges(answers,rows,{members,titleParts,slots,now}){
+ const remove=historyRows(answers,rows,titleParts,members,slots),gone=new Set(remove),add=[];
  for(const answer of answers){
   if(!answer.shown)continue;
   const airing=removableAiring(answer,rows,titleParts);
   if(airing.some(row=>!gone.has(row)&&row.basis==='owner'&&String(row.filmId)===ownerKey(answer.shown,members)))continue;
-  const from=nearest(answer.anchor,airing.filter(row=>gone.has(row)&&row.start<=startedBy));
-  if(from)add.push(ownerRow(from,answer.shown,members));
+  const removed=nearest(answer.anchor,airing.filter(row=>gone.has(row)&&row.start<=now));
+  const slot=removed&&(slots.get(answer)??removed);
+  if(slot&&Number(slot.start)<=now)add.push(ownerRow(slot,answer.shown,members));
  }
  return {remove,add};
 }
@@ -180,6 +186,10 @@ export async function scanWatch(env,{titleParts=scanTitleParts}={}){
   return null;
  }
 }
+// The answer a recorded press belongs to.
+const answerOf=(answers,press,titleParts)=>answers.find(answer=>answer.anchor===Number(press.anchor_start_ms)&&sameAiring(answer,{channelId:press.channel_id,start:Number(press.anchor_start_ms),title:press.epg_title},titleParts));
+// The stored programme document of the served run (bundled as `PublishedEpg`), for the slots its scan read.
+const servedProgramme=(env,programmeRunId)=>PublishedEpg.readDocument(env,programmeRunId,'programme');
 // The last press number, for the cache keys of decision 15; null while there is nothing to read.
 export async function newestPress(db){
  try{return await correctionTablesPresent(db)?await newest(db):null;}
@@ -250,7 +260,7 @@ export async function planPublication(db,{target,shows,outgoing=null,replaced=fa
   if(outgoing&&live.answers.length&&await historyPresent(db)){
    const captured=(await many(db,RUN_ROWS_SQL,[windows(live.answers),outgoing])).map(rowOf);
    const stored=(await many(db,HISTORY_ROWS_SQL,[windows(live.answers)])).map(rowOf);
-   const history=historyChanges(live.answers,[...captured,...stored],{members:held,titleParts,startedBy:now});
+   const history=historyChanges(live.answers,[...captured,...stored],{members:held,titleParts,slots:plan.claims,now});
    statements.push(...historyDelete(history.remove.map(historyKey),live.newest),...historyInsert(history.add,live.newest));
   }
   return {statements,newest:live.newest};
@@ -262,7 +272,7 @@ export async function planPublication(db,{target,shows,outgoing=null,replaced=fa
 // After the commit, when presses landed since the answers were read or the batch carried none: every live answer is applied to the pinned run and the history by the press path. A press that
 // lands between this read and its batch makes the answers be read again. A failure is logged and the next publication applies them. `slots` count only for the run `slotsRun` they were read for.
 const CATCH_UP_ATTEMPTS=3;
-export async function catchUp(db,{slots=[],slotsRun=null,titleParts=scanTitleParts}={}){
+export async function catchUp(db,{slots=[],slotsRun=null,now=Date.now(),titleParts=scanTitleParts}={}){
  try{
   for(let attempt=0;attempt<CATCH_UP_ATTEMPTS;attempt++){
    const live=await readAnswers(db,{titleParts});
@@ -273,7 +283,7 @@ export async function catchUp(db,{slots=[],slotsRun=null,titleParts=scanTitlePar
    const members=await memberLids(db,pinned.run,lidsOf(answers));
    const rows=(await many(db,RUN_ROWS_SQL,[windows(answers),pinned.run])).map(rowOf);
    const plan=runChanges(answers,rows,{slots:slotsRun===pinned.run?slotsOf(slots):[],members,titleParts});
-   const history=await historyPresent(db)?historyChanges(answers,(await many(db,HISTORY_ROWS_SQL,[windows(answers)])).map(rowOf),{members,titleParts}):{remove:[],add:[]};
+   const history=await historyPresent(db)?historyChanges(answers,(await many(db,HISTORY_ROWS_SQL,[windows(answers)])).map(rowOf),{members,titleParts,slots:plan.claims,now}):{remove:[],add:[]};
    const count=plan.remove.length+plan.add.length+history.remove.length+history.add.length;
    if(!count)return {applied:0};
    const films=[...new Set(answers.flatMap(answer=>[...answer.survivors,...answer.shown?[answer.shown.survivor]:[]]))];
@@ -421,7 +431,7 @@ export async function detachAiring(env,{requestId,channelId,startMs,filmId},{now
 
 // Decision 10, the choice: it follows the detach of the airing (`press`), which stays refused. One batch appends the record, replaces whatever title matching holds there now with the
 // `owner` row, puts the chosen Film where a history row was removed and marks both Films `stale`. The choice is the newest answer of the airing or nothing is written.
-export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),titleParts=scanTitleParts}={}){
+export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),titleParts=scanTitleParts,readProgramme=servedProgramme}={}){
  const db=database(env);
  if(!db||!await correctionTablesPresent(db))return refused(503,'unavailable');
  const samePress=async prior=>{
@@ -433,8 +443,7 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   if(!original||original.kind!=='detach')return refused(404,'press_not_found');
   if(await one(db,UNDONE_SQL,[press]))return refused(409,'press_undone');
   const live=await readAnswers(db,{now,titleParts});
-  const own={channelId:original.channel_id,start:Number(original.anchor_start_ms),title:original.epg_title};
-  const held=live.answers.find(answer=>answer.anchor===own.start&&sameAiring(answer,own,titleParts));
+  const held=answerOf(live.answers,original,titleParts);
   if(!held)return refused(409,'airing_gone');
   if(held.seq!==press)return refused(409,'press_superseded');
   const gate=await writable(db);
@@ -443,10 +452,11 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   if(!film)return refused(409,'film_not_offered');
   const answer={...held,shown:film},members=film.members;
   const rows=(await many(db,RUN_ROWS_SQL,[windows([answer]),gate.run])).map(rowOf);
-  // The slot: the showing the served run holds for this airing now, else the detached one while nothing else took it.
+  // The slot: the showing the served run holds for this airing now, else the one its scan read for it, else the detached one; the last two only while nothing else took it.
   let slot=claimed(answer,rows,[],titleParts);
   if(!slot){
-   slot={channelId:original.channel_id,channel:original.channel,start:Number(original.start_ms),end:Number(original.end_ms),title:original.epg_title};
+   slot=claimed(answer,[],slotsOf((await readProgramme(env,gate.run))?.correctionSlots),titleParts)
+    ??{channelId:original.channel_id,channel:original.channel,start:Number(original.start_ms),end:Number(original.end_ms),title:original.epg_title};
    if(await one(db,SLOT_TAKEN_SQL,[gate.run,slot.start,slot.channelId]))return refused(409,'airing_gone');
   }
   const desired=ownerRow(slot,film,members);
@@ -455,16 +465,15 @@ export async function chooseFilm(env,{requestId,press,filmId},{now=Date.now(),ti
   const older=[...generations].flatMap(([runId,list])=>claimedRows([answer],list,titleParts,members).map(row=>showKey(runId,row)));
   const hasHistory=await historyPresent(db);
   const stored=hasHistory?(await many(db,HISTORY_ROWS_SQL,[windows([answer])])).map(rowOf):[];
-  const dropped=historyRows([answer],stored,titleParts,members);
-  // A history row was removed by this press or by the detach before it.
-  const gone=hasHistory?[...dropped,...parsed(original.removed_history_json).map(rowOf)]:[];
+  const dropped=historyRows([answer],stored,titleParts,members,new Map([[answer,desired]]));
+  // A history row was removed by this press or by the detach before it; the chosen Film takes its place at the chosen slot, once that has started.
+  const gone=hasHistory&&(dropped.length>0||parsed(original.removed_history_json).length>0);
   const kept=removableAiring(answer,stored,titleParts).some(row=>!dropped.includes(row)&&row.basis==='owner');
-  const from=nearest(answer.anchor,gone);
   const record=insert({...original,request_id:requestId,kind:'choose',undoes_seq:null,pressed_at:new Date(now).toISOString(),channel:desired.channel,start_ms:desired.start,end_ms:desired.end??desired.start,
    chosen_film_id:film.survivor,removed_shows_json:json(replaced.map(row=>row.stored)),removed_history_json:json(dropped.map(row=>row.stored))});
   await run(db,[guard(gate.run,null,gate.rarity,live.newest),record,
    ...showDelete([...replaced.map(row=>showKey(gate.run,row)),...older]),...showInsert(gate.run,[desired]),
-   ...historyDelete(dropped.map(historyKey)),...historyInsert(!kept&&from?[ownerRow(from,film,members)]:[]),
+   ...historyDelete(dropped.map(historyKey)),...historyInsert(gone&&!kept&&desired.start<=now?[desired]:[]),
    ...rarityStatements(gate.rarity,[...new Set([...answer.survivors,film.survivor])])]);
   return {http:200,press:Number((await one(db,PRIOR_SQL,[requestId])).seq)};
  });
@@ -478,6 +487,9 @@ export async function undoPress(env,{requestId,press},{now=Date.now(),titleParts
   if(!original||original.kind==='undo')return refused(404,'press_not_found');
   const done=await one(db,UNDONE_SQL,[press]);
   if(done)return {http:200,press:Number(done.seq)};
+  // Only the newest live press of an airing can be undone: undoing an older one would leave the newer answer over rows it no longer fits.
+  const live=await readAnswers(db,{now,titleParts});
+  if((answerOf(live.answers,original,titleParts)?.seq??press)>press)return refused(409,'press_superseded');
   const gate=await writable(db);
   if(gate.code)return gate;
   const others=(await readAnswers(db,{now,without:press,titleParts})).answers;
@@ -495,7 +507,7 @@ export async function undoPress(env,{requestId,press},{now=Date.now(),titleParts
   const backHistory=storedHistory&&!storedHistory.some(row=>!chosenRow(row)&&sameAiring(airing,row,titleParts))?history.filter(stored=>!refusedElsewhere(stored)):[];
   const families=await familiesOf(db,[original.refused_film_id,original.chosen_film_id].filter(Boolean));
   const record=insert({...original,request_id:requestId,kind:'undo',undoes_seq:press,pressed_at:new Date(now).toISOString(),chosen_film_id:null,context_json:null,removed_shows_json:'[]',removed_history_json:'[]'});
-  await run(db,[guard(gate.run,null,gate.rarity),record,
+  await run(db,[guard(gate.run,null,gate.rarity,live.newest),record,
    ...showDelete(chosenShows),...historyDelete((storedHistory??[]).filter(chosenRow).map(historyKey)),
    ...showInsert(gate.run,back.map(rowOf)),...historyInsert(backHistory.map(rowOf)),
    ...rarityStatements(gate.rarity,[...new Set([...families.values()].map(family=>family.survivor))])]);
