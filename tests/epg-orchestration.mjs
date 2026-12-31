@@ -1997,34 +1997,49 @@ for(const stage of ['epg','seal']){
   for(const n of [0,1,2]){const r=await h.tick(n);assert.equal(r.started,false,status);assert.equal(r.d1,1,status);}
   assert.equal(h.wf.creates.length,1,status);assert.equal(await revision(h),before,status);
  }
- // The claim was written but the instance was never created: the same id is created on the first tick.
- {
-  const h=await setup();h.wf.instances.clear();
-  const r=await h.tick(0);
-  assert.equal(r.started,true);assert.equal(r.instanceId,first);assert.equal((await control(h)).budget.total,1);
-  await h.tick(1);assert.equal(h.wf.creates.length,2);assert.equal((await control(h)).budget.total,1);
+ const patch=async(h,values)=>{const c=await control(h);h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,...values})+"', revision=revision+1 WHERE key='control'");};
+ // workerd raises `instance.not_found` for ANY failed status read: a live instance is never written over or charged, over any number of ticks.
+ const notFound=h=>{h.env.EPG_WORKFLOW={...h.wf,create:x=>h.wf.create(x),get:async()=>{throw new Error('instance.not_found');}};};
+ for(const phase of ['starting','running','waiting','stopped']){
+  const h=await setup();await patch(h,{phase,...(phase==='stopped'?{stopReason:'create_uncertain'}:{})});notFound(h);
+  const before=await revision(h);
+  for(const n of [0,1,2,3,4,5])assert.equal((await h.tick(n)).started,false,phase);
+  assert.equal(await revision(h),before,phase);assert.equal((await control(h)).budget.total,0);assert.equal(h.wf.instances.size,1,'no second instance');
  }
- // A failed create (`stopped`, `create_uncertain`): the next series after the cooldown; an instance that does exist is never duplicated.
+ // A tick between a `starting` write (a seal hand-off) and its create: the same id, no write and no charge; the hand-off then attaches.
+ {
+  const h=await setup(),next='epg_20261107_1';
+  h.state.sync={runId:'r',stage:'seal',seal:{phase:'ledger'}};
+  await patch(h,{series:1,instanceId:next,handoff:{sealRunId:'r',fromSeries:0,toSeries:1}});
+  const before=await revision(h),r=await h.tick(0);
+  assert.equal(r.started,true);assert.equal(r.instanceId,next);
+  assert.equal((await h.epg.createSuccessor(h.env,{runKey:'2026-11-07',series:1,epoch:1})).attached,true);
+  await h.tick(1);assert.equal(await revision(h),before);assert.equal((await control(h)).budget.total,0);assert.equal(h.wf.instances.size,2);
+ }
+ // A committed instance that is really gone: created again with the same id, and counted once.
+ {
+  const h=await setup();await running(h);h.wf.instances.clear();
+  assert.equal((await h.tick(0)).started,true);assert.equal((await control(h)).budget.total,1);assert.equal((await control(h)).instanceId,first);
+  await h.tick(1);assert.equal(h.wf.creates.length,2);assert.equal((await control(h)).budget.total,1);
+  // Not before the cooldown.
+  const g=await setup();await patch(g,{phase:'waiting',cooldownUntil:at(t(0)+MIN)});g.wf.instances.clear();
+  assert.equal((await g.tick(0)).reason,'cooldown');assert.equal(g.wf.creates.length,1);
+ }
+ // A carried `stopReason: create_uncertain` on a later record does not skip the charge.
+ {
+  const h=await setup();await patch(h,{phase:'running',stopReason:'create_uncertain'});h.wf.instances.clear();
+  await h.tick(0);assert.equal((await control(h)).budget.total,1);
+ }
+ // A failed create: the tick repeats the same id after the cooldown, writes nothing while unconfirmed and never charges again.
  {
   const h=cloudflare(),create=h.wf.create;
   h.wf.create=async()=>{throw new Error('network');};
   await h.epg.ensure(h.env,{now:due+8*MIN,random:half});
-  h.wf.create=create;
-  h.wf.instances.set(first,'running');
-  assert.equal((await h.epg.startMissed(h.env,{now:t(0)})).started,false);assert.equal(h.wf.creates.length,0);
-  h.wf.instances.delete(first);
-  const r=await h.epg.startMissed(h.env,{now:t(0)});
-  assert.equal(r.instanceId,'epg_20261107_1');assert.equal((await control(h)).budget.total,1);
- }
- // An already counted unconfirmed create in `starting` (a seal hand-off, for example): the same id again, with no write and no second charge.
- {
-  const h=await setup();h.wf.instances.clear();
-  const c=await control(h);
-  h.db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...c,stopReason:'create_uncertain',cooldownUntil:at(t(0)+MIN),budget:{...c.budget,consecutive:1,total:1}})+"', revision=revision+1 WHERE key='control'");
   const before=await revision(h);
-  assert.equal((await h.tick(0)).reason,'cooldown');assert.equal(h.wf.creates.length,1);
-  const r=await h.tick(1);
-  assert.equal(r.started,true);assert.equal(r.instanceId,first);assert.equal(h.wf.creates.length,2);assert.equal(await revision(h),before);
+  assert.equal((await h.epg.startMissed(h.env,{now:t(0)})).reason,'create_uncertain');assert.equal(await revision(h),before);
+  h.wf.create=create;
+  const r=await h.epg.startMissed(h.env,{now:t(1)});
+  assert.equal(r.instanceId,first);const c=await control(h);assert.equal(c.phase,'starting');assert.equal(c.budget.total,1);assert.equal(h.wf.instances.size,1);
  }
  // Quarantine, a finished run, any other stop, an earlier day and a time before the due time stay with the hourly tick.
  for(const patch of [{quarantine:{reason:'budget_exhausted',scope:'run'}},{doneAt:at(due),phase:'done'},{phase:'stopped',stopReason:'step_cap'},{runKey:'2026-11-06'}]){
