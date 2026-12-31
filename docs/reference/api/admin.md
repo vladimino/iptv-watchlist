@@ -223,6 +223,14 @@ A pair whose trusted `tmdb_person` ids (native or a bridge claim) have nothing i
 
 A further rule ([AIR-1311](https://trello.com/c/MQIRfhj2), [ADR 0296 amendment 6](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-6-accepted-air-1311-a-contained-name-on-one-film-and-role-and-a-person-with-no-film-merge-without-the-owner), **Accepted**) also links two People with an equal preferred or original name when one has no Film and exactly one holder of the name has Films. The stored groups and the rested state carry a rule version, so a new rule is applied once without waiting for a publication. The amendment's other rule, a name inside another on one Film and role, is applied by the name link only, not by this step.
 
+**An equal Russian name on one Film and role** ([ADR 0296 amendment 7](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-7-accepted-air-1311-an-equal-russian-name-on-one-film-and-role-merges-however-the-latin-names-differ), **Accepted**) merges two People however their Latin or original names differ: the shown Cyrillic name of one (preferred, else original; е, э and ё are one letter) equals the shown name or a TMDB Cyrillic spelling of the other, at most one of them holds a TMDB person id, they are credited on one Film in one role, no third holder of the spelling is credited on any Film the two share, and each has exactly this one candidate. Every other refusal stays.
+
+**One TMDB person id on two People** merges whatever their names are (basis `external_bridge`, the same refusals), for programme People on each run and, once per rule version, for every claim of the catalogue. The pairs a run of the catalogue would find are counted by this read (run per role prefix, `person:director/` too):
+
+```sql
+SELECT COUNT(*) FROM person_record_external_id e CROSS JOIN person_record n ON n.record_id IN ('person:tmdb_actor/'||e.value,'person:tmdb_director/'||e.value) WHERE e.record_id>='person:actor/' AND e.record_id<'person:actor0' AND +e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0 AND n.person_id<>e.person_id;
+```
+
 The merge is the ordinary writer (`mergePersons`, basis `co_credit`, proven by name and Film, merge id `same_film_name:<digest>`): judged again over the whole chain of namesakes, one fenced batch, the `person_merge` ledger, redirects, and «Отменить» in the card's «Журнал». An undone merge is never made again.
 
 - **Switch.** `PERSON_AUTO_MERGE=on` ([flags](../feature-flags.md)); absent or anything else is off and nothing is read. Before it is turned on, the owner is shown the count and examples in the `auto` list above (the read writes nothing).

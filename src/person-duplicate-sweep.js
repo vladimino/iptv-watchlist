@@ -9,12 +9,12 @@ import {adminLiveFilmIds} from './admin-live-reader.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readyVerdict,READY_SQL} from './person-search-index-access.js';
 import {mergePersons} from './canonical-person-membership.js';
-import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film-facts.js';
-import {evidenceDigest,judgeSameFilmName} from './domain/canonical-person-membership.js';
+import {ownerRefusalFence,readFilmPeople,readNamesakes,readRussianMatches,readSameFilmFacts,readSameTmdbGroups} from './person-same-film-facts.js';
+import {evidenceDigest,judgeSameFilmName,judgeSameTmdbId} from './domain/canonical-person-membership.js';
 
 export const PERSON_DUPLICATE_PROJECTION='person_duplicate_merge';
-// The version of the merge rules (AIR-1311 added one: a Person with no Film): a state judged under another one is judged again, once.
-export const PERSON_DUPLICATE_RULE=2;
+// The version of the merge rules (AIR-1311 added: a Person with no Film; one TMDB id on two People; the Russian-name rule): a state judged under another one is judged again, once.
+export const PERSON_DUPLICATE_RULE=3;
 export const personAutoMergeOn=env=>env?.PERSON_AUTO_MERGE==='on';
 
 const RUN_SQL="SELECT programme_run_id AS id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'";
@@ -22,6 +22,7 @@ const RUN_SQL="SELECT programme_run_id AS id FROM published_epg_authority WHERE 
 const FILM_SQL="SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id>'' ORDER BY film_id";
 // Which of these People a merge has retired since the groups were stored.
 const RETIRED_SQL='SELECT r.from_id AS id FROM json_each(?) j CROSS JOIN person_redirect r ON r.from_id=j.value';
+const REVISIONS_SQL="SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN (SELECT value FROM json_each(?))";
 // The platform refusing the invocation or D1 refusing load: not the group's fault, so it is tried again.
 const PLATFORM_STOP=/too many (api requests|subrequests|queries|requests)|overloaded|queued for too long/i;
 const platformStop=error=>{for(let cause=error,depth=0;cause&&depth<5;cause=cause.cause,depth+=1)if(PLATFORM_STOP.test(String(cause.message??cause)))return true;return false;};
@@ -36,8 +37,34 @@ const writeState=(db,state)=>db.prepare('INSERT INTO projection_run (projection,
 // The writer's «I could not read or write» answers: they can hide a platform refusal and say nothing about the group, so it stays pending.
 const UNAVAILABLE_CODES=new Set(['canonical_person_schema','film_person_unavailable']);
 
-// The state is {rule (PERSON_DUPLICATE_RULE), run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
+// The state is {rule (PERSON_DUPLICATE_RULE), claimed (the claims of the whole catalogue were merged under it), run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
 // judgment is met after the next publication, and so is a skipped group.
+// AIR-1311: People of one TMDB id merge whatever their names are (basis `external_bridge`), before the names are judged. Nothing is stored for them: a stopped call reads them again.
+// -> 'stopped' when the pause or the platform stopped it, 'retry' when a merge could not be read or written (the claims of the catalogue are then read again), else 'done'.
+async function mergeSameTmdbId(env,db,people,{everyClaim,now,out}){
+ const found=await readSameTmdbGroups(db,people,{everyClaim});
+ let result='done';
+ if(!found.length)return result;
+ const facts=await readSameFilmFacts(db,[...new Set(found.flat())].sort());
+ for(const group of judgeSameTmdbId(found,facts)){
+  if(group.refused){out.refused+=1;continue;}
+  const personIds=group.personIds;
+  try{
+   if(await backgroundHeld(env,'people')){out.state='held';return 'stopped';}
+   const revisions=new Map((await many(db,REVISIONS_SQL,[JSON.stringify(personIds)])).map(row=>[row.id,Number(row.revision)]));
+   await mergePersons(env,{mergeId:'same_tmdb_id:'+await evidenceDigest({personIds,parents:[...revisions.values()]}),personIds,
+    expectedRevisions:Object.fromEntries(personIds.map(id=>[id,revisions.get(id)??0])),basis:'external_bridge',guards:ownerRefusalFence(personIds,facts),at:new Date(now).toISOString()});
+   out.merged+=1;
+  }catch(error){
+   if(platformStop(error)){out.state='stopped';return 'stopped';}
+   out.failed+=1;
+   if(UNAVAILABLE_CODES.has(error?.code))result='retry';
+   console.warn(JSON.stringify({event:'person_auto_merge_failed',code:String(error?.code||error?.name||'error').slice(0,60),persons:personIds.length}));
+  }
+ }
+ return result;
+}
+
 // -> {state: 'off'|'held'|'inactive'|'rested'|'done'|'stopped', films (judged by this call), merged, refused, failed, left}
 export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
  const out={state:'done',films:0,merged:0,refused:0,failed:0,left:0};
@@ -51,6 +78,7 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
  const state=stored.rule===PERSON_DUPLICATE_RULE?stored:{};
  const resumed=state.run===runId&&Array.isArray(state.pending)&&state.pending.length>0;
  if(!resumed&&state.doneRun===runId)return {...out,state:'rested'};
+ let claimed=state.claimed===true;
  const skip=new Set(resumed?state.skip||[]:[]);
  let pending;
  if(resumed){
@@ -60,13 +88,23 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
   const keys=(await many(db,FILM_SQL,[runId])).map(row=>row.film_id);
   out.films=keys.length;
   const filmIds=keys.length?await adminLiveFilmIds(env,keys):[];
-  const names=await readNamesakes(db,await readFilmPeople(db,filmIds));
-  const involved=new Set(names.filter(row=>row.auto).flatMap(row=>row.ids));
+  // until it has succeeded under this rule version, every claim of the catalogue is read too
+  const same=await mergeSameTmdbId(env,db,await readFilmPeople(db,filmIds),{everyClaim:!claimed,now,out});
+  if(same==='done')claimed=true;
+  if(same==='stopped'){
+   if(out.merged||out.failed)console.log(JSON.stringify({event:'person_auto_merge',...out}));
+   return out;
+  }
+  // read again: the merges above retired some of them
+  const people=await readFilmPeople(db,filmIds);
+  const russian=(await readRussianMatches(db,people)).flatMap(match=>match.ids);
+  const names=await readNamesakes(db,[...new Set([...people,...russian])]);
+  const involved=new Set([...names.filter(row=>row.auto).flatMap(row=>row.ids),...russian]);
   const groups=involved.size?judgeSameFilmName(await readSameFilmFacts(db,[...involved].sort())):[];
-  out.refused=groups.filter(group=>group.refused).length;
+  out.refused+=groups.filter(group=>group.refused).length;
   pending=groups.filter(group=>!group.refused).map(group=>group.personIds);
  }
- const save=left=>writeState(db,{rule:PERSON_DUPLICATE_RULE,run:runId,doneRun:left.length?state.doneRun??null:runId,pending:left,skip:[...skip]});
+ const save=left=>writeState(db,{rule:PERSON_DUPLICATE_RULE,claimed,run:runId,doneRun:left.length?state.doneRun??null:runId,pending:left,skip:[...skip]});
  // stored before the first merge: after the platform's limit no further query can write anything
  if(pending.length&&!resumed)await save(pending);
  // groups met and not judged by the writer: still pending
@@ -77,7 +115,7 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
   try{
    if(await backgroundHeld(env,'people')){out.state='held';break;}
    // read before the writer reads its evidence: a later write makes the batch refuse
-   const revisions=new Map((await many(db,"SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN (SELECT value FROM json_each(?))",[JSON.stringify(personIds)])).map(row=>[row.id,Number(row.revision)]));
+   const revisions=new Map((await many(db,REVISIONS_SQL,[JSON.stringify(personIds)])).map(row=>[row.id,Number(row.revision)]));
    await mergePersons(env,{mergeId:'same_film_name:'+await evidenceDigest({personIds,parents:[...revisions.values()]}),personIds,
     expectedRevisions:Object.fromEntries(personIds.map(id=>[id,revisions.get(id)??0])),basis:'co_credit',sameFilmName:true,at:new Date(now).toISOString()});
    out.merged+=1;

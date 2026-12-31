@@ -220,8 +220,8 @@ assert.deepEqual(merges(second), []);
   const id = n => 'person:tmdb_actor/' + n;
   const J = 'person:actor/jo-kim', K = id(2006), L = 'person:actor/lee-one', M = id(2007);
   const file = await duplicatesWorld({films: [['film:hero', 'Hero']], published: ['hero'],
-    people: [[J, 'Jo Kim', 'actor', 'film:hero'], [K, 'Jo Kim', 'actor', 'film:hero'], [L, 'Lee One', 'actor', 'film:hero'], [M, 'Lee Two', 'actor', 'film:hero']]});
-  // one machine-written Russian name over two different originals
+    people: [[J, 'Jo Kim', 'actor', 'film:hero'], [K, 'Jo Kim', 'actor', 'film:hero'], [L, 'Lee One', 'actor', 'film:hero'], [M, 'Lee Two', 'director', 'film:hero']]});
+  // one machine-written Russian name over two different originals, in two roles (in one role the owner's Russian-name rule of AIR-1311 merges them)
   ownerName(file, L, 'Общее Имя');
   ownerName(file, M, 'Общее Имя');
   await reindex(file, [L, M]);
@@ -265,11 +265,11 @@ assert.deepEqual(merges(second), []);
   assert.equal(verdict(['李连杰'], ['jet li']), 'originals_differ', 'two scripts are two names: the owner decides');
 }
 
-// ---- TMDB's own original_name decides, not the derived Cyrillic one ----
+// ---- TMDB's own original_name decides, not the derived Cyrillic one (two roles: in one, the Russian-name rule of AIR-1311 would apply) ----
 {
   const A = 'person:actor/lee-way', B = 'person:tmdb_actor/502';
   const file = await duplicatesWorld({films: [['film:hero', 'Hero'], ['film:kingdom', 'Kingdom']], published: ['hero'],
-    people: [[A, 'Ли Вэй', 'actor', 'film:hero'], [B, 'Ли Вэй', 'actor', 'film:kingdom']], credits: [[A, 'film:kingdom', 'actor', 3], [B, 'film:hero', 'actor', 3]]});
+    people: [[A, 'Ли Вэй', 'actor', 'film:hero'], [B, 'Ли Вэй', 'director', 'film:kingdom']], credits: [[A, 'film:kingdom', 'actor', 3], [B, 'film:hero', 'director', 3]]});
   const view = async () => (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
   const merging = async () => (await view()).auto.some(pair => pair.includes(A));
   assert.equal(await merging(), true, 'no stored original: the derived one is compared as before');

@@ -302,6 +302,8 @@ The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-li
 
 While `PERSON_AUTO_MERGE=on` the link also matches a name wholly inside the other (whole space-separated words, at least two; not when the longer name adds only «Jr», «Sr», «II», «III» or «IV») ([ADR 0296 amendment 6](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-6-accepted-air-1311-a-contained-name-on-one-film-and-role-and-a-person-with-no-film-merge-without-the-owner), **Accepted**). The backlog state carries a rule version (`rule`); a lap of an older version starts again once.
 
+The link claims an id on the Letterboxd record when the TMDB Person does not exist yet. A credit write admits a TMDB record without asking claims, so the two can stay apart; the [hourly merge](../api/admin.md#obvious-duplicates-merge-by-themselves) joins People of one TMDB person id.
+
 - **Matcher.** A TMDB credit may carry `englishName`; it is compared only when `originalName` has no Latin letter. `needsEnglishNames` says whether an `en-US` request can add anything; `withEnglishNames` joins the two answers of one Film by TMDB id.
 - **Credits step (`on`).** After the usual answer, one `movie/<id>/credits?language=en-US` request (a series: `aggregate_credits` without a language) for a Film that needs it. When it fails or cannot be read, the original names are linked anyway and the link stays due, with the backoff of a failed link, for another try.
 - **Owner's «different».** The linker reports `declared_different` and writes nothing; it also asserts the absence of the pair inside each batch. Not switched.
