@@ -129,3 +129,7 @@ flowchart TD
     own --> film[("one film.id")]
 ```
 
+
+## Airings the owner detached ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md))
+
+The assigned-slot insert treats an airing with a live answer of the owner as occupied (`slot_taken`), and refuses when a press landed after that check. See [the correction of one airing](epg-and-availability.md#the-owners-correction-of-one-airing-adr-0333).

@@ -1235,7 +1235,7 @@ There is no foreign key to `person`: a later reader resolves merges through `per
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
-| `airing_history` | `(channel_id, start_ms)` | `end_ms`, `channel`, `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id` (NULL is "not attached") | Indefinite: nothing deletes from it |
+| `airing_history` | `(channel_id, start_ms)` | `end_ms`, `channel`, `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id` (NULL is "not attached") | Indefinite: deleted only by the owner's [airing correction](#airing-correction-record-and-context-migration-0125-applied-31-dec-2026), which keeps the row in its press record |
 
 Indexes: `airing_history_by_film` `(canonical_film_id, start_ms)` and `airing_history_by_start` `(start_ms)`. There is no foreign key: a reader resolves `canonical_film_id` through `film_redirect`. There is no `CHECK` constraint, so a refused history row is never classified as a refused publication fence.
 
@@ -1460,7 +1460,7 @@ The only writer is the Person Enrichment writer, in the fenced batch of the name
 
 Writer: the EPG scan step, after the scan (`writeAiringContext`): a new or changed row only, in chunks of 200, then one delete of rows whose airing ended more than 72 hours ago, which runs even when a chunk failed. It is not part of the publication batch; a failure is logged (`airing_context_write_failed`) and skipped. A success logs `airing_context_write` (`rows`, `changed`, `expired`).
 
-`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. **No writer or reader yet** (the press is a later slice).
+`airing_press`, the press and undo record, append-only (triggers refuse `UPDATE`, `DELETE` and a replacing `INSERT`), kept indefinitely. Writers: `detachAiring` and `undoPress` (`src/airing-correction.js`, `POST /api/airing-correction`), which write `kind` `detach` and `undo`; `choose` has no writer yet. Readers: the same module, for the live answers (publication, the completed programme read, Discovery's insert) and the newest `seq` in the cache keys. No matching rule reads it.
 
 | Column | Meaning |
 | --- | --- |

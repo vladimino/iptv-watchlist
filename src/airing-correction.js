@@ -103,7 +103,10 @@ export async function readAnswers(db,{now=Date.now(),without=null,titleParts=sca
   if(refused)answer.survivors.add(refused.survivor);
   // Choosing a refused Film explicitly un-refuses it.
   const chosen=families.get(row.chosen_film_id);
-  if(chosen){for(const id of chosen.films){answer.films.delete(id);answer.survivors.delete(id);}for(const name of chosen.keys)answer.keys.delete(name);}
+  if(chosen){
+   const without=(set,gone)=>new Set([...set].filter(value=>!gone.has(value)));
+   answer.films=without(answer.films,chosen.films);answer.survivors=without(answer.survivors,chosen.films);answer.keys=without(answer.keys,chosen.keys);
+  }
  }
  return {answers:[...answers.values()],newest:press};
 }

@@ -102,11 +102,35 @@ flowchart LR
 
 ## Airing history capture ([ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md))
 
-The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and nothing deletes the rows. They are read by `analytics_query` on `/mcp/site` ([datasets `watchlist` and `airings`](../reference/api/mcp.md#analytics-on-mcpsite)). Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
+The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and only the owner's [airing correction](#the-owners-correction-of-one-airing-adr-0333) deletes rows. They are read by `analytics_query` on `/mcp/site` ([datasets `watchlist` and `airings`](../reference/api/mcp.md#analytics-on-mcpsite)). Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
 
 ## Airing context of title-matched showings ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md))
 
-The scan keeps only title and times in the programme. For a showing it attaches to a Film by title it also keeps what else the XMLTV record carried, with the same-title candidate Films, in `airing_context` ([schema](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026)). The scan step writes it itself and drops it before the seal, so nothing passes between Workflow steps and nothing enters the programme document. It is inert while the tables of migration `0125` are absent and never fails a publication. The owner's correction that uses the context is not implemented yet.
+The scan keeps only title and times in the programme. For a showing it attaches to a Film by title it also keeps what else the XMLTV record carried, with the same-title candidate Films, in `airing_context` ([schema](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026)). The scan step writes it itself and drops it before the seal, so nothing passes between Workflow steps and nothing enters the programme document. It is inert while the tables of migration `0125` are absent and never fails a publication. A press of the correction below copies it into its record.
+
+## The owner's correction of one airing (ADR 0333)
+
+In «Программа» the owner can detach the title match of one airing («Не тот фильм») and undo it at once ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md), [route](../reference/api/guide.md#post-apiairing-correction)). Choosing another Film is not implemented.
+
+```mermaid
+flowchart TD
+    press["POST /api/airing-correction: detach or undo"] --> batch["One D1 batch"]
+    batch --> record[("airing_press (append-only)")]
+    batch --> rows[("published_epg_show and airing_history")]
+    record --> answer["Live answers, computed per airing"]
+    answer --> publish["Publication batch: delete exact rows"]
+    publish --> rows
+    publish --> catchup["Catch-up after the commit"]
+    catchup --> rows
+    answer --> read["Completed programme read: sealed document without refused shows"]
+    answer --> discovery["Discovery insert: the airing is occupied"]
+```
+
+- **The same airing** in a later run: same channel, same normalized title (and year when both state one), a start at most 30 minutes and less than half its length from the first answered start; the nearest one wins.
+- An answer applies until 72 hours after the airing ended. The Films it refused add up; another Film matched by title is shown.
+- The publication statements assert nothing about presses. A batch that fails with them is committed without them and the catch-up applies them; a failed catch-up or unreadable answers are logged (`airing_correction_unapplied`, `airing_correction_unreadable`) and the next publication applies them. A publication never fails because of a press.
+- The newest press number is part of the guide epoch and of the kept assigned-row and Finds candidate keys.
+- A revert of the code leaves the records; the next publication matches by title again, and removed history rows of past airings are not restored.
 
 ## Pruning old generations ([ADR 0314](../adr/0314-old-published-epg-generations-lose-their-content-rows.md))
 

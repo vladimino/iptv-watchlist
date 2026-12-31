@@ -152,7 +152,7 @@ The Film metadata domain owns the release date and status of a Film in `film_rel
 
 ## Airing correction record and context (schema 0125, applied 31 Dec 2026)
 
-The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` will be the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) and `airing_press_intent` the append-only record of a Film about to be added by one; neither has a writer yet. All three are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026), applied on 31 December 2026 under their own owner approval ([evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md)).
+The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` is the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)), written by the detach and undo presses; the answer of an airing is computed from it and stored nowhere else. A press, its undo and the publication also delete or restore exact rows of `published_epg_show` and `airing_history` ([flow](epg-and-availability.md#the-owners-correction-of-one-airing-adr-0333)). `airing_press_intent` is the append-only record of a Film about to be added by a choice; it has no writer yet. All three are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026), applied on 31 December 2026 under their own owner approval ([evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md)).
 
 ## Retired v1 show tables (schema 0121)
 

@@ -33,6 +33,7 @@ export const PREFIX_ROUTES={
  '/api/anticipated':['/api/anticipated'],
  '/api/collections/':['/api/collections','/api/collections/collection:1','/api/collections/exclusions','/api/collections/exclusions?detail=1','/api/collections/history','/api/collections/unsettled','/api/collections/imports/k1'],
  '/api/channel-favourites':['/api/channel-favourites'],
+ '/api/airing-correction':['/api/airing-correction'], // ADR 0333: POST-only owner correction of one airing; a GET answers 405 and does nothing
  '/api/notifications':['/api/notifications'], // AIR-1072: reads over a seeded store are also held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
  '/api/notification-settings':['/api/notification-settings'],
