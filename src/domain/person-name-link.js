@@ -3,6 +3,7 @@
 // that credit is ALSO compared by `englishName`, the `en-US` name of the same id in the same Film's credits (when the caller gives it). A name proves a pair only when exactly one person of each side carries it in that
 // role, counted over the whole response (a Letterboxd credit without a slug counts too: it could be the same name). One Letterboxd slug and one TMDB id must correspond one to one across both roles.
 import {personFold} from './canonical-person.js';
+import {namesContain} from './canonical-person-membership.js';
 
 const ROLES = ['actor', 'director'];
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -32,7 +33,9 @@ export function withEnglishNames(tmdb, english) {
   return tmdb.map(credit => (names.has(String(credit.key)) ? {...credit, englishName: names.get(String(credit.key))} : credit));
 }
 
-export function matchCreditNames({letterboxd = [], tmdb = []} = {}) {
+// `contained` (AIR-1311, the owner's rule): a Letterboxd name with no equal TMDB name also matches the one TMDB person of the role whose name holds it or is held by it (`namesContain`), when that person has no other
+// Letterboxd candidate in the role either.
+export function matchCreditNames({letterboxd = [], tmdb = [], contained = false} = {}) {
   const found = new Map(); // slug\n id -> {slug, tmdbId, roles: Set, letterboxd: Set, tmdb: Set}
   const ambiguous = [];
   for (const role of ROLES) {
@@ -60,10 +63,25 @@ export function matchCreditNames({letterboxd = [], tmdb = []} = {}) {
       add(originals, english + '\n' + id, credit.originalName);
       add(englishes, english + '\n' + id, credit.englishName);
     }
+    const alike = (a, b) => a === b || namesContain(a, b);
+    const holders = (map, fold) => new Set([...map].filter(([other]) => alike(other, fold)).flatMap(([, values]) => [...values]));
     for (const [fold, candidates] of left) {
-      const ids = right.get(fold);
+      let ids = right.get(fold), matched = fold;
       const slugs = sorted([...candidates].filter(value => !value.startsWith('#')));
-      if (!ids || !slugs.length) continue;
+      if (!slugs.length) continue;
+      if (!ids && contained) {
+        ids = holders(right, fold);
+        if (!ids.size) continue;
+        if (ids.size === 1) {
+          const [id] = ids;
+          const names = [...right].filter(([, values]) => values.has(id)).map(([name]) => name);
+          // every Letterboxd person of the role who could be this TMDB person, by any of its names
+          const rivals = new Set(names.flatMap(name => [...holders(left, name)]));
+          if (rivals.size !== 1 || candidates.size !== 1) { ambiguous.push({role, name: fold, slugs, tmdbIds: [id]}); continue; }
+          matched = names.find(name => alike(name, fold));
+        }
+      }
+      if (!ids) continue;
       if (candidates.size !== 1 || ids.size !== 1) { ambiguous.push({role, name: fold, slugs, tmdbIds: sorted(ids)}); continue; }
       const [slug] = slugs, [tmdbId] = ids;
       const key = slug + '\n' + tmdbId;
@@ -71,8 +89,8 @@ export function matchCreditNames({letterboxd = [], tmdb = []} = {}) {
       const pair = found.get(key);
       pair.roles.add(role);
       for (const name of spoken.get(fold + '\n' + slug)) pair.letterboxd.add(name);
-      for (const name of originals.get(fold + '\n' + tmdbId)) pair.tmdb.add(name);
-      for (const name of englishes.get(fold + '\n' + tmdbId) ?? []) pair.english.add(name);
+      for (const name of originals.get(matched + '\n' + tmdbId)) pair.tmdb.add(name);
+      for (const name of englishes.get(matched + '\n' + tmdbId) ?? []) pair.english.add(name);
     }
   }
   const idsOfSlug = new Map(), slugsOfId = new Map();

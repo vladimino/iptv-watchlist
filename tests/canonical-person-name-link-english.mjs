@@ -10,7 +10,7 @@ import {linkFilmCreditNames} from '../src/canonical-person-name-link.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
 import {matchCreditNames, needsEnglishNames, withEnglishNames} from '../src/domain/person-name-link.js';
 import {judgeSameFilmName} from '../src/domain/canonical-person-membership.js';
-import {advanceNameLinkBacklog, NAME_LINK_BACKLOG_PROJECTION} from '../src/person-name-link-backlog.js';
+import {advanceNameLinkBacklog, NAME_LINK_BACKLOG_PROJECTION, NAME_LINK_BACKLOG_RULE} from '../src/person-name-link-backlog.js';
 
 const lb = (name, key, role = 'actor') => ({role, key, name});
 const tm = (originalName, key, role = 'actor', englishName) => ({role, key, name: originalName, originalName, ...(englishName ? {englishName} : {})});
@@ -141,6 +141,16 @@ const quiet = async fn => { const log = console.log; console.log = () => {}; try
     assert.equal((await run(down, 'preview', {fetchImpl: broken})).state, 'done');
   });
   assert.deepEqual([state(down).done, state(down).filmsFailed, state(down).failing], [true, 1, undefined]);
+  // the contained-name rule (the owner, 2026-12-31) links only while automatic merging is on; a lap rested under the older rules starts again once
+  const long = await pairWorld();
+  const longCredits = {id: 79, cast: [{id: 1336, name: 'Jet Li Lianjie', original_name: '李连杰', order: 0}], crew: []};
+  await mutatePerson(envOf(long), {id: 'person:actor/jet-li', expectedRevision: rev(long, 'person', JL), at: AT, person: {contractVersion: 1, roleId: 'actor/jet-li', aliases: [{kind: 'name', value: 'Jet Li'}]}});
+  await quiet(() => run(long, 'on', {fetchImpl: answer(longCredits)}));
+  assert.notEqual(holder(long, JL), holder(long, JT), 'one word more on each side is no equal name');
+  exec(long, `UPDATE projection_run SET summary_json=json_remove(summary_json,'$.rule') WHERE projection='${NAME_LINK_BACKLOG_PROJECTION}';`);
+  await quiet(() => advanceNameLinkBacklog({...envOf(long), PERSON_NAME_LINK_ENGLISH: 'on', PERSON_AUTO_MERGE: 'on'}, {now: Date.parse(AT), fetchImpl: answer(longCredits)}));
+  assert.equal(holder(long, JL), holder(long, JT));
+  assert.deepEqual([state(long).rule, state(long).done, state(long).counts.merge], [NAME_LINK_BACKLOG_RULE, true, 1]);
   const refused = await pairWorld();
   dismiss(refused);
   await quiet(() => run(refused, 'on'));

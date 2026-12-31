@@ -401,7 +401,7 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
 async function sameFilmNameProof(db, ids) {
   // Judged over the whole chain of namesakes, not the listed People alone: a part of a group is never merged.
   const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids)]);
-  const facts = await readSameFilmFacts(db, involved);
+  const facts = await readSameFilmFacts(db, involved, {contained: true});
   const group = judgeSameFilmName(facts).find(item => item.personIds.includes(ids[0]));
   if (!group || group.refused || group.personIds.join('\n') !== ids.join('\n')) throw failed('person_merge_unproven');
   const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
@@ -409,8 +409,15 @@ async function sameFilmNameProof(db, ids) {
     assertion('NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', [JSON.stringify(ids)]),
     assertion("NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", [current, current]),
   ];
-  const named = group.edges.flatMap(edge => edge.personIds.map(id => [edge.name, id]));
-  const credited = group.edges.flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
+  // a contained-name edge holds one name per side; an edge of a Person with no Film stands on that absence and on the one holder of the name that has Films
+  const named = group.edges.flatMap(edge => edge.personIds.map((id, at) => [edge.names ? edge.names[at] : edge.name, id]));
+  const credited = group.edges.filter(edge => edge.filmId !== null).flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
+  const roles = group.edges.filter(edge => edge.role).flatMap(edge => edge.personIds.map(id => [id, edge.filmId, edge.role]));
+  if (roles.length) statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]') AND c.role=json_extract(x.value,'$[2]')))=?", [boundedJson(roles), roles.length]));
+  for (const edge of group.edges.filter(item => item.filmless)) {
+    statements.push(assertion('NOT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=?)', [edge.filmless]));
+    statements.push(assertion("(SELECT COUNT(DISTINCT t.person_id) FROM person_search_term t WHERE t.kind='name' AND t.term=? AND EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=t.person_id))=1", [edge.name]));
+  }
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x2 WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x2.value,'$[0]') AND t.person_id=json_extract(x2.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0) AND (SELECT COUNT(*) FROM (SELECT 1 FROM person_search_term x WHERE x.kind='name' AND x.term=json_extract(x2.value,'$[0]') LIMIT " + (PERSON_NAMESAKE_CAP + 1) + "))<=" + PERSON_NAMESAKE_CAP + ")=?", [boundedJson(named), named.length]));
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
   return {human: {links: group.edges}, statements};

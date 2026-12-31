@@ -124,7 +124,8 @@ async function apply(env,{filmId,tmdbId,scheme,at,canWrite,guards:fence=[]},pair
 export async function linkFilmCreditNames(env,input){
  const filmId=input?.filmId,tmdbId=String(input?.tmdbId??''),at=input?.at,limit=input?.limit??null,scheme=input?.tmdbScheme??'tmdb';
  if(!['tmdb','tmdb_tv'].includes(scheme)||typeof filmId!=='string'||!filmId.startsWith('film:')||!/^[1-9][0-9]*$/.test(tmdbId)||typeof at!=='string'||!at||!Array.isArray(input.letterboxd)||!Array.isArray(input.tmdb)||(limit!==null&&!(Number.isInteger(limit)&&limit>=0)))throw failed('film_person_invalid');
- const matched=matchCreditNames({letterboxd:input.letterboxd,tmdb:input.tmdb});
+ // the owner's contained-name rule (AIR-1311) is automatic merging, so it follows that switch
+ const matched=matchCreditNames({letterboxd:input.letterboxd,tmdb:input.tmdb,contained:env?.PERSON_AUTO_MERGE==='on'});
  const out={state:'done',linked:[],claimed:[],already:[],skipped:[],conflicts:[...matched.conflicts],ambiguous:matched.ambiguous,failed:[],deferred:[]};
  if(!matched.pairs.length)return out;
  const codeOf=error=>error?.code||'film_person_unavailable';

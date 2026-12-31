@@ -79,3 +79,5 @@ AIR-1013: the owner-approved run over existing Films.
 
 **Limits.** An `en-US` name is TMDB's editable romanization, weaker than an original name; the one-to-one rule over the cast of one Film is what bounds a wrong join, which stays reversible. In the backlog run a Letterboxd credit without a slug is not stored, so it is not counted as a namesake.
 
+
+**Later (AIR-1311, Accepted 2026-12-31).** A name wholly inside the other, on one Film and role with no other candidate, also matches: [ADR 0296 amendment 6](0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-6-accepted-air-1311-a-contained-name-on-one-film-and-role-and-a-person-with-no-film-merge-without-the-owner).

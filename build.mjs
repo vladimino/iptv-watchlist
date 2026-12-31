@@ -687,7 +687,7 @@ writeAtomic('dist/server/index.js',[
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
-  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
+  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP,namesContain}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
@@ -700,7 +700,8 @@ writeAtomic('dist/server/index.js',[
   'const {fenced}=CanonicalMutations;\n'+
   'const {personSearchIndexPresent,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {EVENT_STORED,PERSON_STATEMENT_CAP,creditEffectPlan,creditEffectStatements,normalizeShadowRecords,personId,readPersonSchema,recordWriteStatements,text}=PersonKeys;'),
- scopedImports('src/domain/person-name-link.js','DomainPersonNameLink','const {personFold}=PersonIdentity;'),
+ scopedImports('src/domain/person-name-link.js','DomainPersonNameLink','const {personFold}=PersonIdentity;\n'+
+  'const {namesContain}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-name-link.js','CanonicalPersonNameLink','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {writeRecordEvidence}=CanonicalPersonEvidenceWriter;\n'+
@@ -722,7 +723,7 @@ writeAtomic('dist/server/index.js',[
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
-  'const {readFilmPeople,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {readContained,readFilmPeople,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
   'const {evidenceDigest,judgeSameFilmName}=DomainPersonMembership;\n'+
   'const {backgroundHeld}=BackgroundPause;\n'+
   'const adminLiveFilmIds=(...args)=>AdminLiveReader.adminLiveFilmIds(...args);'),

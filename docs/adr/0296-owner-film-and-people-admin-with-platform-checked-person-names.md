@@ -141,3 +141,28 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Withdrawn.** In decision 1: the "doubtful names" list, the progress "checked N of M" and the important-People limit that served them. Decision 2 (the check) and amendment 3 (its voices for names DeepSeek wrote). Decision 3 (verdicts) and, in decision 4, the verdict rows.
 - **Unchanged.** The two sections, «no Russian name», duplicate candidates and the «different people» pairs of decision 4, decisions 5 to 8 as amended, and all other name enrichment.
 - **Consequences (engineering).** The Person lane step, the `PERSON_NAME_CHECK` flag, its Workers AI calls, tests and docs are removed. The table `person_name_check` of migration 0108 stays, unused: no migration and no drop. The pilot [evidence](../evidence/film-person/air-1114-person-name-check-pilot-2026-12-24.md) is history.
+
+## Amendment 6 (Accepted, AIR-1311): a contained name on one Film and role, and a Person with no Film, merge without the owner
+
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to two rules proposed in one question ([approval source](APPROVAL_URL)). The acceptance covers those two rules only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies. It also amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (the name link, rule 1).
+
+**Problem.** After the English-name run, real duplicates stayed with the owner: «Maggie Cheung» and «Maggie Cheung Man-Yuk», «Vicky Zhao Wei» and «Zhao Wei», «Leslie Cheung» and «Leslie Cheung Kwok-wing», whose names are not equal, and a second «Pablo Schreiber» record with no Film, which the shared-Film proof of amendment 4 cannot reach.
+
+**Owner's decision.**
+
+1. The same Film and role, one name wholly inside the other («Zhao Wei» in «Vicky Zhao Wei»), and no other candidate: merge.
+2. The full name is equal and one record has no Film: it merges into the record that has Films, if there is exactly one such.
+
+**Engineering choices.**
+
+- «Inside» is by whole words: the word set of the shorter name has at least two words and all are words of the longer one. It is not a substring test.
+- «No other candidate» is judged in both directions among the People of the same Film and role (all their Films and roles): equal or contained names, any indexed name. Namesakes elsewhere in the catalogue do not count for rule 1. A Person already linked to someone else by one name and one Film is not also linked by rule 1.
+- In the hourly merge rule 1 stands on the preferred and original names only, as amendment 4 does. For such a pair the originals comparison is made within Latin and within other scripts separately: a name in another script (張曼玉) says nothing about a Latin one.
+- In the name link (ADR 0276) rule 1 compares the Letterboxd credit name with the TMDB `original_name`, and with the `en-US` name where the link already reads it, for a Letterboxd name that no TMDB name equals. It applies only while `PERSON_AUTO_MERGE=on`, so one switch stops both rules. Where the TMDB Person does not exist yet, the link claims the id as it does for an equal name.
+- The hourly merge looks for rule 1 pairs only where one side holds no TMDB id (two TMDB ids are one Person already or two humans), with one side credited on a programme Film; the shared Film may be any Film.
+- Rule 2 waits while the record with Films is still to be joined with another record that has Films. «No Film» means no stored Film credit.
+- Every earlier refusal stays: declared different, a split or undone merge, different values of one key, a rejected key, a key held elsewhere, more than 50 holders of a name, the writer's cap. The writer proves the group again and asserts the Film, role, absence of Films and the single holder with Films in its batch. The ledger basis stays `co_credit`: no migration.
+- Both rules reach the stored data once after deploy: the states of the hourly merge and of the name link backlog carry a rule version, and a state of an older version is judged again.
+- «Возможные дубли» shows rule 2 pairs under those that merge by themselves; it does not compute rule 1.
+
+**Accepted risk.** Two different people of one Film and role whose names are contained («Robert Downey» and «Robert Downey Jr.», each known to only one source) are merged wrongly, and so is a record with no Film of a different person who shares the name. «Отменить» restores both, and an undone merge is never made again. The cost of the added reads is not measured on production.
