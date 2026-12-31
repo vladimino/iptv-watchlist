@@ -341,7 +341,7 @@ if(on(8)){
  const text=fs.readFileSync('src/canonical-person-state.js','utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\bR2\b|fetch\(|BUCKET|\.get\(['"]/.test(text),'no R2 and no network');
  const written=new Set([...text.matchAll(/(?:INSERT INTO|DELETE FROM|UPDATE)\s+([a-z_]+)/g)].map(match=>match[1]));
- assert.deepEqual([...written].sort(),['localization_conflict','person_alias','person_dimension']);
+ assert.deepEqual([...written].sort(),['localization_conflict','person_alias','person_dimension','person_record_alias']); // AIR-1320: the owner's delete of a name removes its shadow row
  assert.ok(!written.has('person')&&!written.has('person_external_id')&&!written.has('film_person_credit')&&!written.has('film'),'identity, external ids and credits are not written here');
 }
 

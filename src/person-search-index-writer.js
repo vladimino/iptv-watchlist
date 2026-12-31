@@ -130,6 +130,11 @@ export class PersonSearchWorld {
     }
     record.aliases.set(key, {kind: row.kind, value: row.value, source: row.source, type: text(row.type), observed_at: text(row.observed_at)});
   }
+  // AIR-1320: the owner deletes one stored `name` alias row.
+  removeAlias(recordId, value, source) {
+    const recordAliases = this.#need(recordId).aliases;
+    recordAliases.delete(aliasKey({kind: 'name', value, source}));
+  }
   // Membership: the records move to `holder` with every record-level row (the rows are keyed by record_id and travel with the record).
   move(recordIds, holder) {
     if (!this.persons.has(holder)) this.before.set(holder, this.imageOf(holder));

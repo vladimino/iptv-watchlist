@@ -87,7 +87,7 @@ The transition stays in this module. [`src/admin/film-title-route.js`](../../../
 
 Since AIR-1122 the review covers every admitted Film. A variant added here is also written by the owner commit as a `film_alias` row of kind `owner_title` ([ADR 0273 amendment 7](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md)): catalogue search finds it, the Film page lists it under «Другие названия», and `GET /api/programme`, `GET /api/watchlist` and `GET /api/catalog/available` carry it in the Film's `aliases`, so the title search of those lists finds it too. The row is deleted when the owner entry drops the variant. Variants saved earlier get the row at the next owner commit for that Film.
 
-The «Фильмы» card puts a pencil and «×» on the owner's main title and on each owner-written variant: the pencil opens the title field with the text and «Сохранить» sends `replaces`, «×» sends `remove_alias`. Person names have no removal or edit yet. A Film with two owner entries has no title form: the card says that a repeat does not help and what to do (merging the two entries is not part of this command).
+The «Фильмы» card puts a pencil and «×» on the owner's main title and on each owner-written variant: the pencil opens the title field with the text and «Сохранить» sends `replaces`, «×» sends `remove_alias`. Person names have the same two controls ([rules](person-name-review.md#deleting-and-editing-an-owner-name-air-1320)). A Film with two owner entries has no title form: the card says that a repeat does not help and what to do (merging the two entries is not part of this command).
 
 ## Not in this contract
 

@@ -34,8 +34,10 @@ const INVENTORY = [
   ['src/canonical-person-membership.js', 'person_redirect', 'UPDATE', 2, exempt(NO_NAME)],
   ['src/canonical-person-membership.js', 'person_redirect', 'DELETE FROM', 1, exempt(NO_NAME)],
   ['src/canonical-person-state.js', 'person_dimension', 'INSERT INTO', 2, covered(W)],
-  ['src/canonical-person-state.js', 'person_dimension', 'DELETE FROM', 1, exempt("deletes only dimensions other than 'localization' (identity); the name inputs are the localization row, the source rows and the name aliases")],
+  ['src/canonical-person-state.js', 'person_dimension', 'DELETE FROM', 2, covered('tests/admin-person-owner-remove.mjs')], // the identity replace (no name input) and the owner localization delete of AIR-1320,
   ['src/canonical-person-state.js', 'person_alias', 'INSERT INTO', 3, covered(W)],
+  ['src/canonical-person-state.js', 'person_alias', 'DELETE FROM', 1, covered('tests/admin-person-owner-remove.mjs')], // AIR-1320: the owner's delete and edit of a name
+  ['src/canonical-person-state.js', 'person_record_alias', 'DELETE FROM', 1, covered('tests/admin-person-owner-remove.mjs')],
   ['src/person-enrichment-writer.js', 'person_localization_source', 'INSERT INTO', 1, covered('tests/person-search-index-enrichment.mjs')],
   ['src/person-enrichment-writer.js', 'person_record_alias', 'INSERT INTO', 1, covered('tests/person-search-index-enrichment.mjs')],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'person_record', 'INSERT INTO', 1, SCRIPT],
@@ -135,7 +137,6 @@ const ALL = [...INVENTORY, ...DYNAMIC_INVENTORY];
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1] + ' ' + entry[2]).sort(), [
   'src/canonical-person-membership.js person_merge INSERT INTO', 'src/canonical-person-membership.js person_merge UPDATE', 'src/canonical-person-membership.js person_merge_member INSERT INTO',
   'src/canonical-person-membership.js person_redirect DELETE FROM', 'src/canonical-person-membership.js person_redirect INSERT INTO', 'src/canonical-person-membership.js person_redirect UPDATE', 'src/canonical-person-shadow.js person_redirect INSERT INTO',
-  'src/canonical-person-state.js person_dimension DELETE FROM',
 ]);
 // The seam alone writes the derived tables (S3's reconciler will go through it or its builder), and the index keeps its inert, marker-free writer contract.
 // AIR-982: the owner-only operator writes no unit SQL of its own (it executes the seam's planned statements); its one write of the family is the statement that opens the readiness marker.

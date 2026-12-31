@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30; the name-check decisions are withdrawn by amendment 5 of 2026-12-30
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below, decision 2 by amendment 3 of 2026-12-27, and decision 5 by amendment 4 of 2026-12-30; the name-check decisions are withdrawn by amendment 5 of 2026-12-30; amendment 8 of 2026-12-31 adds editing and removing the owner's own text
 
 ## Context
 
@@ -187,3 +187,9 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 **Accepted risk.** Two different people of one Film and role with one Russian spelling, each known to only one source, are merged wrongly. «Отменить» restores both, and an undone merge is never made again.
 
+
+## Amendment 2026-12-31 (8, Accepted, AIR-1320): the owner edits or removes their own text
+
+**Accepted** 2026-12-31 by the Product Owner, [approval source](https://github.com/vladimino/iptv-watchlist/pull/2677#issuecomment-8264699794).
+
+Amendment 2 keeps the previous name when the main one is switched. It does not apply to editing a name or title the owner wrote: the old text is not kept. Such text can also be removed; a name or title of a source cannot.
