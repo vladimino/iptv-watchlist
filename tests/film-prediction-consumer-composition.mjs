@@ -23,9 +23,9 @@ function gen(film,{designate=true}={}){
  return {hash:id.fingerprintHash,event,designate};
 }
 function ver(film,g,{profileVersion=1,extra={},tamper=false}={}){
- const payload={filmId:'film:'+film,runId:null,fingerprintHash:g.hash,fingerprintSchemaVersion:2,predictedRating:4.5,probability4Plus:0.9,confidence:'high',tasteProfileVersion:profileVersion,tasteProfileHash:PROFILE_HASH,predictionPromptVersion:1,generatedAt:T,...extra};
+ const payload={filmId:'film:'+film,runId:null,fingerprintHash:g.hash,fingerprintSchemaVersion:2,predictedRating:4.5,probability4Plus:0.9,confidence:'high',tasteProfileVersion:profileVersion,tasteProfileHash:PROFILE_HASH,predictionPromptVersion:2,generatedAt:T,...extra};
  const json=canonicalJson(payload),id=sha256Hex(json),stored=tamper?canonicalJson({...payload,predictedRating:2}):json;
- sql(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q('film:'+film)},${q(id)},4.5,0.9,'high',${profileVersion},${q(PROFILE_HASH)},1,NULL,${q(T)},${q(g.event)},${q(g.hash)},2,${q(stored)},${q(sha256Hex(json))},${q(T)})`);
+ sql(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,run_id,generated_at,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q('film:'+film)},${q(id)},4.5,0.9,'high',${profileVersion},${q(PROFILE_HASH)},2,NULL,${q(T)},${q(g.event)},${q(g.hash)},2,${q(stored)},${q(sha256Hex(json))},${q(T)})`);
  return id;
 }
 const ptr=(film,v,g)=>sql(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q('film:'+film)},'present',${q(v)},${q(g.designate?g.event:null)},${q(T)})`);
@@ -97,9 +97,9 @@ console.log('film-prediction-consumer-composition (compatibility, recovery exclu
  const id=R.fingerprintIdentityOf({fingerprintSchemaVersion:2,plotMechanics:['heist'],moodLabels:['мрачный'],execution:{pace:'slow'}});
  const genRow=(f,e)=>sql(f2,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q(f)},${q(e)},${q(id.fingerprintHash)},2,1,'legacy_import','generated',${q(T)},NULL,${q(T)})`);
  const verRow=(f,e,extra={},tamper=false)=>{
-  const payload={filmId:f,runId:null,fingerprintHash:id.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:4.5,probability4Plus:0.9,confidence:'high',tasteProfileVersion:1,tasteProfileHash:PROFILE_HASH,predictionPromptVersion:1,...extra};
+  const payload={filmId:f,runId:null,fingerprintHash:id.fingerprintHash,fingerprintSchemaVersion:2,predictedRating:4.5,probability4Plus:0.9,confidence:'high',tasteProfileVersion:1,tasteProfileHash:PROFILE_HASH,predictionPromptVersion:2,...extra};
   const json=canonicalJson(payload),v=sha256Hex(json);
-  sql(f2,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(f)},${q(v)},4.5,0.9,'high',1,${q(PROFILE_HASH)},1,${q(e)},${q(id.fingerprintHash)},2,${q(tamper?canonicalJson({...payload,predictedRating:2}):json)},${q(sha256Hex(json))},${q(T)})`);
+  sql(f2,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q(f)},${q(v)},4.5,0.9,'high',1,${q(PROFILE_HASH)},2,${q(e)},${q(id.fingerprintHash)},2,${q(tamper?canonicalJson({...payload,predictedRating:2}):json)},${q(sha256Hex(json))},${q(T)})`);
   return v;
  };
  for(const f of ['film:occ','film:plain','film:bad'])sql(f2,`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q(f)},${q(id.fingerprintHash)},${q(id.featuresJson)},${q(id.contentSha256)},${q(T)})`);

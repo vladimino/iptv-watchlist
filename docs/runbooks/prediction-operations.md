@@ -107,7 +107,7 @@ While `mode` is `d1`, a prediction read that cannot verify the immutable body fa
 
 ## Stored prediction queue (retired)
 
-The Worker does not read or write the stored prediction queue since AIR-892 ([reference](../reference/api/prediction-runner.md#queue-writes)). There are no queue conflicts or queue budget refusals to act on, and a queue object or `prediction_queue` row is not evidence of current state. Do not edit or delete them without a separate owner approval. A code rollback to a build that still ran the legacy runner would read that frozen document; do not roll back that far without a separate owner-approved plan.
+The Worker does not read or write the stored prediction queue since AIR-892 ([reference](../reference/api/prediction-runner.md#queue-writes)). There are no queue conflicts or queue budget refusals to act on, and the R2 queue object and the `prediction_queue` table are removed. A code rollback to a build that still ran the legacy runner would read that frozen document; do not roll back that far without a separate owner-approved plan.
 
 **A start that answered 502 `storage_error`.** The answer does not say where it failed. Read the Worker log line `prediction_boundary_failed` for that start (`requestId`, `runId` as in the run's diagnostics): `stage` names the step and `code`/`guard` the error. `stage: queue_refresh` with `code: prediction_domain_budget` and a `guard` is a queue or overlay budget refusal; `stage: unknown` means the error did not cross a named step. A failed start released its runner lease. Do not repeat the start to look again: each attempt takes the lease and writes a blocked run.
 

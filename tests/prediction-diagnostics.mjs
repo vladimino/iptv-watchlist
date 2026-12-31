@@ -13,7 +13,7 @@ const PROFILE={version:3,profileHash:'hash-zz',updatedAt:'2026-10-24T07:00:00.00
 const IDS=['film-zz-1','film-zz-2','film-zz-3','film-zz-4','film-zz-5'];
 const snap=(over={})=>({queueStatus:'not_recorded',profile:PROFILE,profileStatus:'recorded',index:{},indexStatus:'recorded',programme:{runId:'run-zz',films:[]},programmeStatus:'recorded',catalog:{},catalogStatus:'recorded',publishedGeneration:{programmeRunId:'run-zz',phase:'published'},publishedGenerationStatus:'recorded',films:{},...over});
 const fingerprint={fingerprintSchemaVersion:2,fingerprintHash:'fp-zz',plotMechanics:['CANARY-PLOT'.repeat(4000)]};
-const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,predictionPromptVersion:1,mainRisk:'CANARY-RISK'};
+const currentPrediction={tasteProfileVersion:3,tasteProfileHash:'hash-zz',fingerprintHash:'fp-zz',fingerprintSchemaVersion:2,predictionPromptVersion:2,mainRisk:'CANARY-RISK'};
 const calls=(name,...args)=>context[name](...args);
 
 // AIR-892: without the computed reader no queue fact exists: every count is unknown, never zero, and the record facts stay.

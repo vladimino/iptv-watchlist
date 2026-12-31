@@ -93,6 +93,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1291. Person source gender: parsing, TMDB over Wikidata, inert before 0123, stored by the existing lookups and rechecks, the «Актриса» labels."
  },
+ "migration-0124-retire-v1-prediction-tables.mjs": {
+  "suite": "core",
+  "note": "AIR-893 / ADR 0245 decisions 10 and 12. Numbered 0124: refusals, populated predecessor over the real chain, only three tables and their triggers dropped, D1 engine."
+ },
  "migration-0123-person-gender.mjs": {
   "suite": "core",
   "note": "AIR-1291. Numbered 0123 person_gender_source: refusals, existing objects unchanged, D1 engine."
@@ -3183,6 +3187,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-submit-contract-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-submit-cost-lib.mjs": {
   "suite": "core"
  },
  "film-prediction-task-ownership-lib.mjs": {
