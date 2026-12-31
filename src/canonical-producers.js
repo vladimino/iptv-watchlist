@@ -56,7 +56,7 @@ export const GAPS=Object.freeze([
 // (a spec with readback, replay and atomic:true), and the Worker bundle must then carry this module (a test checks both). Today the registry is empty, so none is wired.
 export const PRODUCER_WIRING=Object.freeze([
  Object.freeze({name:'epg_commit',site:'Producer Workflow chain from EpgOrchestration.ensure (canonical-producer-workflow.js)',requires:identityRequiredChildren()}),
- Object.freeze({name:'metadata_sync',site:'metadataSync (worker.js)',requires:Object.freeze(['film_metadata','film_sync_state','localization_source','localization_conflict','film_localization_projection'])}),
+ Object.freeze({name:'metadata_sync',site:'none (the metadata_sync stage was removed by AIR-821)',requires:Object.freeze(['film_metadata','film_sync_state','localization_source','localization_conflict','film_localization_projection'])}),
  Object.freeze({name:'discovery_admission',site:'Discovery catalog admission (discovery-authority.js)',requires:Object.freeze(['film_mutation'])}),
  Object.freeze({name:'rated_admission_retention',site:'rated admission and watchlist retention (letterboxd-diary-identity.js, letterboxd-facts.js, worker.js persistScan)',requires:Object.freeze(['film_admission','film_retention'])}),
 ]);
