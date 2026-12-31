@@ -87,11 +87,11 @@ exec(file, 'DELETE FROM background_pause;');
 
 // ---- on: exactly the obvious group, through the ledger; a second run rests ----
 const first = await mergeDuplicatePeople(env(file));
-assert.deepEqual([first.state, first.merged, first.failed, first.deferred], ['done', 1, 0, 0], JSON.stringify(first));
+assert.deepEqual([first.state, first.merged, first.failed, first.left], ['done', 1, 0, 0], JSON.stringify(first));
 assert.equal(holder(file, JET_L), holder(file, JET_T));
 assert.deepEqual(merges(file).map(row => [row.basis, row.kind, row.merge_id.split(':')[0]]), [['co_credit', 'merge', 'same_film_name']]);
 for (const [a, b] of [[AMB_X, AMB_Y], [AMB_X, AMB_Z], [TWIN_A, TWIN_B], [NO_L, NO_T], [LB, TMDB]]) assert.notEqual(holder(file, a), holder(file, b), a + ' ' + b);
-assert.equal((await mergeDuplicatePeople(env(file))).state, 'rested', 'one lap per published run');
+assert.equal((await mergeDuplicatePeople(env(file))).state, 'rested', 'judged once per published run');
 assert.deepEqual((await get()).auto, []);
 
 // ---- the owner's undo restores two People, and they are never merged again ----
@@ -118,17 +118,38 @@ assert.equal(await direct(second, [AMB_Y, AMB_Z]), 'person_merge_unproven');
 assert.equal(await direct(second, [AMB_X, OTHER]), 'person_merge_unproven', 'different names');
 assert.deepEqual(merges(second), []);
 
-// ---- bounded and resumable: one film and one merge a call ----
-const third = await world();
-let calls = 0, merged = 0;
-for (; calls < 20; calls += 1) {
-  const step = await mergeDuplicatePeople(env(third), {films: 1, limit: 1});
-  if (step.state === 'rested') break;
-  assert.ok(step.films <= 1 && step.merged <= 1);
-  merged += step.merged;
+// ---- no cap of its own: every group of every programme Film in one call; the platform's limit stops it and the next call merges the rest ----
+{
+  const id = n => 'person:tmdb_actor/' + (7000 + n), twin = n => 'person:actor/twin-' + n;
+  const extra = {films: [['film:hero', 'Hero']], published: ['hero'], people: Array.from({length: 12}, (_, n) => [[twin(n), 'Twin Number ' + n, 'actor', 'film:hero'], [id(n), 'Twin Number ' + n, 'actor', 'film:hero']]).flat()};
+  const make = async () => {
+    const file = await duplicatesWorld(extra);
+    exec(file, fs.readFileSync('migrations/0110_background_pause.sql', 'utf8').match(/CREATE TABLE background_pause[\s\S]*?;\n/)[0]);
+    return file;
+  };
+  const all = await make();
+  const counted = d1Standin(all);
+  let queries = 0;
+  const count = statement => new Proxy(statement, {get: (target, key) => (key === 'bind' ? (...args) => count(target.bind(...args)) : ['all', 'first', 'run'].includes(key) ? (...args) => { queries += 1; return target[key](...args); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])});
+  const whole = await mergeDuplicatePeople({...env(all), DB: new Proxy(counted, {get: (target, key) => (key === 'prepare' ? sql => count(target.prepare(sql)) : key === 'batch' ? statements => { queries += 1; return target.batch(statements); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})}, {now: Date.parse(AT)});
+  assert.deepEqual([whole.state, whole.merged, whole.left], ['done', 12, 0], JSON.stringify(whole));
+  console.log('duplicate merge: D1 queries for one judgment and 12 merges:', queries);
+
+  // The platform refuses after three merges: nothing is skipped, the rest is stored and merged without judging again.
+  const cut = await make();
+  const db = d1Standin(cut);
+  let batches = 0;
+  const limited = {...env(cut), DB: new Proxy(db, {get: (target, key) => (key === 'batch' ? async statements => { if (batches >= 3) throw new Error('Too many API requests by single Worker invocation.'); batches += 1; return target.batch(statements); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
+  const state = () => JSON.parse(rows(cut, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
+  const stopped = await mergeDuplicatePeople(limited, {now: Date.parse(AT)});
+  assert.equal(stopped.state, 'stopped', JSON.stringify(stopped));
+  assert.ok(stopped.merged >= 1 && stopped.left === 12 - stopped.merged && stopped.failed === 0, JSON.stringify(stopped));
+  assert.deepEqual([state().pending.length, state().skip.length, state().doneRun], [stopped.left, 0, null]);
+  const rest = await mergeDuplicatePeople(env(cut), {now: Date.parse(AT)});
+  assert.deepEqual([rest.state, rest.films, rest.merged, rest.failed, rest.left], ['done', 0, stopped.left, 0, 0], JSON.stringify(rest));
+  assert.deepEqual([state().pending, state().doneRun], [[], 'run1']);
+  assert.equal((await mergeDuplicatePeople(env(cut))).state, 'rested');
 }
-assert.equal(merged, 1);
-assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
 
 // ---- review of PR 2620: who is offered, on which names, the whole chain, and a cursor that never sticks ----
 {
@@ -167,26 +188,14 @@ assert.ok(calls > 1 && calls < 20, 'the lap ends: ' + calls);
   for (const [left, right] of [[F, G], [H, I], [J, K]]) assert.equal(holder(file, left), holder(file, right));
   for (const [left, right] of [[D, E], [A, B], [B, C]]) assert.notEqual(holder(file, left), holder(file, right));
 
-  // Groups that keep failing are remembered for the page, so the cursor moves on.
+  // A group the writer fails on is remembered and never holds the later ones back.
   const stuck = await make();
   const db = d1Standin(stuck);
   const failing = {...env(stuck), DB: new Proxy(db, {get: (target, key) => (key === 'batch' ? async () => { throw new Error('write refused'); } : typeof target[key] === 'function' ? target[key].bind(target) : target[key])})};
   const state = () => JSON.parse(rows(stuck, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
-  // one attempt pair per call with limit 1: two fail, the rest are left over and reached by the next call
-  exec(stuck, `INSERT INTO person_duplicate_dismissal VALUES ('${[D, E].sort()[0]}','${[D, E].sort()[1]}','${AT}');`);
-  const first = await mergeDuplicatePeople(failing, {now: Date.parse(AT), limit: 1});
-  assert.deepEqual([first.failed, first.deferred], [2, 1]);
-  assert.deepEqual([state().skip.length, state().doneRun], [2, null]);
-  const second = await mergeDuplicatePeople(failing, {now: Date.parse(AT), limit: 1});
-  assert.deepEqual([second.failed, second.deferred, second.refused >= 2], [1, 0, true]);
-  assert.deepEqual([state().after, state().run, state().doneRun], ['', 'run1', 'run1'], 'every group was tried once: the lap ends');
-
-  // The run is the one the lap started on, stored with the cursor.
-  const lap = await make();
-  await mergeDuplicatePeople(env(lap), {now: Date.parse(AT), films: 1});
-  const cursor = JSON.parse(rows(lap, `SELECT summary_json FROM projection_run WHERE projection='${PERSON_DUPLICATE_PROJECTION}'`)[0].summary_json);
-  assert.equal(cursor.run, 'run1');
-  assert.equal(cursor.doneRun, null);
+  const failedRun = await mergeDuplicatePeople(failing, {now: Date.parse(AT)});
+  assert.deepEqual([failedRun.state, failedRun.failed, failedRun.left], ['done', 3, 0]);
+  assert.deepEqual([state().skip.length, state().pending, state().doneRun], [3, [], 'run1'], 'every group was tried once');
 
   // A name of more than the cap identifies nobody elsewhere, but the People already in hand are still paired.
   const crowded = await readNamesakes(null, [F, G], async () => [{term: 'x', person_id: F, src_mask: 4, other_id: null}, {term: 'x', person_id: G, src_mask: 8, other_id: null}]);
