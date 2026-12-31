@@ -817,7 +817,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const watchBody=await watch.json();
  assert.equal(watch.status,200);
  assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна',path:'/person/1'}],'the watchlist response uses the same canonical cast');
- assert.deepEqual(seen,[1],'the names are read once, the second response keeps them under their Person revision');
+ assert.deepEqual(seen,[1,1],'the stored names, then the fallback for the Person without a row (ADR 0334), are read once; the second response keeps them under their Person revision');
  const only=await (await bundle.worker.fetch(new Request(SITE+'/api/programme?cast=only&ids=w1'),env,{waitUntil(){}})).json();
  assert.deepEqual(only.films[0].directors.map(person=>person.path),['/person/1'],'the deferred cast carries the addresses too');
  const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
@@ -927,7 +927,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const legacyCast=await measure('legacy');
  const canonicalCast=await measure('canonical');
  assert.equal(legacyCast.holderStatements,0,'legacy overlay reads no credit row');
- assert.equal(canonicalCast.holderStatements,1,'canonical overlay reads all requested films with one holder statement');
+ assert.equal(canonicalCast.holderStatements,2,'canonical overlay reads all requested films with one stored-name statement and one fallback for the Persons without a row (ADR 0334)');
  assert.equal(legacyCast.directors,null);
  assert.equal(canonicalCast.directors,1);assert.equal(canonicalCast.actors,2);
  assert.equal(canonicalCast.unavailable,0);

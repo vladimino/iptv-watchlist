@@ -302,7 +302,10 @@ async function nameGroups(run,groups,fields){
  if(!ids.length)return;
  // The alias is k: the name facts SQL has its own `j`.
  const sql='SELECT k.value AS person_id,'+FilmPersonAuthority.PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+FilmPersonAuthority.PERSON_ORIGINAL_SQL('k.value')+' AS original FROM json_each(?) k';
- const names=new Map((await run(sql,[JSON.stringify(ids)])).map(row=>[row.person_id,CanonicalPersonReadModel.canonicalCreditName(row,LocalizationSources.declaredLanguage).name??null]));
+ // ADR 0334: stored names while the table exists.
+ const table=(await run("SELECT name FROM pragma_table_info('person_display_name')",[])).length>0;
+ const rows=table?await FilmPersonAuthority.readPersonNameRows(run,ids):await run(sql,[JSON.stringify(ids)]);
+ const names=new Map(rows.map(row=>[row.person_id,CanonicalPersonReadModel.canonicalCreditName(row,LocalizationSources.declaredLanguage).name??null]));
  for(const group of groups)group.names=Object.fromEntries(fields.map(field=>[field,names.get(group.key[field])??null]));
 }
 

@@ -2965,6 +2965,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982, AIR-980: the same operator, sections 13 to 20: hard pins and lost passes, read faults, cost, the schema pin over the real migrations, the self-running pass, concurrent writers."
  },
+ "person-display-name.mjs": {
+  "suite": "core",
+  "note": "AIR-1319, ADR 0334: migration 0126 and its triggers over the whole chain, inertness without the table, rows kept current by a real writer, reader fallback, backfill and comparison, the rules version golden."
+ },
  "person-search-index-operator.mjs": {
   "suite": "core",
   "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."

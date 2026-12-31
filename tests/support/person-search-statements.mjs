@@ -6,4 +6,4 @@ const image = {personId: 'p', members: ['r'], dimensions: [], sources: [], alias
 // A test may see the statements with their parameters inlined, so each `?` of a fence matches any text.
 const escape = text => text.replace(/[.*+^${}()|[\]\\]/g, '\\$&');
 const FENCES = planPersonSearchInputFence(image, fenced.assertSql).map(([text]) => new RegExp('^' + text.split('?').map(escape).join('[\\s\\S]*?') + '$'));
-export const isIndexStatement = text => FENCES.some(fence => fence.test(text)) || /\bperson_search_(term|sort|state)\b/.test(text);
+export const isIndexStatement = text => FENCES.some(fence => fence.test(text)) || /\bperson_search_(term|sort|state)\b/.test(text) || /\bperson_display_name\b/.test(text);

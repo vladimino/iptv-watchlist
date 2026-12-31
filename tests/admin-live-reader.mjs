@@ -17,7 +17,7 @@ assert.equal(built.split('function readAdminLivePopulation(').length, 2, 'the Wo
 assert.ok(built.includes('AdminLiveReader.readAdminLiveReview('), 'AIR-1027: the Admin routes call the review read');
 // The mutation check (tests/admin-live-reader-mutation.mjs) points this at a mutated copy.
 const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReaderUnderTest', [
-  'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
+  'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
   'const {parseTypedFilmId}=FilmAggregateResolver;',

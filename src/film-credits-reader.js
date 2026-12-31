@@ -3,7 +3,7 @@
 // embedded cast cannot disagree about who is named. Portraits are read for the served holders in chunks, never per person. It only reads.
 // - Any other Person authority (or a database without the authority table) answers {state:'legacy'}: the caller keeps the credits it reads today.
 // - A failed or moved read is `unavailable`, never an empty list. A failed portrait read keeps the names and says `unavailable` for the portraits.
-import {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch} from './film-person-authority.js';
+import {CANONICAL_CREDIT_SELECTION_SQL,CANONICAL_CREDIT_SELECTION_NAMELESS_SQL,FILM_MISSING_NAME_FACTS_SQL,completeCreditNames,personNameTablePresent,storedCreditSelection,database,many,one,readBatch} from './film-person-authority.js';
 import {projectCastRows} from './canonical-catalog-reader.js';
 import {effectivePortrait} from './domain/canonical-person-read-model.js';
 
@@ -11,6 +11,11 @@ export const FILM_CREDITS_ROLE_CAP=200;// the embedded cast's CAST_CAP (tests/fi
 export const FILM_CREDITS_PORTRAIT_CHUNK=100;
 const MODE_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 const SELECT_SQL=`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL}) c`;
+// ADR 0334: the stored names in place of the facts; the fallback facts ride in the same batch.
+const STORED_SELECT_SQL=`SELECT s.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=s.person_id) AS holder_revision FROM (${storedCreditSelection(CANONICAL_CREDIT_SELECTION_NAMELESS_SQL)} ORDER BY c.rank,c.ordinal,c.person_id) s`;
+const creditSpecs=(filmId,cap,stored)=>[[stored?STORED_SELECT_SQL:SELECT_SQL,[filmId,cap,filmId,cap],'many'],...(stored?[[FILM_MISSING_NAME_FACTS_SQL,[filmId],'many']]:[])];
+// null: a holder lost its records between the selection and its facts.
+const namedRows=(rows,facts)=>{if(!facts)return rows;const complete=completeCreditNames(rows,facts);return complete.moved?null:complete.rows;};
 export const FILM_CREDITS_PORTRAIT_SQL='SELECT r.person_id AS holder,p.record_id,p.source,p.status,p.reference,p.license,p.license_url,p.attribution,p.observed_at FROM person_record r JOIN person_portrait_source p ON p.record_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?)) ORDER BY r.person_id,p.record_id,p.source';
 const REVISION_SQL="SELECT id,revision FROM canonical_revision WHERE kind='person' AND id IN (SELECT value FROM json_each(?))";
 const absentTable=(error,name)=>new RegExp('no such table:? *(main\\.)?'+name+'\\b','i').test(String(error?.cause?.message||error?.message||error));
@@ -48,8 +53,10 @@ export async function catalogFilmCredits(env,filmId){
   const before=await authority(db);
   if(before?.mode==='legacy')return {state:'legacy'};
   if(before?.mode!=='canonical')return unavailable('person_authority_unreadable');
-  const [rows]=await readBatch(db,[[SELECT_SQL,[filmId,FILM_CREDITS_ROLE_CAP+1,filmId,FILM_CREDITS_ROLE_CAP+1],'many']]);
-  if(rows.some(row=>Number(row.rank)<0))return unavailable('person_authority_moved');
+  const [selected,facts]=await readBatch(db,creditSpecs(filmId,FILM_CREDITS_ROLE_CAP+1,await personNameTablePresent(db)));
+  if(selected.some(row=>Number(row.rank)<0))return unavailable('person_authority_moved');
+  const rows=namedRows(selected,facts);
+  if(!rows)return unavailable('person_moved');
   const {people,roles,served}=selectedCredits(rows);
   const holders=[...new Set(people.map(person=>person.personId))];
   const images=await personPortraits(db,holders);
@@ -79,14 +86,18 @@ const canonicalAnswer=(people,roles,images)=>({state:'resolved',authority:'canon
 // `assemble` THROWS when the mode is not the one given; the caller then runs catalogFilmCredits, which also types every failure.
 export const PERSON_MODE_SPEC=Object.freeze([MODE_SQL,Object.freeze([]),'one']);
 const FILM_PORTRAIT_SQL=FILM_CREDITS_PORTRAIT_SQL.replace('(SELECT value FROM json_each(?))',"(SELECT m.person_id FROM film_person_credit_record c CROSS JOIN person_record m ON m.record_id=c.record_id WHERE c.film_id=? AND c.role IN ('director','actor'))");
-export function filmCreditsRead(filmId,mode){
+export function filmCreditsRead(filmId,mode,{stored=false}={}){
  if(mode!=='legacy'&&mode!=='canonical')throw new Error('person_authority_unreadable');
  const cap=FILM_CREDITS_ROLE_CAP+1;
- return {specs:[PERSON_MODE_SPEC,...(mode==='canonical'?[[SELECT_SQL,[filmId,cap,filmId,cap],'many'],[FILM_PORTRAIT_SQL,[filmId],'many']]:[])],
-  assemble([read,rows,portraits]){
+ const credits=mode==='canonical'?creditSpecs(filmId,cap,stored):[];
+ return {specs:[PERSON_MODE_SPEC,...credits,...(mode==='canonical'?[[FILM_PORTRAIT_SQL,[filmId],'many']]:[])],
+  assemble([read,...answers]){
    if(read?.mode!==mode)throw new Error('person_authority_moved');
    if(mode==='legacy')return {state:'legacy'};
-   if(rows.some(row=>Number(row.rank)<0))throw new Error('person_authority_moved');
+   const [selected,facts]=stored?answers.slice(0,2):[answers[0]],portraits=answers[credits.length];
+   if(selected.some(row=>Number(row.rank)<0))throw new Error('person_authority_moved');
+   const rows=namedRows(selected,facts);
+   if(!rows)throw new Error('person_moved');
    const {people,roles}=selectedCredits(rows);
    return canonicalAnswer(people,roles,portraitsOf([...new Set(people.map(person=>person.personId))],portraits));
   }};

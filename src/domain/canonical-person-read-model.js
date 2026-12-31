@@ -77,6 +77,11 @@ export const dictionaryNameStatus = status => (status === 'owner' || status === 
 // member records; a missing name keeps status `missing` and displays the original-alphabet name, as a legacy credit displays its alias. A legacy row (name_facts NULL)
 // keeps the name the legacy selection resolved. Malformed facts are an unusable read, never a guessed name.
 export function canonicalCreditName(row, language) {
+  // ADR 0334: a stored row (person_display_name) holds what this function derives from the facts.
+  if (row.stored_status != null) {
+    const name = row.preferred_name ?? null, original = row.stored_original ?? null;
+    return {name: name ?? original, status: row.stored_status, accepted: name, original, conflicts: JSON.parse(row.conflicts_json)};
+  }
   if (row.name_facts == null) return {name: row.name ?? null, status: null};
   const facts = JSON.parse(row.name_facts), first = row.original == null ? null : JSON.parse(row.original);
   if (!Array.isArray(facts) || (first !== null && !Array.isArray(first))) throw new TypeError('canonical_credit_name_malformed');

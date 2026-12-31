@@ -89,7 +89,8 @@ for (const mode of ['legacy', 'canonical']) {
   for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
   // AIR-1302: only an absent movie id asks once more, whether a Film replaced it (ADR 0305 decision 6).
   assert.equal(seen.tmdb_555.trips, 3, mode + ' tmdb_555 round trips');
-  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 21 : 22); // AIR-1317: the two statements of the Person addresses
+  // AIR-1317: the two statements of the Person addresses. ADR 0334: the table probe in the seed, and in canonical mode the fallback facts of the holders without a stored name.
+  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 22 : 24);
   if (mode === 'canonical') {
     const people = seen.tmdb_1.answer.sections.credits.people;
     assert.deepEqual(people.map(item => item.path), ['/person/3-director', '/person/1', '/person/4-disputed'], 'the address of the Person page, a Cyrillic original included; «Актёр» has no Latin name');

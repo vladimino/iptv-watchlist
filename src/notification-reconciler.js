@@ -7,7 +7,7 @@
 // Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Person subscriptions and credits, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
 import {notRemoved,removalAware} from './film-removal-sql.js';
-import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,personNameTablePresent,readPersonNameRows} from './film-person-authority.js';
 import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscriptions.js';
 import {readPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -136,7 +136,8 @@ const isFind=(answer,rules)=>answer?.state==='present'&&(answer.predictedRating>
 
 // The current Russian-first display name of each surviving Person id, null when the record has none. The feed routes use the same reader.
 export async function notificationPersonNames(db,personIds){
- return new Map((await manyFor(db,NAMES_SQL,personIds)).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));
+ const rows=await personNameTablePresent(db)?await readPersonNameRows((sql,params)=>many(db,sql,params),personIds):await manyFor(db,NAMES_SQL,personIds);
+ return new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));
 }
 
 // The credits of the given Persons (surviving id -> {family}). Throws when the Person authority cannot be read: the credit table is authoritative only in `canonical` mode.
