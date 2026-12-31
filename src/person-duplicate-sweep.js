@@ -1,8 +1,9 @@
-// AIR-1310: the hourly merge of obvious duplicate People (one full name and one shared Film), ADR 0296 amendment.
+// AIR-1310: the merge of obvious duplicate People (one full name and one shared Film), ADR 0296 amendment.
 // INERT unless the owner sets `PERSON_AUTO_MERGE=on`: nothing is read. The owner's pause of `people` holds it.
 // One call judges the People of EVERY programme Film against the whole catalogue and hands each eligible group to the ordinary reversible merge writer (basis `co_credit`, its ledger and undo), with no
-// cap of its own on Films or merges. What can end it early is the platform: the D1 queries of one invocation (10 000 on Workers Paid, shared with the rest of the hourly tick) or an overloaded D1. The
-// groups found are stored (`projection_run`) before the first merge, so the next tick merges the rest without judging again. Once done it rests until another programme run is published. No upstream or model call.
+// cap of its own on Films or merges. What can end it early is the platform: the D1 queries of one invocation (10 000 on Workers Paid, shared with the rest of the firing) or an overloaded D1. The
+// groups found are stored (`projection_run`) before the first merge, so the next firing merges the rest without judging again.
+// It runs in the quiet `11-59/15` firings (`quietFiring`), not in the hourly tick, whose end meets an overloaded D1. Once done it rests until another programme run is published. No upstream or model call.
 import {database,many,one} from './film-person-authority.js';
 import {backgroundHeld} from './background-pause.js';
 import {adminLiveFilmIds} from './admin-live-reader.js';
@@ -39,6 +40,30 @@ const UNAVAILABLE_CODES=new Set(['canonical_person_schema','film_person_unavaila
 
 // The state is {rule (PERSON_DUPLICATE_RULE), claimed (the claims of the whole catalogue were merged under it), run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
 // judgment is met after the next publication, and so is a skipped group.
+// One merge run at a time: the lease columns of the state row. It outlives any invocation (15 minutes of wall time for a cron), and is released when the run ends.
+export const PERSON_DUPLICATE_LEASE_MS=15*60000-30000;
+const TAKE_SQL='INSERT INTO projection_run (projection,lease_id,lease_until) VALUES (?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until WHERE projection_run.lease_until IS NULL OR projection_run.lease_until<=? RETURNING 1 AS taken';
+const RELEASE_SQL='UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection=? AND lease_id=?';
+// a run that did nothing and was not rested says why
+function skipped(out,state,reason){
+ console.warn(JSON.stringify({event:'person_auto_merge_skipped',state,reason}));
+ return {...out,state,reason};
+}
+
+// The quiet firing (`11-59/15`): the merge, then one page of the name link backlog. The :11 firing follows the hourly tick and is left to the backlog alone; a firing whose merge did work, or failed, does not also run the backlog.
+export async function quietFiring(env,{at,now=Date.now(),backlog}){
+ if(new Date(at).getUTCMinutes()>=20){
+  try{
+   const result=await mergeDuplicatePeople(env,{now});
+   if(['done','stopped','busy'].includes(result.state))return;
+  }catch(error){
+   console.warn(JSON.stringify({event:'person_auto_merge_failed',stage:'firing',step:error?.step,code:String(error?.code||error?.name||'error').slice(0,60),message:failureMessage(error)}));
+   return;
+  }
+ }
+ await backlog();
+}
+
 // AIR-1311: People of one TMDB id merge whatever their names are (basis `external_bridge`), before the names are judged. Nothing is stored for them: a stopped call reads them again.
 // -> 'stopped' when the pause or the platform stopped it, 'retry' when a merge could not be read or written (the claims of the catalogue are then read again), else 'done'.
 async function mergeSameTmdbId(env,db,people,{everyClaim,now,out}){
@@ -66,7 +91,7 @@ async function mergeSameTmdbId(env,db,people,{everyClaim,now,out}){
 }
 
 // A failed claim or Russian-name read does not stop the older rules; the publication is then not marked done, so the next tick tries again.
-// -> {state: 'off'|'held'|'inactive'|'rested'|'done'|'stopped', films (judged by this call), merged, refused, failed, left}
+// -> {state: 'off'|'held'|'inactive'|'busy'|'rested'|'done'|'stopped', films (judged by this call), merged, refused, failed, left}
 export async function mergeDuplicatePeople(env,options={}){
  // the step that failed, for the log of the hourly tick
  const trace={step:'setup'};
@@ -77,11 +102,30 @@ export async function mergeDuplicatePeople(env,options={}){
 async function mergeRun(env,trace,{now=Date.now()}){
  const out={state:'done',films:0,merged:0,refused:0,failed:0,left:0};
  if(!personAutoMergeOn(env))return {...out,state:'off'};
- if(await backgroundHeld(env,'people'))return {...out,state:'held'};
+ const held=await backgroundHeld(env,'people');
+ if(held)return skipped(out,'held',held);
  const db=database(env),schema=await readPersonSchema(env);
- if(!db||schema.verdict!=='ready'||schema.mode!=='canonical'||readyVerdict((await many(db,READY_SQL,[]))[0]).state!=='open')return {...out,state:'inactive'};
+ if(!db||schema.verdict!=='ready')return skipped(out,'inactive','schema_'+schema.verdict);
+ if(schema.mode!=='canonical')return skipped(out,'inactive','mode_'+schema.mode);
+ const index=readyVerdict((await many(db,READY_SQL,[]))[0]).state;
+ if(index!=='open')return skipped(out,'inactive','search_index_'+index);
  const runId=(await one(db,RUN_SQL,[]))?.id??null;
- if(!runId)return {...out,state:'inactive'};
+ if(!runId)return skipped(out,'inactive','no_published_run');
+ const first=await readState(db);
+ if(first.rule===PERSON_DUPLICATE_RULE&&first.doneRun===runId&&!(first.run===runId&&first.pending?.length))return {...out,state:'rested'};
+ trace.step='lease';
+ const lease=crypto.randomUUID();
+ if(!await one(db,TAKE_SQL,[PERSON_DUPLICATE_PROJECTION,lease,new Date(now+PERSON_DUPLICATE_LEASE_MS).toISOString(),new Date(now).toISOString()]))return skipped(out,'busy','lease_held');
+ try{return await leasedRun(env,db,trace,{now,out,runId});}
+ finally{
+  // a refused release leaves the lease to expire
+  try{await db.prepare(RELEASE_SQL).bind(PERSON_DUPLICATE_PROJECTION,lease).run();}
+  catch(error){console.warn(JSON.stringify({event:'person_auto_merge_failed',stage:'release',message:failureMessage(error)}));}
+ }
+}
+
+async function leasedRun(env,db,trace,{now,out,runId}){
+ // read again under the lease
  const stored=await readState(db);
  const state=stored.rule===PERSON_DUPLICATE_RULE?stored:{};
  const resumed=state.run===runId&&Array.isArray(state.pending)&&state.pending.length>0;

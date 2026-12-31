@@ -6,7 +6,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {exec, rows, q, rev, writeEnv, AT} from './support/person-search-fixture.mjs';
 import {russianNameWorld as world, lb, tm, MERGED, REFUSED, CLAIMS} from './support/person-russian-name-fixture.mjs';
 import {adminHarness} from './support/person-duplicates-fixture.mjs';
-import {mergeDuplicatePeople, PERSON_DUPLICATE_PROJECTION} from '../src/person-duplicate-sweep.js';
+import {mergeDuplicatePeople, quietFiring, PERSON_DUPLICATE_PROJECTION} from '../src/person-duplicate-sweep.js';
 import {mergePersons} from '../src/canonical-person-membership.js';
 import {russianVariants} from '../src/domain/canonical-person-membership.js';
 
@@ -59,4 +59,32 @@ await assert.rejects(broken(/^SELECT programme_run_id/), error => error.step ===
 const again = await broken(/never matches/);
 assert.deepEqual([again.state, again.failed, again.left, state().claimed, state().doneRun], ['done', 0, 0, true, 'run1'], JSON.stringify(again));
 assert.equal(older.merged + again.merged, MERGED.length + CLAIMS.length);
+// the quiet firing: not after the hourly tick, not beside a backlog page, one run at a time, cheap when rested, and every other early end says why
+const fourth = await world();
+const fire = async (minute, {now = Date.parse(AT), onQuery = null} = {}) => {
+  const said = [], sqls = [];
+  let backlog = 0;
+  console.log = () => {}; console.warn = line => said.push(JSON.parse(line));
+  const DB = d1Standin(fourth, {...limits, onQuery: sql => { sqls.push(sql); onQuery?.(sql); }});
+  try { await quietFiring({DB, PERSON_AUTO_MERGE: 'on'}, {at: Date.UTC(2026, 11, 31, 10, minute), now, backlog: async () => { backlog += 1; }}); } finally { console.log = log; console.warn = warn; }
+  return {backlog, said, sqls};
+};
+const merged = () => holder(fourth, lb(MERGED[0][0])) === holder(fourth, tm(MERGED[0][3]));
+const early = await fire(11);
+assert.deepEqual([early.backlog, early.sqls.length, merged()], [1, 0, false]);
+exec(fourth, `INSERT INTO projection_run (projection,lease_id,lease_until) VALUES ('${PERSON_DUPLICATE_PROJECTION}','other','${new Date(Date.parse(AT) + 60000).toISOString()}')`);
+const busy = await fire(26);
+assert.deepEqual([busy.backlog, busy.said.map(line => [line.state, line.reason]), merged()], [0, [['busy', 'lease_held']], false]);
+const unreadable = await fire(26, {onQuery: sql => { if (/canonical_person_authority/.test(sql)) throw new Error('D1_ERROR: D1 DB is overloaded.'); }});
+assert.deepEqual([unreadable.backlog, unreadable.said.map(line => [line.event, line.state, line.reason])], [1, [['person_auto_merge_skipped', 'inactive', 'schema_unreadable']]]);
+const paused = await fire(26, {onQuery: sql => { if (/background_pause/.test(sql)) throw new Error('D1_ERROR: D1 DB is overloaded.'); }});
+assert.deepEqual(paused.said.filter(line => line.event === 'person_auto_merge_skipped').map(line => [line.state, line.reason]), [['held', 'unreadable']]);
+// an expired lease is taken over and released
+const worked = await fire(41, {now: Date.parse(AT) + 120000});
+assert.deepEqual([worked.backlog, merged()], [0, true], JSON.stringify(worked.said));
+assert.deepEqual(rows(fourth, `SELECT lease_id,lease_until FROM projection_run WHERE projection=${q(PERSON_DUPLICATE_PROJECTION)}`), [{lease_id: null, lease_until: null}]);
+const rested = await fire(56);
+assert.deepEqual([rested.backlog, rested.said], [1, []]);
+assert.ok(rested.sqls.length <= 7 && !rested.sqls.some(sql => /^\s*(INSERT|UPDATE|DELETE)/.test(sql)), rested.sqls.join('\n'));
+console.log('rested firing: D1 queries ' + rested.sqls.length);
 console.log('person duplicate russian name: ok');
