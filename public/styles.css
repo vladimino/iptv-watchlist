@@ -235,9 +235,8 @@ main[data-status-footer]>.status-footer,.admin-shell>.status-footer{margin-top:3
 .action-hint{position:absolute;right:0;top:100%;z-index:5;width:max-content;max-width:min(260px,100%);margin:0;padding:8px 11px;border:1px solid #88665b;border-radius:8px;color:#ffcfbd;background:#2a1d19;font-size:13px;pointer-events:none}
 .action-hint:empty{padding:0;border:0;background:none}
 .evidence-confidence{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
-.evidence-confidence-level,.evidence-confidence-limits{margin:0;color:var(--text);font-size:12px;line-height:1.35;letter-spacing:0;overflow-wrap:anywhere}
+.evidence-confidence-level{margin:0;color:var(--text);font-size:12px;line-height:1.35;letter-spacing:0;overflow-wrap:anywhere}
 .evidence-confidence-level strong{display:inline;margin:0;color:inherit;font-size:12px;font-weight:650;letter-spacing:0;line-height:1.35}
-.evidence-confidence-limits{margin-top:4px;color:var(--muted)}
 .evidence-confidence[data-level=high]{border-top-color:#829b54}
 .evidence-confidence[data-level=medium]{border-top-color:#c2a15a}
 .evidence-confidence[data-level=low]{border-top-color:#a87868}

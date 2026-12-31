@@ -53,7 +53,8 @@ run(`enrichment.films['heat-1995'].prediction.confidenceAssessment.status='evide
 run(`enrichment.films['heat-1995'].prediction.confidenceAssessment.reasonCodes=['declared_source_not_verified']`);
 const evidenced=run(`filmScore(${JSON.stringify(film)})`);
 assert.match(evidenced,/Качество доказательств: <strong>высокое<\/strong>/);
-assert.match(evidenced,/Источник заявлен моделью или ссылкой и отдельно не проверялся\./);
+assert.match(evidenced,/title="Источник заявлен моделью или ссылкой и отдельно не проверялся\."/);
+assert.doesNotMatch(words(evidenced),/Источник заявлен/,'the reasons are not printed under the forecast');
 assert.match(words(evidenced),/уверенность модели низкая/);
 assert.equal(run('findsStrong(enrichment.films["heat-1995"].prediction)'),false,'a high assessment without the snapshot hash does not promote a low model confidence');
 assert.equal(run(`evidenceConfidenceHtml({assessmentVersion:1,level:'<img>',status:'evidenced',reasonCodes:[]})`),'');
