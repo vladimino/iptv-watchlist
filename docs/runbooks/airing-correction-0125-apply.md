@@ -1,6 +1,6 @@
 # Apply migration 0125 (airing correction record, intent and context)
 
-**Status: not applied.** The Product Owner assigned number 0125 on 31 December 2026. The assignment, a merge and a deploy are not an apply: the apply needs its own owner operation approval. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied on 31 December 2026 (14:27 UTC, schema 125). Do not re-run.** [Apply evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md): one attempt through the D1 `/query` API instead of the `wrangler` command below. Accepted by the Product Owner on 31 December 2026. The first context write of a natural EPG sync is not yet observed. The sections below are the plan as approved. The apply followed the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 
@@ -44,7 +44,7 @@ SELECT type, name FROM sqlite_master WHERE tbl_name IN ('airing_press','airing_p
 SELECT (SELECT COUNT(*) FROM airing_press) AS airing_press, (SELECT COUNT(*) FROM airing_press_intent) AS airing_press_intent, (SELECT COUNT(*) FROM airing_context) AS airing_context;
 ```
 
-Expected: `version` 125; the three tables, the indexes and triggers of the write set; zero press and intent rows. Context rows appear with the next natural EPG sync (log `airing_context_write`); do not start one for this. Record the bookmark and times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied) and add dated evidence.
+Expected: `version` 125; the three tables, the indexes and triggers of the write set; zero press and intent rows. Context rows appear with the next natural EPG sync (log `airing_context_write`); do not start one for this. Record the bookmark and times, then update the [migration index](../../migrations/README.md), the [schema page](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026) and add dated evidence.
 
 ## Recovery
 

@@ -150,9 +150,9 @@ The Film metadata domain owns the release date and status of a Film in `film_rel
 
 `prediction_current`, `prediction_history` and `prediction_queue` own nothing: film predictions are the relational `film_prediction_*` model and the queue is computed ([ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)). Migration 0124 dropped them with their rows and no archive on 31 December 2026 ([schema](../reference/data/d1-schema.md#retired-prediction-tables-migration-0124)).
 
-## Airing correction record and context (schema 0125, not applied)
+## Airing correction record and context (schema 0125, applied 31 Dec 2026)
 
-The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` will be the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) and `airing_press_intent` the append-only record of a Film about to be added by one; neither has a writer yet. All three are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-not-applied), applied only after 0124 and under its own owner approval.
+The EPG scan owns `airing_context`, a short-lived copy of XMLTV context for title-matched showings. `airing_press` will be the append-only evidence of the owner's corrections ([ADR 0333](../adr/0333-the-owner-corrects-the-title-match-of-one-airing.md)) and `airing_press_intent` the append-only record of a Film about to be added by one; neither has a writer yet. All three are [migration 0125](../reference/data/d1-schema.md#airing-correction-record-and-context-migration-0125-applied-31-dec-2026), applied on 31 December 2026 under their own owner approval ([evidence](../evidence/d1-migration/air-1318-0125-apply-2026-12-31.md)).
 
 ## Retired v1 show tables (schema 0121)
 
