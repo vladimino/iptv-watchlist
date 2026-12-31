@@ -182,11 +182,21 @@ const comparableOriginals = person => (person.originals || []).filter(name => !C
 // AIR-1311: two People who hold one trusted TMDB person id are the same human by the name link (ADR 0276), which may have compared the `en-US` name, so their originals do not contradict each other.
 const sharesTmdb = (left, right) => left.keys.some(key => key.scheme === 'tmdb_person' && right.keys.some(other => other.scheme === 'tmdb_person' && other.value === key.value));
 
+// AIR-1311 (the owner's rule for a Russian name): the spellings of one Russian name, compared with е, э and ё as one letter (the fold of the term index already writes ё as е).
+export const russianFold = term => term.replace(/э/g, 'е');
+// Every way the index can hold a name of this fold. Past RUSSIAN_VARIANT_LETTERS such letters (4096 lookups) only the fold and the spellings in hand are looked up: fewer merges, never a wrong one.
+export const RUSSIAN_VARIANT_LETTERS = 12;
+export function russianVariants(term) {
+  const parts = russianFold(term).split('е');
+  if (parts.length - 1 > RUSSIAN_VARIANT_LETTERS) return [...new Set([term, russianFold(term)])];
+  return parts.slice(1).reduce((out, part) => out.flatMap(head => [head + 'е' + part, head + 'э' + part]), [parts[0]]);
+}
+
 // AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK, never a crowded one), originals, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
 // AIR-1311 (the owner's rule for a Person with no Film): `filmHolders` (Map name -> ids of the People of that name who have a Film) links a Person with no Film to the only such Person.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
-export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false, filmHolders = new Map()} = {}) {
+export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false, filmHolders = new Map(), russian = []} = {}) {
   const list = [...persons].sort((a, b) => text(a.id, b.id));
   const shared = (left, right) => sorted(left).find(value => right.includes(value)) ?? null;
   const parent = new Map(list.map(item => [item.id, item.id]));
@@ -204,11 +214,20 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
       parent.set(find(held[b].id), find(held[a].id));
     }
   }
+  const byId = new Map(list.map(item => [item.id, item]));
+  const join = (key, edge) => { linked.set(key, edge); const [a, b] = edge.personIds; parent.set(find(b), find(a)); };
+  // AIR-1311: the pairs of the owner's Russian-name rule (`readRussianMatches`, ids in order): their Latin names and originals may differ however they like.
+  const byRussian = new Set();
+  for (const match of russian) {
+    if (!match.ids.every(id => byId.has(id))) continue;
+    const key = match.ids.join('\u0000');
+    byRussian.add(key);
+    if (linked.has(key)) linked.get(key).russian = match;
+    else join(key, {basis: 'co_credit', personIds: match.ids, name: null, filmId: match.filmId, russian: match});
+  }
   // the People each Person is linked to by one name and one Film
   const partners = new Map();
   for (const edge of linked.values()) for (const [a, b] of [edge.personIds, [...edge.personIds].reverse()]) partners.set(a, (partners.get(a) || new Set()).add(b));
-  const byId = new Map(list.map(item => [item.id, item]));
-  const join = (key, edge) => { linked.set(key, edge); const [a, b] = edge.personIds; parent.set(find(b), find(a)); };
   for (const item of list) {
     if (item.films.length || !item.names.length) continue;
     const targets = new Set(item.names.flatMap(name => [...(filmHolders.get(name) || [])]));
@@ -235,10 +254,30 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
       : members.some(item => item.split) ? 'undone'
       : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
       // two original names that do not match are two people, however alike the displayed (possibly machine-written) name is
-      : pairs.some(([left, right]) => { if (sharesTmdb(left, right)) return false; const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
-      : pairs.some(([left, right]) => shared(left.names, right.names) === null) ? 'names_differ'
+      : pairs.some(([left, right]) => { if (sharesTmdb(left, right) || byRussian.has(left.id + '\u0000' + right.id)) return false; const [a, b] = [comparableOriginals(left), comparableOriginals(right)]; return a.length && b.length && shared(a, b) === null; }) ? 'originals_differ'
+      : pairs.some(([left, right]) => !byRussian.has(left.id + '\u0000' + right.id) && shared(left.names, right.names) === null) ? 'names_differ'
       : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
       : null;
     return {personIds: ids, edges: edges.filter(edge => ids.includes(edge.personIds[0])), refused};
+  });
+}
+
+// AIR-1311: the People of one trusted TMDB person id (the name link claims the id on the Letterboxd side; a credit write may admit the TMDB record later as a Person of its own). No name is asked. `facts` are those of
+// `readSameFilmFacts`; `groups` are lists of Person ids. -> [{personIds, refused}], with the refusals of every automatic merge.
+export function judgeSameTmdbId(groups, {persons, dismissed, heldElsewhere}) {
+  const byId = new Map(persons.map(item => [item.id, item]));
+  return groups.map(ids => {
+    const members = ids.map(id => byId.get(id));
+    const values = new Map();
+    for (const key of members.flatMap(item => item.keys)) values.set(key.scheme, (values.get(key.scheme) || new Set()).add(key.value));
+    const pairs = ids.length > MERGE_PERSON_CAP ? [] : ids.flatMap((left, at) => ids.slice(at + 1).map(right => left + '\u0000' + right));
+    const refused = ids.length > MERGE_PERSON_CAP ? 'too_many'
+      : [...values.values()].some(set => set.size > 1) ? 'keys_differ'
+      : pairs.some(pair => dismissed.has(pair)) ? 'declared_different'
+      : members.some(item => item.split) ? 'undone'
+      : members.some(item => item.rejected.some(key => values.get(key.scheme)?.has(key.value))) ? 'rejected_key'
+      : heldElsewhere(ids, [...values].flatMap(([scheme, set]) => [...set].map(value => ({scheme, value})))) ? 'key_held_elsewhere'
+      : null;
+    return {personIds: ids, refused};
   });
 }

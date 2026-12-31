@@ -687,13 +687,13 @@ writeAtomic('dist/server/index.js',[
   'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {isNativeRow,nativeKeyOf}=PersonKeys;\n'+
   'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
-  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP}=DomainPersonMembership;'),
+  'const {AUTO_NAME_MASK,ORIGINAL_NAME_MASK,MERGE_PERSON_CAP,NAMESAKE_PAGE,PERSON_NAMESAKE_CAP,russianFold,russianVariants}=DomainPersonMembership;'),
  scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
   'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
-  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
+  'const {KEY_JOIN,SPLIT_RECORDS,nativeRecordIds,readNamesakes,readRussianMatches,readSameFilmFacts}=PersonSameFilmFacts;\n'+
   'const {AUTO_NAME_MASK,PERSON_NAMESAKE_CAP,MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,judgeSameFilmName,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-evidence-writer.js','CanonicalPersonEvidenceWriter','const {assertWritable,database,failed,one,readWriterGate}=FilmPersonAuthority;\n'+
@@ -721,9 +721,9 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-duplicate-sweep.js','PersonDuplicateSweep','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
-  'const {mergePersons}=CanonicalPersonMembership;\n'+
-  'const {readFilmPeople,readNamesakes,readSameFilmFacts}=PersonSameFilmFacts;\n'+
-  'const {evidenceDigest,judgeSameFilmName}=DomainPersonMembership;\n'+
+  'const {mergePersons,ownerRefusalFence}=CanonicalPersonMembership;\n'+
+  'const {readFilmPeople,readNamesakes,readRussianMatches,readSameFilmFacts,readSameTmdbGroups}=PersonSameFilmFacts;\n'+
+  'const {evidenceDigest,judgeSameFilmName,judgeSameTmdbId}=DomainPersonMembership;\n'+
   'const {backgroundHeld}=BackgroundPause;\n'+
   'const adminLiveFilmIds=(...args)=>AdminLiveReader.adminLiveFilmIds(...args);'),
  scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\n'+

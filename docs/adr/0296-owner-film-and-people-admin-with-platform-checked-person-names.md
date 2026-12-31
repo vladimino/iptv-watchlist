@@ -166,3 +166,22 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - «Возможные дубли» shows rule 2 pairs under those that merge by themselves.
 
 **Accepted risk.** Two different people of one Film and role whose names are contained, each known to only one source, are merged wrongly, and so is a record with no Film of a different person who shares the name. «Отменить» restores both, and an undone merge is never made again. The cost of rule 2's added read is not measured on production.
+
+## Amendment 7 (Accepted, AIR-1311): an equal Russian name on one Film and role merges, however the Latin names differ
+
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to one rule ([approval source](APPROVAL_URL)). The acceptance covers that rule only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies.
+
+**Problem.** Pairs such as «Shido Nakamura» with a TMDB record, both shown as «Сидо Накамура» on one Film and role, stayed with the owner: their original or Latin names differ.
+
+**Owner's decision.** The same Film and role, the Russian name matches (е, э and ё count as one letter), a TMDB id on at most one of the records, no other namesake on the Film: merge, however the Latin spellings differ. It overrides the refusal for differing originals (amendment 4) for such pairs.
+
+**Engineering choices.**
+
+- The Russian name of a side is the one the owner sees: the preferred name of the term index (whichever table holds it, a machine-written one included), else the original-alphabet one. A TMDB record also counts by TMDB's own Cyrillic spellings stored as its names. The shared spelling must be the shown name of at least one side. Other stored aliases never count.
+- A third holder of the spelling on that Film, in any role and by any stored name, leaves the pair to the owner. So does a second candidate of either side on any Film, and a name of more than 50 People.
+- Every other refusal stays: declared different, a split or undone merge, different values of one key, a rejected key, a key held elsewhere. The merge writer proves the rule again and asserts it in its batch. Basis `co_credit`, no migration, reversible.
+- The search starts from People of programme Films who hold no TMDB id. The index is asked for every е/э spelling of their names; a name with more than 12 such letters is looked up only as written and with «е», so it can only be missed.
+- **One TMDB id on two People** is a fix of the card's rule «identifiers matched: the pair merges by itself», not a new decision. The name link claims an id on a Letterboxd record; a credit write may later admit the TMDB record as a Person of its own, and a claimed Person is not linked again. The hourly merge now joins People who hold one trusted `tmdb_person` id, whatever their names, with basis `external_bridge` and the same refusals. It does so for programme People on each run, and once per rule version for every claim of the catalogue.
+
+**Accepted risk.** Two different people of one Film and role with one Russian spelling, each known to only one source, are merged wrongly. «Отменить» restores both, and an undone merge is never made again.
+

@@ -31,7 +31,7 @@
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planPersonSearchMaintenance} from './person-search-index-writer.js';
-import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readNamesakes, readSameFilmFacts} from './person-same-film-facts.js';
+import {KEY_JOIN, SPLIT_RECORDS, nativeRecordIds, readNamesakes, readRussianMatches, readSameFilmFacts} from './person-same-film-facts.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
@@ -396,21 +396,26 @@ async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = n
   return {identity, facts, plan, survivor, recordIds, outsideSql, nb, human, parent, digest, owner, proposed, proof: byName ? byName.statements : []};
 }
 
+// The owner's «different» and an undone merge, asserted inside the batch of an automatic merge.
+export function ownerRefusalFence(ids, facts) {
+  const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
+  return [
+    {sql: 'NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', params: [JSON.stringify(ids)]},
+    {sql: "NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", params: [current, current]},
+  ];
+}
+
 // ---- AIR-1310: one full name and one shared Film ----
 // The writer's proof of a same-name, same-Film merge: the judgment over exactly the listed People, and the facts it stands on asserted again inside the batch.
 async function sameFilmNameProof(db, ids) {
   // Judged over the whole chain of namesakes, not the listed People alone: a part of a group is never merged.
-  const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids)]);
+  const involved = sortedUnique([...ids, ...(await readNamesakes(db, ids)).filter(row => row.auto).flatMap(row => row.ids), ...(await readRussianMatches(db, ids)).flatMap(match => match.ids)]);
   const facts = await readSameFilmFacts(db, involved);
   const group = judgeSameFilmName(facts).find(item => item.personIds.includes(ids[0]));
   if (!group || group.refused || group.personIds.join('\n') !== ids.join('\n')) throw failed('person_merge_unproven');
-  const current = JSON.stringify([...facts.currentIds].filter(([, now]) => ids.includes(now)));
-  const statements = [
-    assertion('NOT EXISTS (SELECT 1 ' + SPLIT_RECORDS + ')', [JSON.stringify(ids)]),
-    assertion("NOT EXISTS (SELECT 1 FROM person_duplicate_dismissal d JOIN json_each(?) a ON json_extract(a.value,'$[0]')=d.person_low JOIN json_each(?) b ON json_extract(b.value,'$[0]')=d.person_high WHERE json_extract(a.value,'$[1]')<>json_extract(b.value,'$[1]'))", [current, current]),
-  ];
+  const statements = ownerRefusalFence(ids, facts).map(guard => assertion(guard.sql, guard.params));
   // an edge of a Person with no Film stands on that absence and on the one holder of the name that has Films
-  const named = group.edges.flatMap(edge => edge.personIds.map(id => [edge.name, id]));
+  const named = group.edges.filter(edge => edge.name !== null).flatMap(edge => edge.personIds.map(id => [edge.name, id]));
   const credited = group.edges.filter(edge => edge.filmId !== null).flatMap(edge => edge.personIds.map(id => [id, edge.filmId]));
   for (const edge of group.edges.filter(item => item.filmless)) {
     statements.push(assertion('NOT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=?)', [edge.filmless]));
@@ -418,6 +423,13 @@ async function sameFilmNameProof(db, ids) {
   }
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x2 WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x2.value,'$[0]') AND t.person_id=json_extract(x2.value,'$[1]') AND (t.src_mask & " + AUTO_NAME_MASK + ")<>0) AND (SELECT COUNT(*) FROM (SELECT 1 FROM person_search_term x WHERE x.kind='name' AND x.term=json_extract(x2.value,'$[0]') LIMIT " + (PERSON_NAMESAKE_CAP + 1) + "))<=" + PERSON_NAMESAKE_CAP + ")=?", [boundedJson(named), named.length]));
   statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=json_extract(x.value,'$[0]') AND c.film_id=json_extract(x.value,'$[1]')))=?", [boundedJson(credited), credited.length]));
+  // an edge of the Russian-name rule stands on each side still holding its spelling, their role on the Film and no third holder of any spelling on it
+  for (const edge of group.edges.filter(item => item.russian)) {
+    const {ids: pair, terms, variants, filmId, role} = edge.russian;
+    statements.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_search_term t WHERE t.kind='name' AND t.term=json_extract(x.value,'$[0]') AND t.person_id=json_extract(x.value,'$[1]')))=2", [JSON.stringify(pair.map((id, at) => [terms[at], id]))]));
+    statements.push(assertion('(SELECT COUNT(DISTINCT person_id) FROM film_person_credit_record WHERE person_id IN (?,?) AND film_id=? AND role=?)=2', [...pair, filmId, role]));
+    statements.push(assertion("NOT EXISTS (SELECT 1 FROM json_each(?) v CROSS JOIN person_search_term t ON t.kind='name' AND t.term=v.value CROSS JOIN film_person_credit_record c ON c.person_id=t.person_id AND c.film_id=? WHERE t.person_id NOT IN (?,?))", [JSON.stringify(variants), filmId, ...pair]));
+  }
   return {human: {links: group.edges}, statements};
 }
 
