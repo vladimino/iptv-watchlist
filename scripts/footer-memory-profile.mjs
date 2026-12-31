@@ -117,7 +117,6 @@ if (process.argv.includes('--build')) {
   // Predictions (d1): profile, queue, latest run, pointers and fingerprints.
   sql += `INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (7,${q(P7)},1,${q(T)},${q(profileKey)},${q(sha(JSON.stringify(canonical(profile))))},NULL);\n`;
   // The queue is stored in parts, as the Worker writes it (D1 caps one statement), and read back joined in `seq` order.
-  {const queueText = JSON.stringify(queue); for (let at = 0, part = 0; at < queueText.length; at += 60000, part++) sql += `INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (${part},${q(queueText.slice(at, at + 60000))},0);\n`;}
   sql += `INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('r1',1,${q(T)},${q(JSON.stringify({runId: 'r1', status: 'complete', createdAt: T, completedAt: T, results: {}, selectedIds: [], batchCount: 1, stopReason: 'queue_empty'}))});\n`;
   for (let i = 0; i < N_PRED; i++) {
     const id = 'tmdb_' + tmdbOf(i), display = {...prediction(), filmId: id, runId: 'run-' + i}, f = features();

@@ -63,7 +63,7 @@ export async function d1State(db,filmIds){
  const preserved={};
  for(const id of filmIds)preserved[id]={credits:{letterboxd:0,tmdb:0},prediction:0,rating:0,watchlist:0,redirectsTo:0,localization:null};
  for(const row of await db.all(`SELECT film_id AS filmId,SUM(person_id NOT LIKE 'person:tmdb!_%' ESCAPE '!') AS letterboxd,SUM(person_id LIKE 'person:tmdb!_%' ESCAPE '!') AS tmdb FROM film_person_credit WHERE film_id IN (${marks(filmIds)}) GROUP BY film_id`,filmIds))preserved[row.filmId].credits={letterboxd:row.letterboxd,tmdb:row.tmdb};
- for(const [table,field] of [['prediction_current','prediction'],['actual_rating','rating'],['watchlist_film','watchlist']])for(const row of await db.all(`SELECT film_id AS filmId,COUNT(*) AS n FROM ${table} WHERE film_id IN (${marks(filmIds)}) GROUP BY film_id`,filmIds))preserved[row.filmId][field]=row.n;
+ for(const [table,field] of [['film_prediction_pointer','prediction'],['actual_rating','rating'],['watchlist_film','watchlist']])for(const row of await db.all(`SELECT film_id AS filmId,COUNT(*) AS n FROM ${table} WHERE film_id IN (${marks(filmIds)}) GROUP BY film_id`,filmIds))preserved[row.filmId][field]=row.n;
  for(const row of await db.all(`SELECT to_film_id AS filmId,COUNT(*) AS n FROM film_redirect WHERE to_film_id IN (${marks(filmIds)}) GROUP BY to_film_id`,filmIds))preserved[row.filmId].redirectsTo=row.n;
  for(const row of await db.all(`SELECT film_id AS filmId,value FROM film_dimension WHERE dimension='localization' AND film_id IN (${marks(filmIds)})`,filmIds))preserved[row.filmId].localization=row.value;
  return {films,preserved};

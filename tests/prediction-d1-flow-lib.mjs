@@ -6,6 +6,7 @@ import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import * as PredictionAux from '../src/prediction-aux-d1.js';
+import * as FilmPredictionExport from '../src/film-prediction-export.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopy} from './schema-template.mjs';
@@ -52,6 +53,7 @@ export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  if(policy)for(const f of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
  for(const f of ['src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),ctx);
+ ctx.FilmPredictionExport=FilmPredictionExport;
  installViewIndexFixture(ctx);vm.runInContext('derivedViewIndex=async function(env,options){return PredictionD1.derivedIndex(env,options?.moodFacet===undefined?canonicalMoodFacet:options.moodFacet);}',ctx);// AIR-558: the prediction domain is real D1 here, so the derived index is its own rows (no ratings overlay in this world)
  // ADR 0195: the plain call, exactly as sent (the ownership tests use it for calls without a label).
  const rawApi=async(route,body)=>{const r=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),env);return {status:r.status,data:await r.json()};};
