@@ -11,9 +11,9 @@ const exportedPrediction=row=>{
   version:row.version_id==null?null:{versionId:row.version_id,predictedRating:row.predicted_rating,probability4Plus:row.probability_4plus,confidence:row.confidence,profileVersion:row.profile_version,profileHash:row.profile_hash,predictionPromptVersion:row.prediction_prompt_version,runId:row.run_id,generatedAt:row.generated_at,boundFingerprint:{generationId:row.bound_fingerprint_generation_id,hash:row.bound_fingerprint_hash,schemaVersion:row.bound_fingerprint_schema_version},payloadSha256:row.payload_sha256,payload:json(row.payload_json),assessment:json(row.assessment_json)},
   currentFingerprint:row.current_fingerprint_generation_id==null?null:{generationId:row.current_fingerprint_generation_id,hash:row.fingerprint_hash,schemaVersion:row.schema_version,promptVersion:row.prompt_version,generatedAt:row.fingerprint_generated_at,invalidatedAt:row.invalidated_at,features:json(row.features_json)}}};
 };
-export async function exportFilmPredictions(db,{cursor=null,limit}){
+export async function exportFilmPredictions(env,{cursor=null,limit}){
  if(cursor!==null&&!/^[A-Za-z0-9_:.-]{1,200}$/.test(cursor))return {invalidCursor:true};
- const rows=(await db.prepare(EXPORT_PREDICTIONS_SQL).bind(cursor??'',limit+1).all()).results;
+ const rows=(await env.DB.prepare(EXPORT_PREDICTIONS_SQL).bind(cursor??'',limit+1).all()).results;
  const page=rows.slice(0,limit);
  return {nextCursor:rows.length>limit?page[page.length-1].film_id:null,records:page.map(exportedPrediction)};
 }
