@@ -144,7 +144,7 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Amendment 6 (Accepted, AIR-1311): a contained name on one Film and role, and a Person with no Film, merge without the owner
 
-**Accepted** 2026-12-31 by the Product Owner, who answered «да» to two rules proposed in one question ([approval source](APPROVAL_URL)). The acceptance covers those two rules only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies. It also amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (the name link, rule 1).
+**Accepted** 2026-12-31 by the Product Owner, who answered «да» to two rules proposed in one question ([approval source](https://github.com/vladimino/iptv-watchlist/pull/2653#issuecomment-8253131298)). The acceptance covers those two rules only; everything under «Engineering choices» is not the owner's. Where the text above differs, this section applies. It also amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (the name link, rule 1).
 
 **Problem.** After the English-name run, real duplicates stayed with the owner: «Maggie Cheung» and «Maggie Cheung Man-Yuk», «Vicky Zhao Wei» and «Zhao Wei», «Leslie Cheung» and «Leslie Cheung Kwok-wing», whose names are not equal, and a second «Pablo Schreiber» record with no Film, which the shared-Film proof of amendment 4 cannot reach.
 
