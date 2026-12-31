@@ -11,9 +11,10 @@ export const MERGED = [
   ['veronica-ngo', 'Veronica Ngo', 'Вероника Нго', 91378, 'Ngô Thanh Vân', ['Вероника Нго']],
   ['lee-el', 'Lee El', 'Ли Эль', 1257661, '이엘', ['Ли Эль']],
 ];
-// refused: a third namesake on the Film; another role; two Letterboxd candidates; declared different
+// refused: a third namesake on the Film, shown or only a stored alias; another role; two Letterboxd candidates; declared different
 export const REFUSED = [
   ['third', 'Aa Third', 'Олег Третий', 501, '甲', ['Олег Третий']],
+  ['hidden', 'Aa Hidden', 'Яков Скрытый', 505, '戊', ['Яков Скрытый']],
   ['role', 'Aa Role', 'Иван Ролев', 502, '乙', ['Иван Ролев']],
   ['pair', 'Aa Two', 'Петр Двоев', 503, '丙', ['Петр Двоев']],
   ['dismissed', 'Aa Dismissed', 'Анна Иная', 504, '丁', ['Анна Иная']],
@@ -25,7 +26,7 @@ for (const [slug, latin, , id, , spellings] of [...MERGED, ...REFUSED]) {
   people.push([lb(slug), latin, 'actor', film(slug)], [tm(id), spellings, slug === 'role' ? 'director' : 'actor', film(slug)]);
 }
 // a third holder of the name on the Film, as a director; a second Letterboxd candidate
-people.push([tm(900), 'Олег Третий', 'director', film('third')], [lb('pair-again'), 'Petr Again', 'actor', film('pair')]);
+people.push([tm(900), 'Олег Третий', 'director', film('third')], [lb('hidden-third'), ['Zz Hidden', 'Яков Скрытый'], 'director', film('hidden')], [lb('pair-again'), 'Petr Again', 'actor', film('pair')]);
 // one TMDB id on two People: the Letterboxd record claims it, the TMDB record was admitted by a credit write without a key row; no shared name. The second pair is outside the programme.
 export const CLAIMS = [[lb('lee-jun-hyuk'), 'Lee Jun-hyuk', tm(1254630), 'Ли Джун Хёк', 'claim-in'], [lb('far-away'), 'Far Away', tm(777), 'Далеко', 'claim-out']];
 for (const [a, latin, b, russian, slug] of CLAIMS) {

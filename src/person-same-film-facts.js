@@ -168,7 +168,13 @@ export async function readRussianMatches(db, anchors) {
       const term = normalizeFilmSearchText(row.value);
       if (CYRILLIC.test(term) && !names.get(row.person_id).all.has(russianFold(term))) names.get(row.person_id).all.set(russianFold(term), term);
     }
-    for (const row of await pagedRows(db, fresh.filter(id => names.get(id).all.size), list => many(db, SLOTS_SQL, [list]))) add(slots, row.person_id, row.film_id + '\n' + row.role);
+  };
+  // the Films of EVERY holder of a looked-up spelling: a third one counts by any stored name, shown or not
+  const credited = new Set();
+  const loadSlots = async ids => {
+    const fresh = [...new Set(ids)].filter(id => !credited.has(id));
+    for (const id of fresh) credited.add(id);
+    for (const row of await pagedRows(db, fresh, list => many(db, SLOTS_SQL, [list]))) add(slots, row.person_id, row.film_id + '\n' + row.role);
   };
   const lookUp = async terms => {
     const fresh = [...new Set(terms)].filter(term => !holders.has(term));
@@ -187,12 +193,15 @@ export async function readRussianMatches(db, anchors) {
   await identify(anchors);
   const seeds = [...new Set(anchors)].filter(id => !tmdbIds.has(id));
   await load(seeds);
-  let frontier = seeds.filter(id => slots.has(id));
+  let frontier = seeds.filter(id => names.get(id).all.size);
+  await loadSlots(frontier);
   while (frontier.length) {
     for (const id of frontier) asked.add(id);
     await lookUp(frontier.flatMap(id => [...names.get(id).all.keys()].flatMap(fold => variantsOf(id, fold))));
     const spelled = (id, fold) => variantsOf(id, fold).flatMap(term => [...(holders.get(term) || [])]);
-    await load(frontier.flatMap(id => [...names.get(id).all.keys()].flatMap(fold => spelled(id, fold))));
+    const held = frontier.flatMap(id => [...names.get(id).all.keys()].flatMap(fold => spelled(id, fold)));
+    await load(held);
+    await loadSlots(held);
     const next = new Set();
     for (const id of frontier) {
       for (const fold of names.get(id).all.keys()) {

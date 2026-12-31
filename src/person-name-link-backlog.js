@@ -13,8 +13,8 @@ import {fetchTmdbEnglishCredits,fetchTmdbTv} from './catalog-enrichment-sources.
 import {needsEnglishNames,withEnglishNames} from './domain/person-name-link.js';
 
 export const NAME_LINK_BACKLOG_PROJECTION='person_name_link_backlog';
-// The version of the merge rules (AIR-1311 added the contained name, then the rules of the hourly merge): a lap made or rested under another one starts again, once.
-export const NAME_LINK_BACKLOG_RULE=3;
+// The version of the matching rules (AIR-1311 added the contained name): a lap made or rested under another one starts again, once.
+export const NAME_LINK_BACKLOG_RULE=2;
 // There is NO cap on Films, TMDB requests or pairs of a run: a run goes on until the lap ends or a Cloudflare limit is near, and the next firing resumes from the cursor.
 // Workers Paid: 10,000 subrequests per invocation by default (a D1 query or batch and a fetch are one each), shared with the other work of the same firing, so 1,000 are left to it;
 // 15 minutes of wall time per cron firing, which is also the interval of this one, so a run stops at 14; a D1 value holds 2,000,000 bytes (the state row).

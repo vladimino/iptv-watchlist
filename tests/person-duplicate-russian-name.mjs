@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';
 import {exec, rows, q, rev, writeEnv, AT} from './support/person-search-fixture.mjs';
 import {russianNameWorld as world, lb, tm, MERGED, REFUSED, CLAIMS} from './support/person-russian-name-fixture.mjs';
+import {adminHarness} from './support/person-duplicates-fixture.mjs';
 import {mergeDuplicatePeople, PERSON_DUPLICATE_PROJECTION} from '../src/person-duplicate-sweep.js';
 import {mergePersons} from '../src/canonical-person-membership.js';
 import {russianVariants} from '../src/domain/canonical-person-membership.js';
@@ -21,6 +22,11 @@ const file = await world();
 // what the owner sees of the Letterboxd record is the AI name of the term index
 assert.deepEqual(rows(file, `SELECT term FROM person_search_term WHERE kind='name' AND person_id=${q(lb('shido-nakamura-1'))} AND (src_mask&1)<>0`), [{term: 'сидо накамура'}]);
 exec(file, `INSERT INTO projection_run (projection,summary_json) VALUES ('${PERSON_DUPLICATE_PROJECTION}','{"rule":2,"run":"run1","doneRun":"run1","pending":[],"skip":[]}');`);
+// a third holder by a stored alias only: its name is not shown, and the pair stays with the owner
+assert.deepEqual(rows(file, `SELECT src_mask FROM person_search_term WHERE kind='name' AND person_id=${q(lb('hidden-third'))} AND term='яков скрытый'`), [{src_mask: 8}]);
+const view = await (await adminHarness(file).fetch('/api/admin/people/duplicates')).json();
+const listed = list => list.map(pair => [...pair].sort().join(' ')), hidden = [lb('hidden'), tm(505)].sort().join(' ');
+assert.ok(listed(view.pairs).includes(hidden) && !listed(view.auto).includes(hidden), JSON.stringify(view));
 const first = await run(file);
 assert.deepEqual([first.state, first.failed, first.left], ['done', 0, 0], JSON.stringify(first));
 for (const [slug, , , id] of MERGED) assert.equal(holder(file, lb(slug)), holder(file, tm(id)), slug);
