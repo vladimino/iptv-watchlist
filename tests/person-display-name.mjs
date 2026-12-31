@@ -15,7 +15,7 @@ import * as Store from '../src/canonical-person-store.js';
 import {PERSON_NAME_RULES_VERSION, PERSON_STORED_NAMES_SQL, many, readPersonNameRows} from '../src/film-person-authority.js';
 import {personNameRowOf} from '../src/person-search-index-writer.js';
 import {canonicalCreditName} from '../src/domain/canonical-person-read-model.js';
-import {backfill, compare, parseArgs, CONFIRMATION, CURRENT_GENERATION_SQL, SHOW_PAGE, SHOW_PAGE_SQL, FILM_CHUNK, FILM_ACTORS_SQL, MISSING_OF_SQL, PERSONS_PAGE_SQL} from '../scripts/person-display-name.mjs';
+import {backfill as backfillRun, compare, parseArgs, CONFIRMATION, DEFAULT_PAUSE_MS, RETRY_DELAYS_MS, CURRENT_GENERATION_SQL, SHOW_PAGE, SHOW_PAGE_SQL, FILM_CHUNK, FILM_ACTORS_SQL, MISSING_OF_SQL, PERSONS_PAGE_SQL} from '../scripts/person-display-name.mjs';
 import {assertStoredNames, nameReport} from './support/person-display-name-check.mjs';
 
 const AT = '2026-12-05T10:00:00.000Z', AT2 = '2026-12-06T10:00:00.000Z';
@@ -135,6 +135,7 @@ const rows = file => new Set(sql(file, 'SELECT person_id FROM person_display_nam
   exec(file, 'DELETE FROM person_display_name');
   const db = d1Standin(file);
   const writeBatch = statements => db.batch(statements.map(([text, params]) => db.prepare(text).bind(...params)));
+  const backfill = (target, write, options = {}) => backfillRun(target, write, {pause: 0, ...options});
   const dry = await backfill(db, () => assert.fail('a dry run writes nothing'), {page: 3});
   assert.deepEqual([dry.selected, dry.written, rows(file).size], [4, 0, 0]);
   const limited = await backfill(db, writeBatch, {apply: true, limit: 2});
@@ -142,9 +143,9 @@ const rows = file => new Set(sql(file, 'SELECT person_id FROM person_display_nam
   const rest = await backfill(db, writeBatch, {apply: true, page: 1});
   assert.deepEqual([rest.written, rows(file).size, rest.complete], [2, 4, true]);
   assertStoredNames(file, 'backfill');
-  assert.deepEqual(await compare(db, {page: 3}), {persons: 4, equal: 4, missing: 0, different: 0, differences: [], cursor: TC, complete: true});
+  assert.deepEqual(await compare(db, {page: 3, pause: 0}), {persons: 4, equal: 4, missing: 0, different: 0, differences: [], cursor: TC, complete: true});
   exec(file, `UPDATE person_display_name SET preferred_name='Чужое' WHERE person_id='${TA}'; DELETE FROM person_display_name WHERE person_id='${TB}'`);
-  const report = await compare(db);
+  const report = await compare(db, {pause: 0});
   assert.deepEqual([report.equal, report.missing, report.different, report.differences], [2, 1, 1, [TA]]);
   // a writer that lands between the backfill's read and its write refuses the whole page, which is read again
   exec(file, 'DELETE FROM person_display_name');
@@ -207,16 +208,64 @@ ${show('current', actor.film, SHOW_PAGE * 2)}`);
   const order = [];
   const capture = statements => { order.push(...statements.at(-1)[1]); return writeBatch(statements); };
   const pauses = [];
-  const first = await backfill(db, capture, {apply: true, limit: 1, pause: 7, sleep: async ms => { pauses.push(ms); }});
+  const first = await backfillRun(db, capture, {apply: true, limit: 1, pause: 7, sleep: async ms => { pauses.push(ms); }});
   assert.deepEqual([first.programmeActors, first.written], [1, 1]);
   const cast = (await many(db, "SELECT r.person_id AS id FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.role='actor' AND c.film_id=?", [actor.film])).map(row => row.id).sort();
   assert.deepEqual([...rows(file).keys()], [cast[0]], 'the programme actor is written first');
   assert.ok(pauses.length >= 6 && pauses.every(ms => ms === 7), 'a pause before every piece');
   exec(file, "DELETE FROM person_display_name; UPDATE published_epg_show SET programme_run_id='older' WHERE canonical_film_id='" + actor.film + "'");
-  const older = await backfill(db, writeBatch, {apply: true, pause: 0});
+  const older = await backfillRun(db, writeBatch, {apply: true, pause: 0});
   assert.deepEqual([older.programmeActors, older.written, older.complete], [0, 4, true]);
   assert.equal(parseArgs(['backfill', '--pause', '0']).options.pause, 0);
   assert.throws(() => parseArgs(['backfill', '--page', '0']), /usage/);
+}
+
+// ---- 5c. an overloaded D1: bounded waits for reads and for refused writes only ----
+{
+  const file = world(chain);
+  await seed(file);
+  exec(file, 'DELETE FROM person_display_name');
+  const db = d1Standin(file);
+  const writeBatch = statements => db.batch(statements.map(([text, params]) => db.prepare(text).bind(...params)));
+  const refusal = (kind, status) => Object.assign(new Error('D1 DB is overloaded. Requests queued for too long.'), {kind, details: {status}});
+  // a binding whose next `left` reads of a statement matching `like` are refused
+  const flaky = (like, left, error = () => refusal('request', 429)) => ({prepare: text => {
+    const statement = db.prepare(text);
+    if (!like.test(text)) return statement;
+    const bind = statement.bind.bind(statement);
+    statement.bind = (...params) => { const bound = bind(...params), all = bound.all.bind(bound); bound.all = async () => { if (left-- > 0) throw error(); return all(); }; return bound; };
+    return statement;
+  }});
+  const waits = [], lines = [];
+  const options = {apply: true, pause: 0, sleep: async ms => { if (ms) waits.push(ms); }, log: line => lines.push(line)};
+  const PERSONS = /SELECT DISTINCT person_id AS id FROM person_record/;
+  const read = await backfillRun(flaky(PERSONS, 2), writeBatch, options);
+  assert.deepEqual([read.written, read.complete, waits], [4, true, RETRY_DELAYS_MS.slice(0, 2)]);
+  assert.ok(lines.some(line => /read refused .* retry 1 of/.test(line)) && lines.some(line => /selected 4, written 4/.test(line)), 'progress lines');
+  exec(file, 'DELETE FROM person_display_name');
+  waits.length = 0;
+  await assert.rejects(backfillRun(flaky(PERSONS, Infinity), writeBatch, options), /overloaded/);
+  assert.deepEqual(waits, RETRY_DELAYS_MS, 'the retries are bounded');
+  await assert.rejects(backfillRun(flaky(PERSONS, 1, () => new Error('no such table')), writeBatch, options), /no such table/);
+  // a refused statement wrote nothing: it is repeated after a wait and is not booked as a concurrent writer
+  waits.length = 0;
+  let refusals = 3;
+  const written = await backfillRun(db, async statements => { if (refusals-- > 0) throw refusal('statement', 400); return writeBatch(statements); }, options);
+  assert.deepEqual([written.written, written.refused, waits], [4, 0, RETRY_DELAYS_MS.slice(0, 3)]);
+  exec(file, 'DELETE FROM person_display_name');
+  waits.length = 0;
+  await assert.rejects(backfillRun(db, async () => { throw refusal('statement', 400); }, options), /overloaded/);
+  assert.deepEqual(waits, RETRY_DELAYS_MS);
+  // an unknown outcome stops the run at once, overloaded or not
+  waits.length = 0;
+  let attempts = 0;
+  await assert.rejects(backfillRun(db, async () => { attempts += 1; throw refusal('write_uncertain', 429); }, options), {kind: 'write_uncertain'});
+  assert.deepEqual([attempts, waits], [1, []]);
+  // the comparison only reads, and waits the same way
+  await backfillRun(db, writeBatch, options);
+  const compared = await compare(flaky(PERSONS, 1), {...options, apply: undefined});
+  assert.deepEqual([compared.equal, waits], [4, RETRY_DELAYS_MS.slice(0, 1)]);
+  assert.ok(DEFAULT_PAUSE_MS >= 1000, 'the default pause leaves D1 to page reads');
 }
 
 // ---- 6. rules version ----
