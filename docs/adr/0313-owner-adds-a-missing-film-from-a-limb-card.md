@@ -8,7 +8,7 @@
 **Supersedes:** None (amends in part [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md): the `film_absent` refusal, for one owner action)  
 **Superseded by:** None
 
-**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends decisions 3 and 8: the same admission and its undo are used for one airing, without an observation or an identity decision.
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; implemented under AIR-1318) amends decisions 3 and 8: the same admission and its undo are used for one airing, without an observation or an identity decision.
 
 **Amended by ADR 0330:** [ADR 0330](0330-one-bulk-core-writes-owner-decisions.md): execute may take a list; all checks of all items come first under one lease, which is held until the decisions are written.
 

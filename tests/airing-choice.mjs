@@ -8,6 +8,7 @@ import {buildFilmSearchRows, planFilmSearchReplace} from '../src/domain/film-sea
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
+import {ownerCerts, ownerEnv, ownerHeaders} from './support/owner-access.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {filmPredictionSql} from './finds-film-id-seed.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
@@ -20,12 +21,12 @@ const AT = '2026-12-21T10:00:00.000Z';
 const q = value => (value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'");
 
 const bundle = fs.readFileSync(workerBundle().index, 'utf8').replace(/export \{[^}]+\};/g, '').replace('export const DiscoveryContinuation=', 'globalThis.DiscoveryContinuation=').replace('export default', 'globalThis.worker=');
-const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log() {}, error() {}, warn() {}}});
+const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, atob, btoa, fetch: async input => ownerCerts(input) ?? Promise.reject(new Error('network is forbidden')), crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log() {}, error() {}, warn() {}}});
 vm.runInContext(bundle, context);
 const scope = name => vm.runInContext(name, context);
 const PublishedEpg = scope('PublishedEpg'), Correction = scope('AiringCorrection');
 const bucket = new MemoryBucket();
-const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket});
+const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket, ...ownerEnv});
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // ---- the world ----
@@ -73,7 +74,7 @@ let requests = 0;
 const ORIGIN = 'https://iptv.test';
 const fetchWorker = (file, path, init) => context.worker.fetch(new Request(ORIGIN + path, init), envOf(file), {waitUntil() {}});
 async function post(file, body) {
-  const response = await fetchWorker(file, '/api/airing-correction', {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const response = await fetchWorker(file, '/api/airing-correction', {method: 'POST', headers: {...ownerHeaders, Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   return {status: response.status, body: await response.json()};
 }
 const requestId = () => 'request-' + String(++requests).padStart(4, '0');
@@ -201,7 +202,7 @@ const two = async () => {
   const file = await two();
   const detached = await detach(file, 'A', 'c1', 2);
   let raced = null;
-  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'undo', requestId: requestId(), press: detached.body.press})}),
+  const response = await context.worker.fetch(new Request(ORIGIN + '/api/airing-correction', {method: 'POST', headers: {...ownerHeaders, Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'undo', requestId: requestId(), press: detached.body.press})}),
     envOf(file, {onBatch: async () => { raced ??= await choose(file, detached.body.press, 'B'); }}), {waitUntil() {}});
   assert.equal(raced.status, 200, JSON.stringify(raced.body));
   assert.deepEqual([response.status, (await response.json()).code], [409, 'press_superseded']);

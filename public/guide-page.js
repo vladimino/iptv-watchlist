@@ -662,8 +662,9 @@ const GuidePage = (() => {
     if (press.state !== 'picking') await reread();
   }
   // Why the Film the choice added stayed in the catalogue; a passing cause is offered again with the same request.
-  const KEPT = {other_answer: 'его выбрали и для другого показа', lease_held: 'идёт поиск фильмов', storage_unavailable: 'каталог сейчас не отвечает', changed: 'фильм изменился в этот момент'};
-  const PASSING = new Set(['lease_held', 'storage_unavailable', 'changed']);
+  const KEPT = {other_answer: 'он выбран и для другого показа', refused: 'он уже используется (оценка, просмотр или список)', lease_held: 'идёт поиск фильмов', storage_unavailable: 'каталог сейчас не отвечает',
+    unreadable: 'не удалось проверить, используется ли он', unavailable: 'удаление сейчас недоступно', changed: 'фильм изменился в этот момент', merged: 'его объединили с другим фильмом', absent: 'его нет в каталоге'};
+  const PASSING = new Set(['lease_held', 'storage_unavailable', 'unreadable', 'unavailable', 'changed']);
   // Back to the detached airing: it can be given another Film, or the detach undone.
   async function unchoose(press) {
     press.state = 'unchoosing';
@@ -672,7 +673,8 @@ const GuidePage = (() => {
     const answer = await postCorrection({action: 'undo', requestId: press.choice.undoId, press: press.choice.press});
     if (correction === press) {
       if (answer.press) {
-        press.kept = answer.film && !answer.film.removed ? {reason: answer.film.reason, retry: PASSING.has(answer.film.reason) ? press.choice : null} : null;
+        const reason = answer.film?.reasons?.includes('unreadable') ? 'unreadable' : answer.film?.reason;
+        press.kept = answer.film && !answer.film.removed ? {reason, retry: PASSING.has(reason) ? press.choice : null} : null;
         press.state = 'done'; press.choice = null;
       }
       else press.state = STALE.has(answer.code) ? 'stale' : 'unchoose_failed';
@@ -708,7 +710,7 @@ const GuidePage = (() => {
     const of = `${time}${title ? ` от фильма «${title}»` : ''}`, to = choice?.title ? ` фильма «${choice.title}»` : ' выбранного фильма';
     const picking = state === 'picking' || state === 'choosing';
     const kept = state === 'done' && correction.kept ? correction.kept : null;
-    const stayed = kept ? ` Фильм остался в каталоге: ${KEPT[kept.reason] || 'он уже используется (оценка, просмотр или список)'}.` : '';
+    const stayed = kept ? ` ${kept.reason === 'merged' || kept.reason === 'absent' ? 'Фильм не убран' : 'Фильм остался в каталоге'}: ${KEPT[kept.reason] || 'удалить не получилось'}.` : '';
     const text = {done: `Показ ${of} отвязан.${stayed}`, failed: `Не удалось отвязать показ ${of}.`, gone: 'Программа уже изменилась: показ не отвязан.',
       undoing: `Возвращаем показ ${of}…`, undo_failed: `Не удалось вернуть показ ${of}.`, picking: `Показ ${of} отвязан. Какой это фильм?`,
       choosing: `Привязываем показ ${time}…`, choose_unknown: `Не удалось узнать, выбран ли фильм${choice?.title ? ` «${choice.title}»` : ''} для показа ${time}.`, stale: `Программа уже изменилась: нажатие для показа ${time} отменить нельзя.`, chosen: `Показ ${time} теперь у${to}.`, unchoosing: `Отменяем выбор${to}…`, unchoose_failed: `Не удалось отменить выбор${to}.`}[state];

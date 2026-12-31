@@ -8,7 +8,7 @@
 **Supersedes:** None (adds to [ADR 0079](0079-d1-authoritative-published-epg.md) and [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md))
 **Superseded by:** None
 
-**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends decision 5: an owner answer about one airing may remove or replace its history rows; the previous rows are kept in the press record.
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; implemented under AIR-1318) amends decision 5: an owner answer about one airing may remove or replace its history rows; the previous rows are kept in the press record.
 
 ## In plain words
 

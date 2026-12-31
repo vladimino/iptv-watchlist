@@ -1482,10 +1482,10 @@ Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no fore
 | `request_id` | the request of the press |
 | `channel_id`, `anchor_start_ms` | the answer anchor of the airing |
 | `tmdb_id` | the TMDB movie being added |
-| `film_added` | 1 when no Film held that movie id, or an earlier intent of the airing and movie without a press says so |
+| `film_added` | 1 when no Film held that movie id, or an unfinished intent of the airing and movie, whose admission row is the current one, says so |
 | `recorded_at` | when it was recorded |
 
-Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing (anchor within 30 minutes) and movie find an intent with `film_added = 1` and no press, and keep it.
+Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing (anchor within 30 minutes) and movie find the unfinished intents (no press of their own and no later choice of the airing) and keep their `film_added = 1` ([rules](../api/guide.md#adding-the-chosen-film)).
 
 ## Stored Person names (migration 0126, applied 31 Dec 2026)
 

@@ -9,6 +9,7 @@ import {buildFilmSearchRows, planFilmSearchReplace} from '../src/domain/film-sea
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
+import {ownerCerts, ownerEnv, ownerHeaders, ownerToken} from './support/owner-access.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 
@@ -18,6 +19,8 @@ const tmdbCalls = [];
 const tmdbMovie = id => ({id, title: 'Жар ' + id, original_title: 'Fever ' + id, release_date: '1999-05-05', runtime: 120, overview: 'О фильме.', genres: id === 99 ? [{id: 99, name: 'документальный'}] : [{id: 18, name: 'драма'}], credits: {crew: [], cast: []}, translations: {translations: []}, alternative_titles: {titles: []}});
 let tmdbDown = false;
 const stubFetch = async input => {
+  const certs = ownerCerts(input);
+  if (certs) return certs;
   const url = String(input?.url ?? input);
   tmdbCalls.push(url);
   if (tmdbDown) return new Response('{}', {status: 503});
@@ -33,12 +36,12 @@ const AT = '2026-12-21T10:00:00.000Z';
 const q = value => (value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'");
 
 const bundle = fs.readFileSync(workerBundle().index, 'utf8').replace(/export \{[^}]+\};/g, '').replace('export const DiscoveryContinuation=', 'globalThis.DiscoveryContinuation=').replace('export default', 'globalThis.worker=');
-const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, fetch: stubFetch, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log() {}, error() {}, warn() {}}});
+const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, AbortController, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, ReadableStream, atob, btoa, fetch: stubFetch, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, console: {log() {}, error() {}, warn() {}}});
 vm.runInContext(bundle, context);
 const scope = name => vm.runInContext(name, context);
 const PublishedEpg = scope('PublishedEpg'), Correction = scope('AiringCorrection');
 const bucket = new MemoryBucket();
-const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket, TMDB_API_READ_ACCESS_TOKEN: 't', TMDB_REQUEST_INTERVAL_MS: 0, DISCOVERY_OWNER_WAIT_MS: 0});
+const envOf = (file, options = {}) => ({DB: d1Standin(file, options), BUCKET: bucket, IPTV_DATA: bucket, R2: bucket, ...ownerEnv, TMDB_API_READ_ACCESS_TOKEN: 't', TMDB_REQUEST_INTERVAL_MS: 0, DISCOVERY_OWNER_WAIT_MS: 0});
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // ---- the world ----
@@ -97,7 +100,7 @@ let requests = 0;
 const ORIGIN = 'https://iptv.test';
 const fetchWorker = (file, path, init, options) => context.worker.fetch(new Request(ORIGIN + path, init), envOf(file, options), {waitUntil() {}});
 async function post(file, body, options) {
-  const response = await fetchWorker(file, '/api/airing-correction', {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}, options);
+  const response = await fetchWorker(file, '/api/airing-correction', {method: 'POST', headers: {...ownerHeaders, Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}, options);
   return {status: response.status, body: await response.json()};
 }
 const requestId = () => 'request-' + String(++requests).padStart(4, '0');
@@ -138,7 +141,7 @@ const failingPress = {onBatch: statements => { if (statements.some(s => /INSERT 
 // ---- a movie from TMDB is added, chosen, and removed by the undo ----
 {
   const file = await two();
-  const search = async query => { const response = await fetchWorker(file, '/api/airing-correction/tmdb', {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify({query})}); return {status: response.status, body: await response.json()}; };
+  const search = async query => { const response = await fetchWorker(file, '/api/airing-correction/tmdb', {method: 'POST', headers: {...ownerHeaders, Origin: ORIGIN, 'Content-Type': 'application/json'}, body: JSON.stringify({query})}); return {status: response.status, body: await response.json()}; };
   tmdbCalls.length = 0;
   assert.equal((await fetchWorker(file, '/api/airing-correction/tmdb?q=fever')).status, 405, 'no GET asks TMDB');
   assert.equal(tmdbCalls.length, 0);
@@ -282,6 +285,64 @@ for (const again of ['same request', 'new request']) {
   const kept = await undoFull(file, chosen);
   assert.equal(kept.body.film.removed, false);
   assert.ok(!removed(file, film));
+}
+
+// ---- only the owner: the Worker verifies the Access JWT before anything is read ----
+{
+  const file = await two();
+  const press = await detached(file);
+  const refusedFor = async (headers, path, body) => {
+    const response = await fetchWorker(file, path, {method: 'POST', headers: {Origin: ORIGIN, 'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body)});
+    return [response.status, (await response.json()).code];
+  };
+  const other = {'Cf-Access-Jwt-Assertion': await ownerToken({email: 'someone@example.test'})};
+  tmdbCalls.length = 0;
+  for (const [path, body] of [['/api/airing-correction', {action: 'choose', requestId: requestId(), press, tmdbId: '901'}], ['/api/airing-correction', {action: 'undo', requestId: requestId(), press}],
+    ['/api/airing-correction/tmdb', {query: 'fever'}]]) {
+    assert.deepEqual(await refusedFor({}, path, body), [403, 'forbidden'], path);
+    assert.deepEqual(await refusedFor(other, path, body), [403, 'not_owner'], path);
+  }
+  assert.deepEqual([tmdbCalls.length, presses(file).length, intents(file)], [0, 1, []]);
+}
+
+// ---- «added» is never carried to a Film this airing did not add (ADR 0313 decision 7) ----
+const failingAdmission = {onBatch: statements => { if (statements.some(s => /INSERT INTO discovery_admission/.test(s.text))) throw new Error('D1 overloaded'); }};
+for (const again of ['new request', 'same request']) {
+  // The addition is refused, then another press adds the movie for another airing.
+  const file = await two();
+  const press = await detached(file);
+  assert.equal((await chooseTmdb(file, press, '901', 'request-orphan', failingAdmission)).body.code, 'admission_refused');
+  const other = (await detach(file, 'C', 'c3', 3)).body.press;
+  const added = (await chooseTmdb(file, other, '901')).body.press;
+  assert.equal(presses(file).at(-1).film_added, 1);
+  const chosen = await chooseTmdb(file, press, '901', again === 'same request' ? 'request-orphan' : 'request-later');
+  assert.equal(chosen.status, 200, again + ' ' + JSON.stringify(chosen));
+  assert.equal(presses(file).at(-1).film_added, 0, again);
+  assert.equal((await undoFull(file, chosen.body.press)).body.film, undefined);
+  assert.ok(!removed(file, filmOf(file, '901')[0]), again);
+  assert.ok(added);
+}
+{
+  // The current admission row names an observation (Discovery or «Лимб» wrote it): the intent is ignored.
+  const file = await two();
+  const press = await detached(file);
+  assert.equal((await chooseTmdb(file, press, '901', 'request-crash', failingPress)).status, 503);
+  sql(file, "UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.observationKey','heat|1995') WHERE tmdb_id='901'");
+  assert.equal((await chooseTmdb(file, press, '901')).status, 200);
+  assert.equal(presses(file).at(-1).film_added, 0);
+}
+{
+  // A later successful choice closes the unfinished intent: it does not mark the next one.
+  const file = await two();
+  const press = await detached(file);
+  assert.equal((await chooseTmdb(file, press, '901', 'request-crash', failingPress)).status, 503);
+  const chosen = (await chooseTmdb(file, press, '901')).body.press;
+  assert.equal(presses(file).at(-1).film_added, 1);
+  const other = (await detach(file, 'C', 'c3', 3)).body.press;
+  assert.equal((await chooseTmdb(file, other, '901')).status, 200);
+  assert.deepEqual((await undoFull(file, chosen)).body.film, {removed: false, reason: 'other_answer'});
+  assert.equal((await chooseTmdb(file, press, '901')).status, 200);
+  assert.equal(presses(file).at(-1).film_added, 0);
 }
 
 console.log('airing addition: the press adds the Film it needs through the admission of ADR 0313, and the undo removes it');

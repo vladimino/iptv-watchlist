@@ -708,6 +708,9 @@ async function airingCorrectionRoute(request,env,url){
  if(request.method!=='POST')return json({error:'Method not allowed'},405);
  if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
  if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ // The presses add and remove catalogue Films and the TMDB search calls the provider: the configured owner only, as the other catalogue writes.
+ const access=await identityOwnerAccess(request,env);
+ if(!access.ok)return json({error:'Owner only',code:access.code},access.status);
  const text=await request.text();
  if(text.length>2048)return json({error:'Request too large'},400);
  let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}

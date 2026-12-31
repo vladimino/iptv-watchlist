@@ -4,7 +4,8 @@
 // Writers: the press and the undo (decisions 10 and 11), the publication statements and the catch-up (decision 12). Readers: the sealed programme (decision 14), the EPG scan (decision 8),
 // Discovery's insert (decision 13) and the cache keys (decision 15). While the tables of migration 0125 are absent everything here answers nothing (decision 18).
 // A choice that needs a Film added uses the admission of ADR 0313 (`addFilmForAiring`, a global of the Worker bundle); `airing_press_intent` records under the Discovery lease,
-// before the admission, that the press adds it, so a repeat or a new request for the airing keeps it and the undo can remove the Film (`addFilmRemoveAdded`).
+// before the admission, that the press adds it, so a repeat or a new request for the airing keeps it and the undo can remove the Film (`addFilmRemoveAdded`). It counts only
+// while the movie's admission row is the one an unfinished intent of this airing wrote (ADR 0313 decision 7): a Film another writer added is never removed.
 import {memberLids,offeredFilms,presentableFilms} from './airing-choice.js';
 import {airingTablesPresent} from './airing-context.js';
 import {rarityTablesPresent} from './airing-rarity.js';
@@ -432,8 +433,9 @@ export async function detachAiring(env,{requestId,channelId,startMs,filmId},{now
 
 const HOLDER_SQL="SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0";
 const INTENT_SQL='SELECT channel_id,anchor_start_ms,tmdb_id,film_added FROM airing_press_intent WHERE request_id=?';
-// An unfinished earlier request of this airing and movie that adds the Film (Amendment 1).
-const CARRIED_SQL='SELECT 1 AS ok FROM airing_press_intent i INDEXED BY airing_press_intent_by_airing WHERE i.channel_id=? AND i.tmdb_id=? AND i.anchor_start_ms>=? AND i.anchor_start_ms<=? AND i.film_added=1 AND NOT EXISTS (SELECT 1 FROM airing_press p WHERE p.request_id=i.request_id) LIMIT 1';
+// The unfinished requests of this airing and movie (Amendment 1): no press of their own, and no later choice of the airing succeeded, which closes them. An airing is shorter than
+// a day, so the later choices are found by their end.
+const UNFINISHED_SQL="SELECT i.request_id,i.film_added FROM airing_press_intent i INDEXED BY airing_press_intent_by_airing WHERE i.channel_id=? AND i.tmdb_id=? AND i.anchor_start_ms>=? AND i.anchor_start_ms<=? AND NOT EXISTS (SELECT 1 FROM airing_press p WHERE p.request_id=i.request_id) AND NOT EXISTS (SELECT 1 FROM airing_press p INDEXED BY airing_press_by_end WHERE p.end_ms>=i.anchor_start_ms-"+SAME_AIRING_SHIFT_MS+" AND p.end_ms<=i.anchor_start_ms+86400000 AND p.kind='choose' AND p.channel_id=i.channel_id AND p.pressed_at>=i.recorded_at) LIMIT 20";
 const INTENT_INSERT_SQL='INSERT INTO airing_press_intent (request_id,channel_id,anchor_start_ms,tmdb_id,film_added,recorded_at) VALUES (?,?,?,?,?,?)';
 
 // Decision 10, the choice: it follows the detach of the airing (`press`), which stays refused. One batch appends the record, replaces whatever title matching holds there now with the
@@ -475,14 +477,22 @@ export async function chooseFilm(env,{requestId,press,filmId=null,tmdbId=null},{
    if(await one(db,SLOT_TAKEN_SQL,[gate.run,slot.start,slot.channelId]))return refused(409,'airing_gone');
   }
   const anchor=Number(original.anchor_start_ms);
-  const carried=async()=>!!await one(db,CARRIED_SQL,[original.channel_id,movie,anchor-SAME_AIRING_SHIFT_MS,anchor+SAME_AIRING_SHIFT_MS]);
-  // A repeat reads what its first attempt recorded and does not recompute it.
-  let filmAdded=intent?!!intent.film_added:await carried();
-  if(!film){
-   const added=await addFilmForAiring(env,{tmdbId:movie,record:async isNew=>{
+  const unfinished=()=>many(db,UNFINISHED_SQL,[original.channel_id,movie,anchor-SAME_AIRING_SHIFT_MS,anchor+SAME_AIRING_SHIFT_MS]);
+  // Whether this press added the Film whose admission row `owner` wrote: a repeat reads what its first attempt recorded, a new request what an unfinished one did.
+  const addedBy=async(owner,recorded)=>{
+   const open=await unfinished();
+   return open.some(row=>row.request_id===owner)&&(recorded?!!recorded.film_added:open.some(row=>!!row.film_added));
+  };
+  let filmAdded=false;
+  if(film){
+   const row=intent||(await unfinished()).length?await addFilmAiringOwner(env,movie):null;
+   if(row?.requestId)filmAdded=await addedBy(row.requestId,intent);
+  }else{
+   const added=await addFilmForAiring(env,{tmdbId:movie,requestId,record:async({admitted,owner,isNew})=>{
     const recorded=await one(db,INTENT_SQL,[requestId]);
-    if(recorded)return !!recorded.film_added;
-    const adds=isNew||await carried();
+    // With no row yet, a Film that already holds the movie came from elsewhere.
+    const adds=admitted?owner!==null&&await addedBy(owner,recorded):isNew&&(!recorded||!!recorded.film_added);
+    if(recorded)return adds;
     await db.prepare(INTENT_INSERT_SQL).bind(requestId,original.channel_id,anchor,movie,adds?1:0,new Date(now).toISOString()).run();
     return adds;
    }});

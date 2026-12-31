@@ -9,7 +9,7 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order); Amendment 1 below (decision 1, the wire shape of a show)
 
-**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; accepted design only, not implemented) amends the guide contract: it says which shows the owner can correct (title matches and owner answers).
+**Amended by ADR 0333:** [ADR 0333](0333-the-owner-corrects-the-title-match-of-one-airing.md) (Accepted 2026-12-31; implemented under AIR-1318) amends the guide contract: it says which shows the owner can correct (title matches and owner answers).
 
 ## Context
 

@@ -135,10 +135,18 @@ async function addFilmAdmit(env,ready,lease,results){
   }catch{results[row.index]={refused:'film_unresolved'};}
  }
 }
+// The request of the airing press that wrote the movie's current admission row (`airingRequestId` of its payload, the counterpart of `observationKey`), or null:
+// another writer's row, another movie, or no current row. -> {current:boolean, requestId:string|null}; null when the admission rows cannot be read.
+async function addFilmAiringOwner(env,tmdbId){
+ const read=await DiscoveryAuthority.readAdmissionsById(env,['tmdb_'+tmdbId]);
+ if(!read.handled)return null;
+ const row=read.films.get('tmdb_'+tmdbId);
+ return {current:!!row,requestId:row&&!row.observationKey&&typeof row.airingRequestId==='string'?row.airingRequestId:null};
+}
 // ADR 0333 decision 9 (with Amendment 1): a movie that has no current catalogue record gets one for one airing, with no observation and no identity decision.
-// `record(isNew)` stores, under the lease and before anything else is written, whether this press adds the Film, and answers it; `isNew` says no Film holds the movie yet.
-// -> {filmId, filmAdded} | {refused}
-async function addFilmForAiring(env,{tmdbId,record}){
+// The row names `requestId`. `record({admitted, isNew, owner})` stores, under the lease and before anything else is written, whether this press adds the Film, and answers it:
+// `admitted` says a current row exists, `owner` which airing request wrote it, `isNew` that no Film holds the movie yet. -> {filmId, filmAdded} | {refused}
+async function addFilmForAiring(env,{tmdbId,requestId,record}){
  if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
  const built=await addFilmEntry(env,{tmdbId});
  if(built.refused)return built;
@@ -147,16 +155,16 @@ async function addFilmForAiring(env,{tmdbId,record}){
  try{
   if(await addFilmRemovedId(env,tmdbId))return {refused:'film_removed'};
   // The movie's own admission row only: a television record with the same number is another work.
-  const current=await DiscoveryAuthority.readAdmissionsById(env,['tmdb_'+tmdbId]);
-  if(!current.handled)return {refused:'catalogue_unread'};
-  const admitted=current.films.has('tmdb_'+tmdbId);
+  const row=await addFilmAiringOwner(env,tmdbId);
+  if(!row)return {refused:'catalogue_unread'};
+  const admitted=row.current;
   const refused=admitted?null:await addFilmStoredRefusal(env,tmdbId);
   if(refused)return {refused};
   let filmAdded;
-  try{filmAdded=await record(!(await addFilmHolders(env,tmdbId)).length);}
+  try{filmAdded=await record({admitted,owner:row.requestId,isNew:!(await addFilmHolders(env,tmdbId)).length});}
   catch(error){console.error(JSON.stringify({event:'airing_add_unstored',message:String(error?.message??'').slice(0,200)}));return {refused:'add_unstored'};}
   const results=[null];
-  await addFilmAdmit(env,[{index:0,tmdbId,entry:admitted?null:built.entry,filmAdded}],lease,results);
+  await addFilmAdmit(env,[{index:0,tmdbId,entry:admitted?null:{...built.entry,airingRequestId:requestId},filmAdded}],lease,results);
   if(results[0].refused)return results[0];
   return {filmId:(await FilmAdmissionUnified.resolveOwners(env,{tmdb:tmdbId})).schemes.tmdb.resolved,filmAdded};
  }finally{await releaseDiscoveryLease(env,lease);}

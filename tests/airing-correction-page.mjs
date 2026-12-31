@@ -103,4 +103,16 @@ await view.unchoose(press);
 assert.match(view.html(), /уже используется/);
 assert.deepEqual(actions(), ['data-guide-pick Выбрать фильм', 'data-guide-undo Отменить']);
 
+// A removal that could not check the Film is offered again; a merged or absent one is only said.
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'refused', reasons: ['unreadable']}}}];
+await view.unchoose(press);
+assert.match(view.html(), /не удалось проверить/);
+assert.ok(actions().includes('data-guide-unadd Убрать фильм из каталога'));
+press.state = 'chosen'; press.choice = {title: 'Fever', press: 8};
+replies = [{status: 200, body: {press: 9, film: {removed: false, reason: 'merged'}}}];
+await view.unchoose(press);
+assert.match(view.html(), /Фильм не убран: его объединили с другим фильмом/);
+assert.deepEqual(actions(), ['data-guide-pick Выбрать фильм', 'data-guide-undo Отменить']);
+
 console.log('airing correction page: lost and refused presses leave no dead action');
