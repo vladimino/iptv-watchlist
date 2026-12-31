@@ -447,7 +447,7 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
 }
 // AIR-1030: the two row reads seek the page's Films, never scan the credit, record or claim tables.
-for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_id,scheme HAVING COUNT/]){
+for(const mark of [/FROM person_record r CROSS JOIN person_record_external_id e /,/AS first FROM film_person_credit_record c /,/GROUP BY film_id,scheme HAVING COUNT/]){
  const text=seen.statements.find(statement=>mark.test(statement));assert.ok(text,String(mark));
  const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join('\n');
  assert.doesNotMatch(plan,/SCAN (c|r|film_person_credit_record|person_record|film_external_id)\b/,plan);

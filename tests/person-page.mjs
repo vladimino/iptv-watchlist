@@ -200,6 +200,11 @@ for(const [body,options,name,reload] of [
  const page=open();page.show('/person/park-chan-wook?order=old');
  await page.answer(/park-chan-wook$/,{...found,person:{...found.person,path:'/person/10099-park-chan-wook'}});
  assert.deepEqual(page.replaced,['/person/10099-park-chan-wook?order=old']);
+ // Back to that address: the remembered Person is shown and the next reads ask by Person id, not by the address.
+ await page.answer(/filmography/,list([film('a')],{next:'c1'}));
+ page.Page.hide();page.pending.length=0;page.show('/person/10099-park-chan-wook?order=old','pop','10099-park-chan-wook');
+ page.action('more').fire('click');
+ assert.ok(page.pending.some(item=>item.path===LIST+'?order=old&cursor=c1'),page.pending.map(item=>item.path).join(' '));
 }
 
 // ---- redirect: the address is replaced, filters kept ---------------------------------------------------------------------------------------

@@ -427,7 +427,8 @@ const PersonPage=(()=>{
   if(typeof PersonBell!=='undefined')PersonBell.start();
   paintFilters();
   if(memory){
-   Object.assign(model,{state:'found',person:memory.person,list:memory.list,stats:memory.stats,toWatch:memory.toWatch,header:Promise.resolve(true)});
+   // The address may carry the number and name: the reads and the bell need the Person id.
+   Object.assign(model,{state:'found',personId:memory.person.personId,person:memory.person,list:memory.list,stats:memory.stats,toWatch:memory.toWatch,header:Promise.resolve(true)});
    paintHeader();paintFilms();
    if(!focusFilm(memory.focus))part('name').focus({preventScroll:true});
    model.scroll=memory.scroll;window.scrollTo(0,memory.scroll);

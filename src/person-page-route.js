@@ -56,12 +56,12 @@ async function still(gate){if(!await gate.unmoved())throw refuse('unavailable','
 // ---- addresses (AIR-1317) ----
 // Canonical: `/person/<tmdb number>-<name>` (the number decides, the name is decoration), `/person/<tmdb number>` without a Latin name, and the Letterboxd slug for a Person with no TMDB number.
 // Also accepted: `tmdb:<number>`, a slug, and the former encoded Person or role id.
-const NUMBER_SEGMENT=/^(?:tmdb:)?([1-9]\d{0,11})(?:-[a-z0-9-]*)?$/,SLUG_SEGMENT=/^[a-z0-9_]+(?:-[a-z0-9_]+)*$/,SLUG_RECORD=/^person:(?:actor|director)\/([a-z0-9_-]+)$/;
+const NUMBER_SEGMENT=/^(?:tmdb:)?([1-9]\d{0,11})(?:-[a-z0-9-]*)?$/,SLUG_SEGMENT=/^[a-z0-9_-]+$/,SLUG_RECORD=/^person:(?:actor|director)\/([a-z0-9_-]+)$/;
 const nameSlug=value=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/['’]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,80).replace(/-+$/,'');
 const tmdbEntry=value=>({form:'tmdb_person',input:'tmdb_person:'+value,scheme:'tmdb_person',value});
 // The Person holding a TMDB number, by the one holder rule (ADR 0242), in one statement; null when nobody or several do.
 const HOLDER_SQL='SELECT '+holderSql('k')+" AS person_id FROM (SELECT 'tmdb_person' AS scheme,? AS value) k";
-const NUMBERS_SQL="SELECT k.value AS value,"+holderSql('k')+" AS holder FROM (SELECT 'tmdb_person' AS scheme,n.value AS value FROM (SELECT e.value AS value FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0"
+const NUMBERS_SQL="SELECT k.value AS value,"+holderSql('k')+" AS holder FROM (SELECT 'tmdb_person' AS scheme,n.value AS value FROM (SELECT e.value AS value FROM person_record r CROSS JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0"
  +" UNION SELECT substr(record_id,instr(record_id,'/')+1) FROM person_record WHERE person_id=? AND (record_id GLOB 'person:tmdb_actor/*' OR record_id GLOB 'person:tmdb_director/*')) n) k";
 // The TMDB number of the address: one that leads back to this Person, its own id's first. null when there is none.
 async function tmdbNumberOf(env,personId){
