@@ -15,6 +15,8 @@ import {assertBatchInput} from './prediction-model-input.js';
 import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {sha256Hex} from './sha256-sync.js';
+import {madridDayKey} from './domain/orchestration-policy.js';
+import {readSchemaFact} from './schema-fact.js';
 import {ACTIVE_PROFILE_SQL} from './prediction-profile-store.js';
 
 export class FilmRuntimeError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='FilmRuntimeError';this.code=code;}}
@@ -128,12 +130,14 @@ export function plannerVerdicts(db,rule){
  };
 }
 
+// Before migration 0120 there are no release facts to read.
+const releaseInstalled=db=>readSchemaFact(db,'film_release',async()=>!!await db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_release'").bind().first());
 export async function buildPlanner(db,{context,rule,now,censusSlice}){
  const nowMs=context.now,priority=await readAvailabilityPriority(db,{nowMs});
  // an unavailable publication never reads as "nobody is Hot"
  if(priority.status==='unavailable')throw new FilmRuntimeError('availability_unavailable',priority.reason);
  return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),censusSlice,now:now??(()=>nowMs),providers:{
-  admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation()}),...(priority.providers||{}),
+  admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation(),releaseToday:await releaseInstalled(db)?madridDayKey(nowMs):null}),...(priority.providers||{}),
   membership:membershipProvider(),watched:watchedProvider(),recovery:recoveryProvider({nowMs}),basis:basisProvider(),need:needProvider({nowMs,context})}});
 }
 

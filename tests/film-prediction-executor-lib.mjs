@@ -391,6 +391,9 @@ function placeholderCases(){
  assert.notEqual(assessment.ratingBasis,'до 3');
  const real=['До финала план держится на расчёте','Две-три линии сходятся в развязке'];
  assert.deepEqual(buildPrediction({...ECHO,matchSignals:real},{facts,sources,confidence:'low',model:'m',metadata}).prediction.matchSignals,real,'ordinary text stays');
+ const moodsOf=labels=>buildPrediction({...ECHO,moodLabels:labels},{facts:{...facts,moodLabels:['напряженная','мрачность']},sources,confidence:'low',model:'m',metadata}).prediction.moodLabels;
+ assert.deepEqual(moodsOf(['напряжённый','напряженный','Напряжение','мрачный']),['напряжённый','мрачный'],'one mood per ё/е and word form');
+ for(const system of [FACTS_SYSTEM,PREDICT_SYSTEM])assert.match(system,/без английских слов/);
  for(const [system,pattern] of [[FACTS_SYSTEM,/до \d|2-4|0-4|\{"setup"|"источник"\]/],[PREDICT_SYSTEM,/до \d|2-4|\{"ratingBasis"|0\.0/],[ARM_FACTS_SYSTEM,/до \d|2-4|"источник"\]/]])assert.doesNotMatch(system,pattern);
 }
 

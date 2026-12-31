@@ -1924,12 +1924,14 @@ function historyDay(value){const day=typeof value==='string'&&/^(\d{4})-(\d{2})-
 const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value==='string'?historyDay(value.slice(0,10)):historyInstant(value);
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
 const historyNumber=value=>`<strong class="history-number">${historyRating(value)}</strong>`;
+// Stored labels that differ only by case, ё/е or the word form are one mood; the first spelling is shown.
+function distinctMoods(labels){const seen=new Map();for(const label of labels){const key=String(label).toLowerCase().replaceAll('ё','е').split(/\s+/).map(word=>{const stem=word.replace(/(?:ость|ый|ий|ой|ая|яя|ое|ее|ые|ие)$/,'').replace(/нн$/,'н');return stem.length<3?word:stem;}).join(' ');if(!seen.has(key))seen.set(key,label);}return [...seen.values()];}
 // Of the lineage only the taste model version is shown. The rationale is folded: a line per event, the reasons on demand.
 function historyPredictionEvent(event){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const risk=typeof event.mainRisk==='string'?event.mainRisk.trim():'';
- const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
+ const moods=distinctMoods((Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item));
  const facts=[chance,confidence?`уверенность ${escapeHTML(confidence)}`:'',event.tasteProfileVersion!=null?`модель v${escapeHTML(String(event.tasteProfileVersion))}`:''].filter(Boolean);
  const why=signals.map(item=>filmWhyItem('plus','Совпадает со вкусом',item.trim())).join('')+(risk?filmWhyItem('minus','Основной риск',risk):'')+(moods.length?`<p class="history-meta">Настроение: ${moods.map(escapeHTML).join(', ')}</p>`:'');
  return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}</p>`
