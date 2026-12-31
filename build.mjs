@@ -641,7 +641,9 @@ writeAtomic('dist/server/index.js',[
  'const {nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
  'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
  'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
-  'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const {fetchLetterboxd,fetchTmdb,fetchTmdbEnglishCredits,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const needsEnglishNames=(...args)=>DomainPersonNameLink.needsEnglishNames(...args);\n'+
+  'const withEnglishNames=(...args)=>DomainPersonNameLink.withEnglishNames(...args);\n'+
   'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
   'const {staleTmdbCredits}=CatalogEnrichmentCreditRemoval;\n'+
   'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
@@ -701,7 +703,18 @@ writeAtomic('dist/server/index.js',[
   'const {writeRecordEvidence}=CanonicalPersonEvidenceWriter;\n'+
   'const {mergePersons}=CanonicalPersonMembership;\n'+
   'const {evidenceDigest}=DomainPersonMembership;\n'+
-  'const {matchCreditNames}=DomainPersonNameLink;'),
+  'const {matchCreditNames}=DomainPersonNameLink;\n'+
+  'const {readDifferentPersonPairs}=PersonSameFilmFacts;'),
+ scopedImports('src/person-name-link-backlog.js','PersonNameLinkBacklog','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema}=PersonKeys;\n'+
+  'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
+  'const {PersonSearchIndex}=PersonSearchIndexAccess;\n'+
+  'const {PERSON_NAMESAKE_CAP}=DomainPersonMembership;\n'+
+  'const {linkFilmCreditNames,readTvLinkAnchor}=CanonicalPersonNameLink;\n'+
+  'const {fetchTmdbEnglishCredits,fetchTmdbTv}=CatalogEnrichmentSources;\n'+
+  'const {needsEnglishNames,withEnglishNames}=DomainPersonNameLink;\n'+
+  'const {backgroundHeld}=BackgroundPause;\n'+
+  'const countingEnv=(...args)=>CatalogEnrichmentDrain.countingEnv(...args);'),
  scopedImports('src/person-duplicate-sweep.js','PersonDuplicateSweep','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
   'const {readyVerdict,READY_SQL}=PersonSearchIndexAccess;\n'+
