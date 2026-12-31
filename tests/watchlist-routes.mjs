@@ -812,12 +812,14 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let response;try{response=await bundle.worker.fetch(new Request(SITE+'/api/programme'),env,{waitUntil(){}});}finally{console.log=log;}
  const body=await response.json();
  assert.equal(response.status,200,JSON.stringify(body).slice(0,300));
- assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'one holder, the redirect target, the shared name');
+ assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна',path:'/person/1'}],'one holder, the redirect target, the shared name');
  const watch=await bundle.worker.fetch(new Request(SITE+'/api/watchlist'),env,{waitUntil(){}});
  const watchBody=await watch.json();
  assert.equal(watch.status,200);
- assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
+ assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна',path:'/person/1'}],'the watchlist response uses the same canonical cast');
  assert.deepEqual(seen,[1],'the names are read once, the second response keeps them under their Person revision');
+ const only=await (await bundle.worker.fetch(new Request(SITE+'/api/programme?cast=only&ids=w1'),env,{waitUntil(){}})).json();
+ assert.deepEqual(only.films[0].directors.map(person=>person.path),['/person/1'],'the deferred cast carries the addresses too');
  const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
  const rolled=await call('/api/watchlist',back);
  assert.equal(rolled.status,200);
@@ -849,7 +851,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   const settled=await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:live.bucket,DB:d1Standin(live.file),TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
   const settledBody=await settled.json();
   assert.equal(settled.status,200);
-  assert.deepEqual(settledBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}]);
+  assert.deepEqual(settledBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна',path:'/person/1'}]);
  }
  const emptyMarker={prepare(){return {bind(){return {async first(){return null;},async all(){return {results:[]};}}}}},async batch(){return [];}};
  await assert.rejects(catalogEmbeddedCast({DB:emptyMarker},[{id:'w1'}]),/canonical_read_unavailable/,'a missing marker row is not legacy');
@@ -992,7 +994,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.ok(legacyAvailable.ids.includes('tmdb_91'),'a film off the watchlist with a show in the window is offered');
   assert.deepEqual(legacyAvailable.film.directors,[{id:'actor/old',name:'Legacy'}]);
   assert.deepEqual(legacyAvailable.film.actors,[{id:'actor/old2',name:'Stored'}]);
-  assert.deepEqual(canonicalAvailable.film.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}]);
+  assert.deepEqual(canonicalAvailable.film.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна',path:'/person/1'}]);
   assert.deepEqual(canonicalAvailable.film.actors,[]);
   assert.equal(legacyAvailable.creditStatements,0,'legacy Finds reads no canonical credit row');
   assert.ok(canonicalAvailable.creditStatements>=1,'canonical Finds reads the offered film');

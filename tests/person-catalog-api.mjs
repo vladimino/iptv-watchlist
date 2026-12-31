@@ -194,7 +194,7 @@ async function walk(input, deps) {
 // ---- 5. the card ----
 {
   const [card] = (await ask({q: 'иствуд'})).body.items;
-  assert.deepEqual(card, {personId: ALIASED, name: 'Клинт Иствуд', originalName: 'Clint Eastwood', roles: ['director'], counters: {films: 1, watched: 1},
+  assert.deepEqual(card, {personId: ALIASED, path: '/person/900-clint-eastwood', name: 'Клинт Иствуд', originalName: 'Clint Eastwood', roles: ['director'], counters: {films: 1, watched: 1},
     portrait: {status: 'present', reference: 'https://image.tmdb.org/t/p/w500/a.jpg', source: 'tmdb', license: 'TMDB API Terms of Use', attribution: 'TMDB', licenseUrl: 'https://www.themoviedb.org/api-terms-of-use'}});
   const plain = (await ask({q: 'common person 3'})).body.items[0];
   assert.deepEqual([plain.name, plain.originalName !== null, plain.portrait.status], [null, true, 'absent'], 'a Person with only an original name');

@@ -9,6 +9,7 @@ import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch,latinNameOf} from '../src/person-page-route.js';
+import {addStuckPersonPaths,personPaths} from '../src/person-path.js';
 import {projectAliases} from '../src/domain/canonical-person-read-model.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
@@ -447,7 +448,7 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
 }
 // AIR-1030: the two row reads seek the page's Films, never scan the credit, record or claim tables.
-for(const mark of [/FROM person_record r CROSS JOIN person_record_external_id e /,/AS first FROM film_person_credit_record c /,/GROUP BY film_id,scheme HAVING COUNT/]){
+for(const mark of [/CROSS JOIN person_record_external_id e ON e.record_id/,/AS first FROM film_person_credit_record c /,/GROUP BY film_id,scheme HAVING COUNT/]){
  const text=seen.statements.find(statement=>mark.test(statement));assert.ok(text,String(mark));
  const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join('\n');
  assert.doesNotMatch(plan,/SCAN (c|r|film_person_credit_record|person_record|film_external_id)\b/,plan);
@@ -560,7 +561,9 @@ for(const mark of [/FROM person_record r CROSS JOIN person_record_external_id e 
 
  // Set-wise: the statement count does not grow with the number of ids, and nothing is written.
  const cost=async list=>{const measured=counting(world);await cards(list,{},measured.env);assert.equal(measured.stats.written,0);return measured.seen.statements.length;};
- assert.equal(await cost(F.slice(0,GUIDE_CARDS_MAX)),await cost([F[0]]));
+ // AIR-1317: the addresses add one statement, and at most two more on a page with a Person without a number or a Latin original; never one per card or Person.
+ assert.equal(await cost(F.slice(0,GUIDE_CARDS_MAX)),await cost(F.slice(0,5)));
+ assert.ok(await cost(F.slice(0,GUIDE_CARDS_MAX))-await cost([F[0]])<=2);
 }
 
 // Through the real alias projection: a stored Latin alias is found under a Russian original, an unverified value is not.
@@ -569,5 +572,38 @@ for(const mark of [/FROM person_record r CROSS JOIN person_record_external_id e 
  assert.equal(latinNameOf('Хью Джекман',source.items??source),'Hugh Jackman');
  const unverified=projectAliases({aliases:[],facts:[{value:'Wrong Name',recordId:'person:x',source:'ai'}],preferred:{value:'Имя'}});
  assert.equal(latinNameOf('Имя',unverified.items??unverified),null);
+}
+
+// ---- AIR-1317: every link of the site is the canonical address from the start (src/person-path.js) ----
+{
+ // Parity: the set-wise reader answers, for every Person, exactly what the Person page answers for one; numbers, Cyrillic originals and slugs included.
+ const links=copy('links');
+ const CYR='person:tmdb_actor/601',SLUG='person:actor/jane-doe',DIGITS='person:actor/1917-man',SPELLED='person:tmdb_actor/602';
+ for(const [person,names] of [[CYR,['Хью Джекман','Hugh Jackman']],[SLUG,['Jane Doe']],[DIGITS,['Man']],[SPELLED,['Zoë O’Brien']]])await seedPerson(links,person,names);
+ const people=[...rows(links,'SELECT DISTINCT person_id FROM person_record').map(row=>row.person_id)];
+ const measured=counting(links),paths=await personPaths(measured.env,people);
+ assert.equal(paths.size,people.length);
+ assert.ok(measured.seen.statements.length<=3,'at most three statements, never one per Person: '+measured.seen.statements.length);
+ assert.equal(measured.stats.written,0);
+ for(const person of people){
+  const {body}=await detail({DB:d1Standin(links)},person);
+  assert.equal(paths.get(person),body.person.path,person);
+ }
+ assert.deepEqual([SURVIVOR,CYR,SLUG,DIGITS,SPELLED,BARE].map(id=>paths.get(id)),['/person/190-clint-eastwood','/person/601-hugh-jackman','/person/jane-doe','/person/'+seg(DIGITS),'/person/602-zoe-obrien','/person/700']);
+ // A failed read is no reason to refuse an answer: no paths, and the page builds its own address.
+ const warn=console.warn;console.warn=()=>{};
+ try{assert.equal((await personPaths(broken(file,'person_record'),people)).size,0);}finally{console.warn=warn;}
+ // The surfaces of this route module.
+ const named='/person/190-clint-eastwood';
+ const listed=(await list(env,SURVIVOR,{limit:'3',order:'old'})).body.films;
+ assert.deepEqual(listed.map(film=>film.directorPaths),listed.map(film=>film.directorIds.map(()=>named)));
+ const facts=await filmCardFacts(env,new URLSearchParams([['id',F[1]]]),{nowMs:NOW});
+ assert.deepEqual(facts.body.films[0].directorPaths,[named]);
+ const events=[{stuckItems:[{kind:'film',id:F[1]},{kind:'person',id:SURVIVOR,parts:['name']}]},{type:'other'}];
+ await addStuckPersonPaths(env,events);
+ assert.deepEqual(events[0].stuckItems,[{kind:'film',id:F[1]},{kind:'person',id:SURVIVOR,parts:['name'],path:named}],'a stuck Person of an Event links to its page');
+ const card=(await guideFilmCards(env,[F[35]])).films[F[35]];
+ assert.deepEqual(card.credits.directors.map(person=>person.path),[named]);
+ assert.ok(card.credits.actors.every(person=>person.path===named));
 }
 console.log('person-page-route: PASS');

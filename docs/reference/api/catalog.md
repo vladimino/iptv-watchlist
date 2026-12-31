@@ -348,7 +348,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 `GET`/`HEAD /api/catalog/film-cards?id=<filmId>[&id=…]`, contract `film-cards/1` (`filmCardFacts` in `src/person-page-route.js`). The facts beside the `film-search/1` items of one `/films` page; the search answer and its ADR 0243 item are unchanged. 1 to 50 distinct `film:` ids; anything else is `400`, verdict `invalid`, reason `invalid_id`. Read only, no provider call, no R2 write.
 
-A `found` answer is `{films:[{filmId,directors,directorIds,genres,letterboxdLid,tmdbId,watched,rating,prediction,watchlist,programme,rarity?}],programme:{state}}`, one entry per asked id, in order. Fields and unknown values are those of the [Person filmography row](#person-page-reads-air-997) (both are built by the same function). `directors` is `null` without the canonical Person authority. A fact authority that moves during the read is `503` `unavailable`. Title, original title, year and poster come from the search item.
+A `found` answer is `{films:[{filmId,directors,directorIds,directorPaths,genres,letterboxdLid,tmdbId,watched,rating,prediction,watchlist,programme,rarity?}],programme:{state}}`, one entry per asked id, in order. Fields and unknown values are those of the [Person filmography row](#person-page-reads-air-997) (both are built by the same function). `directors` is `null` without the canonical Person authority. A fact authority that moves during the read is `503` `unavailable`. Title, original title, year and poster come from the search item.
 
 Cost on a local workerd D1 (16,000 Films, 4,000 shows; synthetic, not production): 25 ids read 15,391 rows in 33 statements, 50 ids 24,623 rows in 39, nothing written. Every data statement is keyed by the asked ids (the availability identity resolution dominates, about 290 rows per Film); the remaining rows are constant `sqlite_master` schema probes of the existing readers.
 
@@ -500,7 +500,21 @@ The canonical address is `/person/<tmdb number>-<latin name>`, for example `/per
 | `tmdb:<number>`, the slug of a Person with a number, the former encoded Person or role id | 302 to the address without the name, query kept | `found` (an id of another Person: `redirected`) |
 | a number or slug nobody holds | 404 | `absent` |
 
-Links in the site are built by `ReturnHome.personPath(personId)` from the id alone: the TMDB number or slug the id carries, never `person:`. A slug that starts like a number keeps the encoded id. No schema or stored value is added.
+**Every link of the site is that address from the start.** Each answer the pages link a Person from carries it, read by `src/person-path.js`, the same reader the Person page uses for one Person:
+
+| Answer | Field |
+| --- | --- |
+| `GET /api/catalog/film-id/<segment>` (public and Admin) | `sections.credits.people[].path` |
+| `GET /api/programme` (also `?cast=only`), `GET /api/watchlist`, `GET /api/catalog/available` | `films[].directors[].path`, `films[].actors[].path` |
+| `GET /api/guide/cards` (also the collection pages) | `films.<id>.credits.directors[].path`, `actors[].path` |
+| `GET /api/catalog/person/<id>/filmography`, `GET /api/catalog/film-cards` | `films[].directorPaths`, aligned with `directorIds` |
+| `GET /api/catalog/persons` | `items[].path` |
+| `GET /api/notifications` | `person.path` of a group and of a second reason |
+| `GET /api/events` | `stuckItems[].path` of a Person, added at read |
+
+The path is derived on every read and never stored. A failed path read leaves the field out and the answer stands; only then `ReturnHome.personPath(personId, path)` builds the short form from the id (the TMDB number or slug it carries, never `person:`; a slug that starts like a number keeps the encoded id), and the Person page rewrites it.
+
+Cost: per 10,000 Persons of an answer one statement, plus one for the Persons without a TMDB number and one for those whose original name is not Latin (the latter two only when there are such Persons, together in one round trip); never one per Person. The Film page sends its two reads in its one batch, so its round trips do not change (two more statements). A list entry grows by about 45 bytes uncompressed (`,"path":"/person/<number>-<name>"`); a programme cast of 16,000 entries grows by about 0.7 MB before compression, also in the copy the browser keeps in `localStorage`.
 
 
 ### Person page reads (AIR-997)
@@ -515,7 +529,7 @@ Links in the site are built by `ReturnHome.personPath(personId)` from the id alo
 - **A mark that cannot be read** is `unavailable` or `null` on a normal 200. **A filter whose authority cannot be read** refuses the request with 503: an empty list would be a false statement.
 - **`programme=1`** uses the same set and the same `programme.state` as the [list route](#person-list-route-air-997); a window that cannot be read is 503 `programme_unavailable`. Without the filter the «Архив»/«Скоро» marks are read for the Films of the page only.
 - **Counters** cover all roles. `watched` is `null` when Personal Stage A is not open; both are `null` when a credit names a retired Film. The filmography of such a Person is 503 `person_filmography_noncanonical`.
-- **Row facts (AIR-1030).** `directors` are the canonical credit names of the Film's directors in credit order, at most three, a director without a usable name left out; `[]` means no named director credit, `null` that the read failed. `directorIds` is aligned with `directors`: the canonical `personId` of each name (from the same statement, never matched by name), `null` with it; the pages link the name to `/person/<id>`. `genres` are the stored Film genres (`[]` when none). `letterboxdLid` and `tmdbId` are the Film's one trusted, non-conflicting claim of that scheme, else `null`. Directors and claims are one set statement each for the page's Films; a failed one never fails the list.
+- **Row facts (AIR-1030).** `directors` are the canonical credit names of the Film's directors in credit order, at most three, a director without a usable name left out; `[]` means no named director credit, `null` that the read failed. `directorIds` is aligned with `directors` and `directorPaths` with both (the [address](#person-page-addresses-air-1317) of each, `null` when its read failed): the canonical `personId` of each name (from the same statement, never matched by name), `null` with it; the pages link the name to `/person/<id>`. `genres` are the stored Film genres (`[]` when none). `letterboxdLid` and `tmdbId` are the Film's one trusted, non-conflicting claim of that scheme, else `null`. Directors and claims are one set statement each for the page's Films; a failed one never fails the list.
 - **`watched.coverage`** covers all personal facts of the Film, the rating included. `rating.state` `none` means "no rating" only with coverage `complete`; with `partial` or `conflict` the rating is unknown. The same holds for `unmarked`.
 - **`watchlist`** is membership in `watchlist_film`; a handoff that is not settled yet is not reported.
 - **`prediction`** comes from the scoped view reader and its currency rule. At the `legacy` prediction route every mark is `unavailable`; the legacy index is never substituted.
@@ -538,7 +552,7 @@ The API and UI units build against these. `tests/support/person-catalog-shapes.m
 ```
 Portrait      {status:'present'|'absent'|'unusable'|'unavailable', reference, source:'tmdb'|'wikidata'|null, license, attribution, licenseUrl}
               reference is an https image.tmdb.org or upload.wikimedia.org address; only status 'present' is shown, and only from those hosts
-PersonSummary {personId, name, originalName, roles:['actor'|'director'], counters:{films, watched}, portrait:Portrait}
+PersonSummary {personId, path?, name, originalName, roles:['actor'|'director'], counters:{films, watched}, portrait:Portrait}
               name is the preferred display name or null (the UI then shows originalName, then «Имя неизвестно»); a counter is null when unknown
               `gender:'female'` is present only for a Person a source states to be female (the actor role then reads «Актриса»); absent otherwise
 Programme     {state:'complete'|'incomplete'}
@@ -574,7 +588,7 @@ else {contract, state:'error', error:{code, reason}}
 200  {contract, verdict:'found'|'redirected', personId, requestedId? (redirected only), order:'new'|'old'|'rating'|'title', films:[Film], next?, programme:Programme, predictions?:'incomplete'}
      {contract, verdict:'absent'|'invalid'|'unavailable', reason}    404 | 400 | 503; reason includes person_cursor_invalid (400) and person_cursor_stale (503)
 Film {filmId, roles, title, titleState:'resolved'|'title_conflict'|'title_missing'|'unavailable', originalTitle, year, poster,
-      directors:[name]|null, directorIds:[personId]|null, genres:[name], letterboxdLid, tmdbId,
+      directors:[name]|null, directorIds:[personId]|null, directorPaths:[path|null]|null, genres:[name], letterboxdLid, tmdbId,
       watched:{mark:'watched'|'unmarked'|'unavailable', coverage:'complete'|'partial'|'conflict'|'unavailable'},
       rating:{state:'rated'|'none'|'unavailable', value},
       prediction:{state:'current'|'stale'|'none'|'unavailable', predictedRating, probability4Plus, confidence},
@@ -635,7 +649,7 @@ The page shows the Russian-first name, original name, roles, portrait (with attr
 | Filters | In the left sidebar above the event feed, behind «Фильтры» on a phone, as on `/people`: «Роль», «Просмотрено?», «В Watchlist», «В программе (Архив и Скоро)», «Особо жду», «Начатые», «Прогноз», «Жанр» (the genre list of `/films`), «Сбросить (N)»; the order stays above the list: «Сначала новые», «Сначала старые», «По моей оценке», «По названию». Only the year orders are grouped under year headings. An unread list names itself in the `/films` wording; `predictions:'incomplete'` shows one note above the list |
 | Role | «Роль» is shown only when the header's `roles` (whole filmography) holds both. For a Person with one role a `role` in the address is dropped and the address is replaced; with `role` in the address the filmography is asked after the header |
 | Way back | «К списку»: `/people` with the last list's filters, order and search (`localStorage` `people.last`), else plain `/people`. No header return link on this page |
-| Directors | «Реж. …» names link to their Person by `directorIds`, on these rows and on `/films` cards |
+| Directors | «Реж. …» names link to their Person by `directorPaths` (else `directorIds`), on these rows and on `/films` cards |
 | Header | From the typed verdict only: `absent` and `invalid` say «Персона не найдена»; `unavailable`, a network fault and any body that is not `person-detail/1` (a plain 404 included) say «Персона временно недоступна» with a retry |
 | `redirected` | The address is replaced by the survivor's with the filters kept; later requests ask the survivor. A filmography that names another Person than the header reloads the page once, then is an error |
 | Pages | Merged by `filmId`, grouped by `year`; `next` is the only continuation and there is no cap. An empty page with `next` is not an empty result |

@@ -26,6 +26,8 @@ import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReader
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
 import {holderSql} from './canonical-person-key.js';
+import {latinNameOf,nameSlug,personAddresses,personPaths,withPersonPaths} from './person-path.js';
+export {latinNameOf};
 import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
 import {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 
@@ -57,26 +59,11 @@ async function still(gate){if(!await gate.unmoved())throw refuse('unavailable','
 // Canonical: `/person/<tmdb number>-<name>` (the number decides, the name is decoration), `/person/<tmdb number>` without a Latin name, and the Letterboxd slug for a Person with no TMDB number.
 // Also accepted: `tmdb:<number>`, a slug, and the former encoded Person or role id.
 const NUMBER_SEGMENT=/^(?:tmdb:)?([1-9]\d{0,11})(?:-[a-z0-9-]*)?$/,SLUG_SEGMENT=/^[a-z0-9_-]+$/,SLUG_RECORD=/^person:(?:actor|director)\/([a-z0-9_-]+)$/;
-const nameSlug=value=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/['’]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,80).replace(/-+$/,'');
 const tmdbEntry=value=>({form:'tmdb_person',input:'tmdb_person:'+value,scheme:'tmdb_person',value});
 // The Person holding a TMDB number, by the one holder rule (ADR 0242), in one statement; null when nobody or several do.
 const HOLDER_SQL='SELECT '+holderSql('k')+" AS person_id FROM (SELECT 'tmdb_person' AS scheme,? AS value) k";
-const NUMBERS_SQL="SELECT k.value AS value,"+holderSql('k')+" AS holder FROM (SELECT 'tmdb_person' AS scheme,n.value AS value FROM (SELECT e.value AS value FROM person_record r CROSS JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0"
- +" UNION SELECT substr(record_id,instr(record_id,'/')+1) FROM person_record WHERE person_id=? AND (record_id GLOB 'person:tmdb_actor/*' OR record_id GLOB 'person:tmdb_director/*')) n) k";
-// The TMDB number of the address: one that leads back to this Person, its own id's first. null when there is none.
-async function tmdbNumberOf(env,personId){
- const own=/^person:tmdb_(?:actor|director)\/(\d+)$/.exec(personId)?.[1];
- return (await many(database(env),NUMBERS_SQL,[personId,personId])).filter(row=>row.holder===personId&&/^[1-9]\d{0,11}$/.test(row.value)).map(row=>String(row.value))
-  .sort((a,b)=>(b===own)-(a===own)||Number(a)-Number(b))[0]??null;
-}
-// The address without a name: `/person/<number>`, else the slug of a record, else the encoded id.
-async function addressOf(env,personId){
- const number=await tmdbNumberOf(env,personId);
- if(number)return {number,path:'/person/'+number};
- const records=await many(database(env),'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT 50',[personId]);
- const slug=[personId,...records.map(row=>row.record_id)].map(id=>SLUG_RECORD.exec(id)?.[1]).find(value=>value&&!/^\d+(-|$)/.test(value));
- return {number:null,path:'/person/'+(slug??encodeURIComponent(personId))};
-}
+// The address without a name: `/person/<number>`, else the slug of a record, else the encoded id (src/person-path.js, shared with every link of the site).
+const addressOf=async(env,personId)=>(await personAddresses(env,[personId],{names:false})).get(personId);
 async function identifyAlias(env,segment){
  let decoded;try{decoded=decodeURIComponent(segment);}catch{return null;}
  const number=NUMBER_SEGMENT.exec(decoded)?.[1];
@@ -143,13 +130,6 @@ function portraitOf(portrait){
  return {status:portrait.status,reference:portrait.reference??null,source:portrait.source??null,license:text(portrait.license),attribution:text(portrait.attribution),licenseUrl:text(portrait.licenseUrl)};
 }
 // The Latin spelling of the header, the Admin card rule: some Persons keep a Russian spelling as the original, then a stored Latin name is taken (not an aka if there is another).
-const CYRILLIC=/\p{Script=Cyrillic}/u,LATIN=/\p{Script=Latin}/u;
-const latinText=value=>typeof value==='string'&&LATIN.test(value)&&!CYRILLIC.test(value);
-export function latinNameOf(original,aliases){
- if(latinText(original))return original;
- const latin=(aliases||[]).filter(item=>item&&item.type!=='unverified'&&(item.kind||'name')==='name'&&latinText(item.value));
- return (latin.find(item=>item.type!=='aka')||latin[0])?.value??null;
-}
 export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
@@ -247,13 +227,16 @@ const orNull=promise=>promise.catch(()=>null);
 // The facts of a page of Films, shared by the filmography and the /films cards: Map-free `of(filmId)` in the order of the public row, and the programme set the marks came from.
 // `rows` is the FILM_ROWS_SQL read of the same ids; `directors` is false where no canonical Person read is allowed.
 async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,directors=true}){
- const [byId,personal,listed,marks,forecast,named,links,countries]=await Promise.all([rows,
+ const directed=directors?orNull(directorsOf(env,ids)):null;
+ const [byId,personal,listed,marks,forecast,named,links,countries,paths]=await Promise.all([rows,
   readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
   predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
-  directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),orNull(readCountriesByFilm(env,ids)),
+  directed,orNull(linksOf(env,ids)),orNull(readCountriesByFilm(env,ids)),
+  // The addresses of those directors, read beside the other facts.
+  Promise.resolve(directed).then(found=>personPaths(env,[...found?.values()??[]].flatMap(list=>list.map(person=>person.holder)))),
  ]);
- // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
- const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
+ // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity. `directorPaths[i]` is its address.
+ const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,directorPaths:named?.get(filmId)?.map(person=>paths.get(person.holder)??null)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null,...(countries?.has(filmId)?{countries:countries.get(filmId)}:{}),...(byId.get(filmId)?.runtime>0?{runtime:byId.get(filmId).runtime}:{})});
  return {programme:marks,of,linksRead:!!links};
 }
@@ -572,6 +555,10 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
   const [factsNow,same]=await Promise.all([readFactAuthorities(env),gate?orNull(gate.unmoved()):false]);
   const steady=name=>sameFactAuthorities({[name]:authorities[name]},{[name]:factsNow[name]});
   const personalSteady=steady('personal'),watchlistSteady=steady('watchlist');
+  // One path read for the people of the whole page of cards.
+  const flat=await withPersonPaths(env,[directors,actors].flatMap(map=>map?[...map.values()].map(entry=>entry.people):[]));
+  let next=0;
+  for(const map of [directors,actors])for(const entry of map?.values()??[])entry.people=flat[next++];
   cards=new Map(found.map(filmId=>{
    const row=rows.get(filmId),{prediction:answered,watched,rating,watchlist,letterboxdLid,tmdbId,genres,countries}=facts.of(filmId),{presentation,...mark}=answered;
    const stored=row.metadata_id!==null||text(row.original_title)!==null;

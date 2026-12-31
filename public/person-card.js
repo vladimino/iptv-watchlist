@@ -20,7 +20,7 @@ const PersonCard=(()=>{
  // A summary carries the name as text; a Film credit carries it as {value}.
  function name(person){return text(person?.name?.value??person?.name)||text(person?.originalName)||'Имя неизвестно';}
  // Null for an id that has no address: a lone surrogate cannot be percent-encoded.
- function href(personId){try{return ReturnHome.personPath(personId);}catch{return null;}}
+ function href(personId,path){try{return ReturnHome.personPath(personId,path);}catch{return null;}}
  // License attribution under a portrait that needs it; empty otherwise. Not placed inside a card link.
  function attribution(value){
   const url=portraitUrl(value);
@@ -49,7 +49,7 @@ function originalLine(person,original=person?.originalName){const value=text(ori
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
   const note=text(person?.note)?`<span class="person-card-note">${escape(person.note)}</span>`:'';
   const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${note}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
-  const link=text(person?.personId)?href(person.personId):null;
+  const link=text(person?.personId)?href(person.personId,person.path):null;
   if(control){
    const anchor=(content,attributes='')=>link?`<a data-person-link href="${escape(link)}"${attributes}>${content}</a>`:`<span>${content}</span>`;
    return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${note}</span>${control}</span>`;

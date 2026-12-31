@@ -453,7 +453,7 @@ function typedCredits(body,refreshing=false){
  const canonical=section.authority==='canonical';
  const role=name=>{
   const own=section.people.filter(person=>person?.role===name),summary=section.roles?.[name];
-  const people=namedCredits(own).map(person=>({id:String(person.roleId||''),name:creditName(person),...(canonical&&person.personId?{holder:person.personId}:{}),portrait:person.portrait||null,...(Array.isArray(person.characters)&&person.characters.length?{characters:person.characters}:{})}));
+  const people=namedCredits(own).map(person=>({id:String(person.roleId||''),name:creditName(person),...(canonical&&person.personId?{holder:person.personId,...(person.path?{path:person.path}:{})}:{}),portrait:person.portrait||null,...(Array.isArray(person.characters)&&person.characters.length?{characters:person.characters}:{})}));
   const unnamed=(Number.isInteger(summary?.unnamed)?summary.unnamed:0)+own.length-people.length,truncated=summary?.truncated===true;
   return {state:unnamed||truncated?'partial':people.length?'ready':summary?'empty':'unavailable',people,unnamed,truncated};
  };
@@ -1749,7 +1749,7 @@ function filmPeopleBlock(film,block){
  const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
  const folds=block.key==='actors'&&people.length>CAST_VISIBLE,open=folds&&castOpenFor===String(film.id),shown=folds&&!open?people.slice(0,CAST_VISIBLE):people;
  // The folded cards are not in the page at all, so their portraits are not asked for; unfolding draws from the answer already held.
- const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait,note:PersonCard.characterLine(person)},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
+ const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,path:person.path,name:person.name,portrait:person.portrait,note:PersonCard.characterLine(person)},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${people.length-CAST_VISIBLE}`}</button>`:'');
  return {state:blockState,html:`<div class="film-people" data-people-role="${block.key}" data-people-state="${blockState}"><h3>${people.length>1?block.plural:block.label}</h3>${list}${notes.map(note=>`<p class="film-missing">${note}</p>`).join('')}</div>`};
 }
 // Both blocks unread is one fact, so it is said once. The repeat asks the same detail read again; a page without that read has nothing to repeat.
@@ -2182,7 +2182,7 @@ function creditFilter(person,key){if(!creditFilterable(key,person.id))return '';
 // ADR 0271 decision 1: a name with a canonical Person id opens the Person; without one it is plain text. Filtering is the control beside it; the two wrap as one item.
 function creditLinks(people,key,filterable=true,continued=false){
  return namedCredits(people).map((person,index,all)=>{
-  const name=escapeHTML(creditName(person)),href=person.holder&&typeof PersonCard!=='undefined'?PersonCard.href(person.holder):null,filter=filterable?creditFilter(person,key):'';
+  const name=escapeHTML(creditName(person)),href=person.holder&&typeof PersonCard!=='undefined'?PersonCard.href(person.holder,person.path):null,filter=filterable?creditFilter(person,key):'';
   return '<span class="credit-item">'+(href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+filter+(continued||index<all.length-1?',':'')+'</span>';
  }).join(' ');
 }
@@ -4321,7 +4321,7 @@ function enrichmentStuckList(event,total){
   const film=item.kind==='film',named=typeof item.name==='string'?item.name.trim():'';
   const text=film&&item.titleState==='title_conflict'?'Названия расходятся':!named?(film?'Название недоступно':'Имя неизвестно'):item.titleLabel==='original_title'?`${named}, исходное название`:named;
   const parts=(Array.isArray(item.parts)?item.parts:[]).map(part=>Object.hasOwn(STUCK_PART_TEXT,part)?STUCK_PART_TEXT[part]:null).filter(Boolean).join(', ');
-  const href=film?(canonicalFilmId(item.id)&&!item.removed?filmHref(item.id):null):ReturnHome.personPath(item.id);
+  const href=film?(canonicalFilmId(item.id)&&!item.removed?filmHref(item.id):null):ReturnHome.personPath(item.id,item.path);
   return `<li>${href?`<a href="${escapeHTML(href)}">${escapeHTML(text)}</a>`:escapeHTML(text)}${parts?` — ${parts}`:''}${eventInt(item.attempts)?` · попыток: ${item.attempts}`:''}</li>`;
  }).join('');
  return `<p class="event-group-title">Что не записано</p><ul class="event-stuck">${lines}</ul>${total>items.length?`<p class="event-note">и ещё ${(total-items.length).toLocaleString('ru')}</p>`:''}`;

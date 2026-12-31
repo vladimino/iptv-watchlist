@@ -51,6 +51,8 @@ const Card=new Function(read('public/return-home.js')+read('public/person-card.j
 // AIR-1317: a link carries the TMDB number or the slug, never `person:`; a slug that reads as a number keeps the full id.
 assert.deepEqual(['person:tmdb_actor/77180','person:tmdb_director/5','person:director/park-chan-wook','person:actor/50-cent','person:actor/a b'].map(ReturnHome.personPath),
  ['/person/77180','/person/5','/person/park-chan-wook','/person/person%3Aactor%2F50-cent','/person/person%3Aactor%2Fa%20b']);
+// AIR-1317: the address the API answered wins; anything that is not a Person page address is ignored.
+assert.deepEqual([ReturnHome.personPath('person:tmdb_actor/5','/person/5-a-b'),ReturnHome.personPath('person:tmdb_actor/5','https://x.test/person/5'),ReturnHome.personPath('person:tmdb_actor/5',null)],['/person/5-a-b','/person/5','/person/5']);
 assert.match(read('public/person-card.css'),/\.person-portrait\{[^}]*aspect-ratio:2\/3/);
 for(const item of fixture('list-ok').items){
  const out=Card.card(item);

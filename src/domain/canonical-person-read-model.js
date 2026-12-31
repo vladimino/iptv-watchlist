@@ -70,7 +70,7 @@ export function nameFactOf(row, language) {
   if (row.origin === 'dimension') return {origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: lang, provenance, sourceVersion: null, observedAt: row.observed_at};
   return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: lang, provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1};
 }
-const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
+export const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
 // The dictionary status of an accepted name, as the Person dictionary reads publish it: an owner or external name is reviewed; an AI name stays provisional.
 export const dictionaryNameStatus = status => (status === 'owner' || status === 'external' ? 'reviewed' : 'provisional');
 // The display name of one canonical credit row of CREDIT_SELECTION_SQL (src/film-person-authority.js): the decision 6 preferred name of the holder over the facts of ALL its

@@ -90,7 +90,7 @@ mode(file, 'canonical');
   assert.deepEqual([directors.length, credits.people[0].role], [1, 'director']);
   assert.deepEqual(credits.roles, {director: {state: 'partial', unnamed: 1, truncated: false}, actor: {state: 'partial', unnamed: 20, truncated: true}});
   assert.ok(credits.people.every(item => typeof item.name.value === 'string' && item.name.value.trim()));
-  assert.deepEqual(actors[0], {personId: pid(1), role: 'actor', ordinal: 0, roleId: 'tmdb_actor/1', name: {value: 'Actor 1'}, originalName: 'Actor 1', portrait: {reference: '/face.jpg', source: 'tmdb', license: null, attribution: null, licenseUrl: null, status: 'present'}});
+  assert.deepEqual(actors[0], {personId: pid(1), role: 'actor', ordinal: 0, roleId: 'tmdb_actor/1', name: {value: 'Actor 1'}, originalName: 'Actor 1', portrait: {reference: '/face.jpg', source: 'tmdb', license: null, attribution: null, licenseUrl: null, status: 'present'}, path: '/person/1-actor-1'});
   assert.deepEqual([actors[1].portrait.status, actors[2].portrait.status, actors[3].portrait.status], ['unusable', 'absent', 'absent']);
   assert.equal(sha(file), before, 'the read wrote nothing');
   assert.ok(seen.every(text => !/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(text)));

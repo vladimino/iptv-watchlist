@@ -35,6 +35,7 @@ import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIden
 import {database,many,readBatch} from './film-person-authority.js';
 import {replacedMovieSuccessor} from './film-former-ids.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
+import {filmPersonPathSpecs,withPersonPaths} from './person-path.js';
 import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
 import {filmPageDetailSpecs,missingSchema,withFilmPageDetail} from './film-tmdb-detail.js';
 import {removedFilmIds} from './film-removal.js';
@@ -166,7 +167,9 @@ async function detailBase(env,result,fence,extra=true){
   const credits=filmCreditsRead(result.filmId,result.seedAnswers?.[0]?.mode);
   const base=filmDetailRead(result.filmId,{withCredits:result.seedAnswers[0].mode==='legacy'});
   const added=extra?filmPageDetailSpecs(result.filmId,{characters:result.seedAnswers[0].mode==='canonical'}):[];
-  const specs=[...(fence?[[fence.sql,fence.params,'many']]:[]),...credits.specs,...base.specs,...added];
+  // AIR-1317: what the addresses of the credited Persons ride in the same batch.
+  const addresses=result.seedAnswers[0].mode==='canonical'?filmPersonPathSpecs(result.filmId):[];
+  const specs=[...(fence?[[fence.sql,fence.params,'many']]:[]),...credits.specs,...base.specs,...addresses,...added];
   const answers=await readBatch(database(env),specs);
   if(fence){
    const checked=fence.check(answers.shift());
@@ -174,7 +177,8 @@ async function detailBase(env,result,fence,extra=true){
   }
   const canonical=credits.assemble(answers.slice(0,credits.specs.length));
   const {title,item}=base.assemble(answers.slice(credits.specs.length,credits.specs.length+base.specs.length));
-  return {display:displayState(title),sections:withFilmPageDetail(sectionsOf(result.filmId,item,canonical),answers.slice(credits.specs.length+base.specs.length))};
+  const at=credits.specs.length+base.specs.length;
+  return {display:displayState(title),...(addresses.length?{pathRows:answers.slice(at,at+addresses.length)}:{}),sections:withFilmPageDetail(sectionsOf(result.filmId,item,canonical),answers.slice(at+addresses.length))};
  }catch(error){
   if(extra&&missingSchema(error))return detailBase(env,result,fence,false);// before the countries and characters schema, the batch without them
  console.warn(JSON.stringify({event:'film_base_read_fallback',reason:String(error?.code||error?.message||'unknown').slice(0,200)}));return null;}
@@ -243,5 +247,11 @@ export async function filmDetailVerdict(env,segment,deps={}){
   permalink:canonicalFilmPermalink(result.filmId),display,claims};
  if(sections)answer.sections=sections;
  if(domains)answer.sections={...sections,...domains.sections};
+ // AIR-1317: each linked person of the credits carries its page address.
+ const credits=answer.sections?.credits;
+ if(credits?.authority==='canonical'&&credits.people?.length){
+  const [people]=await withPersonPaths(env,[credits.people],'personId',{read:batched?.pathRows});
+  answer.sections={...answer.sections,credits:{...credits,people}};
+ }
  return answer;
 }
