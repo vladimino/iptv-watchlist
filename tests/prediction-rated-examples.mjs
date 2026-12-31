@@ -1,0 +1,29 @@
+// AIR-1314: the rated examples of a prediction come from ONE read of the rating history and are the ones the four SQL selections returned.
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readExamples} from '../src/prediction-executor-sources.js';
+
+const sqlite=new DatabaseSync(':memory:');
+sqlite.exec('CREATE TABLE film(id TEXT PRIMARY KEY,original_title TEXT);CREATE TABLE film_metadata(film_id TEXT PRIMARY KEY,year INTEGER,genres_json TEXT);CREATE TABLE personal_fact(film_id TEXT,kind TEXT,value REAL,updated_at TEXT)');
+const GENRES=['drama','comedy','thriller','horror','western'];
+let seed=7;const next=n=>(seed=(seed*48271)%2147483647)%n;
+for(let i=0;i<120;i+=1){
+ const id='f'+i;sqlite.prepare('INSERT INTO film VALUES (?,?)').run(id,'Title '+i);
+ if(i%11)sqlite.prepare('INSERT INTO film_metadata VALUES (?,?,?)').run(id,i%7?1900+i:null,i%13?JSON.stringify(GENRES.filter(()=>!next(3))):null);
+ sqlite.prepare('INSERT INTO personal_fact VALUES (?,?,?,?)').run(id,'rating',[1,2.5,3,3.25,3.5,4,4.5,5][next(8)],new Date(1700000000000+i*60000).toISOString());
+}
+let reads=0;
+const env={DB:{prepare:sql=>({bind:(...args)=>({all:async()=>{if(sql.includes('personal_fact'))reads+=1;return {results:sqlite.prepare(sql).all(...args)};}})})}};
+const FROM="FROM personal_fact p JOIN film f ON f.id=p.film_id LEFT JOIN film_metadata m ON m.film_id=p.film_id WHERE p.kind='rating' AND p.value IS NOT NULL AND p.film_id<>?";
+const SELECT='SELECT p.film_id,p.value AS rating,f.original_title AS title,m.year';
+const shape=row=>({title:row.title,year:row.year,rating:Number(row.rating)});
+for(const target of ['f1','f2','f11','f13','f50']){
+ const seriesIds=[target,'f3','f7','f14','f22'];
+ const series=sqlite.prepare(SELECT+' '+FROM+' AND p.film_id IN (SELECT value FROM json_each(?)) ORDER BY m.year').all(target,JSON.stringify(seriesIds));
+ const seen=new Set(series.map(row=>row.film_id)),similar=[];
+ for(const bucket of ['p.value>=4','p.value=3.5','p.value<=3'])similar.push(...sqlite.prepare(SELECT+',(SELECT COUNT(*) FROM json_each(m.genres_json) g WHERE g.value IN (SELECT value FROM json_each((SELECT genres_json FROM film_metadata WHERE film_id=?)))) AS overlap '+FROM+' AND '+bucket+' ORDER BY overlap DESC,p.updated_at DESC LIMIT ?').all(target,target,4).filter(row=>!seen.has(row.film_id)&&Number(row.overlap)>0));
+ reads=0;
+ assert.deepEqual(await readExamples(env,target,seriesIds),{series:series.map(shape),similar:similar.map(shape)},target);
+ assert.equal(reads,1,'one read of the rating history per Film');
+}
+console.log('prediction-rated-examples: ok');

@@ -2115,6 +2115,9 @@ export const FILES={
  "prediction-material-read-cache.mjs": {
   "suite": "core"
  },
+ "prediction-rated-examples.mjs": {
+  "suite": "core"
+ },
  "cron-schedule-simulation.mjs": {
   "suite": "core"
  },
