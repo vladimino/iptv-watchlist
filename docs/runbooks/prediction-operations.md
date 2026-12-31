@@ -8,7 +8,7 @@
 
 ## Current operating model
 
-- **Producer.** The [Worker executor](#worker-executor-adr-0318-disabled), when `PREDICTION_EXECUTOR` is `on`; `PREDICTION_EXECUTOR_SCOPE` may bound it to the Watchlist. Read both live (`feature_flags`); changing either needs the owner's approval. The ChatGPT prediction Tasks are switched off and must not be run alongside it.
+- **Producer.** The [Worker executor](#worker-executor-adr-0318-disabled), only while `PREDICTION_EXECUTOR` is `on` (otherwise there is no producer); `PREDICTION_EXECUTOR_SCOPE` may bound it to the Watchlist. Read both live (`feature_flags`); changing either needs the owner's approval. The ChatGPT prediction Tasks are switched off and must not be run alongside it.
 - **Authority.** D1 by `film.id` ([pipeline](../architecture/prediction-pipeline.md)). No queue is stored; the queue counts are computed. No mutable R2 copy is written, so an R2 object is never evidence of the current prediction.
 - **Rollback.** Stopping production is removing `PREDICTION_EXECUTOR` or the `predictions` background pause. A code revert does not revert D1. Worker versions from before the mirror retirement are deleted and there is no return to the legacy runner or to R2; recovery is a forward fix or an owner-approved D1 restore ([recovery](recovery/d1-authority-and-time-travel.md)).
 
