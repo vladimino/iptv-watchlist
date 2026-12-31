@@ -41,4 +41,22 @@ const second = await world();
 const direct = ids => mergePersons(writeEnv(second), {mergeId: 'test:' + ids.join(), personIds: [...ids].sort(), expectedRevisions: Object.fromEntries(ids.map(id => [id, rev(second, id)])), basis: 'co_credit', sameFilmName: true, at: AT}).then(() => null, error => error.code);
 for (const [slug, , , id] of REFUSED) assert.equal(await direct([lb(slug), tm(id)]), 'person_merge_unproven', slug);
 assert.equal(await direct([lb('tsunehiko-kamijo'), tm(20334)]), null);
+// a failing claim or Russian-name read leaves the older rules working, is named in the log, and is tried again; D1's statement limits hold on the way
+const third = await world(), lines = [];
+const limits = {maxBinds: 100, exprDepth: 100, compoundSelect: 5};
+const broken = async match => {
+  console.log = () => {}; console.warn = line => lines.push(String(line));
+  const onQuery = sql => { if (match.test(sql)) throw new Error("D1_ERROR: D1 DB is overloaded. Requests queued for too long. 'x'"); };
+  try { return await mergeDuplicatePeople({DB: d1Standin(third, {...limits, onQuery}), PERSON_AUTO_MERGE: 'on'}); } finally { console.log = log; console.warn = warn; }
+};
+const state = () => JSON.parse(rows(third, `SELECT summary_json FROM projection_run WHERE projection=${q(PERSON_DUPLICATE_PROJECTION)}`)[0].summary_json);
+const older = await broken(/n\.record_id IN \('person:tmdb_actor\/'|t\.term=j\.value$/);
+assert.deepEqual([older.state, older.failed], ['done', 0], JSON.stringify(older));
+assert.deepEqual([state().claimed, state().doneRun, state().partial], [false, null, true]);
+assert.ok(lines.some(line => line.includes('"stage":"claims"') && line.includes('overloaded') && !line.includes("'x'")), lines.join('\n'));
+assert.ok(lines.some(line => line.includes('"stage":"russian"')), lines.join('\n'));
+await assert.rejects(broken(/^SELECT programme_run_id/), error => error.step === 'setup');
+const again = await broken(/never matches/);
+assert.deepEqual([again.state, again.failed, again.left, state().claimed, state().doneRun], ['done', 0, 0, true, 'run1'], JSON.stringify(again));
+assert.equal(older.merged + again.merged, MERGED.length + CLAIMS.length);
 console.log('person duplicate russian name: ok');

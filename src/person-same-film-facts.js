@@ -6,6 +6,17 @@ import {PersonSearchIndex} from './person-search-index-access.js';
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {AUTO_NAME_MASK, ORIGINAL_NAME_MASK, MERGE_PERSON_CAP, NAMESAKE_PAGE, PERSON_NAMESAKE_CAP, russianFold, russianVariants} from './domain/canonical-person-membership.js';
 
+// The message of a failed run for the log: quoted values, ids of People and Films and URLs are removed (no personal data), then it is truncated.
+export const failureMessage = error => String(error?.message ?? error ?? '').replace(/'[^']*'|"[^"]*"|\b(?:person|film):[^\s,;)\]]+|https?:\/\/\S+/g, '?').slice(0, 200);
+// The Russian-name matches, or none with the error: a failed Russian read must not take the older rules down with it. No match only ever means fewer merges.
+export async function russianOrNone(db, ids) {
+  try { return {matches: await readRussianMatches(db, ids)}; }
+  catch (error) {
+    console.warn(JSON.stringify({event: 'person_russian_names_failed', stage: 'russian', message: failureMessage(error)}));
+    return {matches: [], error};
+  }
+}
+
 export const KEY_JOIN = "json_each(?) j JOIN person_record_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
 
 // The record ids whose own id carries one native key (the inverse of the native-key function).
@@ -41,7 +52,7 @@ const FILM_HOLDERS_SQL = "SELECT t.term AS term,t.person_id AS person_id FROM js
 // TMDB's own `original_name` of a member record (kind `original_name`, AIR-1013). The `original` of the search index is derived from the credit names and prefers a Cyrillic one, so it is only the fallback.
 const SOURCE_ORIGINALS = 'SELECT r.person_id AS person_id,a.value AS value ' + OF_RECORDS + " CROSS JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='original_name'";
 const CYRILLIC = /\p{Script=Cyrillic}/u;
-// -> {persons, dismissed, natives: Map(id -> Map(scheme -> Set(value))), heldElsewhere(ids, keys), filmHolders, russian}
+// -> {persons, dismissed, natives: Map(id -> Map(scheme -> Set(value))), heldElsewhere(ids, keys), filmHolders, russian, russianError}
 export async function readSameFilmFacts(db, ids) {
   const records = await pagedRows(db, ids, list => many(db, 'SELECT r.person_id AS person_id,r.record_id AS record_id ' + OF_RECORDS, [list]));
   const keyRows = await pagedRows(db, ids, list => many(db, 'SELECT r.person_id AS person_id,e.record_id AS record_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting ' + OF_RECORDS + ' CROSS JOIN person_record_external_id e ON e.record_id=r.record_id', [list]));
@@ -95,7 +106,8 @@ export async function readSameFilmFacts(db, ids) {
     for (const row of await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))', [JSON.stringify([...nativeKeys.keys()])])) hold(nativeKeys.get(row.record_id), row.person_id);
   }
   const heldElsewhere = (set, keys) => keys.some(key => [...(holders.get(key.scheme + '\n' + key.value) || [])].some(id => !set.includes(id)));
-  return {persons: [...persons.values()], dismissed: different.pairs, currentIds: different.ids, natives, heldElsewhere, filmHolders, russian: await readRussianMatches(db, ids)};
+  const russian = await russianOrNone(db, ids);
+  return {persons: [...persons.values()], dismissed: different.pairs, currentIds: different.ids, natives, heldElsewhere, filmHolders, russian: russian.matches, russianError: russian.error};
 }
 
 // Every Person credited on these Films, any role and any billing place: the ONE holder rule of the duplicate candidates, for the Admin read and the hourly merge alike.
