@@ -2823,6 +2823,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S6a: the owner editor UI (preview, explicit confirm, applied, replayed, typed refusals, stale, digest mismatch) driven over the real Admin write route and writers."
  },
+ "admin-person-owner-remove.mjs": {
+  "suite": "core",
+  "note": "AIR-1320: delete and edit of an owner Person name over the real command, writers, readers and search unit; a source name is never removed."
+ },
  "admin-person-merge-route.mjs": {
   "suite": "core",
   "note": "AIR-982 S6b-2: owner merge and undo over the real Admin write route: lossless merge-undo fixture on the route path, gates, typed refusals, partial-failure progress and retry on the original digest."

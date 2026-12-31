@@ -107,7 +107,7 @@ Identity, external ids, the role id and other records are not part of it: a link
 ## Not in this contract
 
 - The pure module has no route: the AIR-54 writer of its commands is removed (AIR-1032).
-- No canonical Person entity, no automatic dedupe, no id redirects, no alias delete or alias retype, and no bulk rename. `effect: add_alias` is the only way this contract adds a name without reviewing it. The canonical Person is the separate [AIR-44 read model](canonical-person.md), which reads the `roleLinks` this contract records as owner `same` decisions.
+- No canonical Person entity, no automatic dedupe, no id redirects, no alias delete or alias retype by this contract (the canonical card deletes and edits the owner's own names, [below](#deleting-and-editing-an-owner-name-air-1320)), and no bulk rename. `effect: add_alias` is the only way this contract adds a name without reviewing it. The canonical Person is the separate [AIR-44 read model](canonical-person.md), which reads the `roleLinks` this contract records as owner `same` decisions.
 - `people.json`, `titles.json` and `programme.json` are not rewritten by a name confirmation. The programme and watchlist reads overlay the stored owner name (`overlayOwnerPersonNames` in `src/sources.js`) and do not stamp a static Person dictionary. A later automatic value is held against an owner review, not applied.
 
 ## Automatic name sources (AIR-756, inert)
@@ -123,6 +123,20 @@ The automatic Person name path of [Catalog Enrichment](catalog-enrichment.md#per
 **Latest owner choice.** A name saved on the card (canonical owner fact) retires an older stored review name of the same Person: the Admin lists and queues (`AdminLiveReader`) show the card name whenever one exists, and the Person display read (`src/canonical-read-model.js`) keeps a stored review only when it is strictly newer than the owner dimension of that Person id. The stored entry is not rewritten; its aliases and history stay. `GET /api/programme` and `GET /api/watchlist` paint the canonical cast after the review overlay.
 
 **Admin page since [AIR-1112](https://trello.com/c/KZKCFOwU) ([ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 6 and 7).** Since [ADR 0296 amendment 2](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-2026-12-25-2-a-name-or-title-is-added-never-overwritten-in-place) the page sends `add_alias` («Добавить») and `prefer` («Сделать главным», and «Добавить» for a Person without a Russian name), each with one press that runs the preview and then the confirmation with its digest, on the Person card, reached from the [list without a Russian name](../api/admin.md#the-people-list-without-a-russian-name) or a search. A name that `prefer` replaces is kept as an owner alias of source `previous`. `reject`, `reverse` and `detach` stay server commands; the page does not offer them.
+
+## Deleting and editing an owner name ([AIR-1320](https://trello.com/c/Lkz1afgd))
+
+A name the owner wrote can be deleted (`remove_name`) or edited (`prefer` or `add_alias` with `replaces`) from the canonical card. A name a source holds is never deleted or edited.
+
+**What is the owner's.** The main name under owner authority; a variant the owner added; a name the owner had written that another one replaced. A name replaced by `prefer`, or an older owner localization, counts only while no source row or source alias holds the same text. The one rule is `ownerNameRemovable` (card flag `removable`), applied again by the command (`person_owner_name_not_own`). Values are compared folded (case, spacing, NFKC).
+
+**Delete.** All member records of the Person lose the owner rows of that text: the owner localization (`person_dimension`), the legacy alias and the record alias. Deleting the main name removes **every** owner localization of the Person, so an older one cannot take its place; an older different value stays listed as a replaced name. The shown name is then derived from the sources by the unchanged hierarchy, else the original. Source rows (`person_localization_source`) and source aliases are not touched.
+
+**Edit.** `replaces` takes the old owner text out the same way and writes `value` in its place: the main name stays main, a variant stays a variant, and the old text is not kept.
+
+**Write.** One `recordPersonState` batch on the carrier record (`retract`), with the holder pin, a revision for every touched record (at most 8, else `film_person_bounded`), the search unit and the stored name ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md)). A delete leaves no command mark: a repeated confirmation answers `person_owner_decision_stale` and writes nothing, and the card journal does not show it.
+
+**Limits.** A stored review of the retired snapshot route (`owner_review_entry`) is not changed; where one exists for the same record, reads that apply that overlay may show it again after the delete. A delete re-arms no enrichment: a Person with no source name stays `missing` until its next scheduled check.
 
 ## Platform name check (withdrawn)
 

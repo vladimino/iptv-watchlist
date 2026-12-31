@@ -103,6 +103,14 @@ export function originalName(aliases) {
 // The search and display alias list: the original, every stored alias and every accepted localization value, one entry per folded value, each keeping its
 // provenance of the first contributor (deterministic order). The preferred value is listed too, flagged `preferred`, so a search finds either spelling.
 export const foldName = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase('und').replace(/\s+/gu, ' ').trim();
+// AIR-1320. May the owner edit or delete this name (not the main one: the main owner name always may)? `contributors`: every stored row of one value, `{source, fact?}` (`fact` marks a localization row:
+// `owner` or `other`). A variant the owner added: yes. A name `prefer` replaced, or an owner localization: only when no source holds the value too. A source name is never the owner's to delete.
+export function ownerNameRemovable(contributors) {
+  const list = Array.isArray(contributors) ? contributors : [];
+  if (list.some(item => !item.fact && item.source === 'owner')) return true;
+  const owns = item => (item.fact ? item.fact === 'owner' : item.source === 'previous');
+  return list.some(owns) && list.every(item => owns(item) || (!item.fact && item.source === 'previous'));
+}
 export function projectAliases({aliases, facts, preferred}) {
   const items = [];
   for (const item of Array.isArray(aliases) ? aliases : []) if (item && typeof item.value === 'string' && item.value) items.push({value: item.value, kind: item.kind ?? 'name', source: item.source ?? null, language: item.language ?? null, type: item.type ?? null, recordId: item.recordId ?? null, observedAt: item.observedAt ?? null, accepted: false});
@@ -110,12 +118,15 @@ export function projectAliases({aliases, facts, preferred}) {
     if (!fact || typeof fact.value !== 'string' || !fact.value.trim()) continue;
     const tier = groupOfFact(fact);
     // An unverified value is searchable evidence, never a display name.
-    items.push({value: fact.value, kind: 'name', source: fact.source ?? null, language: tier ? 'ru' : null, type: tier ?? 'unverified', recordId: fact.recordId, observedAt: fact.observedAt ?? null, accepted: tier !== null});
+    items.push({value: fact.value, kind: 'name', source: fact.source ?? null, language: tier ? 'ru' : null, type: tier ?? 'unverified', recordId: fact.recordId, observedAt: fact.observedAt ?? null, accepted: tier !== null, fact: fact.authority === 'owner' ? 'owner' : 'other'});
   }
   items.sort((a, b) => byText(foldName(a.value), foldName(b.value)) || (a.accepted === b.accepted ? 0 : a.accepted ? -1 : 1) || byText(a.recordId || '', b.recordId || '') || byText(a.source || '', b.source || '') || byText(a.value, b.value));
   // The owner's mark of any contributor of a value survives the choice of the listed one.
   const marks = new Map();
   for (const item of items) if (item.source === 'owner' || item.source === 'previous') { const key = foldName(item.value); if (marks.get(key) !== 'owner') marks.set(key, item.source); }
+  // AIR-1320: what the owner may edit or delete, judged over every contributor of the value.
+  const contributors = new Map();
+  for (const item of items) { const key = foldName(item.value); contributors.set(key, [...(contributors.get(key) || []), item]); }
   // When the owner added a value, named the Person with it, or replaced it: the card's journal is derived from these stored times.
   const times = new Map();
   for (const item of items) {
@@ -132,7 +143,8 @@ export function projectAliases({aliases, facts, preferred}) {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const mark = marks.get(key);
-    out.push({...item, ...times.get(key), ...(mark && mark !== item.source ? {mark} : {}), preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
+    const {fact, ...listed} = item;
+    out.push({...listed, ...times.get(key), ...(mark && mark !== item.source ? {mark} : {}), ...(ownerNameRemovable(contributors.get(key)) ? {removable: true} : {}), preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
   }
   return out;
 }

@@ -238,6 +238,38 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   await Promise.all([first, second]);
 }
 
+// 7b. AIR-1320: the pencil and «×» stand on the owner's main name and variants only; «×» deletes, the pencil opens the field with the text and «Сохранить» replaces it
+{
+  const person = {personId: 'person:x/2', revision: 1, name: {value: 'тест', tier: 'owner'}, aliases: [{value: 'Мой вариант', source: 'owner', removable: true}, {value: 'Из TMDB', source: 'tmdb', accepted: true}]};
+  const html = api.adminPersonOwnerEditor(person, {phase: 'idle'});
+  assert.deepEqual([...html.matchAll(/data-owner-(?:edit|remove)="([^"]*)"/g)].map(match => match[1]), ['тест', 'тест', 'Мой вариант', 'Мой вариант']);
+  assert.doesNotMatch(api.adminPersonOwnerEditor({...person, name: {value: 'Из TMDB', tier: 'external'}, aliases: []}, {phase: 'idle'}), /data-owner-(edit|remove)=/);
+  const sent = [];
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.ownerPreview) sent.push(body.ownerPreview);
+    return {ok: true, status: 200, json: async () => ({ok: true, preview: {digest: 'd'}, result: {state: 'applied'}})};
+  };
+  const field = {value: ''}, saved = [];
+  const host = {querySelector: selector => (selector === '[data-owner-value]' ? field : null), addEventListener() {}};
+  const mount = api.adminPersonOwnerMount(host, person, {fetch, saved: (outcome, untouched, action, edited) => saved.push([action, edited])});
+  const press = attributes => mount.click({target: {closest: selector => (Object.keys(attributes).some(name => selector === '[' + name + ']') ? {getAttribute: name => attributes[name] ?? null} : null)}});
+  await press({'data-owner-remove': 'Мой вариант'});
+  assert.deepEqual(sent.at(-1), {action: 'remove_name', personId: 'person:x/2', revision: 1, value: 'Мой вариант'});
+  assert.equal(mount.state.result.state, 'removed');
+  for (const [old, action] of [['тест', 'prefer'], ['Мой вариант', 'add_alias']]) {
+    await press({'data-owner-edit': old});
+    assert.equal(mount.state.editing, old);
+    assert.match(api.adminPersonOwnerEditor(person, mount.state), />Сохранить<\/button>.*data-owner-act="cancel"/);
+    field.value = 'Новое';
+    await press({'data-owner-act': 'add'});
+    assert.deepEqual(sent.at(-1), {action, personId: 'person:x/2', revision: 1, value: 'Новое', replaces: old});
+    assert.equal(mount.state.editing, '');
+    field.value = '';
+  }
+  assert.deepEqual(saved, [['remove_name', false], ['prefer', true], ['add_alias', true]]);
+}
+
 // «Добавить» is off while the field is empty
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'idle'}), /data-owner-act="add" disabled>/);
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {value: 'Имя'}}), /data-owner-act="add">/);
@@ -277,7 +309,7 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /disabl
   const page = fs.readFileSync('public/admin.js', 'utf8');
   assert.match(page, /adminPersonOwnerMount\(host, detail\.person/);
   assert.match(page, /reload: \(\) => adminRender\(\)/);
-  assert.match(page, /saved: \(outcome, untouched, action\) => adminNameSaved\(/);
+  assert.match(page, /saved: \(outcome, untouched, action, edited\) => adminNameSaved\(/);
   for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
   assert.doesNotMatch(fs.readFileSync('src/admin/person-owner-client.js', 'utf8'), /setTimeout|setInterval|retry/i, 'the controller never retries a write');
 }

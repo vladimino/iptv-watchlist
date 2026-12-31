@@ -599,7 +599,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     'canonical-person-key.js': {tables: ['film_person_credit_record', 'person_key_claim', 'person_record', 'person_record_alias', 'person_record_external_id'], guard: 'revision'},
     'canonical-person-membership.js': {tables: ['person', 'person_key_claim', 'person_record', 'person_record_external_id', 'person_redirect'], guard: 'revision'},
     'canonical-person-shadow.js': {tables: ['film_person_credit_record', 'person_record', 'person_record_alias', 'person_redirect'], guard: 'revision'},
-    'canonical-person-state.js': {tables: ['localization_conflict', 'person_alias', 'person_dimension'], guard: 'revision'},
+    'canonical-person-state.js': {tables: ['localization_conflict', 'person_alias', 'person_dimension', 'person_record_alias'], guard: 'revision'},
     'film-admission-unified.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
     'film-admission.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
     // The discovery-order columns are written here. The live write is fenced by the discovery authority generation and the programme lease; the historical write requires a proven attribution. Neither holds the film compare-and-swap, so neither bumps canonical_revision. The merge statement is executed by mergeFilms, which bumps.

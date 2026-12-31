@@ -15,11 +15,11 @@ const MUTANTS=[
  // the fence and the gate
  ['the marker gate is skipped (person state)',"const gate=fenced.bindProducerFence(env,assertWritable(await readAuthority(env)));\n const db=database(env);\n if(!(await one(db,'SELECT 1 AS x FROM person WHERE id=?',[id])))","const gate=fenced.bindProducerFence(env,await readAuthority(env));\n const db=database(env);\n if(!(await one(db,'SELECT 1 AS x FROM person WHERE id=?',[id])))"],
  ['the marker gate is skipped (conflicts)',"const gate=fenced.bindProducerFence(env,assertWritable(await readAuthority(env)));\n const db=database(env);\n if(kind==='film'","const gate=fenced.bindProducerFence(env,await readAuthority(env));\n const db=database(env);\n if(kind==='film'"],
- ['the person-state batch carries no fence head',"const statements=fenced.head(gate,entities);\n for(const item of plan.statements)","const statements=[];\n for(const item of plan.statements)"],
+ ['the person-state batch carries no fence head',"const statements=fenced.head(gate,entities);\n let retracted=0;","const statements=[];\n let retracted=0;"],
  ['the conflict batch carries no fence head',"const statements=fenced.head(gate,entities);\n statements.push(kind==='film'","const statements=[];\n statements.push(kind==='film'"],
  ['the person-state write bumps no revision',"statements.push([fenced.BUMP,['person',id,at]]);","void 0;"],
  ['the conflict write bumps no revision',"statements.push([fenced.BUMP,[kind,id,at]]);","void 0;"],
- ['the person-state write proves no revision',"const entities=[{kind:'person',id,expected}];\n const statements=fenced.head(gate,entities);\n for(","const entities=[];\n const statements=fenced.head(gate,entities);\n for("],
+ ['the person-state write proves no revision',"const entities=[{kind:'person',id,expected},...others.map(item=>({kind:'person',id:fenced.personId(item.id),expected:fenced.revisionOf(item.expectedRevision)}))];","const entities=[];"],
  ['the person row is not required in the batch',"const statements=[[fenced.assertSql('EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]];","const statements=[];"],
  ['a redirected Film takes a conflict',"if(kind==='film'&&await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[id]))throw failed('film_person_redirect');",""],
  // never downgrade an owner or reviewed value
@@ -36,8 +36,8 @@ const MUTANTS=[
  ['the identity dimension is not replaced',"statements.push([\"DELETE FROM person_dimension WHERE person_id=? AND dimension<>'localization'\",[id]]);",""],
  ['an existing conflict is overwritten',"VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING';","VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at';"],
  // replay by content
- ['a replay is never recognised (person state)',"if(await personStateSatisfied(db,id,plan,stored))return","if(false)return"],
- ['every call counts as a replay (person state)',"if(await personStateSatisfied(db,id,plan,stored))return","if(true)return"],
+ ['a replay is never recognised (person state)',"if(!retract.length&&await personStateSatisfied(db,id,plan,stored))return","if(false)return"],
+ ['every call counts as a replay (person state)',"if(!retract.length&&await personStateSatisfied(db,id,plan,stored))return","if(true)return"],
  ['a replay ignores the stored conflicts',"for(const key of conflicts)if(!(await exists(","for(const key of [])if(!(await exists("],
  ['a replay ignores the stored localization row',"if(upsertOverwrites(stored,plan.localization)&&!same(stored,plan.localization))return false;","void stored;"],
  ['a replay of conflicts is never recognised',"if(rows.every(row=>have.has(row[0])))return","if(false)return"],

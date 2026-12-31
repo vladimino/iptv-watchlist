@@ -6,6 +6,7 @@ const ADMIN_OWNER_REFUSAL_TEXT = {
   person_preview_digest_invalid: 'Подтверждение повреждено. Повторите предпросмотр.',
   person_preview_digest_mismatch: 'Состояние изменилось после предпросмотра, подтверждение не принято. Ничего не записано. Повторите предпросмотр.',
   person_owner_decision_stale: 'Карточка уже изменилась после того, как ты её открыл. Ничего не записано. Перечитай карточку.',
+  person_owner_name_not_own: 'Это имя из источника: изменить или удалить его нельзя. Ничего не записано.',
   person_owner_already_effective: 'Это уже так: изменений нет, записывать нечего.',
   person_owner_decision_state: 'Действие не подходит к тому, что сейчас есть на карточке. Ничего не записано.',
   person_owner_no_record: 'У человека нет записей, к которым можно применить команду.',
@@ -35,6 +36,8 @@ const ADMIN_OWNER_RESULT_TEXT = {
   added: 'Вариант добавлен.',
   listed: 'Такой вариант уже есть.',
   current: 'Это уже главное имя.',
+  removed: 'Имя удалено.',
+  unchanged: 'Имя не изменено.',
 };
 function adminOwnerRefusalText(code) { return ADMIN_OWNER_REFUSAL_TEXT[code] || 'Не получилось. Ничего не записано.'; }
 const ADMIN_OWNER_UNKNOWN_TEXT = 'Нет ясного ответа: неизвестно, записалось ли имя. Сначала проверь.';
@@ -46,14 +49,20 @@ const ADMIN_NAME_SOURCE_TEXT = {owner: 'добавлен тобой', previous: 
 function adminPersonNameItems(person, extra = []) {
   const current = (person.name && person.name.value) || '';
   const items = (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || item.mark || item.source === 'owner' || item.source === 'previous' || /^ru/i.test(item.language || '')))
-    .map(item => ({value: item.value, mark: ADMIN_NAME_SOURCE_TEXT[item.mark || item.source]}));
+    .map(item => ({value: item.value, mark: ADMIN_NAME_SOURCE_TEXT[item.mark || item.source], removable: Boolean(item.removable)}));
   for (const value of extra) if (value !== current && !items.some(item => item.value === value)) items.push({value});
   return items;
+}
+// AIR-1320: the pencil and «×» of a name the owner wrote, as on the Film card.
+function adminNameTools(value, noun, lock) {
+  const text = adminEscape(value);
+  const pencil = typeof ADMIN_ICON_EDIT === 'string' ? ADMIN_ICON_EDIT : '';
+  return `<button type="button" class="pc-other-x" data-owner-edit="${text}" aria-label="Изменить ${noun} «${text}»" title="Изменить ${noun}"${lock}>${pencil}</button><button type="button" class="pc-other-x" data-owner-remove="${text}" aria-label="Удалить ${noun} «${text}»" title="Удалить ${noun}"${lock}><span aria-hidden="true">×</span></button>`;
 }
 // One list of names: the house on the main one is the heading, the outlined house on a row moves it there.
 function adminPersonNameRows(person, lock = '', extra = []) {
   const icon = typeof ADMIN_ICON_HOME === 'string' ? ADMIN_ICON_HOME : '';
-  return adminPersonNameItems(person, extra).map(item => `<li class="pc-other"><button type="button" class="fc-home" data-owner-variant="${adminEscape(item.value)}" aria-label="Сделать главным «${adminEscape(item.value)}»" title="Сделать главным"${lock}>${icon}</button><span class="fc-name">${adminEscape(item.value)}</span><small>${adminEscape(item.mark || '')}</small></li>`).join('');
+  return adminPersonNameItems(person, extra).map(item => `<li class="pc-other"><button type="button" class="fc-home" data-owner-variant="${adminEscape(item.value)}" aria-label="Сделать главным «${adminEscape(item.value)}»" title="Сделать главным"${lock}>${icon}</button><span class="fc-name">${adminEscape(item.value)}</span><small>${adminEscape(item.mark || '')}</small>${item.removable ? adminNameTools(item.value, 'вариант', lock) : ''}</li>`).join('');
 }
 // «Другие написания»: the spellings TMDB gave that are already on the card and are not in the list of names. Nothing is read on the press.
 function adminPersonSpellings(person) {
@@ -66,7 +75,7 @@ function adminPersonMainMark(named) {
   return named ? `<span class="fc-home is-main" role="img" aria-label="Главное имя" title="Главное имя">${typeof ADMIN_ICON_HOME_MAIN === 'string' ? ADMIN_ICON_HOME_MAIN : ''}</span>` : '<span class="fc-home"></span>';
 }
 
-// state: {phase: idle|busy|result|refused|unknown, result?, error?: {code}, draft?: {value}, extra?: [value], open?, spellings?}.
+// state: {phase: idle|busy|result|refused|unknown, result?, error?: {code}, draft?: {value}, extra?: [value], open?, spellings?, editing?: the name being edited}.
 function adminPersonOwnerEditor(person, state) {
   const st = state || {phase: 'idle'};
   const lock = st.phase === 'busy' ? ' disabled' : '';
@@ -80,13 +89,16 @@ function adminPersonOwnerEditor(person, state) {
   const rows = adminPersonNameRows(person, lock, st.extra);
   const main = (person.name && person.name.value) || '';
   // A Person without a Russian name shows the field at once; anyone else gets it on a press.
-  const open = st.open || !main;
+  const editing = st.editing || '';
+  const open = st.open || !main || Boolean(editing);
+  // The main name is edited and removed on its own line, only while it is the owner's.
+  const own = main && person.name.tier === 'owner' ? `<span class="fc-tools">${adminNameTools(main, 'имя', lock)}</span>` : '';
   const spellings = adminPersonSpellings(person);
   const toggle = spellings.length ? `<button type="button" class="pc-link" data-person-spellings aria-expanded="${Boolean(st.spellings)}">${st.spellings ? 'Скрыть другие написания' : 'Другие написания'}</button>` : '';
   const list = spellings.length ? `<ul class="fc-all pj-all" data-person-spellings-list${st.spellings ? '' : ' hidden'}>${spellings.map(item => `<li>${adminEscape(item)}</li>`).join('')}</ul>` : '';
   return `<section class="pj-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
-    + `<div class="fc-main">${adminPersonMainMark(Boolean(main))}<h2 id="admin-detail-title" tabindex="-1">${adminEscape(adminPersonHeading(person))}</h2></div>`
+    + `<div class="fc-main">${adminPersonMainMark(Boolean(main))}<h2 id="admin-detail-title" tabindex="-1">${adminEscape(adminPersonHeading(person))}</h2>${own}</div>`
     + `<ul class="fc-names" data-owner-variants${rows ? '' : ' hidden'}>${rows}</ul>`
-    + `<div class="fc-under"><button type="button" class="pc-link" data-owner-act="open"${open ? ' hidden' : ''}>+ Добавить имя</button><div class="pc-field fc-add"${open ? '' : ' hidden'}><input class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="${main ? 'Ещё одно имя' : 'Имя по-русски'}" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock || (String(value).trim() ? '' : ' disabled')}>Добавить</button></div>${toggle}</div>`
+    + `<div class="fc-under"><button type="button" class="pc-link" data-owner-act="open"${open ? ' hidden' : ''}>+ Добавить имя</button><div class="pc-field fc-add"${open ? '' : ' hidden'}><input class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" placeholder="${main ? 'Ещё одно имя' : 'Имя по-русски'}" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock || (String(value).trim() ? '' : ' disabled')}>${editing ? 'Сохранить' : 'Добавить'}</button>${editing ? `<button type="button" class="pc-link" data-owner-act="cancel"${lock}>Отмена</button>` : ''}</div>${toggle}</div>`
     + `${list}<div aria-live="polite">${panel}</div></section>`;
 }
