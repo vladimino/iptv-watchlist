@@ -13,6 +13,8 @@ import {fetchTmdbEnglishCredits,fetchTmdbTv} from './catalog-enrichment-sources.
 import {needsEnglishNames,withEnglishNames} from './domain/person-name-link.js';
 
 export const NAME_LINK_BACKLOG_PROJECTION='person_name_link_backlog';
+// The version of the matching rules (AIR-1311 added the contained name): a lap made or rested under another one starts again, once.
+export const NAME_LINK_BACKLOG_RULE=2;
 // There is NO cap on Films, TMDB requests or pairs of a run: a run goes on until the lap ends or a Cloudflare limit is near, and the next firing resumes from the cursor.
 // Workers Paid: 10,000 subrequests per invocation by default (a D1 query or batch and a fetch are one each), shared with the other work of the same firing, so 1,000 are left to it;
 // 15 minutes of wall time per cron firing, which is also the interval of this one, so a run stops at 14; a D1 value holds 2,000,000 bytes (the state row).
@@ -45,10 +47,10 @@ function short(text){
  for(let index=0;index<text.length;index+=1)hash=Math.imul(hash^text.charCodeAt(index),0x01000193)>>>0;
  return hash.toString(36);
 }
-const fresh=mode=>({mode,after:'',done:false,films:0,filmsFailed:0,tmdbCalls:0,counts:{merge:0,claim:0,different:0,refused:0,unresolved:0},seen:{found:[],missed:[],pairs:[]}});
+const fresh=mode=>({rule:NAME_LINK_BACKLOG_RULE,mode,after:'',done:false,films:0,filmsFailed:0,tmdbCalls:0,counts:{merge:0,claim:0,different:0,refused:0,unresolved:0},seen:{found:[],missed:[],pairs:[]}});
 async function readState(db,mode){
  const row=await one(db,'SELECT summary_json FROM projection_run WHERE projection=?',[NAME_LINK_BACKLOG_PROJECTION]);
- try{const value=JSON.parse(row?.summary_json??'null');if(value?.mode===mode&&typeof value.after==='string')return value;}catch{/* an unreadable state starts again */}
+ try{const value=JSON.parse(row?.summary_json??'null');if(value?.rule===NAME_LINK_BACKLOG_RULE&&value.mode===mode&&typeof value.after==='string')return value;}catch{/* an unreadable state starts again */}
  return fresh(mode);
 }
 // past the D1 value limit the oldest remembered People are forgotten, and a count may then repeat

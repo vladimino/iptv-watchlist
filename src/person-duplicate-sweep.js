@@ -13,6 +13,8 @@ import {readFilmPeople,readNamesakes,readSameFilmFacts} from './person-same-film
 import {evidenceDigest,judgeSameFilmName} from './domain/canonical-person-membership.js';
 
 export const PERSON_DUPLICATE_PROJECTION='person_duplicate_merge';
+// The version of the merge rules (AIR-1311 added one: a Person with no Film): a state judged under another one is judged again, once.
+export const PERSON_DUPLICATE_RULE=2;
 export const personAutoMergeOn=env=>env?.PERSON_AUTO_MERGE==='on';
 
 const RUN_SQL="SELECT programme_run_id AS id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'";
@@ -34,7 +36,7 @@ const writeState=(db,state)=>db.prepare('INSERT INTO projection_run (projection,
 // The writer's «I could not read or write» answers: they can hide a platform refusal and say nothing about the group, so it stays pending.
 const UNAVAILABLE_CODES=new Set(['canonical_person_schema','film_person_unavailable']);
 
-// The state is {run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
+// The state is {rule (PERSON_DUPLICATE_RULE), run (the programme run the groups were judged for), doneRun, pending (groups of ids still to merge), skip (groups the writer refused or failed on)}. A namesake or credit written after the
 // judgment is met after the next publication, and so is a skipped group.
 // -> {state: 'off'|'held'|'inactive'|'rested'|'done'|'stopped', films (judged by this call), merged, refused, failed, left}
 export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
@@ -45,7 +47,8 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
  if(!db||schema.verdict!=='ready'||schema.mode!=='canonical'||readyVerdict((await many(db,READY_SQL,[]))[0]).state!=='open')return {...out,state:'inactive'};
  const runId=(await one(db,RUN_SQL,[]))?.id??null;
  if(!runId)return {...out,state:'inactive'};
- const state=await readState(db);
+ const stored=await readState(db);
+ const state=stored.rule===PERSON_DUPLICATE_RULE?stored:{};
  const resumed=state.run===runId&&Array.isArray(state.pending)&&state.pending.length>0;
  if(!resumed&&state.doneRun===runId)return {...out,state:'rested'};
  const skip=new Set(resumed?state.skip||[]:[]);
@@ -63,7 +66,7 @@ export async function mergeDuplicatePeople(env,{now=Date.now()}={}){
   out.refused=groups.filter(group=>group.refused).length;
   pending=groups.filter(group=>!group.refused).map(group=>group.personIds);
  }
- const save=left=>writeState(db,{run:runId,doneRun:left.length?state.doneRun??null:runId,pending:left,skip:[...skip]});
+ const save=left=>writeState(db,{rule:PERSON_DUPLICATE_RULE,run:runId,doneRun:left.length?state.doneRun??null:runId,pending:left,skip:[...skip]});
  // stored before the first merge: after the platform's limit no further query can write anything
  if(pending.length&&!resumed)await save(pending);
  // groups met and not judged by the writer: still pending

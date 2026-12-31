@@ -184,8 +184,9 @@ const sharesTmdb = (left, right) => left.keys.some(key => key.scheme === 'tmdb_p
 
 // AIR-1310: the pure judgment of «one name and one shared Film». persons: [{id, names (preferred and original only, AUTO_NAME_MASK, never a crowded one), originals, films, keys: [{scheme, value}] (trusted, not rejected, native included), rejected: [{scheme, value}], split}];
 // `dismissed` holds the pairs the owner declared different ('a\u0000b', ids in order); `heldElsewhere(ids, keys)` answers whether a Person outside `ids` holds one of the bridge keys.
+// AIR-1311 (the owner's rule for a Person with no Film): `filmHolders` (Map name -> ids of the People of that name who have a Film) links a Person with no Film to the only such Person.
 // Two Persons are linked when they share a full normalized name and a Film. Every connected group is one verdict: eligible only when nothing in it needs a guess, else `refused` says why.
-export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false} = {}) {
+export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElsewhere = () => false, filmHolders = new Map()} = {}) {
   const list = [...persons].sort((a, b) => text(a.id, b.id));
   const shared = (left, right) => sorted(left).find(value => right.includes(value)) ?? null;
   const parent = new Map(list.map(item => [item.id, item.id]));
@@ -202,6 +203,22 @@ export function judgeSameFilmName({persons = [], dismissed = new Set(), heldElse
       linked.set(pair, {basis: 'co_credit', personIds: [held[a].id, held[b].id], name, filmId});
       parent.set(find(held[b].id), find(held[a].id));
     }
+  }
+  // the People each Person is linked to by one name and one Film
+  const partners = new Map();
+  for (const edge of linked.values()) for (const [a, b] of [edge.personIds, [...edge.personIds].reverse()]) partners.set(a, (partners.get(a) || new Set()).add(b));
+  const byId = new Map(list.map(item => [item.id, item]));
+  const join = (key, edge) => { linked.set(key, edge); const [a, b] = edge.personIds; parent.set(find(b), find(a)); };
+  for (const item of list) {
+    if (item.films.length || !item.names.length) continue;
+    const targets = new Set(item.names.flatMap(name => [...(filmHolders.get(name) || [])]));
+    if (targets.size !== 1) continue;
+    const target = byId.get([...targets][0]);
+    const name = target && sorted(item.names).find(value => target.names.includes(value));
+    // a target that is still to be joined with another Person of its own Films is taken first; this one follows by the next run
+    if (!name || [...(partners.get(target.id) || [])].some(id => byId.get(id).films.length)) continue;
+    const pair = [item.id, target.id].sort(text);
+    join(pair.join('\u0000'), {basis: 'co_credit', personIds: pair, name, filmId: null, filmless: item.id});
   }
   const edges = [...linked.values()];
   const groups = new Map();
