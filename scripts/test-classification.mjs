@@ -3185,6 +3185,9 @@ export const FILES={
  "film-prediction-submit-contract-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-submit-cost-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-task-ownership-lib.mjs": {
    "suite": "core"
   },

@@ -603,7 +603,7 @@ export async function executorCase({file,profileHash}){
    env.AI.run=model;
 
    // the tick starts one instance per bucket through the scheduled handler, and only in `on`
-   const created=[],workflow={create:async({id,params})=>{if(created.some(row=>row.id===id))throw new Error('instance.already_exists');created.push({id,params});}};
+   const created=[],workflow={create:async options=>{if(created.some(row=>row.id===options.id))throw new Error('instance.already_exists');created.push(options);}};
    env.PREDICTION_EXECUTOR_WORKFLOW=workflow;
    const at=Date.now()+2*3600000,ports=last=>({activity:async()=>({busy:false,stop:null,endedAt:null,...last})});
    assert.equal((await ensurePredictionExecutor({...env,PREDICTION_EXECUTOR:'shadow'},ports(),{now:at})).status,'off');
@@ -611,7 +611,7 @@ export async function executorCase({file,profileHash}){
    assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-60000).toISOString()}),{now:at})).status,'backoff');
    assert.equal((await ensurePredictionExecutor(env,ports({stop:'quota',endedAt:new Date(at-3600001).toISOString()}),{now:at})).status,'started');
    assert.equal((await ensurePredictionExecutor(env,ports(),{now:at+1})).status,'not_started','one start per bucket');
-   assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true}}]);
+   assert.deepEqual(created,[{id:'px-'+Math.floor(at/KICK_BUCKET_MS),params:{continuous:true},locationHint:'weur'}]);
    const worker=(await import(pathToFileURL(workerBundle().index).href)).default,pending=[];
    sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.status','idle','$.expiresAt',0)");
    const tick=async()=>{created.length=0;pending.length=0;await worker.scheduled({cron:'1-59/2 * * * *',scheduledTime:Date.now()},env,{waitUntil:work=>pending.push(work)});await Promise.allSettled(pending);return created.length;};
@@ -704,7 +704,7 @@ export async function executorCase({file,profileHash}){
    addFilms(23,24);
    const portion=await run({continuous:true,key:'instance-7'});
    assert.equal(portion.status,'done',JSON.stringify(portion));assert.ok(portion.results.length>0);
-   assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true}}]);
+   assert.deepEqual(created,[{id:'px-next-'+portion.runId,params:{continuous:true},locationHint:'weur'}]);
    delete env.PREDICTION_EXECUTOR_WORKFLOW;
 
    // ADR 0325: a run pinned to a Taste Profile that is no longer active commits nothing and holds nothing; the portion ends under its own reason, not as a storage fault

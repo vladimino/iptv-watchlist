@@ -392,8 +392,9 @@ export async function ensurePredictionExecutor(env,ports,{now=Date.now()}={}){
  return startInstance(env,'px-'+Math.floor(now/KICK_BUCKET_MS));
 }
 // The platform refuses a second instance of one id: that is the single start per bucket or per predecessor.
+// AIR-1294: an instance issues its D1 calls one after another, so it asks for a place next to the D1 primary (WEUR), as the catalog drain does (AIR-816). The hint is best effort and holds for the instance's life.
 async function startInstance(env,id){
- try{await env.PREDICTION_EXECUTOR_WORKFLOW.create({id,params:{continuous:true}});return {status:'started',id};}
+ try{await env.PREDICTION_EXECUTOR_WORKFLOW.create({id,params:{continuous:true},locationHint:'weur'});return {status:'started',id};}
  catch(error){console.log(JSON.stringify({event:'prediction_executor_not_started',id,name:String(error?.name||'Error')}));return {status:'not_started',id};}
 }
 
