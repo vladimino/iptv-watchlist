@@ -115,6 +115,8 @@ With `format: 'json'` (AIR-1282, E2) a replay takes any JSON object as the answe
 
 A submit refused with `profile_changed` (the Taste Profile was published during the portion) ends the portion with that reason; the next tick starts a portion under the new profile ([ADR 0325](../adr/0325-the-film-id-runner-keeps-only-the-profile-fence.md)).
 
+**Spend limit.** Search and model spend together is limited per calendar month (UTC): USD 50 for December 2026 and January 2027, the first two months of the spend ledger, then USD 20 from February 2027 ([ADR 0318 amendment](../adr/0318-the-worker-computes-predictions-on-workers-ai.md#amendment-of-2026-12-31-usd-50-also-in-january)). At the limit the run pauses with `spend_limit`.
+
 ```mermaid
 flowchart LR
   I[Workflow instance] --> G{PREDICTION_EXECUTOR, pause, spend limit}

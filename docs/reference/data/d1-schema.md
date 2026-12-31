@@ -1488,9 +1488,9 @@ Index `airing_press_by_end` `(end_ms)` serves the live answers. There is no fore
 
 Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` lets a new request for the same airing and movie find an intent with `film_added = 1` and no press, and keep it.
 
-## Stored Person names (migration 0126, not applied)
+## Stored Person names (migration 0126, applied 31 Dec 2026)
 
-[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. `person_display_name` is a projection of the shared name policy, never an authority.
+[`migrations/0126_person_display_name.sql`](../../../migrations/0126_person_display_name.sql) ([ADR 0334](../../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md), [runbook](../../runbooks/person-display-name.md)) follows a complete version 125 and adds one STRICT table and 12 triggers, no row. Applied on 31 December 2026 ([evidence](../../evidence/d1-migration/air-1319-0126-apply-2026-12-31.md)); read the live version for the present state. `person_display_name` is a projection of the shared name policy, never an authority.
 
 | Column | Meaning |
 | --- | --- |

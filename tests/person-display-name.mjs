@@ -15,7 +15,7 @@ import * as Store from '../src/canonical-person-store.js';
 import {PERSON_NAME_RULES_VERSION, PERSON_STORED_NAMES_SQL, many, readPersonNameRows} from '../src/film-person-authority.js';
 import {personNameRowOf} from '../src/person-search-index-writer.js';
 import {canonicalCreditName} from '../src/domain/canonical-person-read-model.js';
-import {backfill, compare, parseArgs, CONFIRMATION} from '../scripts/person-display-name.mjs';
+import {backfill, compare, parseArgs, CONFIRMATION, CURRENT_GENERATION_SQL, SHOW_PAGE, SHOW_PAGE_SQL, FILM_CHUNK, FILM_ACTORS_SQL, MISSING_OF_SQL, PERSONS_PAGE_SQL} from '../scripts/person-display-name.mjs';
 import {assertStoredNames, nameReport} from './support/person-display-name-check.mjs';
 
 const AT = '2026-12-05T10:00:00.000Z', AT2 = '2026-12-06T10:00:00.000Z';
@@ -171,6 +171,52 @@ const rows = file => new Set(sql(file, 'SELECT person_id FROM person_display_nam
   assert.throws(() => parseArgs(['backfill', '--apply']), /confirm/);
   assert.equal(parseArgs(['backfill', '--apply', '--confirm', CONFIRMATION]).options.apply, true);
   assert.equal(parseArgs(['backfill']).options.apply, false);
+}
+
+// ---- 5b. the selection: bounded indexed pieces, the current generation's actors first ----
+{
+  const file = world(chain);
+  await seed(file);
+  exec(file, 'DELETE FROM person_display_name');
+  const db = d1Standin(file);
+  const writeBatch = statements => db.batch(statements.map(([text, params]) => db.prepare(text).bind(...params)));
+  const plan = async (text, params) => (await many(db, 'EXPLAIN QUERY PLAN ' + text, params)).map(row => row.detail).join('\n');
+  const plans = {
+    generation: await plan(CURRENT_GENERATION_SQL, []),
+    shows: await plan(SHOW_PAGE_SQL, ['run', 0, 0, SHOW_PAGE]),
+    actors: await plan(FILM_ACTORS_SQL, ['["film"]']),
+    persons: await plan(PERSONS_PAGE_SQL, ['', 100]),
+    missing: await plan(MISSING_OF_SQL, ['["person"]']),
+  };
+  assert.match(plans.shows, /SEARCH s USING INDEX published_epg_show_by_generation \(programme_run_id=\? AND start_ms>\?\)/);
+  assert.match(plans.actors, /SEARCH c USING .*INDEX .*\(film_id=\? AND /);
+  for (const [name, detail] of Object.entries(plans)) {
+    assert.doesNotMatch(detail, /SCAN (published_epg|s\b|c\b|r\b|n\b|person)/, name + ': ' + detail);
+    if (name !== 'missing') assert.doesNotMatch(detail, /TEMP B-TREE FOR ORDER BY/, name);
+  }
+
+  // Films of the current generation over more than one show page and one film chunk; an older generation is not read.
+  const actor = (await many(db, "SELECT c.film_id AS film, r.person_id AS id FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.role='actor' ORDER BY r.person_id DESC LIMIT 1", []))[0];
+  assert.ok(actor, 'the seed has an actor credit');
+  const show = (run, film, n) => `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,canonical_film_id) VALUES ('${run}','f${n}','ch1',${Math.floor(n / 3)},'${film}');`;
+  const filler = Array.from({length: SHOW_PAGE + 2 * FILM_CHUNK}, (_, n) => show('current', 'film:none' + String(n % (2 * FILM_CHUNK)).padStart(4, '0'), n)).join('\n');
+  exec(file, `PRAGMA foreign_keys=OFF;
+INSERT OR REPLACE INTO published_epg_authority (id,mode,cutover,programme_run_id,generation,watchlist_generation) VALUES (1,'d1','open','current',1,1);
+${filler}
+${show('current', actor.film, SHOW_PAGE * 2)}`);
+  const order = [];
+  const capture = statements => { order.push(...statements.at(-1)[1]); return writeBatch(statements); };
+  const pauses = [];
+  const first = await backfill(db, capture, {apply: true, limit: 1, pause: 7, sleep: async ms => { pauses.push(ms); }});
+  assert.deepEqual([first.programmeActors, first.written], [1, 1]);
+  const cast = (await many(db, "SELECT r.person_id AS id FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.role='actor' AND c.film_id=?", [actor.film])).map(row => row.id).sort();
+  assert.deepEqual([...rows(file).keys()], [cast[0]], 'the programme actor is written first');
+  assert.ok(pauses.length >= 6 && pauses.every(ms => ms === 7), 'a pause before every piece');
+  exec(file, "DELETE FROM person_display_name; UPDATE published_epg_show SET programme_run_id='older' WHERE canonical_film_id='" + actor.film + "'");
+  const older = await backfill(db, writeBatch, {apply: true, pause: 0});
+  assert.deepEqual([older.programmeActors, older.written, older.complete], [0, 4, true]);
+  assert.equal(parseArgs(['backfill', '--pause', '0']).options.pause, 0);
+  assert.throws(() => parseArgs(['backfill', '--page', '0']), /usage/);
 }
 
 // ---- 6. rules version ----
