@@ -264,7 +264,7 @@ const unavailable=error=>error.code==='prediction_domain_unavailable';
  const read=await routeRead({DB:v8,BUCKET:bucket},'enrichment/profile/current.json');
  assert.equal(read.handled,true);
  assert.equal(read.value,null);
- v8.sql('DROP TABLE prediction_queue');
+ v8.sql('DROP TABLE prediction_lineage');
  await assert.rejects(routeRead({DB:v8,BUCKET:bucket},'enrichment/profile/current.json'),unavailable);
  assert.deepEqual(JSON.parse(bucket.objects.get('enrichment/prediction-queue.json').text).pending,['r2']);
 }

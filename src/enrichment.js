@@ -3716,6 +3716,13 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    return json({exportedAt:new Date().toISOString(),group,records});
   }catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
+  // AIR-893: the relational film predictions live in D1 (ADR 0245), not in R2 objects. Only a D1 prediction domain answers; the local stand-in has none.
+  if(group==='predictions'){
+   const served=typeof PredictionD1!=='undefined'&&typeof FilmPredictionExport!=='undefined'&&await PredictionD1.servesD1(env);
+   const page=served?await FilmPredictionExport.exportFilmPredictions(env.DB,{cursor:url.searchParams.get('cursor')||null,limit:24}):{records:[],nextCursor:null};
+   if(page.invalidCursor)return json({error:'Invalid export group or cursor'},400);
+   return json({exportedAt:new Date().toISOString(),group,records:page.records,nextCursor:page.nextCursor});
+  }
   const prefixes={films:'enrichment/films/',sources:'enrichment/sources/',profiles:'enrichment/profile/versions/',runs:'enrichment/runs/'},prefix=prefixes[group],cursor=url.searchParams.get('cursor')||undefined;
   if(!prefix||cursor&&cursor.length>4000)return json({error:'Invalid export group or cursor'},400);
   // AIR-893 (ADR 0245 section 11): the mutable R2 copies of Predictions are retired and may be stale. While D1 serves the domain, runs come from D1 and films list only the immutable objects.

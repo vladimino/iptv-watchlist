@@ -71,7 +71,7 @@ const PROFILE_KEY='enrichment/profile/current.json';
 const RUNNER_KEY='enrichment/runner-lease.json';
 const WRITER_KEY='enrichment/writer-lease.json';
 const LATEST_KEY='enrichment/latest-run.json';
-const TABLES=['prediction_domain_authority','prediction_domain_cas','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage','prediction_queue','prediction_lease','prediction_run','prediction_domain_intent'];
+const TABLES=['prediction_domain_authority','prediction_domain_cas','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage','prediction_lease','prediction_run','prediction_domain_intent'];
 const encoder=new TextEncoder();
 
 // AIR-417. `guard` names which budget refused (queue_chars, index_limit, statement_bytes, bind_limit, history_limit, mirror_list).
