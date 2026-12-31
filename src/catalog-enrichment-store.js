@@ -343,7 +343,9 @@ export async function catchupMarkedPreference(env){
  }catch{return false;}
 }
 // Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness, AND the active-control
-// predicate in the SAME statement: a pause between a caller's read and the batch writes nothing. An owner operation (D6): nothing in the runtime calls it.
+// predicate in the SAME statement: a pause between a caller's read and the batch writes nothing. Nothing calls it since AIR-822 removed the D6 operator, so no
+// pass can be opened in production. The catch-up code here is an inert leftover, together with discovery_transfer.origin/origin_batches, held, universal_enabled and the Film scope rows. Exit condition: once the membership
+// retirement migration is applied and accepted, one follow-up code change and its own numbered migration remove them.
 // `predecessor` binds the open to the state the owner approved: `{state:'absent'}` (the first pass) or `{state:'closed',pass,revision}` (a deliberate reopen of exactly that closed pass). The durable row proves the rest:
 // a row that is no longer the predecessor is either the approved opening already done (`already_applied`, nothing written, natural progress or closure included) or something else (`predecessor_mismatch`, nothing written).
 // Without a predecessor the legacy shape stays (`already_open` for an open row). A failed readback is never a safe retry: a changed row is `opened`/`reopened`, an unchanged row is a proven `rejected`, anything else is `uncertain`.
