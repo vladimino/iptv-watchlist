@@ -11,6 +11,8 @@ import {duplicatesWorld} from './support/person-duplicates-fixture.mjs';
 import {mutateFilm, mutatePerson} from '../src/canonical-mutations.js';
 import {readAdminLivePersonDuplicates} from '../src/admin-live-reader.js';
 import {advanceNameLinkBacklog, failureMessage} from '../src/person-name-link-backlog.js';
+import {mergeDuplicatePeople} from '../src/person-duplicate-sweep.js';
+import {twoRulesWorld} from './support/person-two-rules-fixture.mjs';
 
 const AT = '2026-12-22T10:00:00.000Z';
 const chain = migrated();
@@ -54,6 +56,9 @@ try {
       assert.equal(out.state, 'done', scheme + ' ' + mode);
     }
   }
+  // AIR-1311: the hourly merge with the no-Film rule, its reads and the writer's proof
+  const merged = await mergeDuplicatePeople({DB: d1Standin(await twoRulesWorld(), hooks), PERSON_AUTO_MERGE: 'on'});
+  assert.ok(merged.merged >= 1, JSON.stringify(merged));
 } finally { console.log = log; }
 const duplicates = await readAdminLivePersonDuplicates({DB: d1Standin(await duplicatesWorld(), hooks)});
 assert.ok(duplicates.pairs.length, 'the duplicates queue read its facts');
@@ -63,7 +68,9 @@ const statements = [...seen].filter(text => !/^\s*PRAGMA/i.test(text));
 for (const [what, part] of [['the backlog credits', 'AS unlinked FROM json_each'], ['the TMDB ids of the namesakes', 'SELECT r.person_id AS person_id,e.value AS value FROM json_each'],
   ['the TV anchor', "scheme='tmdb_tv' AND trusted=1"], ['the holders of a TMDB id', 'SELECT e.value,r.person_id FROM person_record_external_id'],
   ['the dismissals read', 'CROSS JOIN person_duplicate_dismissal'], ['the dismissal guard of the merge', 'FROM person_duplicate_dismissal d JOIN json_each'],
-  ['the TMDB id guard of the merge', "AND scheme='tmdb_person' AND trusted=1 AND conflicting=0 AND value<>"], ['the duplicate facts', 'e.conflicting AS conflicting FROM json_each']]) {
+  ['the TMDB id guard of the merge', "AND scheme='tmdb_person' AND trusted=1 AND conflicting=0 AND value<>"], ['the duplicate facts', 'e.conflicting AS conflicting FROM json_each'],
+  ['the holders of a name who have a Film', 'CROSS JOIN person_search_term t ON'],
+  ['the no-Film guard of the merge', 'NOT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id='], ['the one-holder guard of the merge', 'COUNT(DISTINCT t.person_id) FROM person_search_term']]) {
   assert.ok(statements.some(text => text.includes(part)), 'captured: ' + what);
 }
 

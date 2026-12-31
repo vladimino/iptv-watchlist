@@ -2873,6 +2873,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1310: the hourly merge of People with one full name and one shared Film (off and paused read nothing, refusals stay manual, undo is never repeated, the writer proves it again, bounded and resumable), and the preview in «Возможные дубли»."
  },
+ "person-duplicate-two-rules.mjs": {
+  "suite": "core",
+  "note": "AIR-1311: the two further merge rules on the owner's cases (a contained name in the name link; no Film beside the one namesake with Films in the hourly merge), their refusals, undo, the writer's own proof and the rerun."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
