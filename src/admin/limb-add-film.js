@@ -40,8 +40,7 @@ async function addFilmStoredRefusal(env,tmdbId){
  const unavailable=await addFilmUnavailable(env);
  if(unavailable)return unavailable;
  // By the identity index; any row that is not current is an exclusion this action does not revert.
- const stored=await addFilmRows(env,"SELECT state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=?",[tmdbId]);
- if(stored.some(row=>row.state!=='current'))return 'film_excluded';
+ if(await FilmAdmissionUnified.excludedTmdbMovie(env,tmdbId))return 'film_excluded';
  if(await FilmAdmissionUnified.retiredTmdbMovie(env,tmdbId))return 'tmdb_retired';
  return ownerPolicyExcludedTmdb(tmdbId)?'policy_excluded':null;
 }

@@ -152,3 +152,11 @@ This record applies and implements nothing. Migration numbers are owner-assigned
 ## Follow-ups
 
 Schema, domain, consumer and Events deliveries; reference and architecture documentation with each.
+
+## Amendment 1 (2027-01-01): the owner's exclusion applies to an import
+
+**Status:** Accepted (owner), 2027-01-01. **Approval source:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2700#issuecomment-8290400560). Selected: «Отклонять» — the film is not created and not added to the list; it is visible as refused in the import event; the owner's exclusion applies everywhere.
+
+Section 6 refuses a movie that the owner has excluded from the catalogue: its TMDB id is on the excluded list, or its movie Discovery admission row is not current. The refusal is `policy_excluded`, and it holds for an import step or run and for the owner's match of an unresolved item with a TMDB movie. The admission row predicate is the one of [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) decision 4.
+
+It governs admission only. A Film that the catalogue already holds under that id is resolved and added as before; nothing existing is removed or hidden.

@@ -1,6 +1,8 @@
 // AIR-1260 (ADR 0321 decisions 6 and 7): /api/collections, the collection_* reads and admin actions of /mcp/site and the bounded import, through the built Worker on the real migration chain.
 // Offline scratch sqlite; TMDB is answered here. No network or production.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import {loadBundle,Probe,TEAM,AUD,ADMIN_AUD,OWNER,SITE} from './get-write-audit-lib.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -8,8 +10,10 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import * as Store from '../src/collections-store.js';
-import {runImportStep,runImportRun,startImport,importReport,IMPORT_STEP_ADMISSIONS,IMPORT_ADMISSION_QUERIES,IMPORT_ITEM_QUERIES,IMPORT_RUN_QUERY_BUDGET} from '../src/collections-import.js';
+import {runImportStep,runImportRun,startImport,importReport,matchImportItem,IMPORT_STEP_ADMISSIONS,IMPORT_ADMISSION_QUERIES,IMPORT_ITEM_QUERIES,IMPORT_RUN_QUERY_BUDGET} from '../src/collections-import.js';
 
+// The owner's exclusion list is a global of the built Worker; the direct imports of src need it too.
+vm.runInThisContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'));
 const T='2026-12-01T00:00:00.000Z';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -377,5 +381,23 @@ const act=async(action,args)=>good(await go(action,await confirm(action,args)));
  // Exclusions past the bound are refused, never cut.
  exec(f,`PRAGMA foreign_keys=OFF;WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${Store.MEMBERSHIP_ROW_MAX+1}) INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) SELECT 'film:x'||i,'site','${T}' FROM n;`);
  await assert.rejects(Store.readExclusions(on),error=>error.code==='collections_too_large');
+}
+// ---- the owner's exclusions refuse an import and a match (ADR 0321, amendment 2027-01-01); a Film the catalogue already holds is still added ----
+{
+ const f=world(),db=d1Standin(f),on={DB:db},reads=[],readMovie=async(_,tmdb)=>{reads.push(tmdb);return movie(tmdb);};
+ const row=(tmdb,state)=>`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_${tmdb}','${tmdb}','movie','tmdb:${tmdb}',1,'${state}','{}');`;
+ // 24970 is on the owner's list and held by film:d; 700 has a superseded admission row.
+ exec(f,film('d','24970',2003)+row('700','superseded')+row('701','current'));
+ await Store.createCollection(on,{id:'collection:x',name:'X'});
+ await startImport(on,{importKey:'x1',collectionId:'collection:x',source,items:[{itemKey:'1',tmdbId:'450202'},{itemKey:'2',tmdbId:'700'},{itemKey:'3',tmdbId:'24970'},{itemKey:'4',tmdbId:'701'}]});
+ await runImportRun(on,{importKey:'x1'},{readMovie,expiresAt:Date.now()+3600000});
+ const done=await importReport(on,{importKey:'x1'});
+ assert.deepEqual(done.items.map(item=>[item.outcome,item.reason]),[['refused','policy_excluded'],['refused','policy_excluded'],['added',null],['added',null]]);
+ assert.deepEqual(reads,['701'],'an excluded movie is not even read');
+ for(const itemKey of ['1','2']){
+  const matched=await matchImportItem(on,{importKey:'x1',itemKey,tmdbId:itemKey==='1'?'700':'450202'},{readMovie});
+  assert.deepEqual([matched.changed,matched.outcome,matched.reason],[false,'refused','policy_excluded']);
+ }
+ assert.equal(Number(sql(f,"SELECT COUNT(*) AS n FROM film_external_id WHERE scheme='tmdb' AND value IN ('450202','700')")[0].n),0);
 }
 console.log('collections-api: ok');
