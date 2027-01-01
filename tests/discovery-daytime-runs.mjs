@@ -100,6 +100,7 @@ for(const reason of ['complete','backlog_empty']){
  const outcome=await hourly();
  assert.equal(outcome.started,true,reason+' '+JSON.stringify(outcome));
  assert.deepEqual(created.map(item=>item.id),['discovery_'+compact+'_'+next]);
+ assert.deepEqual(json(created[0].params),{programmeRunId:RUN,series:next,quietMs:90000},'a series the hourly tick opens for due work waits before its first chunk');
  const continuation=(await read('Continuation')).record,workflow=(await read('Workflow')).record;
  assert.deepEqual([continuation.stage,continuation.reason,continuation.programmeRunId,continuation.remainingChunks],['paused','due_work',RUN,12]);
  assert.equal(workflow.phase,'running');
@@ -140,9 +141,26 @@ db.sql("UPDATE discovery_status SET payload_json="+text(JSON.stringify({programm
 await drained();
 assert.equal((await hourly()).started,true);
 await bucket.put('programme.json',JSON.stringify(programme));
-const chunk=await call("advanceDiscovery(__env,{caller:'internal',chunkBudgetMs:300000})");
+// AIR-1323: the instance of that series sleeps before its first chunk, while the hourly tick reads D1; the search starts only after the sleep.
+const workflowSteps=async params=>{
+ const names=[];
+ const step={async do(name,fn){names.push(name);return fn();},async sleep(name,ms){names.push(name+':'+ms+':'+searched.length);},async sleepUntil(name){names.push(name);}};
+ context.__step=step;
+ const result=await call('runDiscoveryWorkflow(__env,'+JSON.stringify(params)+',__step)');
+ return {names,result};
+};
+const searchedBefore=searched.length;
+const firstRun=await workflowSteps(created[0].params);
+assert.equal(firstRun.names[0],'tick-quiet:90000:'+searchedBefore,JSON.stringify(firstRun.names));
+assert.equal(firstRun.names.filter(name=>name.startsWith('tick-quiet')).length,1);
+assert.ok(firstRun.names.some(name=>name.startsWith('chunk-')));
+assert.deepEqual([firstRun.result.reason,firstRun.result.chunks],['complete',1],JSON.stringify(firstRun));
+// Without the payload field (every other start) there is no sleep and the numbered step names are the same.
+await persist('Workflow',{...(await read('Workflow')).record,phase:'running',reason:'started'});
+const otherRun=await workflowSteps({programmeRunId:RUN,series:created[0].params.series});
+assert.deepEqual(otherRun.names,['owner-0','recovery-bound-1','plan-2','stop-3'],JSON.stringify(otherRun));
 const status=json(await run("loadJSON(__env,'epg/discovery-status.json')"));
-assert.equal(chunk.checked,1,JSON.stringify(chunk));
+assert.equal(status.checked,1,JSON.stringify(status));
 assert.ok(searched.length>0);
 assert.equal(status.dayPass,true);
 assert.equal(status.replayLapAt,finishedLap,'no second replay lap');

@@ -8,6 +8,10 @@ const DISCOVERY_WORKFLOW_CHUNK_LIMIT=20;
 const DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS=300000;
 // ADR 0317: after a chunk gave way to an owner answer, the next one starts only after the waiting answer has taken the lease.
 const DISCOVERY_WORKFLOW_OWNER_PAUSE_MS=15000;
+// AIR-1323: a series the hourly tick opens for due work waits this long before its first step of work. The tick creates it at its start and then reads D1 heavily for
+// about a minute (hourly report, Monitor, queue census, catalogue summary); a first chunk beside those reads was refused as «database is overloaded». 90 s covers that
+// minute, D1's 10 s window behind it and some slack. Carried in the instance's payload, so every other start (EPG publication, watchlist wake, recovery, successor) has none.
+const DISCOVERY_WORKFLOW_TICK_QUIET_MS=90000;
 const DISCOVERY_WORKFLOW_STALL_LIMIT=3;
 const DISCOVERY_WORKFLOW_WRITE_LIMIT=3;
 const DISCOVERY_WORKFLOW_STEP_CAP=160;
@@ -942,7 +946,7 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
   if(!(state.record?.programmeRunId===programmeRunId&&state.record.instanceId===instanceId))return {started:false,reason:'write_conflict',programmeRunId,instanceId:state.record?.instanceId||instanceId,series:state.record?.series??series};
  }
  try{
-  await binding.create({id:instanceId,params:{programmeRunId,series}});
+  await binding.create({id:instanceId,params:{programmeRunId,series,...(options.quietMs?{quietMs:options.quietMs}:{})}});
   await settleWorkflowIfOwner(env,instanceId,{phase:'running',reason:'started',programmeRunId,series,recovery:runningRecovery(recovery),waitingUntil:null});
   return {started:true,attached:false,reason:'started',programmeRunId,instanceId,series};
  }catch(error){
@@ -1152,7 +1156,7 @@ async function rearmDueDiscovery(env,programmeRunId,now){
   const series=(Number.isInteger(record.series)?record.series:0)+1;
   // The useful-work clock of the drained series is hours old by design; the Monitor must not judge the new series by it.
   const {lastUsefulProgressAt,usefulProgressTrackedSince,...previous}=record;
-  return await createWorkflowInstance(env,programmeRunId,series,discoveryInstanceId(programmeRunId,series),state.etag,null,previous);
+  return await createWorkflowInstance(env,programmeRunId,series,discoveryInstanceId(programmeRunId,series),state.etag,null,previous,{quietMs:DISCOVERY_WORKFLOW_TICK_QUIET_MS});
  }catch(error){
   try{console.log(JSON.stringify({event:'discovery_due_check_failed',code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error)}));}catch{}
   return null;
@@ -1618,6 +1622,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  const ownId=discoveryInstanceId(pinned,series);
  const requested=payload?.chunkLimit;
  const chunkLimit=Number.isInteger(requested)&&requested>=1&&requested<=DISCOVERY_WORKFLOW_CHUNK_LIMIT?requested:DISCOVERY_WORKFLOW_CHUNK_LIMIT;
+ const quietMs=Number.isInteger(payload?.quietMs)&&payload.quietMs>0?Math.min(payload.quietMs,DISCOVERY_WORKFLOW_TICK_QUIET_MS):0;
  let chunks=0,stalls=0,uncertainWrites=0,steps=0;
  const stepName=prefix=>prefix+'-'+(steps++);
  const doStep=async(prefix,fn)=>{
@@ -1707,6 +1712,8 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     }));
     if(versionStep&&versionStep.__counted===1)tally.total+=Number(versionStep.spent)||0;
    }
+   // AIR-1323: a fixed name outside the numbered sequence, decided by the immutable payload only, so a replay takes the same steps.
+   if(quietMs)await step.sleep('tick-quiet',quietMs);
    for(;;){
     // AIR-1157 (ADR 0303): a step boundary. A paused Discovery sleeps here and then continues with the same ownership checks.
     if(typeof BackgroundPause!=='undefined'&&!await BackgroundPause.parkWhileHeld(rawEnv,'discovery',step,parks,{instanceId:ownId}))return {stopped:true,reason:'background_paused',chunks,instanceId:ownId};
