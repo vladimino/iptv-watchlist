@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2027-01-01 (Europe/Madrid; accepted as written)  
 **Recorded at:** 2027-01-01  
-**Approval source:** APPROVAL_LINK  
+**Approval source:** [PR 2704 comment](https://github.com/vladimino/iptv-watchlist/pull/2704#issuecomment-8291576814)  
 **Related work:** [AIR-1326](https://trello.com/c/PJHa49zI)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -39,7 +39,7 @@ No migration and no data change on deploy. Reverting the code keeps admitted Fil
 
 ## Evidence
 
-- **Original decision:** APPROVAL_LINK
+- **Original decision:** [PR 2704 comment](https://github.com/vladimino/iptv-watchlist/pull/2704#issuecomment-8291576814)
 - **Implementation:** the pull request that adds this file; `tests/film-admit-mcp.mjs`
 - **Dated verification:** not recorded
 - **Uncertainty:** production cost per admitted film is not measured
