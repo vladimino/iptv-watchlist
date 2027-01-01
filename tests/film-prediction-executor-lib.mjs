@@ -21,7 +21,7 @@ const page=body=>new Response('<html><head><script>var x="<p>no</p>"</script></h
 // Arms A-D: the queries, the sharing of searches, the access types, and no public score in any final model input.
 async function armCases({env,run,prompts,predicted,count}){
  const saved={ai:env.AI,fetch:globalThis.fetch},limits=[],queries=[],inputs=[],asked=[];
- const aspects=observed=>Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,key==='humor'?['not_applicable','own']:observed||key!=='action'?['The crew opens the vault with a tide table. '+planted,1]:['Guessed scene','own']]));
+ const aspects=observed=>Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,key==='humor'?['not_applicable','own']:observed||key!=='action'?['The crew opens the vault with a tide table. '+planted,1,QUOTE]:['Guessed scene','own']]));
  let complete=false,found=true,film=null;
  env.AI={
   websearch:async({query,limit})=>{
@@ -32,7 +32,7 @@ async function armCases({env,run,prompts,predicted,count}){
    return Response.json({items:[
     {url:'https://review-one.example.org/'+n,title:about+' | IMDb',description:'The crew plans a heist. '+planted},
     {url:'https://www.imdb.com/title/tt1/',title:about,description:'Cast list of the film.'},
-    {url:'https://paywalled.example.net/a',title:about,description:'An excerpt only.'}],metadata:{}});},
+    {url:'https://paywalled.example.net/a',title:about+' review',description:'An excerpt only.'}],metadata:{}});},
   run:async(model,input)=>{
    inputs.push(input.messages);
    const extraction=input.messages[0].content.startsWith('Извлеки');
@@ -99,7 +99,7 @@ async function armCases({env,run,prompts,predicted,count}){
    if(!input.messages[0].content.startsWith('Извлеки'))return out;
    const facts=JSON.parse(out.response);
    facts.execution=Object.fromEntries(Object.entries(GENERAL_DIMENSIONS).map(([key,values])=>[key,[values[0],1,QUOTE]]));
-   facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
+   facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source,source==='wiki'?'The crew waits. The crew waits.':source===2?'Cast list of the film.':QUOTE]]));
    return {...out,response:JSON.stringify(facts)};
   };
   // source 2 is the database title card: it is input, and its retelling is no review
@@ -143,7 +143,7 @@ async function reviewArm({env,run,predicted,aspects,queries,inputs}){
   const reviewed=input.messages[1].content.includes('(отзыв зрителя'),source=reviewed?cited:searchEvidence?1:'wiki';
   // only the extraction that holds reviews is told that a review is a source
   assert.equal(input.messages[0].content.includes('отзывы зрителей с пометкой'),reviewed);
-  return {...out,response:JSON.stringify({...JSON.parse(out.response),aspects:Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The father chooses his daughter.',source]]))})};
+  return {...out,response:JSON.stringify({...JSON.parse(out.response),aspects:Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The father chooses his daughter.',source,reviewed?mark:searchEvidence?QUOTE:'The crew waits. The crew waits.']]))})};
  };
  const arm=async()=>{inputs.length=0;calls.length=0;queries.length=0;const out=await run({filmIds:[predicted],arms:['E']});assert.equal(out.status,'done');assert.ok(queries.length>=1&&queries.length<=2);return [out,out.results[0].arms.E];};
  try{
@@ -230,7 +230,8 @@ function relevanceCases(){
   assert.ok(relevantPage(row(url,'Noah (2014)',text),film),url);assert.ok(!reviewPage(row(url,'Noah (2014)',text),film),url);
  }
  assert.ok(reviewPage(row('https://www.kinopoisk.ru/film/1/','Noah (2014)','Мне показалось, что финал сыгран тихо.'),film));
- assert.ok(reviewPage(row('https://a.org/x','Noah (2014)','The ark.'),film),'a plot-only excerpt of a review site counts');
+ assert.ok(reviewPage(row('https://a.org/x','Noah (2014) review','The ark.'),film),'a plot-only excerpt under a review title counts');
+ assert.ok(!reviewPage(row('https://a.org/x','Noah (2014)','The ark.'),film),'a page that does not call itself a review is none');
  assert.ok(relevantPage(row('https://a.org/x','The Interview (2014) review'),{original:'The Interview',year:2014}));
  assert.ok(relevantPage(row('https://a.org/x','Blade Runner 2049 review','Released in 2017'),{original:'Blade Runner 2049',year:2017}));
 }
@@ -323,7 +324,7 @@ async function replayCases({env,run,sql,copy,count}){
   assert.ok((await run({replay:items(2),model:'gemma',format:'json'})).results.every(row=>row.failed==='answer_too_large'&&!('answer' in row)&&row.rawClipped));
 
   env.AI.run=async()=>{calls.push(1);return {response:JSON.stringify(answer)};};calls.length=0;
-  for(const extra of [{format:'text'},{maxTokens:2000},{format:'json',maxTokens:4001},{format:'json',maxTokens:0},{format:'json',maxTokens:'2000'}])
+  for(const extra of [{format:'text'},{maxTokens:2000},{format:'json',maxTokens:6001},{format:'json',maxTokens:0},{format:'json',maxTokens:'2000'}])
    assert.equal((await run({replay:items(1),model:'gemma',...extra})).reason,'invalid_replay_run',JSON.stringify(extra));
   for(const payload of [{replay:items(21),model:'gemma'},{replay:[],model:'gemma'},{replay:items(1),model:'@cf/zai-org/glm-5.3'},{replay:items(1),model:'toString'},{replay:[{key:'a',system:'s'}],model:'gemma'},{replay:[...items(1),...items(1)],model:'gemma'},{replay:items(1),model:'gemma',filmIds:['film:1']},{replay:items(1),model:'gemma',task:'collections'}])
    assert.equal((await run(payload)).reason,'invalid_replay_run',JSON.stringify(Object.keys(payload)));
@@ -352,7 +353,7 @@ async function onPromptCases({env,copy,sql,prompts}){
  const strength='Every step of the plan pays off.',risk='The rival has no goal of its own.';
  const factsOf=content=>JSON.parse(content.split('\nФАКТЫ:\n')[1]);
  env.AI={
-  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Target Film (2020) | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'Target Film (2020)',description:dirty},{url:'https://example.test/c',title:'Bwana Devil (1952)',description:'A foreign page about lions.'}],metadata:{}}),
+  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Target Film (2020) review | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'Target Film (2020)',description:dirty},{url:'https://example.test/c',title:'Bwana Devil (1952)',description:'A foreign page about lions.'}],metadata:{}}),
   run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')
    ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1,kept],payoff:['strong',1,'A quote that no source ever said.'],pace:['slow','wiki',observation],stakes:['high','own']},plotMechanics:[['heist','wiki','The keeper hides the lamp.'],['scam',1,'Nobody wrote this sentence.']],moodLabels:['напряжённый'],strengths:[[strength,1,kept],[dirty,1,kept],['Memory strength.','own','']],risks:[[risk,1,kept],[dirty,1,kept],['Encyclopedia risk.','wiki',observation]]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
  };
@@ -446,8 +447,20 @@ function provenanceCases(){
  const checked=verifyFacts({events:['e'],ending:'x',execution:{pace:['slow',1,'елка: THE finale   feels "earned and clever"...'],payoff:['strong',1,'the finale is a complete mess'],plot_engine:['strong','wiki','the crew robs the Grand vault'],stakes:['high',2,'A plot summary of the vault'],ending_quality:['strong','own','from memory of the film'],decision_logic:['strong',1,'the'],problem_solving:['strong',1]},
   plotMechanics:[['heist','wiki','robs the Grand vault at night'],['siege','meta','a crew plans a heist'],['mystery',2,'no such words here']],strengths:[['s',1,'earned and clever'],['w','wiki','robs the Grand vault'],'bare'],risks:[['r',2,'plot summary of the vault']]},{texts,reviews});
  assert.deepEqual([checked.execution,checked.plotMechanics,checked.strengths,checked.risks,checked.ending],[{pace:['slow',1]},[['heist','wiki'],['siege','meta']],['s'],[],'x']);
- const bare=verifyFacts({events:['e'],scenes:['s'],ending:'x',setup:'y'},{texts:{meta:metadata.synopsis},reviews:new Set()});
- assert.deepEqual([bare.events,bare.scenes,bare.ending,bare.setup],[[],[],'','y'],'with nothing read the course of the Film is not told');
+ const told={events:['e'],scenes:['s'],ending:'x',setup:'y',goals:'g',tone:'t',moodLabels:['m']},of2=facts=>['events','scenes','ending','setup','goals','tone','moodLabels'].map(key=>facts[key]);
+ assert.deepEqual(of2(verifyFacts(told,{texts:{meta:metadata.synopsis},reviews:new Set()})),[[],[],'','y','g','t',['m']],'a synopsis alone tells no course of the Film');
+ assert.deepEqual(of2(verifyFacts(told,{texts:{meta:'',wiki:''},reviews:new Set()})),[[],[],'','','','',[]],'with nothing read nothing is told');
+ // whole words, three at least; the `[1]` form; accents, soft hyphens and zero-width characters; text without spaces
+ const one=(text,quote,source=1)=>'pace' in verifyFacts({execution:{pace:['slow',source,quote]}},{texts:{1:text},reviews:new Set([1])}).execution;
+ assert.deepEqual([one('The crew plans a heist.','crew plans a hei'),one('The screw plans a heist.','crew plans a heist'),one('A wonderful, unforgettable film.','wonderful, unforgettable'),one('The crew plans a heist.','plans a heist','[1]'),
+  one('The cre\u00ADw pla\u200Bns a heist at the cafe´.','crew plans a heist at the cafe'),one('この映画の結末は本当に見事だった。','結末は本当に見事だった'),one('この映画の結末は本当に見事だった。','結末は見事')],[false,false,false,true,true,true,false]);
+ assert.deepEqual(verifyFacts({aspects:{action:['seen',1,'the crew plans'],humor:['memory',1,'not in this text'],finale:['bare',1]}},{texts:{1:'The crew plans a heist.'},reviews:new Set()}).aspects,{action:['seen',1],humor:['memory',null],finale:['bare',null]});
+ const japanese={original:'七人の侍',year:1954},page=(name,text,url='https://example.test/x')=>({url,name,text});
+ assert.ok(relevantPage(page('映画「七人の侍」の感想','黒澤監督の1954年の作品。'),japanese),'a title inside running text');
+ assert.ok(!relevantPage(page('映画の感想','1954年の作品。'),japanese));
+ const target={title:'Kill Command',year:2016},is=(name,text,url)=>reviewPage(page(name,text,url),target);
+ assert.deepEqual([is('Kill Command (2016) review','The action drags.'),is('Kill Command (2016)','In my opinion the action drags.'),is('Kill Command (2016)','A unit fights a machine.'),
+  is('Kill Command (2016) review','Watch Kill Command online free in HD.'),is('Kill Command 2016 смотреть онлайн','Отзывы зрителей.')],[true,true,false,false,false]);
  const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown',1]]));
  Object.assign(execution,{plot_engine:['strong','wiki'],pace:['slow',1],stakes:['high','own'],payoff:['strong','meta'],ending_quality:['strong',9],
   action_readability:['high',1],hero_vulnerability:['unknown',1],comedy_gross_out:['not_applicable',1]});
@@ -494,7 +507,7 @@ export async function executorCase({file,profileHash}){
    execution:{plot_engine:['strong',1,QUOTE],decision_logic:['medium',1,QUOTE],opposition_competence:['none',1,QUOTE],pace:['nonsense',1,QUOTE],stakes:['high','own'],action_readability:['strong',1,QUOTE],horror_rule_consistency:['weak','meta']},moodLabels:['напряжённый'],strengths:[['план',1,QUOTE]],risks:[],confidence:'high'};
   const prediction={ratingBasis:'Хороший план',probability4PlusBasis:'Вероятно',probability4Plus:1.4,predictedRating:3.8,matchSignals:['heist'],mainRisk:'',moodLabels:[],tasteSignals:[{direction:'supports',signal:'план'}],risks:[],uncertainties:[]};
   env.AI={
-   websearch:async({query})=>{searches++;if(creditsEmpty)return new Response('',{status:402});const [,name,year]=/^(.*?) ?(\d{4})? film plot ending review$/.exec(query)??[null,query];return Response.json({items:[{url:'https://example.test/a',title:name+' ('+year+')',description:QUOTE}],metadata:{query:'q'}});},
+   websearch:async({query})=>{searches++;if(creditsEmpty)return new Response('',{status:402});const [,name,year]=/^(.*?) ?(\d{4})? film plot ending review$/.exec(query)??[null,query];return Response.json({items:[{url:'https://example.test/a',title:name+' ('+year+') review',description:QUOTE}],metadata:{query:'q'}});},
    run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?facts:prediction),usage:{prompt_tokens:1000,completion_tokens:500}};},
   };
   env.TMDB_API_READ_ACCESS_TOKEN='test';

@@ -144,6 +144,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
   // every result is looked at before the size budget, so a page about another Film takes no room of a page about this one
   const found=(await searchWeb(env.AI,metadata,null,{maxChars:5*2000})).map(row=>({url:row.url,name:row.title,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text)})).filter(row=>row.text);
   const web=relevantRows([],found,raw,tmdb.titles,WEB_MAX_CHARS),reviews=new Set(web.flatMap((row,index)=>reviewPage(row,raw,tmdb.titles)?[index+1]:[]));
+  console.log(JSON.stringify({event:'prediction_search_filtered',filmId,found:found.length,kept:web.length,reviews:reviews.size}));
   const excerpts=web.map((row,index)=>'['+(index+1)+'] ('+(reviews.has(index+1)?'рецензия':'не рецензия')+') '+row.title+': '+row.text).join('\n');
   const material={role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')};
   const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},material],usableFacts,FACTS_TOKENS,patient,serial);
@@ -230,7 +231,7 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
   const input=materialOf(true)||'(нет)';
   if(!answer)return {failed:'facts_unreadable',sources:listed,input:{extraction:input}};
   const texts={wiki:wiki.text,meta:metadata.synopsis,...Object.fromEntries([...rows,...pages,...reviews].map((one,index)=>[index+1,one.text]))};
-  const limit=count+1,facts=withoutPublicOpinion(cleanFacts(verifyFacts(answer,{texts,reviews:proof}),limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length,reviews.length?'viewer_review':'publication');
+  const limit=count+1,checked=verifyFacts(answer,{texts,reviews:proof}),facts=withoutPublicOpinion(cleanFacts(checked,limit)),aspects=cleanAspects(checked.aspects,!!sources.wiki,count,rows.length,reviews.length?'viewer_review':'publication');
   return {facts,aspects,reviewed:hasReviewObservations(aspects,rows,raw,tmdb.titles),observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
  };
  const predict=async found=>{

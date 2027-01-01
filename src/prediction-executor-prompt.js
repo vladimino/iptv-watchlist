@@ -39,7 +39,7 @@ export const PREDICT_SYSTEM=`Ты предсказываешь личную оц
 Шкала и калибровка — только из профиля (ratingScale и calibration); ниже не вторая шкала, а как её применять. 3.0 — не нейтральная оценка, а «скорее разочаровал, приемлемо»; 4.0 и выше значит «с удовольствием пересмотрел бы».
 Не ставь 4.0 по умолчанию. 4.0 не требует исключительности: крепкое и логичное исполнение уже даёт 4.0. Но оно должно быть видно из конкретных фактов (решения героев, их последствия, развязка), а не из одной завязки. Близкую аналогию с фильмом из профиля или из оценок, если она есть, назови в ratingBasis; её отсутствие само по себе не снижает оценку. Неизвестное снижает уверенность, а не оценку.
 Не повышай оценку за актёров, режиссёра, франшизу, профессию героя, жанр или завязку. Порядок аналогий: прямой сюжет, масштаб и исполнение → механики → тип героя → жанр. Не выводи качество исполнения из завязки.
-Общие свойства сюжета (цели, конфликт, план и контрплан, погоня, расследование, компетентный герой, развязка) есть почти в любом пересказе и сами по себе не довод. Значения execution, а также strengths и risks взяты только из авторских рецензий (дословная цитата проверена кодом); mechanicSources и executionSources называют, откуда взято каждое. unknown или отсутствие значения — не плюс и не минус: это значит лишь, что прочитанное об этом не говорит.
+Общие свойства сюжета (цели, конфликт, план и контрплан, погоня, расследование, компетентный герой, развязка) есть почти в любом пересказе и сами по себе не довод. Значения execution, а также strengths и risks взяты только из выдержек страниц, распознанных как рецензии (код проверил, что цитата там есть, но не то, что она доказывает значение); mechanicSources и executionSources называют, откуда взято каждое. unknown или отсутствие значения — не плюс и не минус: это значит лишь, что прочитанное об этом не говорит.
 strengths и risks в фактах — замеченные сильные стороны и слабые места самого фильма. Конкретное наблюдение о том, как он сделан, учитывай как факт об исполнении; общие слова без конкретики (игра актёров, атмосфера, динамика) доводом не считай; отсутствие списка ничего не значит.
 Все приведённые оценки — фильмы, которые зритель сам выбрал смотреть, поэтому их среднее не является точкой отсчёта. Общие жанры — самое слабое сходство; низкие оценки среди них учитывай наравне с высокими. Высокая оценка отдельных шедевров анимации не переносится на другие мультфильмы.
 Поле color «чёрно-белый» в фактах означает, что фильм чёрно-белый: учти это так, как велит профиль. Нет поля color — цвет неизвестен, выводов о нём не делай.
@@ -65,15 +65,27 @@ export function parseAnswer(text){
 }
 export const usableFacts=facts=>!!facts&&!!facts.execution&&typeof facts.execution==='object';
 
-// A quote is matched on normalised text: case, ё, quote marks, dashes, whitespace and the punctuation around it do not count.
-const MIN_QUOTE_CHARS=12;
-const verbatim=value=>String(value??'').normalize('NFKC').toLowerCase().replaceAll('ё','е').replace(/[«»"“”„‟'‘’‚‛`´]/gu,'').replace(/[‐-―−]/gu,'-').replace(/\s+/g,' ').replace(/^[\s.,;:!?…-]+|[\s.,;:!?…-]+$/g,'');
+// A quote is matched on normalised text: case, ё, accents typed as marks, quote marks, dashes, soft hyphens, zero-width characters, whitespace and the
+// punctuation around it do not count. A quote of a script written with spaces is whole words, three at least; in Chinese, Japanese and Thai, which are
+// written without them, it is eight characters at least.
+const MIN_QUOTE_CHARS=12,MIN_QUOTE_WORDS=3,MIN_UNSPACED_CHARS=8;
+const UNSPACED=/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]/u,WORD_CHAR=/[\p{L}\p{M}\p{N}]/u;
+const verbatim=value=>String(value??'').replace(/[«»"“”„‟'‘’‚‛`´\u00AD\u200B-\u200D\u2060\uFEFF]/gu,'').normalize('NFKC').toLowerCase().replaceAll('ё','е').replace(/[‐-―−]/gu,'-').replace(/\s+/g,' ').replace(/^[\s.,;:!?…-]+|[\s.,;:!?…-]+$/g,'');
+function quoted(text,want){
+ if(UNSPACED.test(want))return want.length>=MIN_UNSPACED_CHARS&&text.includes(want);
+ if(want.length<MIN_QUOTE_CHARS||(want.match(/[\p{L}\p{M}\p{N}]+/gu)??[]).length<MIN_QUOTE_WORDS)return false;
+ for(let at=text.indexOf(want);at>=0;at=text.indexOf(want,at+1))if(!WORD_CHAR.test(text[at-1]??'')&&!WORD_CHAR.test(text[at+want.length]??''))return true;
+ return false;
+}
 // The answer of the facts call with every claim checked against the text actually read, before anything else sees it. `texts` holds that text by source
 // (excerpt number, `wiki`, `meta`); `reviews` the excerpt numbers that are authored reviews, the only proof of how the Film is made. An unproven
-// mechanic, execution value, strength or risk leaves. The quotes themselves leave too: no source text is stored (ADR 0318 decision 5).
+// mechanic, execution value, strength or risk leaves, and an unproven aspect of a research arm loses its source. The quotes themselves leave too: no
+// source text is stored (ADR 0318 decision 5). The retelling (setup, goals, events, scenes, ending, tone, mood) is not quoted: the code only empties what
+// nothing read can stand behind, and the rest is bound by the prompt.
 export function verifyFacts(answer,{texts,reviews}){
  const read=Object.fromEntries(Object.entries(texts).filter(([,text])=>text).map(([key,text])=>[key,verbatim(text)]));
- const proven=(source,quote)=>{const want=verbatim(quote),key=source==='wiki'||source==='meta'?source:String(Number(source));return want.length>=MIN_QUOTE_CHARS&&Object.hasOwn(read,key)&&read[key].includes(want)?key==='wiki'||key==='meta'?key:Number(key):null;};
+ // an excerpt number also counts in the form the materials show it, `[1]`
+ const proven=(source,quote)=>{const named=String(source).replace(/^\s*\[\s*(\d+)\s*\]\s*$/,'$1'),word=named==='wiki'||named==='meta',key=word?named:String(Number(named));return Object.hasOwn(read,key)&&quoted(read[key],verbatim(quote))?word?key:Number(key):null;};
  const judged=(source,quote)=>{const key=proven(source,quote);return reviews.has(key)?key:null;};
  const items=value=>(Array.isArray(value)?value:[]).filter(entry=>Array.isArray(entry)&&judged(entry[1],entry[2])!==null).map(entry=>entry[0]);
  const execution={};
@@ -82,9 +94,10 @@ export function verifyFacts(answer,{texts,reviews}){
   if(proof!==null)execution[key]=[value,proof];
  }
  const plotMechanics=(Array.isArray(answer.plotMechanics)?answer.plotMechanics:[]).filter(entry=>Array.isArray(entry)&&proven(entry[1],entry[2])!==null).map(entry=>[entry[0],proven(entry[1],entry[2])]);
- // with no article and no excerpt nothing tells the course of the Film
- const told=Object.keys(read).some(key=>key!=='meta');
- return {...answer,execution,plotMechanics,mechanicSources:{},strengths:items(answer.strengths),risks:items(answer.risks),...(told?{}:{events:[],scenes:[],ending:''})};
+ // with no article and no excerpt nothing tells the course of the Film; with no synopsis either nothing tells anything about it
+ const told=Object.keys(read).some(key=>key!=='meta'),untold=told?{}:{events:[],scenes:[],ending:'',...(read.meta?{}:{setup:'',goals:'',tone:'',moodLabels:[]})};
+ const aspects=answer.aspects&&Object.fromEntries(Object.entries(answer.aspects).map(([key,entry])=>{const [text,source,quote]=Array.isArray(entry)?entry:[entry];return [key,[text,proven(source,quote)]];}));
+ return {...answer,execution,plotMechanics,mechanicSources:{},strengths:items(answer.strengths),risks:items(answer.risks),...(aspects?{aspects}:{}),...untold};
 }
 
 // ADR 0318 decision 5: only these fields of the model's answer are kept, each clipped (the whole stays far below the 24000 characters of the column).
