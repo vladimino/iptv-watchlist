@@ -22,7 +22,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch} from './canonical-person-o2-production.mjs';
-import {emitStatement,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
+import {emitStatement,readControl} from '../src/catalog-enrichment-store.js';
 import {createCoordinator} from '../src/upstream-cooldown.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -55,7 +55,6 @@ const FACTS="SELECT f.id AS film_id,"+
  rowsWhere('tmdb',"r.reason='credits_other_namespace'")+" AS other_namespace,"+
  rowsWhere('letterboxd',"r.status<>'not_applicable'")+" AS letterboxd_rows,"+
  "EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=f.id AND (c.person_id GLOB 'person:actor/*' OR c.person_id GLOB 'person:director/*')) AS letterboxd_credits,"+
- "EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=f.id) AS scoped,"+
  `(SELECT s.cause_digest FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_digest,`+
  `(SELECT s.state FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_state `+
  "FROM film f WHERE f.id IN (SELECT value FROM json_each(?))";
@@ -66,7 +65,7 @@ const refuse=()=>{throw stop('dry_run_write');};
 const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=statement=>({first:()=>statement.first(),all:()=>statement.all(),run:refuse});return {...guard(inner),bind:(...params)=>guard(inner.bind(...params))};},batch:refuse});
 
 // -> {reason} (not armed) or the facts of an eligible Film
-export function classify(facts,{universal,cause=CAUSE}){
+export function classify(facts,{cause=CAUSE}={}){
  // AIR-1287 re-reads a listed Film for the credits TMDB dropped, whether or not a Person lacks a name
  if(cause===CAUSE&&!Number(facts.nameless))return {reason:'no_nameless_person'};
  if(Number(facts.redirected))return {reason:'redirected'};
@@ -81,7 +80,6 @@ export function classify(facts,{universal,cause=CAUSE}){
  // the Film's credits come from Letterboxd: a TMDB pass would not be chosen
  if(Number(facts.letterboxd_rows))return {reason:'letterboxd_credit_source'};
  if(Number(facts.other_namespace))return {reason:'other_namespace'};
- if(!universal&&!Number(facts.scoped))return {reason:'no_enabled_scope'};
  // with stored Letterboxd credits the same step also asks the Letterboxd page, for the name link
  return {filmId:facts.film_id,nameless:Number(facts.nameless),link:!!Number(facts.letterboxd_credits)};
 }
@@ -104,8 +102,6 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null,
  if(!CAUSES.includes(cause)||(cause===STALE_CAUSE&&!films))throw stop('usage');
  const control=await readControl({DB:db});
  if(control?.state!=='active')throw stop('catalog_enrichment_not_active',{state:control?.state??null});
- const capability=await readUniversal({DB:db});
- if(capability.schema==='malformed'||capability.schema==='unavailable')throw stop('universal_'+capability.schema);
  const cooling=await createCoordinator({DB:db},{caller:'air-1194-credit-names-rearm',traffic:false}).peek('tmdb');
  const cooldown=!!(cooling.skip||cooling.wouldSkip);
  const before=await outstanding(db,cause);
@@ -122,7 +118,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null,
   for(const filmId of ids){
    if(totals.eligible>=bound){done=false;break;}
    const row=facts.get(filmId);
-   const found=row?classify(row,{universal:capability.enabled,cause}):{reason:'no_film'};
+   const found=row?classify(row,{cause}):{reason:'no_film'};
    totals.examined++;cursor=filmId;
    if(found.reason){skipped[found.reason]=(skipped[found.reason]||0)+1;if(films)list.push({filmId,reason:found.reason});continue;}
    totals.eligible++;totals.nameless+=found.nameless;if(found.link)totals.linkFilms++;
@@ -141,7 +137,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null,
   if(!stopped)armedThrough=cursor;
   if(stopped||!done)break;
  }
- return {operation:apply?'apply':'dry-run',cause,complete:done&&!stopped,stopped,...(films?{}:{next:apply?armedThrough:cursor}),universal:capability.enabled,cooldown,outstandingBefore:before,totals,skipped,films:list};
+ return {operation:apply?'apply':'dry-run',cause,complete:done&&!stopped,stopped,...(films?{}:{next:apply?armedThrough:cursor}),cooldown,outstandingBefore:before,totals,skipped,films:list};
 }
 
 // Closes the signals the drain has not consumed and frees their digest, so a later apply may arm them again. A consumed signal

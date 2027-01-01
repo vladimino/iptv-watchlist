@@ -59,7 +59,8 @@ function world(ids){
   +`INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','2026-11-11T09:00:01.000Z');`
   +ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')
   +`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`
-  +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
+  +"DELETE FROM enrichment_signal WHERE kind='anchor_changed';"
+  +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join(''));
  return {file,env:{DB:d1Standin(file)}};
 }
 const res=(status,body)=>({status,ok:status<300,headers:{get:()=>null},text:async()=>JSON.stringify(body),body:null});
@@ -88,7 +89,8 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  facts[3]={release_date:'2027-05-01',status:'Post Production'};
  const w=world([1,2,3]),up=upstream();
  await run(w,up);
- assert.equal(up.tmdb().length,3,'one TMDB request per Film');
+ // release facts come from the same detail request: one distinct URL per Film (a live Film's passes repeat it, with or without the release part)
+ assert.deepEqual([new Set(up.tmdb()).size,up.tmdb().length],[3,6],'no request of its own for the release facts');
  assert.deepEqual(releases(w.file),[
   {film_id:'film:tmdb:1',source:'tmdb_movie',source_id:'1',release_date:'1999-03-30',release_status:'Released'},
   {film_id:'film:tmdb:2',source:'tmdb_movie',source_id:'2',release_date:null,release_status:'Planned'},
@@ -120,7 +122,8 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  assert.deepEqual(releases(w.file).map(row=>row.release_date),['1999-03-30','2026-12-01','2027-09-01']);
  assert.equal(parts(w.file)[1].recheck_at,null);
  assert.ok(parts(w.file)[2].recheck_at);
- assert.equal(await D.hasRunnableWork(w.env,{now:later()}),false,'no loop');
+ // (hasRunnableWork may still be true here: these Films carry no Russian data, so the AIR-1292 recheck is owed; no release row is due again)
+ assert.deepEqual(await R.dueReleaseRows(w.env,{now:later()}),[],'no loop');
 
  // a held row is not picked
  exec(w.file,"UPDATE catalog_enrichment_state SET held=1,recheck_at='2026-01-01T00:00:00.000Z' WHERE part='release' AND film_id='film:tmdb:3'");
@@ -129,7 +132,7 @@ const parts=file=>rows(file,"SELECT film_id,status,anchor,recheck_at FROM catalo
  exec(w.file,"UPDATE catalog_enrichment_state SET held=0,recheck_at='2026-01-01T00:00:00.000Z' WHERE part='release'");
  const down=upstream({down:true});
  await run(w,down);
- assert.equal(down.tmdb().length,1);
+ assert.equal(down.tmdb().filter(url=>!url.includes('append_to_response')).length,1);
  assert.equal((await R.dueReleaseRows(w.env,{now:clock()})).length,0);
  assert.equal(releases(w.file).length,3,'stored facts survive an outage');
  // a Film that lost its id keeps no facts of it

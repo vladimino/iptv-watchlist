@@ -364,6 +364,18 @@ The hourly tick's prediction queue census, about 1,000,000 rows read, failed on 
 
 Everything else in decision 6 stands, including the EPG yield.
 
+## Amendment of 2026-12-31: the revalidation observer branch is removed
+
+**Status:** Accepted  
+**Decided:** 2026-12-31 (Product Owner; option «Да, принять обе»)  
+**Approval source:** [Controller record](https://github.com/vladimino/iptv-watchlist/pull/2678#issuecomment-8268428362)
+
+Decision 2 names Discovery's verified TMDB revalidation as the initial code emitter of `source_changed`, and decision 9 gives its signals to the Discovery scope. That emitter signalled only Films with a retained `discovery` membership. Production never had one, so it never wrote a signal, and [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 9 retires scopes and memberships. The change:
+
+1. The Discovery revalidation is not an emitter of `source_changed`. It computes no core or credits version and widens no request for the producer.
+2. The signal kind, its consume rule and the producer's own change detection are unchanged.
+3. Refreshing a Film because TMDB changed is **not** provided by this record. It is separate work ([card](https://trello.com/c/iPCwMXm2)); the source-change rechecks that other clauses expect from this observer do not happen until it is delivered.
+
 ## Alternatives considered (not selected; not normative)
 
 - **1A** retain minimal admission and payload serving; **1C** a Discovery-published observation applied by a separate intake (five reviews; the owner selected 1B for a simpler architecture); **1D** widen `film_mutation`.

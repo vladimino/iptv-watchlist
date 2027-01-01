@@ -30,7 +30,8 @@ function world(ids){
   +`INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','2026-11-11T09:00:01.000Z');`
   +ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')
   +`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`
-  +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
+  +"DELETE FROM enrichment_signal WHERE kind='anchor_changed';"
+  +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join(''));
  return {file,env:{DB:d1Standin(file)}};
 }
 const res=(status,body)=>({status,ok:status<300,headers:{get:()=>null},text:async()=>JSON.stringify(body),body:null});
@@ -77,7 +78,7 @@ const scheduled=w=>rows(w.file,"SELECT film_id,part,source,recheck_at FROM catal
  const empty=upstream();
  const first=await run(w,empty,later(100));
  assert.equal(first.counts.russianRechecks,1);
- assert.equal(empty.tmdb().length,1,'one TMDB request for title and synopsis together');
+ assert.equal(new Set(empty.tmdb()).size,1,'title and synopsis come from one and the same TMDB request');
  assert.ok(state(w,1,'localization').every(row=>row.status==='complete_with_gaps'&&row.recheck_at>later(100)()));
  assert.ok(state(w,1,'core')[0].recheck_at>later(100)());
  assert.equal((await run(w,upstream(),later(101))).counts.russianRechecks,0,'no loop');

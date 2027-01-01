@@ -1704,9 +1704,6 @@ export const FILES={
  "catalog-enrichment-universal.mjs": {
   "suite": "core"
  },
- "catalog-enrichment-universal-production.mjs": {
-  "suite": "core"
- },
  "personal-facts-support.mjs": {
   "suite": "support",
   "note": "AIR-836 shared fixtures of the Personal relational facts tests"
@@ -1891,9 +1888,6 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-recorded-tmdb.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-discovery.mjs": {
   "suite": "core"
  },
  "migration-0050-discovery-enrichment.mjs": {

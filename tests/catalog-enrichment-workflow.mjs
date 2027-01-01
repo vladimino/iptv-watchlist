@@ -42,7 +42,7 @@ function world({films=0,active=true,from=template,universal=false}={}){
  if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
  if(universal)assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
  const w={file,created:[],hints:[],events:[],sendFails:false};
- w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join('')).status,0);
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
  w.bucket={objects:new Map(),async put(key,body,options){if(options?.onlyIf?.etagDoesNotMatch==='*'&&this.objects.has(key))throw new Error('precondition failed (412)');this.objects.set(key,body);}};
  w.env={DB:d1Standin(file),BUCKET:w.bucket,CATALOG_ENRICHMENT_WORKFLOW:{
@@ -148,9 +148,9 @@ const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw 
  const ticks=rows(e.file,"SELECT counts_json,delivered_at FROM catalog_enrichment_tick WHERE state IN ('finished','stopped')");
  assert.ok(ticks.length>=1,'the terminal tick of the run is recorded as diagnostics');
  const parsed=ticks.map(row=>JSON.parse(row.counts_json));
- assert.equal(parsed.reduce((sum,counts)=>sum+(counts.films||0),0),2);
+ assert.equal(parsed.reduce((sum,counts)=>sum+(counts.films||0),0),4);
  const bySource=parsed.reduce((acc,counts)=>{for(const [source,entry] of Object.entries(counts.bySource||{}))acc[source]=(acc[source]||0)+entry.requests;return acc;},{});
- assert.deepEqual(bySource,{tmdb:2,wikidata:2},'source-specific request counts: one TMDB and one Wikidata request per Film, nothing for an inapplicable source');
+ assert.deepEqual(bySource,{tmdb:4,wikidata:2},'source-specific request counts (two TMDB passes of a live Film, one Wikidata), nothing for an inapplicable source');
  assert.ok(ticks.every(row=>row.delivered_at===null),'a tick is not marked delivered: it owes nothing, and nothing is simulated');
  // a crashed instance leaves a terminal entry: the reconcile (the safety net) publishes nothing for it, now or later
  const c=world({films:0});
@@ -183,6 +183,7 @@ const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw 
  assert.deepEqual([out.reconciled,out.mode],[true,'created'],'only future retries of an older code version: the deploy itself starts the drainer that wakes them');
  const current=world();
  sqlite(current.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'O','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable',7,'${CODE_VERSION}','2099-01-01T00:00:00.000Z','${T}','${T}');`);
+ sqlite(current.file,'DELETE FROM enrichment_signal');
  assert.deepEqual(await W.reconcile(current.env,{clock}),{reconciled:true,created:false,reason:'nothing_runnable'},'the running version has nothing to wake: an attempted repair records the version and is no longer pending');
 }
 
@@ -407,14 +408,14 @@ const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw 
 
 // ---- a step is a bounded slice of the instance budget, not a whole drain ----
 {
- const w=world({films:12});
+ const w=world({films:6});
  const log=[];
  const step=mockStep({after:async(name,out)=>{if(!name.startsWith('drain-'))return;log.push([name,out.stop,out.counts.statements]);}});
  const slice={statements:2200,handoverAt:1500};
  const out=await W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{stepBudget:slice}));
- assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),12);
+ assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),6);
  const drains=log.filter(([name])=>name.startsWith('drain-'));
- assert.ok(drains.length>=3,'one instance ran several steps: '+drains.length);
+ assert.ok(drains.length>=2,'one instance ran several steps: '+drains.length);
  assert.ok(drains.every(([,,statements])=>statements<=slice.statements),'no step exceeded its slice: '+JSON.stringify(drains.map(entry=>entry[2])));
  assert.deepEqual(w.created,[],'a step that ends at its slice is not an instance handover: no successor was created');
  assert.equal(record(w.file).instance,'ce-00000001');
@@ -492,18 +493,6 @@ const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw 
   sqlite(w.file,'DELETE FROM enrichment_signal;');
   await W.reconcile(flaky,{clock:E_NOW});
   assert.deepEqual(closed(w.file),[[1,1,'quiescence'],[2,null,null]],'only when nothing is deferred is the episode sealed');
- }
- // gate-off compatibility: a NORMAL legacy acquire through the real drain issues no expected failing statement, so the legacy tick reports no artificial SQL failure
- {
-  const w=world({films:0,from:templateV67});
-  // ADR 0311: production has the view over this schema; without it every due read would run twice.
-  rows(w.file,'CREATE TABLE film_removed (film_id TEXT)');
-  const legacyUp=upstream();
-  const out=await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(legacyUp));
-  assert.equal(out.stop,'idle');
-  const ticks=rows(w.file,'SELECT counts_json FROM catalog_enrichment_tick');
-  assert.equal(ticks.length>=1,true);
-  for(const t of ticks)assert.equal(JSON.parse(t.counts_json).failedStatements,0,'no artificial failed statement on the legacy schema');
  }
  // the generation fence: a successor that takes and releases a lease after the generation was read is never folded into the verdict
  {

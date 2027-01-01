@@ -60,6 +60,18 @@ Persist the selected value's language and evidence basis in the same typed per-f
 
 The accepted decision governs the existing approved dormant delivery scopes; production operations remain independently gated.
 
+## Amendment of 2026-12-31: Discovery revalidation does not observe for Catalog Enrichment
+
+**Status:** Accepted  
+**Decided:** 2026-12-31 (Product Owner; option «Да, принять обе»)  
+**Approval source:** [Controller record](https://github.com/vladimino/iptv-watchlist/pull/2678#issuecomment-8268428362)
+
+"One acquisition and one projection" has Discovery verified revalidation and Catalog Enrichment share the Russian-first TMDB projection. The revalidation branch that observed changes for the producer never ran for any production Film and is removed ([ADR 0219, amendment](0219-discovery-film-enrichment-and-refresh.md#amendment-of-2026-12-31-the-revalidation-observer-branch-is-removed)). The change:
+
+1. Discovery revalidation requests no `images` and no `include_image_language` and produces no Catalog Enrichment observation. It keeps `language=ru-RU` with `credits`, `translations` and `alternative_titles`.
+2. Catalog Enrichment alone applies the shared projection to its own responses. The precedence, language provenance and safe refresh rules are unchanged.
+3. The observer/producer parity acceptance of AIR-684 no longer applies.
+
 ## Alternatives not selected
 
 1. English projection solely for digest parity, with TMDB poster omitted: preserves the wrong product language and misses genuine changes.

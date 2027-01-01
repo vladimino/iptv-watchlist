@@ -408,7 +408,7 @@ flowchart LR
 
 ## Target Film enrichment lifecycle and measured provenance ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), **Accepted** target; not current behavior)
 
-Current code selects C1 work only from `catalog_enrichment_state` rows that `admitted` signals create (triggers on `film_rated_admission` and `discovery_admission`; a trusted `tmdb` claim and an enabled scope are required; none on `film`). The accepted target gives every Film a scope-independent `present` signal and universal consume and selection predicates, seeds existing Films once with a bounded catch-up that exits, keeps ADR 0232 as the AIR-697 mechanism, and retires scopes, members, cutoffs, `metadata_sync`, admission poster hydration and R2 mirrors after parity and the AIR-697 evidence (the EPG metadata input is already retired, [AIR-818](../runbooks/epg-film-metadata-retirement.md)). Provenance effects are measured in the receipt's applied UPDATE; credits and owner commands are separate writers outside that gate.
+Current code gives every Film the `present` signal and control-only consume and selection predicates ([catalog enrichment reference](../reference/domain/catalog-enrichment.md)); Film scopes and memberships are no longer read. The description of the accepted target follows: every Film has a scope-independent `present` signal and universal consume and selection predicates, existing Films were seeded once by a bounded catch-up, ADR 0232 stays the AIR-697 mechanism, and the retired scope and member tables are dropped by a separate migration.
 
 ```mermaid
 flowchart LR
@@ -422,7 +422,7 @@ flowchart LR
   owner["owner_route"] --> oc[("film_metadata_owner_command")]
 ```
 
-> **AIR-811 update (D5a, inert).** The universal consumer, the three-valued priority, addressed selection by `film_id` and the catch-up control are in the code but dormant while `universal_enabled` is off. Migration 0071 was applied on 8 Dec 2026 under AIR-813 (flag off, catch-up empty); setting the flag and running the bounded catch-up is the separate prepared D6 operation (AIR-814). The diagram above is unchanged; see [catalog enrichment](../reference/domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a).
+> **AIR-822 update (D9, code).** The universal consumer, the three-valued priority and addressed selection by `film_id` are the only behaviour: the code reads no `universal_enabled`, Film scope or membership. The catch-up pass ran under AIR-814 and has no operator any more. See [catalog enrichment](../reference/domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a).
 
 > **AIR-817 update (D8b).** Occupancy resolution (ADR 0269 Decision 4) is live in C1: mixed extras are visible and resolvable, not a write freeze. The required-child helper has `EPG_FILM_CREDITS_RETIRED=true`, so EPG `film_credits` is not emitted and is not required. The one credits census engine (AIR-962) has a dormant SELECT-only paced production reader. The one production census is AIR-897 **O2 with gaps**, not pair-parity PASS. [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) transfers automatic Film credits to C1 and retires the EPG `film_credits` child by lifecycle coverage, not census parity. Person units stay. Metadata retirement remains AIR-818.
 

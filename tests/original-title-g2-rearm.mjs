@@ -32,7 +32,7 @@ const copy=()=>{const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(
 async function world({lid='abc',tmdb='603'}={}){
  const file=copy();
  sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');`+(tmdb?`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','${tmdb}',1,0,NULL);`:'')+(lid?`INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','${lid}',1,0,NULL);`:'')+
-  `DELETE FROM enrichment_signal;INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb}','rated','',1,'pending','${T}');`);
+  `DELETE FROM enrichment_signal;INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${tmdb}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`);
  const env={DB:d1Standin(file)};
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
@@ -70,9 +70,9 @@ for(const bad of [['--apply'],['--dry-run','--apply'],applyArgs.slice(0,-2),[...
 // ---- include predicate and typed exclusions ----
 {
  const anchor={film_id:'film:a',scheme:'tmdb',value:'603',trusted:1,conflicting:0,other_owner:0,retired:0};
- const facts=over=>({film_id:'film:a',original_title:'Матрица',provenance_json:null,core_json:null,held:0,scoped:1,...over});
+ const facts=over=>({film_id:'film:a',original_title:'Матрица',provenance_json:null,core_json:null,held:0,...over});
  const source=(name,extra={})=>({provenance_json:JSON.stringify({titleSource:{source:name,...extra}})});
- const reason=(over,anchors=[anchor],universal=true)=>Op.classify(facts(over),anchors,{universal}).reason??null;
+ const reason=(over,anchors=[anchor])=>Op.classify(facts(over),anchors).reason??null;
  assert.equal(reason({}),null);
  assert.equal(reason(source('tmdb')),null,'legacy rank-only tmdb');
  assert.equal(reason(source('letterboxd')),null);
@@ -88,7 +88,6 @@ for(const bad of [['--apply'],['--dry-run','--apply'],applyArgs.slice(0,-2),[...
  assert.equal(reason({signal_state:'pending',signal_digest:'x'}),'signal_pending');
  assert.equal(reason({metadata_locked:1}),'metadata_locked');
  assert.equal(reason({held:1}),'held');
- assert.equal(reason({scoped:0},[anchor],false),'no_enabled_scope');
 }
 
 // ---- dry run writes nothing; apply arms once; the real drain reads TMDB core only and attests; a rerun selects nothing ----
@@ -102,7 +101,7 @@ for(const bad of [['--apply'],['--dry-run','--apply'],applyArgs.slice(0,-2),[...
  assert.equal((await run(w,applyArgs.map(v=>v===Op.operatorSha256()?'a'.repeat(64):v))).result.reason,'operator_sha256_mismatch');
  const applied=await run(w,applyArgs);
  assert.deepEqual([applied.exit,applied.result.totals.armed],[0,1],JSON.stringify(applied.result));
- assert.deepEqual(rows(w.file,"SELECT kind,source,part,state,cause_ref FROM enrichment_signal WHERE subject='"+FILM+"'"),[{kind:'source_changed',source:'tmdb',part:'core',state:'pending',cause_ref:Op.CAUSE}]);
+ assert.deepEqual(rows(w.file,"SELECT kind,source,part,state,cause_ref FROM enrichment_signal WHERE kind<>'present' AND subject='"+FILM+"'"),[{kind:'source_changed',source:'tmdb',part:'core',state:'pending',cause_ref:Op.CAUSE}]);
  assert.equal((await run(w,applyArgs)).result.skipped.already_armed,1);
  const probe=upstream({tm});
  await drain(w,probe,at(200));

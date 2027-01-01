@@ -32,24 +32,23 @@ function sqlite3Kinds(){
 }
 assert.deepEqual(checkKinds,['admitted','anchor_changed','person_admitted','person_changed','present','protection_released','source_changed'],'the signal kinds changed: classify the new kind into the Film lane (store.js runnableSignals) or the Person lane');
 
-// One merged-away Film with a pending `present` signal (the film-insert trigger emits it), so mootPresent selects and counts.
+// One merged-away Film with a pending `present` signal (the film-insert trigger emits it), so mootSignals selects and counts.
 sqlite(`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:synthetic:a',2,NULL,'a','${T}'),('film:synthetic:b',2,NULL,'b','${T}');
  INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:synthetic:a','film:synthetic:b','${T}');`);
 const seen=[];
 const env={DB:d1Standin(file,{onQuery:async text=>{seen.push(text);}})};
-await S.runnableSignals(env,{now:T,universal:true});
-await S.runnableSignals(env,{now:T,universal:false});
+await S.runnableSignals(env,{now:T});
 await S.mootPending(env);
-await S.mootPresent(env,{generation:0,leaseId:'lease-synthetic-aaaaaaaa',now:T,pick:{enabled:true}});
+await S.mootSignals(env,{generation:0,leaseId:'lease-synthetic-aaaaaaaa',now:T});
 const statements=[...new Set(seen.filter(text=>/FROM enrichment_signal s\b/.test(text)))];
-assert.ok(statements.some(text=>/film_redirect r WHERE r\.from_id=s\.subject\) LIMIT \d+/.test(text)),'mootPresent select is exercised');
-assert.ok(statements.length>=6,'the Film lane reads its signals through at least four statements, saw '+statements.length);
+assert.ok(statements.some(text=>/film_redirect r WHERE r\.from_id=s\.subject\)\)\) LIMIT \d+/.test(text)),'mootSignals select is exercised');
+assert.ok(statements.length>=5,'the Film lane reads its signals through at least five statements, saw '+statements.length);
 for(const text of statements){
  const plan=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text.replace(/;\s*$/,'')+';',encoding:'utf8'}).stdout;
  assert.ok(!plan.includes('enrichment_signal_by_state'),'a Film-lane signal read must not walk the pending set of every kind:\n'+text.slice(0,160)+'\n'+plan);
  assert.match(plan,/enrichment_signal_pending \(kind=\?\)/,'a Film-lane signal read searches by kind:\n'+plan);
 }
 // Behaviour is unchanged: the only runnable signal is the live Film's `present`; the Person inbox is never selected by the Film lane.
-const runnable=await S.runnableSignals(env,{now:T,universal:true});
+const runnable=await S.runnableSignals(env,{now:T});
 assert.deepEqual(runnable.map(row=>[row.kind,row.subject]),[['present','film:synthetic:b']]);
 console.log('catalog-enrichment-signal-scan: ok ('+statements.length+' statements)');

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {parseTmdb} from '../src/catalog-enrichment-sources.js';
 import {Plan} from '../src/catalog-enrichment-plan.js';
-import * as D from '../src/catalog-enrichment-discovery.js';
+import * as D from './catalog-enrichment-fixtures.mjs';
 
 const load=name=>JSON.parse(fs.readFileSync('tests/fixtures/tmdb-recorded/'+name,'utf8'));
 const FILMS={603:{file:'603-ru.json',bytes:145883,year:1999,runtime:136,genreIds:['28','878'],labels:['Боевик','Фантастика'],directors:[9339,9340]},

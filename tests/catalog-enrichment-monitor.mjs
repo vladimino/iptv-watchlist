@@ -7,7 +7,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
-import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
+import {readMonitorFacts,totalStopSql,ACTIVE_SQL} from '../src/catalog-enrichment-store.js';
 import {drain,BUDGET} from '../src/catalog-enrichment-drain.js';
 import {drainPerson} from '../src/person-enrichment-executor.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
@@ -53,7 +53,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:4,oldestDueSince:ago(5*HOUR)},progressAt:ago(10*MIN)}),NOW)),[],'recent progress: draining is working');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:4,oldestDueSince:ago(30*MIN)},progressAt:null}),NOW)),[],'young work is not overdue');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},progressAt:ago(9*HOUR)}),NOW)),[],'nothing due: an idle producer is healthy');
- // AIR-811: work without a Film state is owed work too, and an unknown capability is reported, never healthy
+ // AIR-811: work without a Film state is owed work too
  const sigOnly=P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:2,moot:0,catchup:false,oldestAt:ago(5*HOUR)},progressAt:ago(5*HOUR)}),NOW);
  assert.deepEqual(keys(sigOnly),['catalog_enrichment_no_progress'],'runnable signals with no Film state and no progress are not healthy');
  const catchupOnly=P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:0,moot:0,catchup:true,oldestAt:ago(5*HOUR)},progressAt:null}),NOW);
@@ -62,11 +62,6 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.deepEqual(keys(mootOnly),['catalog_enrichment_no_progress'],'merged-away rows are aged by the run record');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:0,oldestDueSince:null},work:{signals:2,moot:0,catchup:false,oldestAt:ago(5*HOUR)},progressAt:ago(10*MIN)}),NOW)),[],'recent progress keeps signal work healthy');
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({control:{state:'paused'},work:{signals:9,moot:0,catchup:true,oldestAt:ago(9*HOUR)}}),NOW)),[],'a pause never claims false work');
- for(const schema of ['malformed','unavailable']){
-  const unknown=P.evaluateCatalogEnrichment(base({universal:{schema,enabled:false}}),NOW);
-  assert.deepEqual([unknown.state,keys(unknown)],['degraded',['catalog_enrichment_capability_unknown']],schema+' capability is reported');
- }
- assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({universal:{schema:'absent',enabled:false}}),NOW)),[],'a proven absent schema is the old behaviour and is healthy');
  // ADR 0211 Addendum 1: particular items never raise an issue while the drain goes on; the numbers stay facts of the stream
  const transport={tmdb:{since:ago(26*HOUR),films:3},wikidata:{since:ago(90*HOUR),films:156}};
  const attention=[{status:'identity_disagreement',source:'*',count:2},{status:'needs_attention',source:'tmdb',count:3}],repair=[{source:'tmdb',count:5,oldestAt:ago(30*HOUR)}];
@@ -154,7 +149,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
    INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'${T}');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','${T}');`
    +ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')
    +`DELETE FROM enrichment_signal;INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`
-   +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
+   +"DELETE FROM enrichment_signal WHERE kind='anchor_changed';"
+  +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('present','film:tmdb:${id}','','',1,'pending','${T}') ON CONFLICT DO NOTHING;`).join(''));
   return {file,env:{DB:d1Standin(file)}};
  };
  const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},json:async()=>JSON.parse(body),text:async()=>body,body:null});
@@ -176,7 +172,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   const w=world(films(12));
   for(let h=0;h<=72;h++){
    await hour(w,h,()=>status);
-   if(h===2)assert.deepEqual(keys(await judge(w,h)),[],status+': not yet a day');
+   // the total-stop wording is for a day without progress only (due work of a live Film may raise the ordinary no-progress rule earlier)
+   if(h===2)assert.ok(!(await judge(w,h)).issues.some(issue=>/unfinished failed work/.test(issue.message)),status+': not yet a day');
    if([26,48,72].includes(h)){
     const facts=await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),judged=await judge(w,h);
     assert.deepEqual([facts.due.films,facts.progressAt,facts.totalStop,keys(judged),judged.state],[0,null,{films:12},['catalog_enrichment_no_progress'],'degraded'],status+' at '+h+' h: nothing is due and it still alerts');
@@ -209,7 +206,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
     if(![2,26,48].includes(h))continue;
     const person=await personStatus(h);seen[h]=[person.status.state,person.status.reasonCode,person.alerts];
     assert.equal(person.progressAt,null,persons+' Person(s), every lookup failing: no progress time at '+h+' h');
-    assert.deepEqual(keys(await judge(w,h)),h<24?[]:['catalog_enrichment_no_progress'],persons+' failing Person(s) do not hide the total stop at '+h+' h');
+    if(h<24)assert.ok(!(await judge(w,h)).issues.some(issue=>/unfinished failed work/.test(issue.message)),persons+' failing Person(s): not yet a day at '+h+' h');
+    else assert.deepEqual(keys(await judge(w,h)),['catalog_enrichment_no_progress'],persons+' failing Person(s) do not hide the total stop at '+h+' h');
    }
    // what the Person stream shows instead: plain pending work while it is young, then unconfirmed progress (a retry is due) or failing (every retry lies ahead). Never `progressing`, `stale` from a fresh clock, or idle
    assert.deepEqual(seen[2][2],[]);
@@ -278,8 +276,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  }
  await Promise.all([personCases(),keylessCase(0),keylessCase(2),aiCases()]);
  // the failed-work SELECT reads the two partial indexes, never the whole state table
- for(const universal of [false,true]){
-  const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+justifiedFilms(universal))+';',encoding:'utf8'}).stdout;
+ {
+  const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+ACTIVE_SQL)+';',encoding:'utf8'}).stdout;
   assert.match(plan,/(SCAN|SEARCH) s USING (COVERING )?INDEX catalog_enrichment_state_runnable/,plan);
   assert.match(plan,/(SCAN|SEARCH) s USING (COVERING )?INDEX catalog_enrichment_state_anchor/,plan);
  }

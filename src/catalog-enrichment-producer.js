@@ -176,11 +176,10 @@ const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbEnglishCred
 // AIR-1013 (ADR 0276): the pairs one Film step writes at most. A new claim is about 35 D1 statements, a pair with a merge about 100. The statement budget is the working bound (`canWrite` stops before a batch and keeps the written
 // pairs); this limit only caps a step that runs without a tight budget. The rest are returned as deferred, keep the Film due and are written by its next steps.
 export const NAME_LINK_LIMIT=50;
-// `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
-// predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
+// `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={},deadIds={left:1}}){
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={},deadIds={left:1}}){
  progress.stage='read';
  const canStart=units=>!budget||budget.canStart(units);
  // AIR-1194: how many Person units may be in flight; 1 (the default, and a paced or overloaded run) is the sequential path
@@ -259,9 +258,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(filmRow.status==='identity_disagreement')return {state:'blocked',reason:'identity_disagreement'};
  // the rows of the applicable sources; a missing one is created due, a removed source becomes not_applicable (its earlier writes remain)
  const need=[];
- // the cohort of a Film's rows follows its retained memberships: a Film in any live scope (rated, Watchlist, Discovery) is `live`; one held only by the historical widening is `history` (decision 5)
- const memberScopes=universal?[]:(await many(db(env),'SELECT scope FROM catalog_enrichment_member WHERE film_id=?',[filmId])).map(row=>row.scope);
- const cohort=memberScopes.length&&!memberScopes.some(scope=>['rated','c3b','discovery'].includes(scope))?'history':'live';
+ // the cohort is only the historical index key: `live` for new rows
+ const cohort='live';
  for(const source of Plan.SOURCES){
   const isApplicable=applicable.includes(source);
   const parts=source==='wikidata'?['localization']:['core','credits','localization'];
@@ -539,7 +537,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const writeFields=Object.keys(core.writes);
  report.provenance.offered=(report.provenance.offered||0)+Object.keys(replacements.offers).length;
  report.provenance.superseded_kept=(report.provenance.superseded_kept||0)+replacements.supersededKept.length;
- // A Russian upgrade that off or hold cannot make is recorded as ONE inbox signal (source_changed for the whole core part, held by the signal reader until the mode is enforce and by the membership/scope fences like every signal).
+ // A Russian upgrade that off or hold cannot make is recorded as ONE inbox signal (source_changed for the whole core part, held by the signal reader until the mode is enforce and by the control fence like every signal).
  // It is published INSIDE this plan's fence (lease, control generation, identity, anchor set, plan epoch, and the provenance mode and revision the plan read), so a stale fetch, a lost lease or a mode change publishes nothing; the signal
  // is read back, and when the publication does not hold the part is NOT settled (it stays due and is replanned). The digest binds the waiting values and the provenance revision: an identical observation re-arms nothing, a new Russian
  // value or a new mode era does. Schema absent: nothing can be held, nothing is published (fail closed).
@@ -547,7 +545,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const waiting=replacements.pending.filter(item=>item.reason==='language_upgrade');
   if(!waiting.length||context.provenance.mode==='enforce'||context.provenance.revision===null)return true;
   const digestOfWaiting=await sha({upgrade:waiting.map(item=>[item.field,item.source,item.value]),mode:context.provenance.mode,revision:context.provenance.revision});
-  const [statement,params]=emitUpgradeStatement({subject:filmId,digest:digestOfWaiting,at:now,guard:guardSql(ctx),mode:context.provenance.mode,revision:context.provenance.revision,universal});
+  const [statement,params]=emitUpgradeStatement({subject:filmId,digest:digestOfWaiting,at:now,guard:guardSql(ctx),mode:context.provenance.mode,revision:context.provenance.revision});
   await db(env).prepare(statement).bind(...params).run();
   const held=await one(db(env),"SELECT cause_digest FROM enrichment_signal WHERE kind='source_changed' AND subject=? AND source='' AND part='core'",[filmId]);
   if(held?.cause_digest!==digestOfWaiting)return false;

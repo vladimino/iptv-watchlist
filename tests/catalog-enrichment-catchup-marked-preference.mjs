@@ -51,7 +51,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  const none=world();
  seedCreditsAndMarked(none.file);
  assert.equal(await S.catchupMarkedPreference(none.env),false,'no catch-up row: preference off');
- const due=await D.dueFilms(none.env,{now:NOW,universal:true});
+ const due=await D.dueFilms(none.env,{now:NOW});
  assert.equal(due.preferMarked,false);
  assert.deepEqual(ids(due),['film:tmdb:1','film:tmdb:2'],'without catch-up, older credits stay first');
 
@@ -59,18 +59,15 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  seedCreditsAndMarked(open.file);
  assert.equal(openCatchup(open.file).status,0);
  assert.equal(await S.catchupMarkedPreference(open.env),true,'open catch-up with a marked Film: preference on');
- const preferred=await D.dueFilms(open.env,{now:NOW,universal:true});
+ const preferred=await D.dueFilms(open.env,{now:NOW});
  assert.equal(preferred.preferMarked,true);
  assert.deepEqual(ids(preferred),['film:tmdb:2','film:tmdb:1'],'marked check_anchors is first while catch-up is open');
  assert.ok(preferred.live.length===2||preferred.background.length===2,'credits stay in the pick: work-conserving, not dropped');
 
- const scoped=await D.dueFilms(open.env,{now:NOW,universal:false});
- assert.equal(scoped.preferMarked,false,'the scoped pick never takes the catch-up preference');
-
  assert.equal(closeCatchup(open.file).status,0);
  assert.equal((await S.readCatchup(open.env)).state,'closed');
  assert.equal(await S.catchupMarkedPreference(open.env),false,'closed catch-up: preference off even if a marker remains');
- const afterClose=await D.dueFilms(open.env,{now:NOW,universal:true});
+ const afterClose=await D.dueFilms(open.env,{now:NOW});
  assert.equal(afterClose.preferMarked,false);
  assert.deepEqual(ids(afterClose),['film:tmdb:1','film:tmdb:2'],'closed catch-up restores oldest-first');
 }
@@ -82,7 +79,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  assert.equal(openCatchup(w.file).status,0);
  assert.equal((await S.catchupResidual(w.env)).marked,0);
  assert.equal(await S.catchupMarkedPreference(w.env),false);
- const due=await D.dueFilms(w.env,{now:NOW,universal:true});
+ const due=await D.dueFilms(w.env,{now:NOW});
  assert.equal(due.preferMarked,false);
  assert.deepEqual(ids(due),['film:tmdb:1']);
 }
@@ -94,7 +91,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  assert.equal(openCatchup(w.file).status,0);
  assert.equal(sqlite(w.file,`UPDATE catalog_enrichment_catchup SET next_at='2026-12-20T10:00:00.000Z',revision=revision+1,updated_at='${T}';`).status,0);
  assert.equal(await S.catchupMarkedPreference(w.env),true,'a paused open pass is still open');
- assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW,universal:true})),['film:tmdb:2','film:tmdb:1']);
+ assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW})),['film:tmdb:2','film:tmdb:1']);
 }
 
 // ---- two marked Films: oldest marked first, then credits ----
@@ -102,7 +99,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  const w=world();
  sqlite(w.file,film(1)+film(2)+film(3)+filmState(1)+partState(1)+filmState(2,{reason:'check_anchors',due:MID})+filmState(3,{reason:'check_anchors',due:LATE})+"DELETE FROM enrichment_signal;");
  assert.equal(openCatchup(w.file).status,0);
- assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW,universal:true})),['film:tmdb:2','film:tmdb:3','film:tmdb:1'],'oldest marked, then later marked, then older credits');
+ assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW})),['film:tmdb:2','film:tmdb:3','film:tmdb:1'],'oldest marked, then later marked, then older credits');
 }
 
 // ---- localization is the same as credits: marked wins while the preference is on ----
@@ -110,7 +107,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  const w=world();
  sqlite(w.file,film(1)+film(2)+filmState(1)+partState(1,{part:'localization',source:'wikidata'})+filmState(2,{reason:'check_anchors',due:MID})+"DELETE FROM enrichment_signal;");
  assert.equal(openCatchup(w.file).status,0);
- assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW,universal:true})),['film:tmdb:2','film:tmdb:1']);
+ assert.deepEqual(ids(await D.dueFilms(w.env,{now:NOW})),['film:tmdb:2','film:tmdb:1']);
 }
 
 // ---- a redirected marked Film is not residual and does not keep the preference on ----
@@ -120,7 +117,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  assert.equal(openCatchup(w.file).status,0);
  assert.equal((await S.catchupResidual(w.env)).marked,0);
  assert.equal(await S.catchupMarkedPreference(w.env),false);
- const due=await D.dueFilms(w.env,{now:NOW,universal:true});
+ const due=await D.dueFilms(w.env,{now:NOW});
  assert.equal(due.preferMarked,false);
  assert.equal(ids(due)[0],'film:tmdb:1','a redirected marker is not residual: oldest-first credits stay first');
 }
@@ -131,7 +128,7 @@ assert.equal(D.BUDGET.window,50,'the pick window is unchanged');
  sqlite(w.file,film(1)+film(2)+film(300)+filmState(1)+partState(1)+filmState(2,{reason:'check_anchors',due:MID})+filmState(300,{due:LATE})+partState(300,{part:'core',due:LATE})+"DELETE FROM enrichment_signal;");
  assert.equal(openCatchup(w.file).status,0);
  const occurrences={state:'present',complete:true,films:new Set(['film:tmdb:300']),ordered:[{filmId:'film:tmdb:300',dueAt:LATE}]};
- const due=await D.dueFilms(w.env,{now:NOW,universal:true,occurrences});
+ const due=await D.dueFilms(w.env,{now:NOW,occurrences});
  assert.deepEqual(due.addressed.map(item=>item.filmId),['film:tmdb:300'],'addressed O-2a is still by film_id, independent of the marked preference');
  assert.equal(due.preferMarked,true);
  assert.equal(ids(due)[0],'film:tmdb:2','the ordinary live head is still the marked Film, not the older credits');

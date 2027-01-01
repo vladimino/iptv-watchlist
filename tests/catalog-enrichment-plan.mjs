@@ -195,13 +195,10 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
 
 // ---- priority ----
 {
- const set=(...v)=>new Set(v);
- assert.equal(P.priorityClass({cohorts:set('live')}),'live','unknown is not false');
- assert.equal(P.priorityClass({cohorts:set('live'),personal:false,available:false}),'background','a known absence of both');
- assert.equal(P.priorityClass({cohorts:set('live'),personal:false,available:null}),'live');
- assert.equal(P.priorityClass({cohorts:set('history')}),'background','history-only with unknown facts');
- assert.equal(P.priorityClass({cohorts:set('history'),personal:true}),'live','a positive fact promotes any cohort');
- assert.equal(P.priorityClass({cohorts:set('history','live'),personal:false,available:false}),'background');
+ assert.equal(P.priorityClass({personal:null,available:null}),'live','unknown is not false');
+ assert.equal(P.priorityClass({personal:false,available:false}),'background','a known absence of both');
+ assert.equal(P.priorityClass({personal:false,available:null}),'live');
+ assert.equal(P.priorityClass({personal:true,available:false}),'live');
  assert.equal(P.nextClass({hasLive:false,hasBackground:false}),null);
  assert.equal(P.nextClass({hasLive:false,hasBackground:true}),'background');
  assert.equal(P.nextClass({hasLive:true,hasBackground:false}),'live');

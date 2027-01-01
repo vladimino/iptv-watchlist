@@ -13,7 +13,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
-import {strictBinding} from './catalog-enrichment-universal-production.mjs';
+import {strictBinding} from './d1-strict-binding.mjs';
 import {admitEpisode,episodeAdmissionPreflight} from '../src/catalog-enrichment-episode-admission.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);

@@ -155,18 +155,13 @@ execText(populated, `INSERT INTO film_external_id VALUES ('film:tmdb:501','lette
 assert.deepEqual(sql(populated, "SELECT version, state, cause_ref FROM enrichment_signal WHERE kind='anchor_changed' AND subject='film:tmdb:501'"),
   [{version: 2, state: 'pending', cause_ref: 'film_external_id'}], 'a pre-existing Film emitter still fires and re-arms on the rebuilt inbox');
 
-// ---- D. The replaced scope-disabled trigger follows the flag; the capability reads present-but-off ----
+// ---- D. The replaced scope-disabled trigger follows the flag ----
 const heldOf = () => Number(sql(populated, "SELECT MAX(held) AS h FROM catalog_enrichment_state WHERE film_id='film:tmdb:501'")[0].h);
 execText(populated, "UPDATE catalog_enrichment_scope SET enabled=0, revision=revision+1 WHERE scope='rated';");
 assert.equal(heldOf(), 1, 'flag off: disabling the last enabled scope holds the Film (legacy behaviour unchanged)');
 execText(populated, "UPDATE catalog_enrichment_state SET held=0 WHERE film_id='film:tmdb:501';UPDATE catalog_enrichment_scope SET enabled=1, revision=revision+1 WHERE scope='rated';UPDATE catalog_enrichment_control SET universal_enabled=1, generation=generation+1, revision=revision+1;");
 execText(populated, "UPDATE catalog_enrichment_scope SET enabled=0, revision=revision+1 WHERE scope='rated';");
 assert.equal(heldOf(), 0, 'flag on: disabling the last enabled scope no longer holds the Film out of the universal due indexes');
-assert.deepEqual(await S.readUniversal({DB: d1Standin(populated)}), {schema: 'present', enabled: true, state: 'active'}, 'the consumer capability reads the applied schema with the flag on');
-execText(populated, 'UPDATE catalog_enrichment_control SET universal_enabled=0, generation=generation+1, revision=revision+1;');
-assert.deepEqual(await S.readUniversal({DB: d1Standin(populated)}), {schema: 'present', enabled: false, state: 'active'}, 'flag off after the apply: present schema, legacy scoped behaviour');
-const beforeUnapplied = copyOf(base); seedPopulated(beforeUnapplied);
-assert.deepEqual(await S.readUniversal({DB: d1Standin(beforeUnapplied)}), {schema: 'absent', enabled: false}, 'the same populated predecessor without the file is the proven inert state');
 
 // ---- E. Rebuild cost at volume: measured and logged, never asserted on a clock ----
 const VOLUME_ROWS = 20000;
