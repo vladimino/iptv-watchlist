@@ -160,3 +160,9 @@ Schema, domain, consumer and Events deliveries; reference and architecture docum
 Section 6 refuses a movie that the owner has excluded from the catalogue: its TMDB id is on the excluded list, or its movie Discovery admission row is not current. The refusal is `policy_excluded`, and it holds for an import step or run and for the owner's match of an unresolved item with a TMDB movie. The admission row predicate is the one of [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) decision 4.
 
 It governs admission only. A Film that the catalogue already holds under that id is resolved and added as before; nothing existing is removed or hidden.
+
+## Amendment of 2027-01-01: Films are refreshed from the TMDB changes feed (AIR-1322)
+
+**Status:** Accepted, 2027-01-01, with [ADR 0335](0335-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** **TODO (Controller):** add the link to the recorded owner decision before merge.
+
+Decision 5: with ADR 0335 on, the release recheck reads the full detail and also compares part versions; a confirmed release is asked again by the feed or the safety pass.
