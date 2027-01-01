@@ -1,5 +1,7 @@
 # Batch runner v2 dry-run A/B procedure (AIR-450 input, proposed)
 
+> **MCP runner tools removed (AIR-1235).** `prediction_batch_*`, `prediction_heartbeat` and `prediction_complete` are no longer MCP tools ([MCP](../reference/api/mcp.md#batch-runner-tools-removed-air-1235)). Where this page names one, it records the retired Task path; the Worker executor calls the matching `/api/enrichment/*` routes in-process. The procedure on this page can no longer be run through MCP.
+
 **Status: proposed procedure, nothing authorized.** This page is the repeatable procedure for the dry-run A/B experiment of [AIR-450](https://trello.com/c/VPd21Y9d)'s scope. Delivered by AIR-449 as documentation. Running it needs the owner's explicit, operation-specific approval. Creating, editing, enabling or running a Scheduled Task, any production `prediction_batch_start` or `prediction_batch_submit` (dry run included), flags and authority changes stay unauthorized until then ([authorization](../process/authorization-and-escalation.md#chatgpt-scheduled-task-authorization)). The dry run writes nothing to prediction state: no lease, run, queue, fingerprint, prediction, version object or view-index entry ([contract](../reference/api/prediction-runner.md#batch-runner-v2)).
 
 ## Frozen manifest (one start, ten passes)

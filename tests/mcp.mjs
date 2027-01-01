@@ -66,8 +66,7 @@ assert.equal(body.result.protocolVersion,'2025-11-25');
 assert.deepEqual(body.result.capabilities,{tools:{listChanged:true}});
 assert.equal(body.result.serverInfo.name,'iptv-watchlist-probe');
 assert.match(body.result.instructions,/probe_read only tests the connection/);
-assert.match(body.result.instructions,/legacy one-film runner v5 \(prediction_start, prediction_next, prediction_submit, prediction_validate\) is retired \(ADR 0167\)/,'the instructions name the retired tools only as retired');
-assert.doesNotMatch(body.result.instructions,/prediction_next returns|then prediction_submit|prediction_start uses/,'no v5 call instruction remains');
+assert.doesNotMatch(body.result.instructions,/prediction_(start|next|submit|validate|batch_|heartbeat|complete)/,'the instructions name no retired runner tool');
 assert.equal((await result(rpc(2,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'c',version:'1'}}))).protocolVersion,'2025-06-18');
 assert.equal((await result(rpc(3,'initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'c',version:'1'}}))).protocolVersion,'2025-11-25');
 assert.equal((await result(rpc(4,'initialize',{protocolVersion:'2025-11-25'}),{headers:{'MCP-Protocol-Version':'2026-07-28'}})).protocolVersion,'2025-11-25');
@@ -78,8 +77,8 @@ assert.deepEqual(await result(rpc(6,'ping')),{});
 
 // Tool discovery keeps the probe read-only. Domain tools are covered in tests/mcp-tools.mjs.
 const {tools}=await result(rpc(7,'tools/list'));
-// AIR-1093 (ADR 0293): the Predictions Runner and nothing else.
-assert.deepEqual(tools.map(tool=>tool.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile','prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete'].sort());
+// AIR-1093 (ADR 0293), AIR-1235 (ADR 0318): the prediction reads and nothing else.
+assert.deepEqual(tools.map(tool=>tool.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile'].sort());
 for(const tool of tools.filter(tool=>tool.name==='probe_read')){
  assert.equal(tool.inputSchema.type,'object');assert.equal(tool.inputSchema.additionalProperties,false);
  assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});

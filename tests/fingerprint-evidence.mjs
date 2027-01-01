@@ -121,7 +121,7 @@ assert.deepEqual(published.metadataSupports,['plotMechanics']);
 assert.equal(published.maxItems,4);assert.equal(published.maxRefs,4);assert.equal(published.sourceRefCap,8);
 assert.deepEqual(published.aggregate.order,['plotMechanics','generalExecution','genreExecution']);
 assert.match(published.aggregate.basis,/mixed/);
-assert.match(published.metadataPreflight,/prediction_batch_validate/);
+assert.match(published.metadataPreflight,/film modelMetadata/);
 assert.match(published.claimCoverage.generalExecution,/unknown/);
 for(const key of ['plot_engine','pace','stakes','chemistry','plan_counterplan_strength','multi_party_goals','decision_logic','payoff','action_readability'])assert.ok(published.executionQuality.includes(key),key);
 assert.equal(Object.hasOwn(schema.contract.fingerprint.rules,'evidence'),false);

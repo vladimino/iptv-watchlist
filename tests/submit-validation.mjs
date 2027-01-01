@@ -27,7 +27,7 @@ const schema=(await api('schema',undefined,'GET')).data;
 assert.equal(schema.contract.version,1);assert.deepEqual(schema.contract.issueCodes,plain(call('ISSUE_CODES')));
 assert.deepEqual(schema.contract.fingerprint.rules.execution.fields,EXECUTION);assert.deepEqual(schema.contract.fingerprint.rules.execution.required,schema.fingerprint.requiredExecution);
 assert.equal(schema.contract.fingerprint.rules.moodLabels.minItems,2);assert.equal(schema.contract.prediction.rules.predictedRating.step,.5);
-assert.match(schema.rules.join(' '),/contract before prediction_batch_submit/);
+assert.match(schema.rules.join(' '),/contract before the batch submit/);
 function preflight(root,rules,value){
  const issues=[],add=(path,code)=>issues.push({path,code});if(value===undefined){add(root,'required');return issues;}if(!value||typeof value!=='object'||Array.isArray(value)){add(root,'invalid_type');return issues;}
  for(const [field,rule] of Object.entries(rules)){const path=root+'.'+field,x=value[field];
@@ -58,7 +58,7 @@ const runner=(await api('runner',undefined,'GET')).data;
 assert.equal(runner.protocol,'batch_v2');assert.deepEqual(runner.retiredProtocols,['v5']);assert.equal(runner.batchRunner.start,'/api/enrichment/batch/start');
 assert.deepEqual(runner.itemFailures.validation.issueCodes,schema.contract.issueCodes);assert.match(runner.itemFailures.validation.reportedVia,/results\[\]\.validation/);
 // AIR-452 follow-up: the schema contract names the batch v2 submit, never the retired v5 /api/enrichment/submit route.
-assert.match(schema.contract.reportedVia,/^POST \/api\/enrichment\/batch\/submit .*prediction_batch_submit.*results\[\]\.validation/);assert.ok(!/\/api\/enrichment\/submit\b/.test(JSON.stringify(schema)),'schema names no retired v5 submit route');
+assert.match(schema.contract.reportedVia,/^POST \/api\/enrichment\/batch\/submit results\[\]\.validation/);assert.ok(!/\/api\/enrichment\/submit\b/.test(JSON.stringify(schema)),'schema names no retired v5 submit route');
 assert.equal(runner.itemFailures.retryable,true);assert.ok(!JSON.stringify(runner).includes('/api/enrichment/next')&&!JSON.stringify(runner).includes('/api/enrichment/submit"'),'no retired v5 route is advertised');
 
 console.log('Submit validation: contract-driven preflight parity, and the runner contract passed (the submit itself: tests/film-prediction-submit-contract-lib.mjs)');

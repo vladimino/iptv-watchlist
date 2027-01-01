@@ -59,7 +59,13 @@ for(const name of NAMES)for(const at of ['/mcp','/mcp/site']){
  assert.ok(!(await list(at)).some(tool=>tool.name===name),name+' is not listed on '+at);
  assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
 }
-assert.equal(runner.length,13);
+assert.equal(runner.length,6);
+// AIR-1235: the removed runner tools are on no publication, and the sources hold none of their names as a tool.
+for(const name of ['prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete']){
+ for(const at of ['/mcp','/mcp/ops','/mcp/site'])assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
+ assert.ok(!registry.some(item=>item.name===name),name+' is not in the registry');
+}
+assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8')+fs.readFileSync('src/enrichment.js','utf8'),/ownedBatchManifest|filmManifestPart|mcpBatchCandidate|mcpSubmitItem/);
 // Same handler: the answer of the mcpCallTool branch without storage (feature_flags needs none).
 const bare={...env,BUCKET:undefined};
 for(const name of NAMES){

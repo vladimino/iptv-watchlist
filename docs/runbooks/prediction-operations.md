@@ -1,5 +1,7 @@
 # Prediction schedule and run diagnostics
 
+> **MCP runner tools removed (AIR-1235).** `prediction_batch_*`, `prediction_heartbeat` and `prediction_complete` are no longer MCP tools ([MCP](../reference/api/mcp.md#batch-runner-tools-removed-air-1235)). Where this page names one, it records the retired Task path; the Worker executor calls the matching `/api/enrichment/*` routes in-process.
+
 > **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
 
 > **Operator procedure:** safe verified status and queue diagnostics are standing-authorized L0 under [authorization policy](../process/authorization-and-escalation.md). Do not launch extra production predictions, clear/reset leases or edit Scheduled Tasks without the appropriate existing L2 execution contract or owner-approved L3 plan. This document grants no new automatic model runs.
@@ -158,7 +160,7 @@ The Worker implements the batch-v2 protocol, and the four independent, owner-ena
 
 ## Batch v2 required `failure.reason` (cutover)
 
-A batch v2 failure item must include a closed `failure.reason`. Kind-only `{kind:'parse_error'}` is HTTP 400 for the **whole** `prediction_batch_submit` body and writes nothing. A valid claimed failure and a valid candidate in the same body are both processed. The canonical prompt in the repository is not the live Task. Task A is paused for this cutover: merge and deploy of the required-reason Worker may proceed while it stays paused; paste and resume are later owner GOs, not a Worker deploy. Roles, last documented SHA and rollback: [AIR-487 cutover](../evidence/prediction/air-487-reason-required-rollout-2026-11-15.md).
+A batch v2 failure item must include a closed `failure.reason`. Kind-only `{kind:'parse_error'}` is refused for that item only (`caller_failure_schema`) and records nothing for it; the other items of the body are processed. A valid claimed failure and a valid candidate in the same body are both processed. The canonical prompt in the repository is not the live Task. Task A is paused for this cutover: merge and deploy of the required-reason Worker may proceed while it stays paused; paste and resume are later owner GOs, not a Worker deploy. Roles, last documented SHA and rollback: [AIR-487 cutover](../evidence/prediction/air-487-reason-required-rollout-2026-11-15.md).
 
 ## Planned rollout of four hourly v2 Tasks (AIR-451)
 

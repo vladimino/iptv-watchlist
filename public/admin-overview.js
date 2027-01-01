@@ -6,7 +6,6 @@
 const OVERVIEW_SEEN_KEY='overview.seen';
 const OVERVIEW_AFTER_PAGES=5;
 const OVERVIEW_LOGS='https://dash.cloudflare.com/?to=/:account/workers/services/view/iptv/production/observability/logs';
-const OVERVIEW_CHATGPT='https://chatgpt.com/tasks';
 const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не работает',n:'нет данных'};
 // Process of the switch -> the dashboard rows that judge it, and the Events type of its runs (none: no link).
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
@@ -105,11 +104,11 @@ function overviewPredictionsRow(item,state,rows){
  const toggle=overviewToggle(rows,'predictions',state,'c2'),runs='/events?type=enrichment';
  return overviewRow(state,{id:'predictions',dot:'warn',name:item.title,sub:run||since,
   c1:overviewAnchor('hist c1',runs,'','Запуски',{aria:'Запуски прогнозов'}),c2:toggle.cell,
-  c4:overviewAnchor('c4',OVERVIEW_CHATGPT,'out','Открыть ChatGPT',{short:'ChatGPT'}),
+  c4:overviewAnchor('c4',OVERVIEW_LOGS,'out','Логи',{aria:'Логи в Cloudflare'}),
   more:(run&&success?`<p><em>Последний расчёт:</em> ${success}</p>`:'')
    +(earlier?`<p>${overviewEscape(earlier)}</p>`:'')
-   +overviewTodo('проверь задачи в ChatGPT. Если выключил их сам, так и должно быть.'),
-  links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link]});
+   +overviewTodo('смотри логи. Если выключил расчёт сам, так и должно быть.'),
+  links:[overviewMoreLink(runs,'Запуски прогнозов',true),toggle.link,overviewMoreLink(OVERVIEW_LOGS,'Логи в Cloudflare ↗')]});
 }
 const OVERVIEW_UPDATED={epg:'обновлена',ratings:'обновлены',watchlist:'обновлён'};
 const OVERVIEW_MANY=['ratings','people'];
@@ -272,7 +271,7 @@ const OVERVIEW_TYPES=[['all','Все процессы'],['epg','Программ
 const OVERVIEW_RETIRED_TYPES=[['catalog_posters','Постеры']];
 const OVERVIEW_RESULT={success:['g','успех'],warning:['y','с предупреждением'],interrupted:['y','прервано'],error:['r','ошибка']};
 // Stop and reason codes in plain words; a code that is not here is shown as it is.
-const OVERVIEW_CODES={api_error:'ошибка API на стороне ChatGPT',storage_error:'ошибка хранилища',model_error:'ошибка модели',model_unavailable:'модель недоступна',quota:'кончилась квота',time_budget:'не хватило времени на запуск',
+const OVERVIEW_CODES={api_error:'ошибка API модели',storage_error:'ошибка хранилища',model_error:'ошибка модели',model_unavailable:'модель недоступна',quota:'кончилась квота',time_budget:'не хватило времени на запуск',
  parse_error:'ответ не разобран',lease_lost:'запуск потерял блокировку',lease_expired:'запуск не уложился в срок блокировки',external_termination:'задачу прервали снаружи',runner_aborted:'запуск отменён',
  already_running:'уже выполнялся',catalog_held:'каталог занят',rate_limited:'сервис просит подождать',error:'ошибка',idle:'нечего делать',budget:'исчерпан бюджет запуска',cooldown:'пауза после сбоя',timeout:'не дождались ответа'};
 const OVERVIEW_SKIP=['seq','rev','schemaVersion','queueSchemaVersion','generation','protocol'];

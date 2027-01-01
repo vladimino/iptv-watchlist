@@ -25,21 +25,20 @@ export async function submitContract({file,profileHash}){
    const state=()=>JSON.stringify(['prediction_run','film_prediction_version','film_prediction_pointer','film_prediction_retry','prediction_batch_stage'].map(t=>sql(copy,'SELECT * FROM '+t)));
    const by=out=>Object.fromEntries((out.data.results||[]).map(r=>[r.filmId,r]));
 
-   // refused whole, nothing written, nothing echoed
+   // a malformed caller claim is refused, nothing written, nothing echoed
    const before=state();
    for(const items of [
     [{filmId:full[0],failure:{kind:'parse_error'}}],
     [{filmId:full[0],failure:{kind:'parse_error',reason:'because secret-text'}}],
     [{filmId:full[0],failure:{kind:'parse_error',reason:'insufficient_evidence',preflight:{issues:[{path:'secret.thing',code:'too_few'}]}}}],
-    [{filmId:full[0],prediction:PREDICTION,'secret text key':1}],
    ]){
     const out=await submit(items);
-    assert.equal(out.isError,true,out.text);assert.ok(!/secret/.test(out.text),out.text);
+    assert.deepEqual((out.data.results||[]).map(r=>[r.status,r.detail]),[['refused','caller_failure_schema']],out.text);assert.ok(!/secret/.test(out.text),out.text);
     assert.equal(state(),before,'a refused call writes nothing: '+out.text);
    }
    // the size bound, with distinct ids so the duplicate check cannot be what refuses
    const eleven=await submit(Array.from({length:11},(_,i)=>({filmId:'film-bound-'+i,prediction:PREDICTION})));
-   assert.equal(eleven.isError,true,eleven.text);assert.match(eleven.text,/accepts 1 to 10 items/);
+   assert.equal(eleven.isError,true,eleven.text);assert.match(eleven.text,/item_count/);
    assert.equal(state(),before,'an oversized group writes nothing');
    const stale=await submit([{filmId:pick[0],prediction:PREDICTION}],{epoch:epoch+1});
    assert.equal(stale.isError,true,stale.text);

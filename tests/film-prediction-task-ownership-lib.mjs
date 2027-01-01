@@ -25,13 +25,13 @@ export async function taskOwnership({file,profileHash}){
    // a turned-away start: the run state only. Whether it leaves a skipped Event is not pinned here (the legacy runner records one).
    const runState=()=>state(RUN_TABLES);
    const start=(taskId,extra={})=>tool('prediction_batch_start',{...(taskId?{taskId}:{}),trigger:taskId?'scheduled':'manual',manifestSize:3,...extra});
-   // MCP requires the label on every run call, so a caller without one reaches the runner only over the owner's HTTP API
+   // a caller without a label, as the Worker executor is
    const http=async(path,body)=>{const waiting=[],response=await worker.fetch(new Request(site+'/api/enrichment/'+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:site,'Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify(body)}),env,{waitUntil:promise=>waiting.push(promise)});const text=await response.text();await Promise.allSettled(waiting);return {status:response.status,text,data:JSON.parse(text)};};
    const manualStart=()=>http('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'manual',manifestSize:3});
    const unlabelled=run=>{const own={runId:run.runId},fenced={...own,epoch:run.lease.epoch},wire=items.map(item=>({...item}));return [['heartbeat','heartbeat',own],['hold','batch/hold',{...fenced,items:wire}],['submit','batch/submit',{...fenced,items:wire}],['submit useHeld','batch/submit',{...fenced,useHeld:true}],['complete','complete',own]];};
    // every run-scoped tool, called with the given label
    const scoped=(run,taskId)=>{const own={runId:run.runId,taskId},fenced={...own,epoch:run.lease.epoch};return [
-    ['manifest','prediction_batch_manifest',{...own,part:'envelope'}],['heartbeat','prediction_heartbeat',own],['hold','prediction_batch_hold',{...fenced,items}],
+    ['heartbeat','prediction_heartbeat',own],['hold','prediction_batch_hold',{...fenced,items}],
     ['submit','prediction_batch_submit',{...fenced,items}],['submit useHeld','prediction_batch_submit',{...fenced,useHeld:true}],['complete','prediction_complete',own]];};
    const refusedAsForeign=async(run,taskId,context)=>{
     const before=snapshot();
@@ -80,7 +80,7 @@ export async function taskOwnership({file,profileHash}){
   const first=await start('task00');assert.equal(first.data.status,'running',first.text);
   expire();
   const dead=snapshot();
-  for(const [name,toolName,args] of scoped(first.data,'task00').filter(([name])=>name!=='manifest'&&name!=='complete')){
+  for(const [name,toolName,args] of scoped(first.data,'task00').filter(([name])=>name!=='complete')){
    const out=await tool(toolName,args);assert.equal(out.isError,true,'expired '+name+': '+out.text);assert.match(out.text,/lease_lost/,'expired '+name);
   }
   assert.equal(snapshot(),dead,'an expired lease writes nothing');

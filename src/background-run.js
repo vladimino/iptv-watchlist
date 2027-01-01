@@ -2,7 +2,7 @@
 // path stays. A pause (ADR 0303) holds only the schedule: the press passes it once (`ownerAt`, `ownerRunEnv`) and leaves it set. Before the run: a durable per-process claim, one `projection_run` row `owner_run:<process>` (no migration), so two presses never run the
 // same path together and a repeat inside the interval is answered without running anything. The answer is a closed outcome code with a plain sentence; nothing is retried here.
 export const RUN_NOW_PROCESSES=Object.freeze(['epg','discovery','letterboxd','enrichment','people','producer','notifications']);
-// Predictions are computed by external ChatGPT Scheduled Tasks: the server cannot start them.
+// Predictions are computed by the Worker executor on its own schedule (ADR 0318): it has no «run now» port. The outcome code keeps its name.
 export const RUN_NOW_UNAVAILABLE=Object.freeze({predictions:'external_runner'});
 // a claim left by a request the runtime cancelled expires by itself
 export const RUN_CLAIM_MS=2*60000;
@@ -25,7 +25,7 @@ export const RUN_NOW_TEXT=Object.freeze({
  failed:'Проход не удался.',
  unknown:'Неизвестно, начался ли запуск. Проверьте статус перед повтором.',
  unavailable:'Сейчас запустить нельзя: хранилище или исполнитель недоступны.',
- external_runner:'Прогнозы считают внешние задачи ChatGPT по своему расписанию. Сервер их запустить не может.',
+ external_runner:'Прогнозы считает сам сервер по своему расписанию. Запустить их кнопкой нельзя.',
 });
 const answer=(outcome,extra={})=>{
  const until=Number.isFinite(extra.until)?new Date(extra.until).toISOString():extra.until;

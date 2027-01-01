@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {MemoryBucket} from './memory-bucket.mjs';
-import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 
 // AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
 const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','taste_profile_store_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
@@ -103,34 +102,6 @@ assert.equal((await tool(env(),'enrichment_profile',{})).body.result.isError,tru
 
 const forbidden=[
  ['epg_status',{key:'programme.json'}],
- ['prediction_batch_start',{trigger:'scheduled',scope:'watchlist_all',mode:'queued'}],
- ['prediction_batch_start',{trigger:'scheduled',batchSize:100}],
- ['prediction_batch_start',{trigger:'scheduled',key:'enrichment/x'}],
- ['prediction_batch_start',{}],
- ['prediction_batch_start',{trigger:'daily'}],
- ['prediction_batch_start',{trigger:'scheduled',capacity:{remainingPercent:101}}],
- ['prediction_batch_start',{trigger:'scheduled',dryRun:'yes'}],
- ['prediction_batch_start',{trigger:'scheduled',pin:{filmIds:['film-1']}}],
- ['prediction_batch_start',{trigger:'scheduled',dryRun:true,pin:{filmIds:[]}}],
- ['prediction_batch_start',{trigger:'scheduled',dryRun:true,pin:{filmIds:['../secret']}}],
- ['prediction_batch_start',{trigger:'scheduled',dryRun:true,pin:{filmIds:['film-1'],prefix:'enrichment/'}}],
- ['prediction_batch_submit',{runId:'run-1',items:[{filmId:'film-1'}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:0,items:[{filmId:'film-1'}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:Array.from({length:11},(_,i)=>({filmId:'film-'+i}))}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1',key:'enrichment/x'}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'../secret'}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'},{filmId:'film-1'}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'}],dryRun:'yes'}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'}],manifestHash:'0'.repeat(64)}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1',inputHash:'0'.repeat(24)}]}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'}],dryRun:true,manifestHash:'nothex'}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'}],dryRun:true,contract:{path:'x'}}],
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'film-1'}],path:'/api/enrichment/batch/submit'}],
- // a group over the byte limit of one call (56 KiB, below the 64 KiB transport limit) is refused whole, with nothing submitted
- ['prediction_batch_submit',{runId:'run-1',epoch:1,items:Array.from({length:10},(_,i)=>({filmId:'film-'+i,fingerprint:{strengths:Array.from({length:8},()=>'s'.repeat(380)),risks:Array.from({length:8},()=>'r'.repeat(380))},prediction:{}}))}],
- ['prediction_complete',{runId:'run-1',path:'/api/enrichment/complete'}],
- ['prediction_heartbeat',{runId:'../secret'}],
  ['prediction_queue_overview',{key:'enrichment/prediction-queue.json'}],
  ['prediction_film_diagnostics',{filmId:'../secret'}],
  ['prediction_film_diagnostics',{filmId:'film-zz-1',path:'enrichment/films'}],
@@ -142,15 +113,6 @@ const forbidden=[
  ['film_localization_diagnose',{after:'person:x'}],
  ['film_localization_diagnose',{after:'film:'+'x'.repeat(200)}],
  ['film_localization_diagnose',{after:7}],
- ['prediction_batch_manifest',{runId:'../secret'}],
- ['prediction_batch_manifest',{runId:'run-1',part:'all'}],
- ['prediction_batch_manifest',{prefix:'enrichment/'}],
- ['prediction_batch_validate',{}],
- ['prediction_batch_validate',{items:[]}],
- ['prediction_batch_validate',{items:'text'}],
- ['prediction_batch_validate',{items:[{filmId:'f',prediction:{}}],key:'enrichment/x'}],
- ['prediction_batch_validate',{items:Array.from({length:11},(_,i)=>({filmId:'f'+i,prediction:{}}))}],
- ['prediction_batch_validate',{items:[{filmId:'f',prediction:{}},{filmId:'f',prediction:{}}]}],
 ];
 for(const [name,args] of forbidden){
  fetches.length=0;
@@ -163,7 +125,9 @@ for(const [name,args] of forbidden){
 // AIR-452 (ADR 0167): the retired one-film v5 tools are unknown tools. A call is a JSON-RPC error, not a tool result, and reads or writes nothing, with or without arguments.
 const RETIRED_TOOLS=[['prediction_start',{trigger:'scheduled'}],['prediction_next',{runId:'run-1'}],['prediction_submit',{runId:'run-1',items:[{filmId:'film-1',failure:{kind:'parse_error'}}]}],['prediction_validate',{prediction:{}}],
  // AIR-971: tools removed from the registry are unknown too, rejected before any handler.
- ['probe_echo',{text:'x'}],['film_localization_repair',{mode:'preflight'}],['epg_sync_start',{}],['epg_sync_step',{runId:'run-1'}],['film_search_backfill',{mode:'status'}],['letterboxd_claim_backfill',{mode:'dry_run'}],['prediction_hot_parity',{}]];
+ ['probe_echo',{text:'x'}],['film_localization_repair',{mode:'preflight'}],['epg_sync_start',{}],['epg_sync_step',{runId:'run-1'}],['film_search_backfill',{mode:'status'}],['letterboxd_claim_backfill',{mode:'dry_run'}],['prediction_hot_parity',{}],
+ // AIR-1235 (ADR 0318): the MCP surface of the Scheduled Task runner.
+ ['prediction_batch_start',{trigger:'scheduled',taskId:'task00'}],['prediction_batch_manifest',{runId:'run-1'}],['prediction_batch_validate',{items:[{filmId:'f',prediction:{}}]}],['prediction_batch_hold',{runId:'run-1',epoch:1,items:[{filmId:'f'}]}],['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'f'}]}],['prediction_heartbeat',{runId:'run-1'}],['prediction_complete',{runId:'run-1'}]];
 for(const [name,args] of RETIRED_TOOLS){
  const touched=[],environment={BUCKET:{async get(key){touched.push('get '+key);return null;},async put(key){touched.push('put '+key);return {etag:'1'};},async head(key){touched.push('head '+key);return null;},async list(){touched.push('list');return {objects:[],truncated:false};},async delete(key){touched.push('delete '+key);}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
  for(const given of [args,{}]){
@@ -185,84 +149,40 @@ for(const route of ['start','next','submit']){
  assert.deepEqual(touched,[],route+' touches no storage');
 }
 
-{
- const big=Array.from({length:10},(_,i)=>({filmId:'film-'+i,fingerprint:{strengths:Array.from({length:8},()=>'s'.repeat(380)),risks:Array.from({length:8},()=>'r'.repeat(380))},prediction:{}}));
- const environment=env(),refused=await tool(environment,'prediction_batch_submit',{taskId:'task00',runId:'run-1',epoch:1,items:big});
- assert.equal(refused.body.result.isError,true);assert.match(refused.body.result.content[0].text,/over the 57344 byte limit of one call/);assert.match(refused.body.result.content[0].text,/Nothing was submitted: split the group/);assert.equal(environment.BUCKET.objects.size,0,'nothing was read or written');
- const fits=await tool(env(),'prediction_batch_submit',{taskId:'task00',runId:'run-1',epoch:1,items:big.slice(0,3)});assert.ok(!/byte limit of one call/.test(JSON.stringify(fits.body.result.content)),'a smaller group passes the size check and reaches the Worker');
-}
 const mismatch=await httpPost(env(),'/api/sync/epg',{runId:'missing-run'});
 assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
-const unknown=await tool(env(),'prediction_complete',{taskId:'task00',runId:'missing-run'});
-// AIR-892: without the film.id serving marker there is no runner to hand a run tool to.
-assert.equal(unknown.body.result.structuredContent.httpStatus,409);
-assert.equal(unknown.body.result.isError,true);
-// A batch start without the D1 prediction authority (this R2-only environment) refuses and writes nothing: v2 is the only runner (ADR 0167).
-{const environment=env(),started=await tool(environment,'prediction_batch_start',{trigger:'scheduled',taskId:'task00',capacity:{remainingPercent:40}});
-assert.equal(started.body.result.isError,true);
-assert.equal(JSON.parse(started.body.result.content[0].text).httpStatus,409);
-assert.match(started.body.result.content[0].text,/prediction_film_id_required/);
-assert.equal(environment.BUCKET.objects.size,0);}
-assert.equal((await tool(env(),'prediction_batch_start',{trigger:'hourly'})).body.result.isError,true);
-
-const anonymous=await tool(env(),'prediction_batch_start',{trigger:'scheduled'},{assertion:null});
+const anonymous=await tool(env(),'enrichment_status',{},{assertion:null});
 assert.equal(anonymous.response.status,403);
 assert.equal(anonymous.body.error.code,-32001);
 
 const listed=await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env());
-const PREFLIGHT_ISSUE_SHAPE='"items":{"type":"object","properties":{"path":{"type":"string","maxLength":120},"code":{"type":"string","enum":["required","invalid_type","invalid_version","invalid_enum","too_few","too_many","empty","too_long","out_of_range","invalid_step","invalid_ref","too_large","unknown_field"]}},"required":["path","code"],"additionalProperties":false}';
 const runnerTools=(await listed.json()).result.tools;
-assert.deepEqual(runnerTools.map(item=>item.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile','prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete'].sort());
+assert.deepEqual(runnerTools.map(item=>item.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile'].sort());
 const opsTools=(await (await context.worker.fetch(new Request(SITE+'/mcp/ops',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env())).json()).result.tools;
 assert.deepEqual(opsTools.map(item=>item.name).sort(),['probe_read',...OPS_TOOLS].sort());
 const tools=[...runnerTools,...opsTools.filter(item=>item.name!=='probe_read')];
 for(const tool of tools){
  assert.equal(tool.inputSchema.additionalProperties,false,tool.name);
  const properties=JSON.stringify(tool.inputSchema.properties||{});
- assert.doesNotMatch(properties.replace(PREFLIGHT_ISSUE_SHAPE,''),/"url"|"key"|"path"|"prefix"|"bucket"/,tool.name);
- if(tool.name==='prediction_batch_submit'){assert.ok(properties.includes(PREFLIGHT_ISSUE_SHAPE),'the claimed issue shape is published, a validation path and code and nothing else');assert.equal((properties.match(/"path"/g)||[]).length,2,'the only "path" in the schema is the preflight issue shape (properties and required)');assert.ok(JSON.stringify(tool.inputSchema).includes('"required":["kind","reason"]'),'batch v2 failure.reason is required in the MCP schema');}
+ assert.doesNotMatch(properties,/"url"|"key"|"path"|"prefix"|"bucket"/,tool.name);
 }
 assert.equal(tools.find(item=>item.name==='enrichment_status').annotations.readOnlyHint,true);
 // AIR-452: the retired v5 tools are not listed; every batch v2 tool and the shared heartbeat and completion stay.
 const toolNames=tools.map(item=>item.name);
 for(const name of ['prediction_start','prediction_next','prediction_submit','prediction_validate'])assert.ok(!toolNames.includes(name),name+' is retired');
-for(const name of ['prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete','enrichment_schema','enrichment_runner','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_pending'])assert.ok(toolNames.includes(name),name+' stays');
+for(const name of ['enrichment_schema','enrichment_runner','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_pending'])assert.ok(toolNames.includes(name),name+' stays');
+assert.ok(!toolNames.some(name=>/^prediction_(batch_|heartbeat|complete)/.test(name)),'no runner tool is published');
 assert.equal(new Set(toolNames).size,toolNames.length,'each tool is listed once');
-for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','prediction_batch_manifest']){
+for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_pending']){
  assert.equal(tools.find(item=>item.name===name).annotations.readOnlyHint,true,name);
  assert.equal(tools.find(item=>item.name===name).annotations.destructiveHint,false,name);
  assert.equal(tools.find(item=>item.name===name).annotations.openWorldHint,false,name);
 }
-// ADR 0195: the Task label is a closed enum of the four standing Tasks and is required by every run-scoped tool (a dry-run check, validation and the read-only status tools do not need it).
-for(const name of ['prediction_batch_manifest','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete']){
- const schema=tools.find(item=>item.name===name).inputSchema;
- assert.deepEqual(schema.properties.taskId.enum,['task00','task15','task30','task45'],name);assert.ok(schema.required.includes('taskId'),name+' requires taskId');
-}
-assert.deepEqual(tools.find(item=>item.name==='prediction_batch_start').inputSchema.properties.taskId.enum,['task00','task15','task30','task45']);
-assert.ok(!tools.find(item=>item.name==='prediction_batch_start').inputSchema.required.includes('taskId'),'a dry run or the keyed protocols need no label; a real scheduled start does (checked by the handler)');
-for(const name of ['prediction_batch_validate','enrichment_runner','enrichment_status','enrichment_queue'])assert.ok(!(tools.find(item=>item.name===name).inputSchema.required||[]).includes('taskId'),name+' does not require ownership');
-for(const [name,args] of [
- ['prediction_batch_start',{trigger:'scheduled'}],
- ['prediction_batch_start',{trigger:'scheduled',taskId:'task99'}],
- ['prediction_batch_start',{trigger:'manual',taskId:'task00'}],
- ['prediction_batch_manifest',{runId:'run-1'}],['prediction_heartbeat',{runId:'run-1'}],['prediction_complete',{runId:'run-1'}],
- ['prediction_batch_hold',{runId:'run-1',epoch:1,items:[{filmId:'f1'}]}],['prediction_batch_submit',{runId:'run-1',epoch:1,items:[{filmId:'f1',prediction:{}}]}],
- ['prediction_heartbeat',{taskId:'TASK00',runId:'run-1'}],['enrichment_runner',{taskId:'task99'}],
-]){
- const environment=env(),refused=await tool(environment,name,args);
- assert.equal(refused.body.result.isError,true,name+' '+JSON.stringify(args));assert.match(refused.body.result.content[0].text,/taskId/,name);
- assert.equal(environment.BUCKET.objects.size,0,name+' refused before any storage access');
-}
-assert.ok(!(await tool(env(),'prediction_batch_start',{trigger:'scheduled',dryRun:true})).body.result.content[0].text.includes('"taskId" is required'),'a scheduled dry run needs no label');
-for(const name of ['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover']){
+for(const name of ['discovery_workflow_rollover','epg_workflow_rollover']){
  assert.equal(tools.find(item=>item.name===name).annotations.readOnlyHint,false,name);
 }
 // AIR-537: the owner-only Film/Person prepared-to-open operator is retired; neither the listing nor the instructions may name it.
 assert.equal(tools.some(item=>item.name==='film_person_open_handoff'),false,'film_person_open_handoff is not listed');
-const faultSchema=tools.find(item=>item.name==='prediction_complete').inputSchema.properties.fault;
-assert.equal(faultSchema.type,'object');
-assert.equal(faultSchema.additionalProperties,false);
-assert.deepEqual(faultSchema.properties.origin.enum,['worker_http','transport','model_provider','orchestrator','unknown']);
 
 const background=[];
 const execution={waitUntil(work){background.push(Promise.resolve(work));},exports:{DiscoveryContinuation:{async fetch(){return Response.json({ok:true});}}}};
@@ -322,32 +242,6 @@ assert.doesNotMatch(JSON.stringify(schemaTool.body.result.structuredContent),/pr
 const runnerTool=domain((await tool(env(),'enrichment_runner',{})).body.result).body;
 assert.equal(runnerTool.protocol,'batch_v2');assert.deepEqual(runnerTool.retiredProtocols,['v5']);assert.equal(runnerTool.batchRunner.start,'/api/enrichment/batch/start');
 assert.doesNotMatch(JSON.stringify(runnerTool),/enrichment\/(?:start|next|submit)\b|next\/submit|maxBatchFilms|modelBatching/,'no retired route or v5 field');
-const {moodLabels:_noMood,...fingerprintWithoutMood}=fingerprint;
-const badFingerprint={...fingerprintWithoutMood,execution:{...predictionFields,payoff:'medium'},strengths:['PAYLOAD-CANARY']};
-
-// prediction_batch_validate over the real HTTP/Access path: the same verdicts for a group, bound to filmId and index, no storage, behind the Access JWT, answers without a bucket.
-const validateDenied=[];
-const validateSealed={BUCKET:{async get(){validateDenied.push('get');},async put(){validateDenied.push('put');},async list(){validateDenied.push('list');}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
-fetches.length=0;
-const evidenced={...fingerprint,plotMechanics:['heist'],evidence:{plotMechanics:{heist:[{basis:'metadata',refs:['metadata:synopsis'],confidence:'medium'}]}},sourceBasis:'metadata',sourceRefs:['metadata:synopsis']};
-const batchGood=await tool(validateSealed,'prediction_batch_validate',{items:[{filmId:'f1',fingerprint,prediction},{filmId:'f2',prediction},{filmId:'f3',fingerprint:evidenced,metadata:{synopsis:'A crew plans a robbery.'}},{filmId:'f4',fingerprint:evidenced},{filmId:'f5',fingerprint:badFingerprint,prediction:{...prediction,predictedRating:4.2}}]});
-assert.equal(batchGood.body.result.isError,undefined,JSON.stringify(batchGood.body));
-const batchOut=batchGood.body.result.structuredContent;
-assert.equal(batchOut.success,false);assert.equal(batchOut.contractVersion,1);assert.deepEqual(batchOut.counts,{items:5,valid:3,invalid:2});assert.equal(batchOut.storage,'not_accessed');assert.equal(batchOut.sideEffects,'none');
-assert.deepEqual(batchOut.results.map(r=>[r.index,r.filmId,r.valid]),[[0,'f1',true],[1,'f2',true],[2,'f3',true],[3,'f4',false],[4,'f5',false]]);
-assert.deepEqual(batchOut.results[0].fingerprint,{checked:true,issues:[]});assert.deepEqual(batchOut.results[1].fingerprint,{checked:false,issues:[]},'a prediction_only candidate leaves the fingerprint unchecked');
-assert.deepEqual(batchOut.results[3].fingerprint.issues,[{path:'fingerprint.evidence.plotMechanics.heist',code:'invalid_ref'}],'a metadata ref without the metadata is invalid_ref');
-assert.deepEqual(batchOut.results[4].prediction.issues,[{path:'prediction.predictedRating',code:'invalid_step'}]);
-assert.doesNotMatch(JSON.stringify(batchGood.body),/PAYLOAD-CANARY/);
-// The preflight names the closed issues of this payload (the submit verdict on the film.id route: tests/film-prediction-submit-contract-lib.mjs).
-assert.deepEqual(batchOut.results[4].fingerprint.issues,[{path:'fingerprint.execution.payoff',code:'invalid_enum'},{path:'fingerprint.moodLabels',code:'required'}]);
-// The caller contract reads success: it names the same verdict as valid, in structuredContent and in the text content alike.
-assert.equal(batchOut.success,batchOut.valid);assert.deepEqual(JSON.parse(batchGood.body.result.content[0].text),batchOut,'text content carries the same report');
-assert.equal((await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'prediction_batch_validate',{items:[{filmId:'f1',prediction}]})).body.result.structuredContent.valid,true,'answers without a bucket binding');
-assert.equal((await tool(validateSealed,'prediction_batch_validate',{items:[{filmId:'f1',prediction}]},{assertion:null})).response.status,403,'stays behind the Access JWT');
-assert.deepEqual(validateDenied,[]);
-assert.deepEqual(fetches.filter(url=>url!==TEAM+'/cdn-cgi/access/certs'),[]);
-
 const diagnosticNow=Date.now();
 const diagnosticIds=['film-zz-1','film-zz-2','film-zz-3','film-zz-4','film-zz-5'];
 const diagnosticRetries=Object.fromEntries(diagnosticIds.map(id=>[id,{kind:id==='film-zz-2'?'Error: Bearer CANARY-TOKEN stack':'validation_error',scope:'item',attempts:2,failedAt:diagnosticNow-1000,retryAt:diagnosticNow+3600000,lastRunId:'run-zz-retry'}]));
@@ -412,6 +306,4 @@ assert.equal(diagnosticLists.length,0);
 assert.ok(diagnosticGets.length<=70,diagnosticGets.join(','));
 assert.ok(diagnosticGets.every(key=>/^(enrichment\/prediction-queue\.json|enrichment\/profile\/current\.json|enrichment\/view-index\.json|programme\.json|epg\/discovered-films\.json|epg\/published-generation\.json|epg\/generations\/run-zz\/(?:programme|discovered-films)\.json|enrichment\/films\/film-zz-[1-5]\/(?:fingerprint|predictions)\.json)$/.test(key)),diagnosticGets.join(','));
 
-const rejectedFault=await tool(env(),'prediction_complete',{runId:'run-1',fault:{url:'https://evil.example'}});
-assert.equal(rejectedFault.body.result.isError,true);
-console.log('MCP tools: read tools match the HTTP contracts, rejected arguments do not write or fetch, the retired v5 tools and routes are unknown and touch nothing, write tools stay behind the Access JWT, and local EPG and batch v2 prediction lifecycles pass');
+console.log('MCP tools: read tools match the HTTP contracts, rejected arguments do not write or fetch, the retired v5 tools and routes are unknown and touch nothing, write tools stay behind the Access JWT, the removed runner tools are unknown, and the local EPG lifecycle passes');

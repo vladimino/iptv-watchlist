@@ -41,7 +41,6 @@ const SCENARIOS={
  'film-prediction-selection-catalog-scale':{file:'film-prediction-selection.mjs',marker:'early fill is independent of the catalog size'},
  'identity-work-archive-15k-noise':{file:'identity-work-archive-evidence.mjs',marker:'decided after'},
  'identity-work-archive-2mib-continuation':{file:'identity-work-archive-evidence.mjs',marker:'identity-work-archive-evidence continuation'},
- 'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
  'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
  'epg-publication-window':{file:'catalog-enrichment-drain.mjs',marker:'epgWindowPlanRow>'},

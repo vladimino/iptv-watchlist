@@ -26,9 +26,9 @@ sequenceDiagram
         Worker->>Worker: Validate protocol and tool allowlist
         alt Read-only probe
             Worker-->>Client: Probe result (no R2 access)
-        else Predictions Runner tool
+        else Prediction read tool
             Worker->>Handler: Narrow tool arguments only
-            Handler->>R2: Read/write per tool contract
+            Handler->>R2: Read per tool contract
             R2-->>Handler: Result
             Handler-->>Client: MCP JSON-RPC response
         end
@@ -39,7 +39,7 @@ Cloudflare Access protects the `/mcp` endpoint under the separate **IPTV MCP** a
 
 The AIR-648 activation PR adds, with the [owner decision of 28 Nov 2026, option A](https://trello.com/c/zh0cfDWK#comment-6b0b1f3630d487ac6ad7dc3f), relayed on [PR #1100](https://github.com/vladimino/iptv-watchlist/pull/1100#issuecomment-7243975121) (not live until the activation PR is merged under a separate activation GO), a second, Worker-side JWT check for the internal `/api/internal/film-aggregate` read: it reuses this same verifier with the `ADMIN_ACCESS_AUD` application and the owner email, behind the unchanged edge policy, and answers a refusal before any storage read. See the [Film aggregate reference](../reference/api/film-aggregate.md#route-registration-and-worker-side-authorization-air-648-activation-pr).
 
-MCP uses stateless Streamable HTTP with JSON replies. `/mcp` publishes only the 13 Predictions Runner tools of [ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) ([AIR-1093](https://trello.com/c/NECmexXs)). `probe_read` does **not** access storage. The enrichment reads are read-only; the batch runner writers can change stored state, **but only if invoked**. No tool accepts arbitrary URLs, API paths or R2 keys. Neither GitHub deployment nor enabling a connection starts a prediction run.
+MCP uses stateless Streamable HTTP with JSON replies. `/mcp` publishes only `probe_read` and the five `enrichment_*` reads ([ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md), less the runner tools retired by [ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md), AIR-1235). `probe_read` does **not** access storage. All of them are read-only. No tool accepts arbitrary URLs, API paths or R2 keys. Neither GitHub deployment nor enabling a connection starts a prediction run.
 
 An Access JWT must not be forwarded into an internal continuation hop or exposed in logs. Policy, application audience and live authorization are deployment settings, **not** a code-only test result. External ChatGPT Scheduled Tasks have separate state and approvals. See [MCP operations](../runbooks/mcp-connectivity.md) and [scheduled tasks ADR](../adr/0005-external-chatgpt-tasks.md).
 
