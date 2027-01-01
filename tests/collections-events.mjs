@@ -242,6 +242,12 @@ for(const state of ['processed','closed']){
  assert.match(updated,/<p class="event-line">обновлено 4<\/p>/);
  assert.match(updated,/<dt>Добавлено<\/dt><dd>0<\/dd>/);
  assert.doesNotMatch(card({kind:'imported',name:'Noir',counts:{added:1}}),/Обновлено|Источник/,'an unknown field is not a zero');
+ // A batch count is the Films the change was news for, never worded as new or returned members.
+ for(const [change,count,title] of [['add',32,'Ручное добавление в LIST: 32 фильма'],['add',1,'Ручное добавление в LIST: 1 фильм'],['add',5,'Ручное добавление в LIST: 5 фильмов'],
+  ['remove',21,'Убрано из LIST: 21 фильм'],['restore',2,'Снято исключение в LIST: 2 фильма'],['exclude_global',2,'Исключено из всех списков: 2 фильма'],['restore_global',11,'Снято исключение из всех списков: 11 фильмов']]){
+  const html=card({kind:'batch',change,count,...(change.endsWith('global')?{}:{collectionId:C,name:'Noir',collectionLive:true})});
+  assert.ok(html.includes('<p class="event-title">'+title.replace('LIST','<a href="/collections/collection%3A1">«Noir»</a>')+'</p>'),change+' '+count);
+ }
  ctx.ev={type:'collection',kind:'imported',name:'Noir',collectionId:C,collectionLive:true};
  assert.equal(vm.runInContext('eventToastDetail(ev)',ctx),'«Noir» импорт');
 }
