@@ -4,6 +4,7 @@ These pages describe maintained operational boundaries under [authorization leve
 
 - [Mirror fallback diagnostics: retired with ADR 0177](mirror-fallback-diagnostics.md)
 - [Deployment and Cloudflare operations](deployment.md)
+- [Film source refresh from the TMDB changes feed: `off` → `observe` → `on` (ADR 0335; default `off`, each change needs an owner approval)](film-source-refresh-activation.md)
 - [View index read source: retired selector, binding removal and recovery boundary](view-index-source.md) (`VIEW_INDEX_SOURCE`, [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md), [ADR 0183](../adr/0183-view-index-membership-from-d1-rows.md))
 - [Historical, superseded and non-executable: Discovery pause window for the retired D1 enrichment projector](d1-projector-discovery-freeze.md) (AIR-383; superseded by ADR 0155 and AIR-512)
 - [Historical, superseded and non-executable: activation plan for the retired D1 projector exclusive-window selector](d1-projector-window-activation.md) (AIR-383; superseded by ADR 0155 and AIR-512)

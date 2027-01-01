@@ -301,6 +301,20 @@ export async function fetchTmdbRelease(env,{id,tv=false,coordinator=null,fetchIm
  return {status:'ok',release:releaseOf(json,tv?'first_air_date':'release_date')};
 }
 
+// ADR 0335: one page of the ids TMDB changed on one day. Only a well-formed answer is accepted, an empty one included.
+export async function fetchTmdbChanges(env,{day,page,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/movie/changes?start_date='+day+'&end_date='+day+'&page='+page;
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||!Array.isArray(json.results)||json.page!==page||!Number.isInteger(json.total_pages)||json.total_pages<0)return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',ids:json.results.filter(item=>Number.isInteger(item?.id)).map(item=>String(item.id)),totalPages:json.total_pages};
+}
+
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
 export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
  // the TMDB TV series id is P4983, the movie id P4947: never the other property for the same number

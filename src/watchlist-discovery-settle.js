@@ -91,17 +91,19 @@ function fieldsOf(meta,absent){
 async function readCore(db,filmId){
  const [alias,coreRows,meta,anchorRows]=await Promise.all([
   one(db,"SELECT 1 AS n FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','tmdb_tv','letterboxd') LIMIT 1",[filmId]),
-  many(db,"SELECT source, slot, status, updated_at, json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest, json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id=?",[filmId]),
+  many(db,"SELECT source, slot, status, updated_at, json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest, json_extract(film_json,'$.coverage.absent') AS coverage_absent, json_extract(film_json,'$.refresh') AS refresh FROM catalog_enrichment_state WHERE part='core' AND film_id=?",[filmId]),
   one(db,'SELECT year, runtime, synopsis, poster, url, genres_json FROM film_metadata WHERE film_id=?',[filmId]),
   many(db,"SELECT e.scheme AS scheme, e.value AS value, e.trusted AS trusted, e.conflicting AS conflicting, EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner, EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id=? AND e.scheme IN ('tmdb','tmdb_tv','letterboxd') AND e.trusted=1",[filmId]),
  ]);
  const rows=coreRows.map(row=>({source:row.source,slot:Number(row.slot),status:row.status,updatedAt:row.updated_at,digest:row.coverage_digest,absent:row.coverage_absent}));
  const fields=fieldsOf(meta,await typedAbsent(rows,anchorRows.map(row=>({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!row.other_owner,retired:!!row.retired}))));
  const counted=rows.filter(row=>row.status!=='not_applicable');
- const terminal=counted.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
+ // ADR 0335: a refresh reopening counts as an earned core; the pin below keeps the stored status
+ const earned=counted.map((row,index)=>Number(coreRows.filter(item=>item.status!=='not_applicable')[index].refresh)===1?{...row,status:'complete'}:row);
+ const terminal=earned.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
  const typedAll=CORE_NAMES.every(name=>fields[name]?.typedAbsence===true);
  const usable=CORE_NAMES.some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
- const state=usableCoreReadiness({stableAlias:!!alias,core:{rows:(usable||typedAll)&&terminal.length?terminal:counted},fields}).state;
+ const state=usableCoreReadiness({stableAlias:!!alias,core:{rows:(usable||typedAll)&&terminal.length?terminal:earned},fields}).state;
  const pin={year:meta?.year??null,runtime:meta?.runtime??null,synopsis:meta?.synopsis??null,poster:meta?.poster??null,url:meta?.url??null,genresJson:meta?.genres_json??null,coreCount:counted.length,coreJson:JSON.stringify(counted.map(row=>({source:row.source,slot:row.slot,status:row.status,updatedAt:row.updatedAt})))};
  return {state,pin};
 }

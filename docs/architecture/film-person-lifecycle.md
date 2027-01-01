@@ -462,6 +462,22 @@ flowchart LR
 
 Catalog Enrichment is the only writer. The part is never `due`, so it takes no place in the work queue; the lane runs inside the existing drain, under its lease, control, pause and publication hold.
 
+### Film source refresh (AIR-1322, [ADR 0335](../adr/0335-films-are-refreshed-from-the-tmdb-changes-feed.md), `FILM_SOURCE_REFRESH`, default `off`)
+
+```mermaid
+flowchart LR
+  feed["TMDB /movie/changes, one completed day at a time"] -->|"catalog Films only"| mark["release row: recheck_at = now"]
+  pass["Daily safety pass: unread for 90 days, TV 7"] --> mark
+  mark --> lane["recheck lane: full TMDB detail"]
+  lane --> facts["film_release, countries, characters"]
+  lane --> compare["compare with stored part versions"]
+  step["Finished producer step with a full TMDB answer"] --> compare
+  compare -->|"changed part only"| due["part due, marked refresh"]
+  due --> producer["ordinary producer: provenance and owner rules"]
+```
+
+A part reopened this way has already earned its terminal state: readiness and "lacks core" read it as complete until it settles. No signal is written and the comparison never runs inside a producer step. At most 1,000 Films are reopened in a UTC day; then the lane waits for the next one. In `observe` the feed is read and a sample is compared with a separate cursor, and nothing else is written.
+
 ### Russian title and synopsis rechecks (AIR-1292)
 
 A Film with no Russian title anywhere (`no_russian_title` on its TMDB or Wikidata localization row, and no Cyrillic title in the source candidates or the effective title) or with no Russian synopsis (settled TMDB core row) is asked again. The settled row carries `recheck_at` on the same index as the release part: no new part, table, queue or cron. The time is set when the Film is served and, for rows settled earlier, by a catch-up page (Watchlist and programme at once, the others spread over 14 days). The next question is 21 days later for a Film of the current or previous year (or of unknown year) and 84 days later for an older one.

@@ -629,6 +629,11 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-release.js','FilmRelease','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {fetchTmdbRelease}=CatalogEnrichmentSources;\n'),
+ scopedImports('src/film-source-refresh.js','FilmSourceRefresh','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {Plan}=CatalogEnrichmentPlan;\n'+
+  'const {madridToday,releaseReady}=FilmRelease;\n'+
+  'const {fetchTmdb,fetchTmdbChanges}=CatalogEnrichmentSources;\n'+
+  'const {readControl:readProvenanceControl}=FilmMetadataProvenance;\n'),
  scopedImports('src/film-russian-recheck.js','FilmRussianRecheck','const {database,many}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {MISSING,hour,nextShift,rankOf,scheduleRussianStatement,yearOf}=CatalogEnrichmentStore;\n'+
@@ -810,6 +815,9 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {deferRelease,dueReleaseRows,recheckRelease}=FilmRelease;\n'+
+  'const {capped,compareFilm,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN}=FilmSourceRefresh;\n'+
+  'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
+  'const {fetchTmdb}=CatalogEnrichmentSources;\n'+
   'const {dueRussianFilms,reopenRussian,scheduleRussianRecheck}=FilmRussianRecheck;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
