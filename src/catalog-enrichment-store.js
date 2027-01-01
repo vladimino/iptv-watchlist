@@ -530,6 +530,11 @@ async function readTotalStop(handle,{now,memberClause,progressAt}){
  return {films:Number((await one(handle,totalStopSql(memberClause)))?.films??0)};
 }
 
+// The two attention aggregates of the Monitor. The last term repeats the predicate of `catalog_enrichment_state_attention` (0111) word for word: SQLite does not
+// see that a narrower status list implies it, and without the term each read scans the whole table (about 115k rows, 2 s of D1 time, live 2027-01-01).
+const ATTENTION_INDEXED="status IN ('identity_disagreement','needs_attention','deferred_repair')";
+export const MONITOR_ATTENTION_SQL="SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') AND "+ATTENTION_INDEXED+" GROUP BY status,source";
+export const MONITOR_REPAIR_SQL="SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' AND "+ATTENTION_INDEXED+" GROUP BY source";
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
@@ -548,8 +553,8 @@ export async function readMonitorFacts(env,{now}){
   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
   first(`SELECT COUNT(DISTINCT film_id) AS films,MIN(due_since) AS oldest FROM (SELECT s.film_id AS film_id,s.due_since AS due_since FROM catalog_enrichment_state s WHERE ${RUNNABLE_PART_WHERE} AND COALESCE(s.retry_at,'')<=?${memberClause} AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES} UNION ALL SELECT s.film_id AS film_id,s.due_since AS due_since FROM catalog_enrichment_state s WHERE ${ANCHOR_WHERE} AND COALESCE(s.retry_at,'')<=?${memberClause} UNION ALL SELECT s.film_id AS film_id,s.due_since AS due_since FROM catalog_enrichment_state s WHERE ${OCCUPANCY_PART_WHERE} AND ${notRemoved('s.film_id')} AND COALESCE(s.retry_at,'')<=?${memberClause} AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES})`,[iso,iso,iso]),
   many(handle,"SELECT source,MIN(pending_since) AS since,COUNT(DISTINCT film_id) AS films FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair') AND pending_since IS NOT NULL GROUP BY source"),
-  many(handle,"SELECT status,source,COUNT(*) AS n FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention') GROUP BY status,source"),
-  many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
+  many(handle,MONITOR_ATTENTION_SQL),
+  many(handle,MONITOR_REPAIR_SQL),
   deliveryAggregate(),
   readCatchup(env),
   readPersonClocks(env,{now}),

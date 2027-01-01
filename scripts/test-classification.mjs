@@ -1809,6 +1809,10 @@ export const FILES={
  "catalog-enrichment-monitor.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-monitor-plan.mjs": {
+  "suite": "core",
+  "note": "The Monitor attention aggregates read the 0111 partial index, not the whole state table."
+ },
  "catalog-enrichment-events.mjs": {
   "suite": "core"
  },
