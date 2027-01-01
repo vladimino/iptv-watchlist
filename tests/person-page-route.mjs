@@ -9,8 +9,10 @@ import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch,latinNameOf} from '../src/person-page-route.js';
-import {addStuckPersonPaths,personPaths,PERSON_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,filmPersonPathSpecs} from '../src/person-path.js';
-import {projectAliases} from '../src/domain/canonical-person-read-model.js';
+import {addStuckPersonPaths,personPaths,PERSON_STORED_NUMBERS_SQL,PERSON_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,filmPersonPathSpecs} from '../src/person-path.js';
+import {originalName,projectAliases} from '../src/domain/canonical-person-read-model.js';
+import {PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
+import {holderSql} from '../src/canonical-person-key.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -583,7 +585,8 @@ for(const mark of [/CROSS JOIN person_record_external_id e ON e.record_id/,/AS f
  const people=[...rows(links,'SELECT DISTINCT person_id FROM person_record').map(row=>row.person_id)];
  const measured=counting(links),paths=await personPaths(measured.env,people);
  assert.equal(paths.size,people.length);
- assert.ok(measured.seen.statements.length<=3,'at most three statements, never one per Person: '+measured.seen.statements.length);
+ const reads=measured.seen.statements.filter(sql=>!/pragma_table_info/.test(sql));
+ assert.ok(reads.length<=3,'at most three statements (and the cached schema probe), never one per Person: '+reads.length);
  assert.equal(measured.stats.written,0);
  for(const person of people){
   const {body}=await detail({DB:d1Standin(links)},person);
@@ -614,8 +617,46 @@ for(const mark of [/CROSS JOIN person_record_external_id e ON e.record_id/,/AS f
   assert.equal(spelled.get(chosen[at]),body.person.path,'the same choice as the page: '+number);
   assert.equal(body.person.path,'/person/'+number+(slug?'-'+slug:''),'case '+number);
  }
+ // The stored name (ADR 0334) answers for the original name: the same addresses with a current row for every Person, and no alias read for it.
+ {
+  const everyone=rows(links,'SELECT DISTINCT person_id FROM person_record').map(row=>row.person_id),derived=await personPaths({DB:d1Standin(links)},everyone);
+  const original=person=>{const [row]=rows(links,'SELECT '+PERSON_ORIGINAL_SQL(q(person))+' AS original');const first=row.original&&JSON.parse(row.original);return first?originalName([{kind:'name',value:first[0],type:first[1],recordId:first[2]}]):null;};
+  const store=(person,value,version=1)=>exec(links,"INSERT OR REPLACE INTO person_display_name (person_id,preferred_name,original_name,name_status,conflicts_json,rules_version) VALUES ("+q(person)+",NULL,"+(value===null?'NULL':q(value))+",'missing','[]',"+version+")");
+  const schema=fs.readFileSync('migrations/0126_person_display_name.sql','utf8');
+  exec(links,schema.slice(schema.indexOf('CREATE TABLE person_display_name'),schema.indexOf('UPDATE schema_contract')));
+  for(const person of everyone)store(person,original(person));
+  const stored=counting(links);
+  assert.deepEqual([...await personPaths(stored.env,everyone)].sort(),[...derived].sort(),'stored and derived original names give the same addresses');
+  assert.equal(stored.stats.written,0);
+  store(CYR,'Stored Marker');
+  assert.equal((await personPaths({DB:d1Standin(links)},[CYR,SLUG])).get(CYR),'/person/601-stored-marker','a current row is what the address is built from');
+  store(CYR,'Stored Marker',2);
+  assert.equal((await personPaths({DB:d1Standin(links)},[CYR,SLUG])).get(CYR),derived.get(CYR),'a row of another rules version is ignored');
+  exec(links,'DELETE FROM person_display_name');
+ }
+ // The joined shape of the holder rule answers what `holderSql` answers, also for a number two Persons hold and one only a claim carries.
+ {
+  const claim=(record,value)=>exec(links,"INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) SELECT record_id,person_id,'tmdb_person',"+q(value)+",1,0,'tmdb','credit',"+q(AT)+" FROM person_record WHERE record_id="+q(record));
+  // The schema refuses a second native holder in canonical mode; the rule's answer for it is still compared, so the guard is dropped in this copy.
+  await seedPerson(links,'person:tmdb_actor/801',['Split One']);await seedPerson(links,'person:actor/split-two',['Split Two']);
+  exec(links,'DROP TRIGGER person_record_native_claimed_insert');
+  const [person]=rows(links,"SELECT * FROM person WHERE id='person:actor/split-two'"),fields=Object.keys(person);
+  exec(links,'INSERT INTO person ('+fields.join(',')+') VALUES ('+fields.map(name=>name==='id'?q('person:tmdb_director/801'):name==='role_id'?q('director:801'):person[name]===null?'NULL':q(String(person[name]))).join(',')+')');
+  const [member]=rows(links,"SELECT * FROM person_record WHERE record_id='person:actor/split-two'"),columns=Object.keys(member);
+  exec(links,'INSERT INTO person_record ('+columns.join(',')+') VALUES ('+columns.map(name=>name==='record_id'?q('person:tmdb_director/801'):member[name]===null?'NULL':q(String(member[name]))).join(',')+')');
+  claim(SLUG,'802');claim(DIGITS,'802');claim(SPELLED,'803');claim(SLUG,'601');
+  const ids=JSON.stringify(rows(links,'SELECT DISTINCT person_id FROM person_record').map(row=>row.person_id));
+  const bound=sql=>sql.replaceAll('json_each(?)','json_each('+q(ids)+')');
+  for(const sql of [PERSON_NUMBERS_SQL,PERSON_STORED_NUMBERS_SQL]){
+   const answered=rows(links,'SELECT x.person_id,x.value,x.holder,'+holderSql('x')+" AS expected FROM (SELECT y.*,'tmdb_person' AS scheme FROM ("+bound(sql)+') y) x');
+   assert.deepEqual(answered.filter(row=>row.holder!==row.expected),[]);
+   const of=value=>answered.filter(row=>String(row.value)===value).map(row=>row.holder);
+   assert.deepEqual([...of('801'),...of('802')],[null,null,null,null],'two holders are no holder');
+   assert.ok(of('803').includes(SPELLED)&&of('601').every(holder=>holder===CYR),'a claim holds a number no record carries; a record beats a claim');
+  }
+ }
  // D1 refuses a LIKE or GLOB pattern over 50 bytes (error 7500); the local SQLite has no such limit, so the SQL of the reader is checked as text.
- const statements=[PERSON_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,...filmPersonPathSpecs('film:x').map(spec=>spec[0])];
+ const statements=[PERSON_NUMBERS_SQL,PERSON_STORED_NUMBERS_SQL,PERSON_RECORDS_SQL,PERSON_LATIN_SQL,...filmPersonPathSpecs('film:x').map(spec=>spec[0])];
  const patterns=statements.flatMap(sql=>[...sql.matchAll(/\b(?:GLOB|LIKE)\s+'((?:[^']|'')*)'/g)].map(match=>match[1]));
  assert.equal(patterns.length,statements.join(' ').match(/\b(?:GLOB|LIKE)\b/g).length,'every pattern of the reader is a literal this check sees');
  assert.deepEqual(patterns.filter(pattern=>Buffer.byteLength(pattern)>50),[]);

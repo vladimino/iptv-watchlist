@@ -1,8 +1,8 @@
 // AIR-1317: the address `/person/<tmdb number>-<latin name>` for a SET of Persons, so that every link of the site is the canonical one from the start.
 // One person's address (src/person-page-route.js) is read by this same code. Every Person list is one JSON bind: at most three statements per PERSON_PATH_CHUNK ids,
 // never one per Person. Reads only; nothing is stored (docs/reference/api/catalog.md, «Person page addresses»).
-import {database,many,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
-import {holderSql} from './canonical-person-key.js';
+import {database,many,PERSON_ORIGINAL_SQL,PERSON_NAME_RULES_VERSION,personNameTablePresent} from './film-person-authority.js';
+import {nativeIdSql} from './canonical-person-key.js';
 import {originalName,foldName} from './domain/canonical-person-read-model.js';
 
 export const PERSON_PATH_CHUNK=10000;
@@ -18,10 +18,17 @@ export const nameSlug=value=>String(value??'').normalize('NFKD').replace(/[\u030
 const SLUG_RECORD=/^person:(?:actor|director)\/([a-z0-9_-]+)$/;
 const IDS='(SELECT value AS id FROM json_each(?))';
 // The numbers each Person has, with the Person holding each by the one holder rule (ADR 0242), and the original name of the Person.
-const numbersSql=ids=>'SELECT k.person_id AS person_id,k.value AS value,'+holderSql('k')+' AS holder,'+PERSON_ORIGINAL_SQL('k.person_id')+' AS original FROM ('
+// The holder is `holderSql` shaped for rows read: the two native record ids are joined by primary key, and the trusted evidence of a number is asked only when no record carries it
+// (tests/person-page-route.mjs compares the two rules).
+const HOLDER="(CASE WHEN na.person_id IS NULL AND nd.person_id IS NULL THEN (SELECT CASE WHEN COUNT(DISTINCT e.person_id)=1 THEN MIN(e.person_id) END FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) WHEN na.person_id IS NULL THEN nd.person_id WHEN nd.person_id IS NULL OR nd.person_id=na.person_id THEN na.person_id END)";
+const numbersSql=(ids,stored=false)=>'SELECT k.person_id AS person_id,k.value AS value,'+HOLDER+' AS holder,'+(stored?'CASE WHEN n.person_id IS NULL THEN '+PERSON_ORIGINAL_SQL('k.person_id')+' ELSE json_array(n.original_name) END':PERSON_ORIGINAL_SQL('k.person_id'))+' AS original FROM ('
  +"SELECT i.id AS person_id,'tmdb_person' AS scheme,e.value AS value FROM "+ids+" i CROSS JOIN person_record r ON r.person_id=i.id CROSS JOIN person_record_external_id e ON e.record_id=r.record_id WHERE e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0"
- +" UNION SELECT i.id,'tmdb_person',substr(r.record_id,instr(r.record_id,'/')+1) FROM "+ids+" i CROSS JOIN person_record r ON r.person_id=i.id WHERE r.record_id GLOB 'person:tmdb_actor/*' OR r.record_id GLOB 'person:tmdb_director/*') k";
+ +" UNION SELECT i.id,'tmdb_person',substr(r.record_id,instr(r.record_id,'/')+1) FROM "+ids+" i CROSS JOIN person_record r ON r.person_id=i.id WHERE r.record_id GLOB 'person:tmdb_actor/*' OR r.record_id GLOB 'person:tmdb_director/*') k LEFT JOIN person_record na ON na.record_id="+nativeIdSql('k','actor')+' LEFT JOIN person_record nd ON nd.record_id='+nativeIdSql('k','director')
+ +(stored?' LEFT JOIN person_display_name n ON n.person_id=k.person_id AND n.rules_version='+PERSON_NAME_RULES_VERSION:'');
 export const PERSON_NUMBERS_SQL=numbersSql(IDS);
+// ADR 0334: a current `person_display_name` row already holds the original name (the only part of `original` this reader uses), so no alias is read for that Person.
+// Without a current row the original is derived from the aliases, as before. A single Person keeps the live derivation (ADR 0334 decision 6) and asks no schema probe.
+export const PERSON_STORED_NUMBERS_SQL=numbersSql(IDS,true);
 export const PERSON_RECORDS_SQL='SELECT r.person_id AS person_id,r.record_id AS record_id FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value ORDER BY r.person_id,r.record_id';
 // Only for an original name that is not Latin: what the Person page picks its Latin name from, cut to the values that can decide it. A display name of another script cannot be
 // the answer nor, having another key, hide one, so only values with a Latin letter are sent (a superset of latinText: JS decides). Provenance is left out: only an owner's
@@ -61,7 +68,7 @@ function latinOf(original,row){
 
 async function chunkOf(env,ids,names,found,prefetched,read=[]){
  const db=database(env),list=JSON.stringify(ids),numbers=new Map(),originals=new Map();
- for(const row of prefetched??await many(db,PERSON_NUMBERS_SQL,[list,list])){
+ for(const row of prefetched??await many(db,ids.length>1&&await personNameTablePresent(db)?PERSON_STORED_NUMBERS_SQL:PERSON_NUMBERS_SQL,[list,list])){
   originals.set(row.person_id,row.original);
   if(row.holder!==row.person_id||!/^[1-9]\d{0,11}$/.test(row.value))continue;
   const own=/^person:tmdb_(?:actor|director)\/(\d+)$/.exec(row.person_id)?.[1],value=String(row.value),kept=numbers.get(row.person_id);
