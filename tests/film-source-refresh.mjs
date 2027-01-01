@@ -9,6 +9,7 @@ import {migratedCopy} from './schema-template.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
 import * as F from '../src/film-source-refresh.js';
 import * as R from '../src/film-release.js';
+import * as W from '../src/catalog-enrichment-workflow.js';
 import {fetchTmdbChanges} from '../src/catalog-enrichment-sources.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-refresh-'));
@@ -47,6 +48,7 @@ function upstream(){
   if(url.startsWith('https://query.wikidata.org/'))return res(200,{results:{bindings:[]}});
   const parsed=new URL(url);
   if(parsed.pathname==='/3/movie/changes'){
+   if(fail.feed==='malformed')return res(200,{});
    if(fail.feed)return res(fail.feed,{});
    return res(200,{results:changed.ids.map(id=>({id,adult:false})),page:Number(parsed.searchParams.get('page')),total_pages:1});
   }
@@ -210,7 +212,7 @@ const translation=text=>({translations:{translations:[{iso_639_1:'ru',iso_3166_1
  const w=world([1]);
  await run(w);
  offset+=2*DAY;
- fail.feed=500;
+ fail.feed='malformed';
  const days=[];
  for(let attempt=0;attempt<F.FEED_PAGE_TRIES;attempt++){await run(w);days.push(cursor(w).day);offset+=3600000;}
  assert.equal(days[0],days[1]);
@@ -255,5 +257,128 @@ const translation=text=>({translations:{translations:[{iso_639_1:'ru',iso_3166_1
  exec(w.file,"UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.refresh') WHERE film_id='film:tmdb:1' AND part='core'");
  const unmarked=await D.dueFilms(w.env,{now:clock()});
  assert.deepEqual([...unmarked.live,...unmarked.background].map(item=>!!item.core),[true],'an unmarked due core lacks core');
+}
+// ---- only refresh work under an EPG publication hold: a yield until the hold ends, never a park with runnable work ----
+{
+ const w=world([1]);
+ await run(w);
+ offset+=2*DAY; // a feed day and a safety pass are due; no release row is
+ const until=new Date(Date.parse(clock())+3600000).toISOString(),up=upstream();
+ for(let i=0;i<2;i++){
+  const out=await D.drain(w.env,{runId:'held-'+i,clock,tools:{},fetchImpl:up,shouldYield:async()=>({until:Date.parse(until),evidence:'epg_publication'})});
+  assert.deepEqual([out.stop,out.wakeAt],['yield',until]);
+ }
+ assert.equal(up.calls.length,0);
+ // the Workflow: one wait per drain while held, and the instance moves on when the hold is over
+ w.env.CATALOG_ENRICHMENT_WORKFLOW={create:async()=>{},get:async()=>({sendEvent:async()=>{}})};
+ const log=[];let held=2,waits=0;
+ const step={do:async(name,fn)=>{log.push(name);return fn();},sleep:async()=>{},waitForEvent:async()=>{
+  log.push('wait');
+  // after the hold and the parked wait for the next refresh time, the owner's pause ends the instance
+  if(++waits===3)exec(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+  throw new Error('timeout');
+ }};
+ await W.run(w.env,{instance:'ce-00000001'},step,{tools:{},fetchImpl:up,clock,shouldYield:async()=>held-->0?{until:Date.parse(until)}:null});
+ const drains=log.filter(name=>name.startsWith('drain-')).length;
+ assert.equal(waits,3);
+ assert.ok(drains<=5,'no drain loop: '+log.join(' '));
+ assert.ok(up.feed().length>=1,'the feed is read after the hold');
+}
+
+// ---- a failing detail answer pauses the whole lane; no back to back retries over the backlog ----
+{
+ const ids=[100,101,102,103,104],w=world(ids);
+ await run(w);
+ exec(w.file,"UPDATE catalog_enrichment_state SET recheck_at='2026-01-01T00:00:00.000Z' WHERE part='release'");
+ for(const id of ids)fail.detail[id]=500;
+ const up=upstream();
+ const out=await run(w,up);
+ assert.equal(up.detail().length,1,'one request, then the lane waits');
+ assert.equal(await D.hasRunnableWork(w.env,{now:clock()}),false);
+ assert.equal(out.stop,'parked');
+ assert.ok(Date.parse(out.wakeAt)-Date.parse(clock())<=5*60000);
+ await run(w,up);
+ assert.equal(up.detail().length,1,'still paused');
+ offset+=6*60000;
+ await run(w,up);
+ assert.equal(up.detail().length,2,'the next row, after the pause');
+ assert.equal(cursor(w,F.PAUSE_PROJECTION).lane.streak,2);
+ for(const id of ids)delete fail.detail[id];
+ offset+=16*60000;
+ await run(w,up);
+ assert.equal(cursor(w,F.PAUSE_PROJECTION).lane,undefined,'a success ends the pause');
+}
+
+// ---- an exception in the feed or in the safety pass leaves a wait, so it is not repeated at once ----
+for(const [key,projection] of [['feed',F.FEED_PROJECTION],['pass',F.DAY_PROJECTION]]){
+ const w=world([1]);
+ await run(w);
+ offset+=2*DAY;
+ if(key==='feed')exec(w.file,`CREATE TRIGGER broken BEFORE UPDATE ON projection_run WHEN OLD.projection='${projection}' BEGIN SELECT RAISE(ABORT,'broken'); END`);
+ else exec(w.file,`CREATE TRIGGER broken BEFORE UPDATE ON projection_run WHEN OLD.projection='${projection}' BEGIN SELECT RAISE(ABORT,'broken'); END`);
+ const up=upstream();
+ await run(w,up);
+ const calls=up.feed().length;
+ assert.ok(cursor(w,F.PAUSE_PROJECTION)[key].until,key);
+ assert.equal(await D.hasRunnableWork(w.env,{now:clock()}),false,key);
+ await run(w,up);
+ assert.equal(up.feed().length,calls,key+': not retried at once');
+}
+
+// ---- transport failures and a refused credential never drop a feed day; a malformed page does ----
+{
+ const w=world([1]);
+ await run(w);
+ offset+=2*DAY;
+ await run(w);
+ offset+=DAY;
+ for(const status of [500,401,403,503,500,500]){
+  fail.feed=status;
+  await run(w);
+  offset+=7*3600000;
+ }
+ assert.equal(cursor(w).skipped,undefined);
+ assert.equal(cursor(w).stalls,6);
+ fail.feed=null;
+}
+
+// ---- a difference found after a producer step at the cap asks the Film again the next day ----
+{
+ const w=world([1]);
+ await run(w);
+ const now=clock();
+ exec(w.file,`INSERT INTO projection_run (projection,summary_json) VALUES ('${F.DAY_PROJECTION}','{"day":"${now.slice(0,10)}","reopened":${F.REOPEN_CAP},"passDay":"${now.slice(0,10)}"}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
+ const lease=await import('../src/catalog-enrichment-store.js');
+ const leaseId='lease-cap-test',generation=(await lease.readControl(w.env)).generation;
+ assert.equal((await lease.acquireLease(w.env,{leaseId,now:clock()})).acquired,true);
+ const {parseTmdb}=await import('../src/catalog-enrichment-sources.js');
+ const answer=parseTmdb({id:1,runtime:100,original_title:'O1',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{overview:'Новое',title:'Название'}}]},images:{posters:[]}},'1');
+ const found=await F.compareFilm(w.env,{filmId:'film:tmdb:1',token:'1',answer,leaseId,generation,now:clock()});
+ assert.deepEqual([found.capped,found.reopened],[true,false]);
+ assert.equal(release(w,'film:tmdb:1').recheck_at,new Date(Date.parse(now.slice(0,10))+DAY).toISOString());
+}
+
+// ---- a refresh offers no TMDB runtime over a stored one that is Letterboxd's, attributed or not ----
+for(const attributed of [false,true]){
+ const {tools,lbPage,movie,res:page}=await import('./catalog-enrichment-fixtures.mjs');
+ const w=world([603]);
+ exec(w.file,"INSERT INTO film_external_id VALUES ('film:tmdb:603','letterboxd','abc',1,0,NULL)");
+ let runtime=136;const feedIds=[];
+ const impl=async url=>{
+  url=String(url);
+  if(url.startsWith('https://boxd.it/'))return page(301,'',{location:'https://letterboxd.com/film/the-matrix/'});
+  if(url.startsWith('https://letterboxd.com/film/'))return page(200,lbPage());
+  if(url.includes('/movie/changes'))return res(200,{results:feedIds.map(id=>({id})),page:1,total_pages:1});
+  if(url.startsWith('https://api.themoviedb.org/'))return res(200,movie({runtime}));
+  return res(200,{results:{bindings:[]}});
+ };
+ const go=async()=>{let out,stops=0;do{out=await D.drain(w.env,{runId:'lb-'+(tick++),clock,tools,fetchImpl:impl});}while(out.stop!=='parked'&&out.stop!=='idle'&&++stops<10);return out;};
+ await go();offset+=3600000;await go();
+ assert.equal(synopsis(w,'film:tmdb:603').runtime,136);
+ if(!attributed)exec(w.file,"DELETE FROM film_metadata_field WHERE film_id='film:tmdb:603' AND field='runtime'");
+ runtime=150;feedIds.push(603);offset+=2*DAY;
+ await go();
+ assert.equal(cursor(w,F.DAY_PROJECTION).reopened,1,'the TMDB core version changed');
+ assert.equal(synopsis(w,'film:tmdb:603').runtime,136,attributed?'attributed':'unattributed with a Letterboxd anchor');
 }
 console.log('film-source-refresh: ok');

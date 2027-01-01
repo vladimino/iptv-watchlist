@@ -18,7 +18,9 @@ For `on`, in addition:
 
 ## What to read
 
-The run report of the drain (`catalog_enrichment_tick` counts, key `refresh`) and the `projection_run` rows `film_source_refresh`, `film_source_refresh_observe` and `film_source_refresh_day` (read-only): `mode`, `feedDay`, `feedLagDays`, `skippedPages`, `oldestDueMinutes`, `reopenedToday`, `observed`.
+The run report of the drain (`catalog_enrichment_tick` counts, key `refresh`) and the `projection_run` rows `film_source_refresh`, `film_source_refresh_observe` and `film_source_refresh_day` (read-only): `mode`, `feedDay`, `feedLagDays`, `skippedPages` (only a page TMDB keeps answering with a malformed or refused document is skipped; outages, limits and a refused credential wait and retry the same page), `oldestDueMinutes`, `reopenedToday`, `observed`.
+
+The `projection_run` row `film_source_refresh_pause` holds the current waits of the lane, the feed and the safety pass after a failure (5, 15, then 60 minutes).
 
 ## Switch
 

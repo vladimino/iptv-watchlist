@@ -815,7 +815,7 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {deferRelease,dueReleaseRows,recheckRelease}=FilmRelease;\n'+
-  'const {capped,compareFilm,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN}=FilmSourceRefresh;\n'+
+  'const {capped,clearPause,compareFilm,pauseRefresh,paused,refreshPauses,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN}=FilmSourceRefresh;\n'+
   'const {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema}=FilmTmdbDetail;\n'+
   'const {fetchTmdb}=CatalogEnrichmentSources;\n'+
   'const {dueRussianFilms,reopenRussian,scheduleRussianRecheck}=FilmRussianRecheck;\n'+

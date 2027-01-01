@@ -14,12 +14,16 @@ const HOUR=3600000,DAY=24*HOUR;
 export const FEED_PROJECTION='film_source_refresh';
 export const OBSERVE_PROJECTION='film_source_refresh_observe';
 export const DAY_PROJECTION='film_source_refresh_day';
+export const PAUSE_PROJECTION='film_source_refresh_pause';
 // Engineering defaults (ADR 0335); the daily cap is provisional.
 // one declaration each: the Worker bundle scope exports only the first name of a statement
 export const FEED_PAGES_PER_RUN=5;
 export const REOPEN_CAP=1000,FEED_PAGE_TRIES=3,FEED_RETRY_MS=15*60000,FEED_MAX_AGE_DAYS=90;
 export const PASS_BATCH=500,MOVIE_STALE_DAYS=90,TV_STALE_DAYS=7;
 export const OBSERVE_SAMPLE_PER_PAGE=2,OBSERVE_SAMPLE_PER_DAY=50;
+// the pauses after a failure, by the number of failures in a row
+export const PAUSE_MINUTES=[5,15,60];
+const FEED_STALL_MAX_MS=6*HOUR;
 
 export const refreshFlag=env=>env?.FILM_SOURCE_REFRESH==='on'||env?.FILM_SOURCE_REFRESH==='observe'?env.FILM_SOURCE_REFRESH:'off';
 // The effective mode. An unreadable or non-enforce provenance control turns `on` into `observe`: existing values are replaced only in `enforce`.
@@ -40,6 +44,21 @@ const batch=(db,statements)=>removalAware(text=>db.batch(statements.map(([sql,pa
 const readRow=async(db,projection)=>{const row=await one(db,'SELECT summary_json FROM projection_run WHERE projection=?',[projection]);return row?{text:row.summary_json,value:parse(row.summary_json)}:null;};
 const cursorName=mode=>mode==='on'?FEED_PROJECTION:OBSERVE_PROJECTION;
 
+// ---- pauses ----
+// The lane, the feed and the pass each wait after a failure that would otherwise be retried at once. `{until,streak}` per key, one row.
+export async function refreshPauses(env){return (await readRow(database(env),PAUSE_PROJECTION))?.value||{};}
+export const paused=(pauses,key,now)=>pauses?.[key]?.until>now;
+export async function pauseRefresh(env,key,{leaseId,generation,now}){
+ const guard=fence({leaseId,generation,now}),streak=Number((await refreshPauses(env))[key]?.streak||0)+1;
+ const until=new Date(Date.parse(now)+PAUSE_MINUTES[Math.min(streak,PAUSE_MINUTES.length)-1]*60000).toISOString();
+ const value=JSON.stringify({until,streak});
+ await database(env).prepare(`INSERT INTO projection_run (projection,summary_json) SELECT ?,json_object('${key}',json(?)) WHERE ${guard.sql} ON CONFLICT(projection) DO UPDATE SET summary_json=json_set(COALESCE(projection_run.summary_json,'{}'),'$.${key}',json(?))`).bind(PAUSE_PROJECTION,value,...guard.params,value).run();
+}
+export async function clearPause(env,key,{leaseId,generation,now}){
+ const guard=fence({leaseId,generation,now});
+ await database(env).prepare(`UPDATE projection_run SET summary_json=json_remove(summary_json,'$.${key}') WHERE projection=? AND ${guard.sql}`).bind(PAUSE_PROJECTION,...guard.params).run();
+}
+
 // ---- the daily cap ----
 export async function reopenedToday(env,{now}){
  const row=await readRow(database(env),DAY_PROJECTION);
@@ -59,7 +78,7 @@ function markStatement({films,filmParams,now,day,guard}){
 const FEED_FILMS="SELECT e.film_id AS film_id,'movie:'||e.value AS anchor FROM film_external_id e WHERE e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 AND e.value IN (SELECT value FROM json_each(?))";
 
 // ---- the safety pass: due is computed, not stored ----
-const PASS_FILMS=`SELECT a.film_id AS film_id,a.anchor AS anchor FROM (SELECT e.film_id AS film_id,'movie:'||e.value AS anchor FROM film_external_id e WHERE e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 UNION ALL SELECT e.film_id,'tv:'||e.value FROM film_external_id e WHERE e.scheme='tmdb_tv' AND e.trusted=1 AND e.conflicting=0 AND NOT EXISTS (SELECT 1 FROM film_external_id m WHERE m.film_id=e.film_id AND m.scheme='tmdb' AND m.trusted=1)) a
+const PASS_FILMS=`SELECT a.film_id AS film_id,a.anchor AS anchor FROM (SELECT e.film_id AS film_id,'movie:'||e.value AS anchor FROM film_external_id e WHERE e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 AND (SELECT COUNT(*) FROM film_external_id c WHERE c.film_id=e.film_id AND c.scheme='tmdb' AND c.trusted=1 AND c.conflicting=0)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme='tmdb' AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision t WHERE t.film_id=e.film_id AND t.movie_id=e.value AND t.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision u WHERE u.supersedes_seq=t.seq)) UNION ALL SELECT e.film_id,'tv:'||e.value FROM film_external_id e WHERE e.scheme='tmdb_tv' AND e.trusted=1 AND e.conflicting=0 AND (SELECT COUNT(*) FROM film_external_id c WHERE c.film_id=e.film_id AND c.scheme IN ('tmdb','tmdb_tv') AND c.trusted=1)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme='tmdb_tv' AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id)) a
  LEFT JOIN film_release r ON r.film_id=a.film_id LEFT JOIN catalog_enrichment_state s ON s.film_id=a.film_id AND s.part='release' AND s.source='tmdb' AND s.slot=0
  WHERE (r.observed_at IS NULL OR r.observed_at<CASE WHEN a.anchor GLOB 'tv:*' THEN ? ELSE ? END) AND COALESCE(s.failures,0)=0 AND COALESCE(s.held,0)=0 AND (s.recheck_at IS NULL OR s.recheck_at>?) AND NOT EXISTS (SELECT 1 FROM film_redirect d WHERE d.from_id=a.film_id) AND ${notRemoved('a.film_id')}
  AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state i WHERE i.film_id=a.film_id AND i.part='film' AND i.source='*' AND i.status='identity_disagreement') ORDER BY COALESCE(r.observed_at,''),a.film_id LIMIT ?`;
@@ -102,7 +121,7 @@ export async function feedState(env,{mode,now}){
 }
 export const lagDays=(cursor,now)=>Math.max(0,Math.round((Date.parse(startOf(dayOf(now)))-Date.parse(startOf(cursor.day)))/DAY)-1);
 
-const nextPage=(cursor,total)=>cursor.page<total?{...cursor,page:cursor.page+1,total,tries:0,retryAt:undefined}:{...cursor,day:addDays(cursor.day,1),page:1,total:undefined,tries:0,retryAt:undefined};
+const nextPage=(cursor,total)=>cursor.page<total?{...cursor,page:cursor.page+1,total,tries:0,stalls:0,retryAt:undefined}:{...cursor,day:addDays(cursor.day,1),page:1,total:undefined,tries:0,stalls:0,retryAt:undefined};
 const swap=(name,before,next,guard)=>[`UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ? AND ${guard.sql}`,[JSON.stringify(next),name,before,...guard.params]];
 
 // One page of the feed. -> {progress} (true when the cursor moved)
@@ -124,6 +143,10 @@ export async function readFeedPage(env,{mode,leaseId,generation,now,fetchImpl,co
    // not the page's fault: it costs no try
    const until=Date.parse(answer.cooldownUntil||'')||0;
    next={...cursor,retryAt:new Date(Math.max(until,Date.parse(now)+HOUR)).toISOString()};
+  }else if(answer.status==='transport'||answer.httpStatus===401){
+   // an outage or a refused credential is not the page's fault either: the day is never dropped for it
+   const stalls=(cursor.stalls||0)+1;
+   next={...cursor,stalls,retryAt:new Date(Date.parse(now)+Math.min(FEED_RETRY_MS*2**(stalls-1),FEED_STALL_MAX_MS)).toISOString()};
   }else{
    const tries=(cursor.tries||0)+1;
    if(tries<FEED_PAGE_TRIES)next={...cursor,tries,retryAt:new Date(Date.parse(now)+FEED_RETRY_MS*tries).toISOString()};
@@ -211,13 +234,22 @@ export async function compareFilm(env,{filmId,token,answer,leaseId,generation,no
   const value=remove?`json_remove(film_json,'${remove}')`:`json_set(COALESCE(film_json,'{}'),${Object.keys(set).map(key=>`'$.${key}',?`).join(',')})`;
   return [`UPDATE catalog_enrichment_state SET film_json=${value},updated_at=? WHERE film_id=? AND part=? AND source='tmdb' AND slot=? AND status=? AND ${held} AND ${guard.sql}`,[...Object.values(set),now,filmId,row.part,row.slot,row.status,...claim,...guard.params]];
  });
- if(open.length&&await capped(env,{now}))out.capped=true;
+ if(open.length&&await capped(env,{now})){
+  // the difference is not stored: the Film is asked again the next day
+  out.capped=true;
+  statements.push(requeueStatement({filmId,anchor:(Plan.isTvAnchor(token)?'tv:'+Plan.tvIdOf(token):'movie:'+token),now,guard}));
+ }
  else if(open.length){
   out.reopened=true;
   statements.push(...open.map(({row,extra})=>reopenStatement({filmId,row,set:extra,now,held,claim,guard})),...reopenTail({filmId,now,guard}));
  }
  if(statements.length)await batch(db,statements);
  return out;
+}
+function requeueStatement({filmId,anchor,now,guard}){
+ const next=startOf(addDays(dayOf(now),1));
+ return [`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,anchor,due_since,updated_at,recheck_at) SELECT ?,'release','tmdb',0,'complete',?,?,?,? WHERE ${guard.sql} ON CONFLICT(film_id,part,source,slot) DO UPDATE SET recheck_at=excluded.recheck_at,updated_at=excluded.updated_at WHERE catalog_enrichment_state.failures=0 AND catalog_enrichment_state.held=0 AND catalog_enrichment_state.status IN ('complete','complete_with_gaps') AND (catalog_enrichment_state.recheck_at IS NULL OR catalog_enrichment_state.recheck_at>?)`,
+  [filmId,anchor,now,now,next,...guard.params,next]];
 }
 // One part becomes ordinary due work, marked as a refresh: it has already earned its terminal state (ADR 0335 decision 2).
 function reopenStatement({filmId,row,set={},now,held,claim,guard}){
@@ -250,8 +282,9 @@ export async function reopenNotFound(env,{filmId,token,leaseId,generation,now}){
 // Is there refresh work now: a feed page, or (on) today's safety pass.
 export async function refreshDue(env,{mode,now}){
  if(mode==='off')return false;
- if(mode==='on'&&await passDue(env,{now}))return true;
- return (await feedState(env,{mode,now})).due;
+ const pauses=await refreshPauses(env);
+ if(mode==='on'&&!paused(pauses,'pass',now)&&await passDue(env,{now}))return true;
+ return !paused(pauses,'feed',now)&&(await feedState(env,{mode,now})).due;
 }
 // The next time the refresh has something to do, for the parked wake only: it is not deferred work, so the idle proof never counts it.
 export async function refreshWake(env,{mode,now}){
@@ -264,6 +297,7 @@ export async function refreshWake(env,{mode,now}){
   // at the cap the due rows wait for the next day
   times.push(startOf(addDays(dayOf(now),1)));
  }
+ times.push(...Object.values(await refreshPauses(env)).map(item=>item?.until).filter(Boolean));
  return times.filter(value=>value>now).sort()[0]??null;
 }
 // The run report: how late the oldest due recheck is and how far the feed is behind.

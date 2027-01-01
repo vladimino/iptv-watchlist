@@ -606,7 +606,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   return {g2:classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote}),facts};
  };
  const titleDigest=originalTitleValue?await Plan.digestOf({originalTitle:originalTitleValue}):null;
- const titleNote=source=>source==='tmdb'&&titleDigest?{originalTitleDigest:titleDigest}:{};
+ // (only while the refresh is acting: `off` and `observe` record no digest)
+ const titleNote=source=>source==='tmdb'&&titleDigest&&env?.FILM_SOURCE_REFRESH==='on'&&context.provenance.mode==='enforce'?{originalTitleDigest:titleDigest}:{};
  const g2PublishCtx=(base,facts)=>facts&&Number.isFinite(facts.revision)?{...base,filmRevisionGuard:filmRevisionGuard(facts.revision)}:base;
  // Keep the classified {g2,facts} pair together for every later durable publish (never re-read a fresh revision under a stale outcome).
  let durableG2=null;

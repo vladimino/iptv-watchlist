@@ -19,7 +19,7 @@ import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from '.
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 import {notRemoved} from './film-removal-sql.js';
 import {deferRelease,dueReleaseRows,recheckRelease} from './film-release.js';
-import {capped,compareFilm,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN} from './film-source-refresh.js';
+import {capped,clearPause,compareFilm,pauseRefresh,paused,refreshPauses,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN} from './film-source-refresh.js';
 import {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema} from './film-tmdb-detail.js';
 import {fetchTmdb} from './catalog-enrichment-sources.js';
 import {dueRussianFilms,reopenRussian,scheduleRussianRecheck} from './film-russian-recheck.js';
@@ -325,7 +325,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  const titles=new Set();
  if(!ignoreRetry&&ids.length){
   // ADR 0286: the credits of a recent add are addressed with its titles; a parked (future retry), held or needs_attention row is not
-  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND ((s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.source_version IS NULL) OR (s.part='credits' AND s.film_id IN (SELECT value FROM json_each(?)))) AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),JSON.stringify([...recent]),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
+  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND ((s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.source_version IS NULL) OR (s.part='credits' AND s.film_id IN (SELECT value FROM json_each(?)))) AND s.status IN ('due','deferred_repair') AND NOT ${REFRESH('s.')} AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),JSON.stringify([...recent]),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
  }
  const wanted=item=>!skip.has(item.filmId);
  // Watchlist obligations first, whole; the Diary follows and never stands before a Watchlist Film.
@@ -585,7 +585,7 @@ export async function earliestWake(env,{now,strict=false,reader=undefined}){
 export async function hasRunnableWork(env,{now,reader=undefined}){
  if((await runnableSignals(env,{now,limit:1})).length)return true;
  const mode=await refreshMode(env);
- if(!(mode==='on'&&await capped(env,{now}))&&(await dueReleaseRows(env,{now,limit:1})).length)return true;
+ if(!(mode==='on'&&(await capped(env,{now})||paused(await refreshPauses(env),'lane',now)))&&(await dueReleaseRows(env,{now,limit:1})).length)return true;
  if(await refreshDue(env,{mode,now}))return true;
  if((await dueRussianFilms(env,{now,limit:1})).length)return true;
  if((await dueTvFilms(env,{limit:1})).length)return true;
@@ -635,7 +635,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,russianRechecks:0,feedPages:0,refreshReopened:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // ADR 0335: the refresh mode of this run; `laneEnded` after a failing answer of one Film, `prepared` once the safety pass and the first feed pages of the run are done
- let mode='off',laneEnded=false,prepared=false;
+ let mode='off',laneEnded=false,prepared=false,pauses={};
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
  const finish=(stop,extra={})=>{
@@ -665,7 +665,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   const lease=(await repairGuard(handle,leaseId,generation,clock()));
   await handle.prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>? AND ${lease.sql}`).bind(clock(),CODE_VERSION,...lease.params).run();
  }catch{/* a repair wake never blocks the run */}
- try{mode=await refreshMode(env);const report=await refreshReport(env,{mode,now:clock()});if(report)counts.refresh=report;}catch{/* an unreadable refresh state leaves the lane as before */mode='off';}
+ try{mode=await refreshMode(env);const report=await refreshReport(env,{mode,now:clock()});if(report)counts.refresh=report;if(mode!=='off')pauses=await refreshPauses(env);}catch{/* an unreadable refresh state leaves the lane as before */mode='off';}
  // ADR 0335: what the recheck does with the full detail: the countries and characters (the producer's own writers), then the comparison.
  const fullSource={
   fetch:fetchTmdb,
@@ -704,7 +704,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
 
 
  async function releaseLane(){
-  if(laneEnded||(mode==='on'&&await capped(env,{now:clock()})))return {done:0};
+  if(laneEnded||(mode==='on'&&(await capped(env,{now:clock()})||paused(pauses,'lane',clock()))))return {done:0};
   const rows=await dueReleaseRows(env,{now:clock()});
   if(!rows.length)return {done:0};
   const held=await publicationHold();
@@ -714,7 +714,13 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
    if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))break;
    done++;counts.releaseChecks++;
    if(mode==='on'&&await capped(env,{now:clock()}))break;
-   try{if(await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator,source:mode==='on'?fullSource:null})==='transport'){laneEnded=mode==='on';break;}}
+   try{
+    const outcome=await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator,source:mode==='on'?fullSource:null});
+    // ADR 0335 decision 6: a timeout or an upstream error of one Film pauses the whole lane, not only this step
+    if(outcome==='stalled'){laneEnded=true;await pause('lane');break;}
+    if(outcome==='transport'){laneEnded=mode==='on';break;}
+    if(outcome==='written'&&pauses.lane)await unpause('lane');
+   }
    catch(error){logFilmFailure(row.film_id,filmFailure(error,'fetch'),{part:'release'});await deferRelease(env,{row,leaseId,generation,now:clock()});}
   }
   // a batch the budget cut to nothing is handed over by the loop head
@@ -724,13 +730,17 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  // ADR 0335: a bounded number of feed pages per run, without waiting for an idle queue. A failed page keeps its cursor. -> true when a page moved
  async function feedLane(){
   if(mode==='off'||counts.feedPages>=FEED_PAGES_PER_RUN||counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return false;
-  if(await publicationHold())return false;
+  if(paused(pauses,'feed',clock())||await publicationHold())return false;
   try{
    const page=await readFeedPage(env,{mode,leaseId,generation,now:clock(),fetchImpl,coordinator});
-   if(page.progress)counts.feedPages++;
+   if(page.progress){counts.feedPages++;if(pauses.feed)await unpause('feed');}
    return page.progress;
-  }catch(error){logFilmFailure(null,filmFailure(error,'fetch'),{part:'feed'});return false;}
+  }catch(error){logFilmFailure(null,filmFailure(error,'fetch'),{part:'feed'});await pause('feed');return false;}
  }
+
+ // A failure leaves a durable wait behind, so it is never retried at once. A pause that cannot be written fails the run, whose Workflow step backs off.
+ async function pause(key){await pauseRefresh(env,key,{leaseId,generation,now:clock()});pauses=await refreshPauses(env);}
+ async function unpause(key){await clearPause(env,key,{leaseId,generation,now:clock()});delete pauses[key];}
 
  // AIR-1292: the Russian title and synopsis rechecks rank below the release rechecks: a small batch is reopened only when those are done too, and the ordinary pick serves it.
  async function russianLane(){
@@ -788,7 +798,8 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
    }
    if(!prepared){
     prepared=true;
-    if(mode==='on'&&!await publicationHold())try{await runSafetyPass(env,{leaseId,generation,now:clock()});}catch(error){logFilmFailure(null,filmFailure(error,'plan'),{part:'safety_pass'});}
+    if(mode==='on'&&!paused(pauses,'pass',clock())&&!await publicationHold())try{await runSafetyPass(env,{leaseId,generation,now:clock()});if(pauses.pass)await unpause('pass');}
+    catch(error){logFilmFailure(null,filmFailure(error,'plan'),{part:'safety_pass'});await pause('pass');}
     await feedLane();
    }
    // ADR 0244 O-2a: the outstanding Watchlist first cores; a picked Film that is one retries on the next tick.
@@ -828,6 +839,11 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     if(await feedLane())continue;
     if(await russianLane())continue;
     if(await tvLane())continue;
+    // refresh work that only the EPG publication hold keeps back is a yield until the hold ends, never a park with runnable work
+    if(mode!=='off'&&await refreshDue(env,{mode,now:clock()})){
+     const hold=await publicationHold();
+     if(hold)return finish('yield',{wakeAt:new Date(Math.max(hold.until??0,Date.parse(clock())+1000)).toISOString(),reason:hold.evidence??'epg_publication'});
+    }
     const deferred=await earliestWake(env,{now:clock(),reader:handoff!==null?handoff:undefined});
     // the refresh wakes the parked run but is not deferred work: a park for it alone is `scheduled`, so an idle queue can still seal its episode
     let scheduled=null;
