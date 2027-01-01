@@ -42,7 +42,7 @@ A lapsed or reverted value needs no new rule: owner locks (a locked metadata dim
 
 ### 3. The 90-day safety pass
 
-Due is computed, not stored: a Film with a TMDB anchor whose `film_release` row is absent or has `observed_at` older than 90 days. Once a day, with the feed, the oldest such Films, at most 500, get their recheck set to now. Films the lane would skip (removed, identity disagreement) and rows in failure backoff are excluded. The steady load is about 190 a day for all 17,047 Films, and less because changed Films are compared anyway. The daily read scans the catalog once and needs no index.
+Due is computed, not stored (observation times written before the mode is `on` count as asked, so such a Film is compared at the latest 90 days after its last release recheck): a Film with a TMDB anchor whose `film_release` row is absent or has `observed_at` older than 90 days. Once a day, with the feed, the oldest such Films, at most 500, get their recheck set to now. Films the lane would skip (removed, identity disagreement) and rows in failure backoff are excluded. The steady load is about 190 a day for all 17,047 Films, and less because changed Films are compared anyway. The daily read scans the catalog once and needs no index.
 
 TV-anchored Films ([ADR 0328](0328-catalog-enrichment-enriches-an-admitted-tmdb-tv-film.md)) are covered by this pass and by their release rechecks only. `/tv/changes` is not read: the population is small and the feed is dominated by episode edits.
 
@@ -50,7 +50,7 @@ TV-anchored Films ([ADR 0328](0328-catalog-enrichment-enriches-an-admitted-tmdb-
 
 - The rechecks stay the drainer's lowest priority, in the existing small batches, ordered by due time, and hold for the EPG publication as now. A reopened part is ordinary refresh work and earns no precedence over Films that lack core or over addressed obligations (ADR 0219, ADR 0281).
 - Lowest priority means a busy queue delays refresh; the cursor and the marks are durable, so nothing is lost. The Russian and TV lanes below wait for the release lane to empty, by an estimated tens of minutes a day. No reserved share is added without observed lag.
-- A transport failure delays due rechecks as the lane does now. A failed answer backs the row off exponentially and changes no Film value. A `not found` answer also reopens the Film's completed TMDB `core` part once, so the existing dead-id handling ([ADR 0305](0305-a-dead-tmdb-id-is-followed-by-a-verified-successor.md)) and the `not found` stop apply.
+- A transport failure delays due rechecks as the lane does now. A failed answer backs the row off exponentially and changes no Film value. A `not found` answer also reopens the Film's completed TMDB `core` part once, so the existing dead-id handling ([ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md)) and the `not found` stop apply.
 
 ### 5. Rollout
 
