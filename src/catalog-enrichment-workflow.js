@@ -348,7 +348,7 @@ export async function run(rawEnv,payload,step,deps={}){
    try{if(await recordVersionWitness(rawEnv,env,id,round,clock)==='unconfirmed')return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
    try{
     const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter,ownerInstance:id,paceMs,paceSleep:deps.paceSleep||timerSleep});
-    return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null,...(out.paceMs?{paceMs:out.paceMs}:{})};
+    return {stop:out.stop,wakeAt:out.wakeAt||null,...(out.scheduled?{scheduled:true}:{}),counts:out.counts,occurrenceAfter:out.occurrenceAfter??null,...(out.paceMs?{paceMs:out.paceMs}:{})};
    }catch(error){const next=failureClass(error)==='d1_overloaded'?raisedPace(paceMs):paceMs;return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true,...(next?{paceMs:next}:{})};}
   });
   stepSpent+=Number(result.counts?.statements)||0;
@@ -387,6 +387,8 @@ export async function run(rawEnv,payload,step,deps={}){
    // ADR 0307: the owner's run under a pause ends here; waiting for later work would be automatic work again.
    if(verdict.value!=='runnable'&&await backgroundPaused(rawEnv,'enrichment')){await required('retire',round,()=>settle(env,id,'retired'));return {stop:'paused',rounds:round+1};}
    if(verdict.value==='runnable'){if(await required('park_resume',round,()=>settle(env,id,'running'))===false)return {stop:'superseded',rounds:round+1};continue;}
+   // ADR 0338: a park only for the next refresh time is an idle queue; the seal is attempted as at any idle recheck (it counts no refresh time as owed work)
+   if(result.scheduled)await guarded('park_recheck',round,()=>recheckVerdict(env,{clock,requireRetired:false}));
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);
    if(await required('park_resume',round,()=>settle(env,id,'running'))===false)return {stop:'superseded',rounds:round+1};

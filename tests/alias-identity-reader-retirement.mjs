@@ -37,6 +37,7 @@ const ALIAS_KEEP=Object.freeze([
  'src/film-search-index-writer.js',
  'src/film-search-index-unit.js', // AIR-1122: the owner variants of a Film, read only to write or remove its `owner_title` rows; never identity.
  'src/film-search-reader.js',
+ 'src/film-source-refresh.js', // AIR-1322: reads the Russian alternative titles of one Film to see whether TMDB has one more; never identity.
  'src/film-prediction-admission-provider.js',
  'src/watchlist-discovery-coverage.js',
  'src/catalog-enrichment-producer.js', // ADR 0279: stored distribution titles, read only to skip rewriting them; never identity.

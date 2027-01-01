@@ -19,6 +19,9 @@ import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from '.
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 import {notRemoved} from './film-removal-sql.js';
 import {deferRelease,dueReleaseRows,recheckRelease} from './film-release.js';
+import {capped,clearPause,compareFilm,pauseRefresh,paused,refreshPauses,readFeedPage,refreshDue,refreshMode,refreshReport,refreshWake,reopenNotFound,runSafetyPass,FEED_PAGES_PER_RUN} from './film-source-refresh.js';
+import {writeFilmTmdbDetail,writeFilmTvCountries,missingSchema} from './film-tmdb-detail.js';
+import {fetchTmdb} from './catalog-enrichment-sources.js';
 import {dueRussianFilms,reopenRussian,scheduleRussianRecheck} from './film-russian-recheck.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
@@ -72,6 +75,9 @@ export function countingEnv(env,{now=Date.now}={}){
 // The same counting binding for a user read; null where the request has no D1 binding.
 export const countingRequestEnv=env=>env?.DB&&typeof env.DB==='object'?countingEnv(env):null;
 
+// ADR 0338 decision 2: a part reopened by a refresh has already earned its terminal state, for readiness and for "lacks core".
+const REFRESH=alias=>`COALESCE(json_extract(${alias}film_json,'$.refresh'),0)=1`;
+const EARNED_STATUS=`CASE WHEN status<>'not_applicable' AND ${REFRESH('')} THEN 'complete' ELSE status END`;
 // The AUTHORITATIVE relevance facts of ADR 0219 decision 5, read for the Films one pick examined. UNKNOWN IS NOT FALSE: a fact that cannot be established is null, and a Film with a null fact is live.
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b): the facts are THREE-VALUED and scope-independent. `available` is `availabilityPriorityFacts` (catalog-enrichment-availability.js) by `film.id`, unknown also when not asked.
 //  personal   true: a `watchlist_film` row, a `film_rated_admission` row, a KNOWN unsettled ADR 0232 occurrence of the Film, or (ADR 0264 option A) a Watchlist add observation while core is not yet usable.
@@ -114,7 +120,7 @@ async function addObservationCoreStates(handle,filmIds){
   const json=JSON.stringify(filmIds);
   const [claims,coreRows,metadata]=await Promise.all([
    many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[json]),
-   many(handle,"SELECT film_id,status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
+   many(handle,"SELECT film_id,"+EARNED_STATUS+" AS status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
    many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
   ]);
   const aliased=new Set(claims.map(row=>row.film_id));
@@ -224,7 +230,7 @@ export const DIARY_FAST_ATTEMPTS=3;
 // -> [{filmId, dueAt}], newest observation first. An unreadable source selects nothing (the ordinary service still works the Film).
 async function diaryCoreWork(handle,{now,until,skip}){
  try{
-  const rows=await many(handle,`SELECT v.film_id AS film_id,MAX(v.first_observed_at) AS seen FROM (SELECT film_id,first_observed_at FROM personal_viewing ORDER BY rowid DESC LIMIT ${DIARY_TAIL}) v WHERE v.first_observed_at>? AND v.film_id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=v.film_id AND t.part IN ('core','film') AND t.transport_streak>=${DIARY_FAST_ATTEMPTS} AND t.status IN ('due','deferred_repair','active')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen DESC,v.film_id`,[new Date(Date.parse(now)-DIARY_FRESH_MS).toISOString(),JSON.stringify([...skip]),until]);
+  const rows=await many(handle,`SELECT v.film_id AS film_id,MAX(v.first_observed_at) AS seen FROM (SELECT film_id,first_observed_at FROM personal_viewing ORDER BY rowid DESC LIMIT ${DIARY_TAIL}) v WHERE v.first_observed_at>? AND v.film_id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${REFRESH('s.')} AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=v.film_id AND t.part IN ('core','film') AND t.transport_streak>=${DIARY_FAST_ATTEMPTS} AND t.status IN ('due','deferred_repair','active')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen DESC,v.film_id`,[new Date(Date.parse(now)-DIARY_FRESH_MS).toISOString(),JSON.stringify([...skip]),until]);
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
 }
@@ -252,7 +258,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  if(ids.length){
   try{
    const retrySql=ignoreRetry?'':'AND COALESCE(s.retry_at,\'\')<=?';
-   rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
+   rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${REFRESH('s.')} AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
   }catch{rows=[];}
  }
  // A Diary Film stays outstanding only while its next attempt is near.
@@ -267,7 +273,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
    const json=JSON.stringify(candidates);
    const [claims,coreRows,metadata,anchorRows]=await Promise.all([
     many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[json]),
-    many(handle,"SELECT film_id,source,status,json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest,json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
+    many(handle,"SELECT film_id,source,"+EARNED_STATUS+" AS status,json_extract(film_json,'$.coverage.anchorDigest') AS coverage_digest,json_extract(film_json,'$.coverage.absent') AS coverage_absent FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
     many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
     many(handle,"SELECT e.film_id,e.scheme,e.value,e.trusted,e.conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','tmdb_tv','letterboxd') AND e.trusted=1",[json]),
    ]);
@@ -319,7 +325,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  const titles=new Set();
  if(!ignoreRetry&&ids.length){
   // ADR 0286: the credits of a recent add are addressed with its titles; a parked (future retry), held or needs_attention row is not
-  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND ((s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.source_version IS NULL) OR (s.part='credits' AND s.film_id IN (SELECT value FROM json_each(?)))) AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),JSON.stringify([...recent]),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
+  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND ((s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.source_version IS NULL) OR (s.part='credits' AND s.film_id IN (SELECT value FROM json_each(?)))) AND s.status IN ('due','deferred_repair') AND NOT ${REFRESH('s.')} AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),JSON.stringify([...recent]),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
  }
  const wanted=item=>!skip.has(item.filmId);
  // Watchlist obligations first, whole; the Diary follows and never stands before a Watchlist Film.
@@ -382,7 +388,7 @@ export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
 export const RECENT_ADD_PARTS=Object.freeze(['core','localization','credits']);
 // AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, a show attached to the Film in the pinned published generation).
 const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_show h WHERE h.canonical_film_id=s.film_id AND h.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
-const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))";
+const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND (t.status IN ('complete','complete_with_gaps') OR (t.status<>'not_applicable' AND "+REFRESH('t.')+")))";
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  occupancy:{where:OCCUPANCY_PART_WHERE+" AND "+notRemoved('s.film_id'),key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
@@ -463,7 +469,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
  // ADR 0280: "lacks core" is derived from the state rows: a due core row or a pending anchor check, and no terminal core of any source.
  {
   const candidates=[...picked.values()].filter(item=>item.core).map(item=>item.filmId); // the core stream excludes terminal cores itself
-  if(candidates.length)for(const row of await many(handle,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part='core' AND status IN ('complete','complete_with_gaps')",[JSON.stringify(candidates)]))picked.get(row.film_id).core=false;
+  if(candidates.length)for(const row of await many(handle,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part='core' AND (status IN ('complete','complete_with_gaps') OR (status<>'not_applicable' AND "+REFRESH('')+"))",[JSON.stringify(candidates)]))picked.get(row.film_id).core=false;
  }
  const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked,core:{live:[],background:[]}};
  const ordered=orderDueEntries([...picked.values(),...coreOnly.values()],preferMarked);
@@ -578,7 +584,9 @@ export async function earliestWake(env,{now,strict=false,reader=undefined}){
 // stopped at its page budget (maybe runnable). -> boolean
 export async function hasRunnableWork(env,{now,reader=undefined}){
  if((await runnableSignals(env,{now,limit:1})).length)return true;
- if((await dueReleaseRows(env,{now,limit:1})).length)return true;
+ const mode=await refreshMode(env);
+ if(!(mode==='on'&&(await capped(env,{now})||paused(await refreshPauses(env),'lane',now)))&&(await dueReleaseRows(env,{now,limit:1})).length)return true;
+ if(await refreshDue(env,{mode,now}))return true;
  if((await dueRussianFilms(env,{now,limit:1})).length)return true;
  if((await dueTvFilms(env,{limit:1})).length)return true;
  if(await mootPending(env)>0)return true;
@@ -624,8 +632,10 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,russianRechecks:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,russianRechecks:0,feedPages:0,refreshReopened:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
+ // ADR 0338: the refresh mode of this run; `laneEnded` after a failing answer of one Film, `prepared` once the safety pass and the first feed pages of the run are done
+ let mode='off',laneEnded=false,prepared=false,pauses={};
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
  const finish=(stop,extra={})=>{
@@ -655,6 +665,21 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   const lease=(await repairGuard(handle,leaseId,generation,clock()));
   await handle.prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>? AND ${lease.sql}`).bind(clock(),CODE_VERSION,...lease.params).run();
  }catch{/* a repair wake never blocks the run */}
+ try{mode=await refreshMode(env);const report=await refreshReport(env,{mode,now:clock()});if(report)counts.refresh=report;if(mode!=='off')pauses=await refreshPauses(env);}catch{/* an unreadable refresh state leaves the lane as before */mode='off';}
+ // ADR 0338: what the recheck does with the full detail: the countries and characters (the producer's own writers), then the comparison.
+ const fullSource={
+  fetch:fetchTmdb,
+  notFound:({filmId,token})=>reopenNotFound(env,{filmId,token,leaseId,generation,now:clock()}),
+  async apply({filmId,token,answer}){
+   try{
+    if(answer.detail){
+     if(token.startsWith('tv:'))await writeFilmTvCountries(env,{filmId,tvToken:token,countries:answer.detail.countries,now:clock()});
+     else await writeFilmTmdbDetail(env,{filmId,tmdbId:token,detail:answer.detail,now:clock()});
+    }
+   }catch(error){if(!missingSchema(error))logFilmFailure(filmId,filmFailure(error,'core'),{part:'tmdb_detail'});}
+   if((await compareFilm(env,{filmId,token,answer,leaseId,generation,now:clock()})).reopened)counts.refreshReopened++;
+  },
+ };
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
  const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0305: the successor lookups one run may make
@@ -677,7 +702,9 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   return holdCache.value;
  }
 
+
  async function releaseLane(){
+  if(laneEnded||(mode==='on'&&(await capped(env,{now:clock()})||paused(pauses,'lane',clock()))))return {done:0};
   const rows=await dueReleaseRows(env,{now:clock()});
   if(!rows.length)return {done:0};
   const held=await publicationHold();
@@ -686,12 +713,37 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   for(const row of rows){
    if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))break;
    done++;counts.releaseChecks++;
-   try{if(await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator})==='transport')break;}
+   if(mode==='on'&&await capped(env,{now:clock()}))break;
+   let stalled=false;
+   try{
+    const outcome=await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator,source:mode==='on'?fullSource:null});
+    // ADR 0338 decision 6: a timeout or an upstream error of one Film pauses the whole lane, not only this step
+    if(outcome==='stalled'){laneEnded=stalled=true;}
+    if(outcome==='transport'){laneEnded=mode==='on';break;}
+    if(outcome==='written'&&pauses.lane)await unpause('lane');
+   }
    catch(error){logFilmFailure(row.film_id,filmFailure(error,'fetch'),{part:'release'});await deferRelease(env,{row,leaseId,generation,now:clock()});}
+   // outside the try: a failed pause write fails the run, it is not that Film's failure
+   if(stalled){await pause('lane');break;}
   }
   // a batch the budget cut to nothing is handed over by the loop head
   return {done:done||1};
  }
+
+ // ADR 0338: a bounded number of feed pages per run, without waiting for an idle queue. A failed page keeps its cursor. -> true when a page moved
+ async function feedLane(){
+  if(mode==='off'||counts.feedPages>=FEED_PAGES_PER_RUN||counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return false;
+  if(paused(pauses,'feed',clock())||await publicationHold())return false;
+  try{
+   const page=await readFeedPage(env,{mode,leaseId,generation,now:clock(),fetchImpl,coordinator});
+   if(page.progress){counts.feedPages++;if(pauses.feed)await unpause('feed');}
+   return page.progress;
+  }catch(error){logFilmFailure(null,filmFailure(error,'fetch'),{part:'feed'});await pause('feed');return false;}
+ }
+
+ // A failure leaves a durable wait behind, so it is never retried at once. A pause that cannot be written fails the run, whose Workflow step backs off.
+ async function pause(key){await pauseRefresh(env,key,{leaseId,generation,now:clock()});pauses=await refreshPauses(env);}
+ async function unpause(key){await clearPause(env,key,{leaseId,generation,now:clock()});delete pauses[key];}
 
  // AIR-1292: the Russian title and synopsis rechecks rank below the release rechecks: a small batch is reopened only when those are done too, and the ordinary pick serves it.
  async function russianLane(){
@@ -747,6 +799,12 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
+   if(!prepared){
+    prepared=true;
+    if(mode==='on'&&!paused(pauses,'pass',clock())&&!await publicationHold())try{await runSafetyPass(env,{leaseId,generation,now:clock()});if(pauses.pass)await unpause('pass');}
+    catch(error){logFilmFailure(null,filmFailure(error,'plan'),{part:'safety_pass'});await pause('pass');}
+    await feedLane();
+   }
    // ADR 0244 O-2a: the outstanding Watchlist first cores; a picked Film that is one retries on the next tick.
    let outstanding=[];
    {
@@ -781,10 +839,20 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     const releases=await releaseLane();
     if(releases.held)return finish('yield',{wakeAt:new Date(Math.max(releases.held.until??0,Date.parse(clock())+1000)).toISOString(),reason:releases.held.evidence??'epg_publication'});
     if(releases.done)continue;
+    if(await feedLane())continue;
     if(await russianLane())continue;
     if(await tvLane())continue;
-    const wakeAt=await earliestWake(env,{now:clock(),reader:handoff!==null?handoff:undefined});
-    return wakeAt?finish('parked',{wakeAt}):finish('idle');
+    // refresh work that only the EPG publication hold keeps back is a yield until the hold ends, never a park with runnable work
+    if(mode!=='off'&&await refreshDue(env,{mode,now:clock()})){
+     const hold=await publicationHold();
+     if(hold)return finish('yield',{wakeAt:new Date(Math.max(hold.until??0,Date.parse(clock())+1000)).toISOString(),reason:hold.evidence??'epg_publication'});
+    }
+    const deferred=await earliestWake(env,{now:clock(),reader:handoff!==null?handoff:undefined});
+    // the refresh wakes the parked run but is not deferred work: a park for it alone is `scheduled`, so an idle queue can still seal its episode
+    let scheduled=null;
+    try{scheduled=await refreshWake(env,{mode,now:clock()});}catch{/* the reconcile finds due refresh work */}
+    const wakeAt=[deferred,scheduled].filter(Boolean).sort()[0];
+    return wakeAt?finish('parked',{wakeAt,...(deferred?{}:{scheduled:true})}):finish('idle');
    }
    if(counts.films>=maxFilms)return finish('handover');
    const pickAddressed=klass==='live'&&addressed?addressed:null;
@@ -821,6 +889,11 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     continue;
    }
    counts.steps++;
+   // ADR 0338: the parts a finished step did not process are compared with the answer it holds; never inside the step, whose plan-epoch fence a reopening breaks
+   if(mode==='on'&&step.state==='done'&&step.tmdb){
+    try{if((await compareFilm(env,{filmId:pick.filmId,...step.tmdb,leaseId,generation,now:clock()})).reopened)counts.refreshReopened++;}
+    catch(error){logFilmFailure(pick.filmId,filmFailure(error,'outcomes'),{part:'refresh'});}
+   }
    // AIR-1292: a served Film that still misses Russian data gets its recheck time
    if(step.report)await scheduleRussianRecheck(env,{filmId:pick.filmId,leaseId,generation,now:clock()});
    // AIR-814 observability (bounded: the producer's own step states, never a per-Film payload): how many steps ended in each state, how many credits rows were settled locally by the accepted credits outcome, and how many

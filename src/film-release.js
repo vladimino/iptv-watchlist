@@ -98,8 +98,9 @@ export async function dueReleaseRows(env,{now,limit=RELEASE_BATCH}){
 }
 const later=(env,ctx,filmId,at,failures)=>{const guard=fence(ctx);return database(env).prepare(`UPDATE catalog_enrichment_state SET failures=?,recheck_at=?,updated_at=? WHERE ${ROW} AND ${guard.sql}`).bind(failures,at,ctx.now,filmId,...guard.params).run();};
 const after=(now,ms)=>new Date(Date.parse(now)+ms).toISOString();
-// One due row. -> 'written' | 'deferred' | 'closed' | 'transport'. A transport outcome is an outage, not the Film's: every other due row waits an hour and this one two, so the lane never loops on a provider that does not answer.
-export async function recheckRelease(env,{row,leaseId,generation,now,fetchImpl,coordinator=null,fetchRelease=fetchTmdbRelease}){
+// One due row. -> 'written' | 'deferred' | 'closed' | 'transport' | 'stalled' (`source` only: this Film's answer failed in transport; the caller pauses the lane). A transport outcome is an outage, not the Film's: every other due row waits an hour and this one two, so the lane never loops on a provider that does not answer.
+// `source` (ADR 0338, flag `on`): the full detail in place of the release document, with `fetch`, `apply` (the comparison) and `notFound`. Without it the lane is the release recheck alone.
+export async function recheckRelease(env,{row,leaseId,generation,now,fetchImpl,coordinator=null,fetchRelease=fetchTmdbRelease,source=null}){
  const filmId=row.film_id,ctx={leaseId,generation,now},failures=Number(row.failures);
  const db=database(env);
  const skip=await removalAware(sql=>one(db,sql(`SELECT CASE WHEN ${notRemoved('f.id')} AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state d WHERE d.film_id=f.id AND d.part='film' AND d.source='*' AND d.status='identity_disagreement') THEN 0 ELSE 1 END AS skip FROM film f WHERE f.id=?`),[filmId]));
@@ -112,15 +113,23 @@ export async function recheckRelease(env,{row,leaseId,generation,now,fetchImpl,c
   await db.batch([db.prepare(`DELETE FROM film_release WHERE film_id=? AND ${guard.sql}`).bind(filmId,...guard.params),db.prepare(`UPDATE catalog_enrichment_state SET anchor=?,recheck_at=?,updated_at=? WHERE ${ROW} AND ${guard.sql}`).bind(CLOSED,after(now,UPCOMING_RECHECK_MS),now,filmId,...guard.params)]);
   return 'closed';
  }
- const answer=await fetchRelease(env,{id:anchor.value,tv:anchor.scheme==='tmdb_tv',coordinator,fetchImpl});
+ const token=(anchor.scheme==='tmdb_tv'?'tv:':'')+anchor.value;
+ const answer=source?await source.fetch(env,{id:token,coordinator,fetchImpl}):await fetchRelease(env,{id:anchor.value,tv:anchor.scheme==='tmdb_tv',coordinator,fetchImpl});
  if(answer.status==='transport'){
+  // with the full detail only a cooldown or a limit is everyone's; a slow or failing answer for one Film defers that Film alone
+  if(source&&answer.reason!=='upstream_cooldown'&&answer.reason!=='rate_limited'){await later(env,ctx,filmId,after(now,2*HOUR),failures);return 'stalled';}
   const guard=fence(ctx);
   await db.prepare(`UPDATE catalog_enrichment_state SET recheck_at=?,updated_at=? WHERE recheck_at IS NOT NULL AND recheck_at<=? AND status IN ('complete','complete_with_gaps') AND held=0 AND part='release' AND ${guard.sql}`).bind(after(now,HOUR),now,now,...guard.params).run();
   await later(env,ctx,filmId,after(now,2*HOUR),failures);
   return 'transport';
  }
- if(answer.status!=='ok'){await later(env,ctx,filmId,after(now,DAY*2**Math.min(failures,6)),failures+1);return 'deferred';}
+ if(answer.status!=='ok'){
+  await later(env,ctx,filmId,after(now,DAY*2**Math.min(failures,6)),failures+1);
+  if(source&&answer.reason==='not_found')await source.notFound({filmId,token});
+  return 'deferred';
+ }
  await writeFilmRelease(env,{filmId,anchor,release:answer.release,leaseId,generation,now});
+ if(source)await source.apply({filmId,token,answer});
  return 'written';
 }
 // A row whose step threw waits a day, so one broken record never holds the head of the lane.

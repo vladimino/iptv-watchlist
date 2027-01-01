@@ -780,3 +780,9 @@ Selected on 2026-11-25 ([transcription](https://trello.com/c/Nc89nzGD#comment-6b
   - per-credit provenance;
   - provenance for stores outside `film_metadata`;
   - a bulk adoption after activation.
+
+## Amendment of 2027-01-01: Films are refreshed from the TMDB changes feed (AIR-1322)
+
+**Status:** Accepted, 2027-01-01, with [ADR 0338](0338-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** [Controller record on PR 2706](https://github.com/vladimino/iptv-watchlist/pull/2706#issuecomment-8292790370).
+
+Decision 10: a changed TMDB version found by the recheck of ADR 0338 is a refresh trigger. Comparator and locks are unchanged.

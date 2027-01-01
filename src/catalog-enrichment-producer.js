@@ -111,7 +111,11 @@ export const rowView=row=>row&&{filmId:row.film_id,part:row.part,source:row.sour
 export async function readRows(env,filmId){return (await many(db(env),`SELECT ${COLUMNS} FROM catalog_enrichment_state WHERE film_id=?`,[filmId])).map(rowView);}
 const key=row=>[row.part,row.source,row.slot??0].join('|');
 // Insert a missing row or update the one the plan read, guarded by lease and control; an update is also matched on the row's `refresh_epoch` (an older plan changes nothing).
+// ADR 0338: the refresh mark and the `not found` anchor live until the part settles.
+const unmarkedRefresh=film=>{if(!film)return film;const {refresh:_refresh,notFound:_notFound,...rest}=film;return rest;}; // an anchor correction reopens a part as first work again
+const SETTLED_PART=new Set(['complete','complete_with_gaps','not_applicable']);
 function rowStatement(ctx,row,{expectEpoch=null}={}){
+ if(row.part!=='film'&&SETTLED_PART.has(row.status)&&(row.film?.refresh!==undefined||row.film?.notFound!==undefined))row={...row,film:unmarkedRefresh(row.film)};
  const guard=guardSql(ctx);
  const values=[row.filmId,row.part,row.source,row.slot??0,row.status,row.reason??null,row.cohort||'live',row.anchor??null,row.sourceVersion??null,row.refreshEpoch??0,row.planEpoch??0,row.failures??0,row.transportStreak??0,row.failureClass??null,row.failureSignature??null,CODE_VERSION,row.responseDigest??null,row.pendingSince??null,row.retryAt??null,row.dueSince||ctx.now,json(row.expected),json(row.gaps),json(row.conflicts),json(row.hints),json(row.film),ctx.now];
  const update='status=excluded.status,reason=excluded.reason,anchor=excluded.anchor,source_version=excluded.source_version,refresh_epoch=excluded.refresh_epoch,plan_epoch=excluded.plan_epoch,failures=excluded.failures,transport_streak=excluded.transport_streak,failure_class=excluded.failure_class,failure_signature=excluded.failure_signature,code_version=excluded.code_version,response_digest=excluded.response_digest,pending_since=excluded.pending_since,retry_at=excluded.retry_at,expected_json=excluded.expected_json,gaps_json=excluded.gaps_json,conflicts_json=excluded.conflicts_json,hints_json=excluded.hints_json,film_json=excluded.film_json,updated_at=excluded.updated_at';
@@ -233,14 +237,14 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    next.writtenUnderSupersededAnchor=[...(known.writtenUnderSupersededAnchor||[]),...(known.writtenFields||[]).map(field=>({field,anchor:previous}))];
    for(const row of context.rows.filter(item=>item.part!=='film'&&item.part!=='release')){
     const held=!sameWork&&row.part==='credits'&&row.film?.wroteCredits;
-    await putRow(env,ctx,{...row,status:held?'needs_attention':'due',reason:held?'superseded_credits':null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
+    await putRow(env,ctx,{...row,film:unmarkedRefresh(row.film),status:held?'needs_attention':'due',reason:held?'superseded_credits':null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
    }
    void superseded;
   }
   // ADR 0214 decisions 7, 10 and 12 (AIR-633): in enforce a SOURCE-SET change (a source added or removed, with no same-scheme value correction) makes every automatic field's whole-set digest superseded, so the surviving core parts are
   // re-confirmed under the new anchors: ONLY the core rows reopen (due, one more refresh epoch). Settled credits and localization are untouched. A first admission has no earlier digest and reopens nothing.
   if(!corrected&&known.anchorDigest&&context.provenance.mode==='enforce'){
-   for(const row of context.rows.filter(item=>item.part==='core'&&item.status!=='not_applicable'))await putRow(env,ctx,{...row,status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
+   for(const row of context.rows.filter(item=>item.part==='core'&&item.status!=='not_applicable'))await putRow(env,ctx,{...row,film:unmarkedRefresh(row.film),status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
   }
   // the marker stays until the second pass has created or reopened the rows: a Film whose rows do not exist yet must stay in the queue
   filmRow={...filmRow,status:corrected?'active':filmRow.status,reason:'check_anchors',retryAt:null,planEpoch:filmRow.planEpoch+1,film:next};
@@ -299,6 +303,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
  const dueNow=()=>[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
  let dueRows=dueNow();
+ // ADR 0338: the TMDB rows this step works itself; the drainer compares the others with this step's answer
+ const processed=new Set([...byKey.values()].filter(row=>row.source==='tmdb'&&row.part!=='film'&&['due','deferred_repair'].includes(row.status)).map(row=>row.part+'|'+row.slot));
  // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
  // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
  // it is replaced by a fresh fetch. Only the due rows of a published plan are resumed from D1.
@@ -534,6 +540,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const replacements=metadataEligible?Plan.planReplacements({provenance:context.provenance,applicable,hasLetterboxdAnchor:hasLb,agreed,stored,answers:coreAnswers,locked:context.locked,fills:core.writes}):{offers:{},pending:[],fillOverrides:{},supersededKept:[]};
  for(const [field,override] of Object.entries(replacements.fillOverrides))core.writes[field]={source:override.source,value:override.value};
  for(const [field,offer] of Object.entries(replacements.offers))core.writes[field]={source:offer.source,value:offer.value,offer:offer.mode};
+ // ADR 0338 decision 3: a refresh offers no TMDB runtime over a Letterboxd one, attributed or (on a Film with a Letterboxd anchor) unattributed. A blank runtime is still filled.
+ const runtimeSource=context.provenance.fields.runtime?.source??null;
+ if(rowOf('core','tmdb')?.film?.refresh&&core.writes.runtime?.source==='tmdb'&&!Plan.blank(stored.runtime)&&(runtimeSource==='letterboxd'||(!runtimeSource&&hasLb)))delete core.writes.runtime;
  const writeFields=Object.keys(core.writes);
  report.provenance.offered=(report.provenance.offered||0)+Object.keys(replacements.offers).length;
  report.provenance.superseded_kept=(report.provenance.superseded_kept||0)+replacements.supersededKept.length;
@@ -596,6 +605,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const trustedTmdbId=tmdbAnchor?.value!=null?String(tmdbAnchor.value):null;
   return {g2:classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote}),facts};
  };
+ const titleDigest=originalTitleValue?await Plan.digestOf({originalTitle:originalTitleValue}):null;
+ // (only while the refresh is acting: `off` and `observe` record no digest)
+ const titleNote=source=>source==='tmdb'&&titleDigest&&env?.FILM_SOURCE_REFRESH==='on'&&context.provenance.mode==='enforce'?{originalTitleDigest:titleDigest}:{};
  const g2PublishCtx=(base,facts)=>facts&&Number.isFinite(facts.revision)?{...base,filmRevisionGuard:filmRevisionGuard(facts.revision)}:base;
  // Keep the classified {g2,facts} pair together for every later durable publish (never re-read a fresh revision under a stale outcome).
  let durableG2=null;
@@ -643,7 +655,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    // Settle only when six-field core settles. Incomplete-core G2 is published once below (repairable path), never as a second unguarded due-row write.
    for(const row of next){
     const complete=core.complete||CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
-    entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
+    entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),...titleNote(row.source),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
    }
    // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode, Film revision witness for G2, a lost lease or a failed batch publishes neither)
    const projection=await filmProjection(skipped,Array.isArray(changed)?changed:[]);
@@ -660,7 +672,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   if(g2)report.originalTitle=g2;
   const entries=[];
   for(const row of [...byKey.values()].filter(item=>item.part==='core'&&applicable.includes(item.source)&&settles(item.source)&&['due','deferred_repair'].includes(item.status))){
-   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
+   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),...titleNote(row.source),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
   }
   const projection=await filmProjection([],[]);
   if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
@@ -971,5 +983,5 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    await putRow(env,ctx,{...tmdbCore,retryAt:lbUntil},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
- return {state:'done',report};
+ return {state:'done',report,...(answers.tmdb?.status==='ok'&&tmdbAnchor?{tmdb:{token:tmdbAnchor.value,answer:answers.tmdb,processed}}:{})};
 }
