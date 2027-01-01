@@ -4,8 +4,10 @@
 // the show it is in is only the member's `programme` mark. Progress is the server's over all members and never follows a filter. Writes are commands of
 // POST /api/collections. An unknown fact is said as unknown, never drawn as «нет».
 const CollectionPage=(()=>{
- const API='/api/collections',PAGE=24,MAX_RELOAD=192,ADDED_HINT=8000,LOCK='collection-locked',CONTROLS='a,button,summary';
- const SORTS={title:['title','asc','По названию'],new:['year','desc','Сначала новые'],old:['year','asc','Сначала старые'],sources:['sources','desc','По числу источников'],added:['added','desc','Недавно добавленные']};
+ // The list is read whole: PAGE_LIST is the server's page, followed by `next`; PAGE_CARDS is the bound of one card read.
+ const API='/api/collections',PAGE_LIST=200,PAGE_CARDS=24,NEAR_END=900,ADDED_HINT=8000,LOCK='collection-locked',CONTROLS='a,button,summary';
+ const SORTS={title:['title','asc','По названию'],new:['year','desc','Сначала новые'],old:['year','asc','Сначала старые'],sources:['sources','desc','По числу источников'],added:['added','desc','Недавно добавленные'],worst:['rating','asc','По оценке: сначала худшие'],best:['rating','desc','По оценке: сначала лучшие']};
+ const BY_RATING=['worst','best'];
  // The keys of the address, the saved «Сценарии» and the remembered state (filter-memory.js). `source` belongs to one collection and is in the address only.
  const CHOICES={watched:['yes','no'],programme:['archive','soon'],release:['released','unreleased'],rating:['4','3','low','none'],prediction:['3.5','4','4.5']};
  const FLAGS=['watchlist','started','anticipated'];
@@ -64,13 +66,13 @@ const CollectionPage=(()=>{
   const count=links.length;
   return `<div class="collection-from">${count?`<details class="coll-sources"><summary>${LAYERS}<span>${count} ${plural(count,'источник','источника','источников')}</span>${CHEVRON}</summary><ul>${links.join('')}</ul></details>`:''}${member.manual?'<span class="collection-manual">Добавлено мной</span>':''}</div>`;
  }
- // The count line over the cards: all members, or the matching ones of all, and apart from it how many of them are shown.
- function countText({total,members},shown,filtered){
+ // The count line over the cards: all members, or the matching ones of all; how many of them are here is said only while the rest is on its way or failed.
+ function countText({total,members},shown,filtered,partial=false){
   if(!members)return ['В списке пока нет фильмов.'];
   const of=n=>n%10===1&&n%100!==11?'фильма':'фильмов';
   if(!total)return [`Найдено 0 из ${members} ${of(members)}`,'Нет фильмов с такими условиями. Измени или сбрось фильтры.'];
   const head=filtered?`Найдено ${total} из ${members} ${of(members)}`:`${total} ${plural(total,'фильм','фильма','фильмов')}`;
-  return shown<total?[head,`Показано ${shown} из ${total}${filtered?' '+(total%10===1&&total%100!==11?'найденного':'найденных'):''}`]:[head];
+  return partial&&shown<total?[head,`Показано ${shown} из ${total}`]:[head];
  }
 
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
@@ -86,24 +88,23 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
 <a class="collection-back" href="/collections">← Все списки</a>
 <div class="guide-heading"><h1 tabindex="-1" data-collection-part="name">Список</h1></div>
 <div data-collection-part="progress"></div>
-<div class="catalog-actions collection-tools"><button type="button" class="catalog-button" data-collection-action="add-open" aria-expanded="false">Добавить фильм</button>
+<div class="catalog-actions collection-tools"><button type="button" class="catalog-button" data-collection-action="add-open" aria-haspopup="dialog">Добавить фильмы</button>
 <label class="collection-order"><span>Порядок</span> <select data-collection-part="sort">${Object.entries(SORTS).map(([key,[,,label]])=>`<option value="${key}">${label}</option>`).join('')}</select></label></div>
-<section class="collection-add" data-collection-part="add" hidden aria-label="Добавить фильм">
-<input type="search" data-collection-part="search" placeholder="Название фильма" aria-label="Найти фильм для списка" autocomplete="off">
-<p role="status" data-collection-part="add-status"></p><ul data-collection-part="results"></ul></section>
 <p class="collection-status" role="status" data-collection-part="status"></p>
 <div class="collection-notice" data-collection-part="notice" hidden></div>
 <div class="guide-feed" data-collection-part="cards"></div>
-<div class="catalog-actions"><button type="button" class="catalog-button" data-collection-action="more" hidden>Показать ещё</button><button type="button" class="catalog-button" data-collection-action="retry" hidden>Повторить</button></div>
+<div class="collection-end" data-collection-part="end" aria-hidden="true"></div>
+<div class="catalog-actions"><button type="button" class="catalog-button" data-collection-action="retry" hidden>Повторить</button></div>
 </div></div>
 <dialog class="collection-dialog" data-collection-part="dialog" aria-labelledby="collection-remove-title"><form method="dialog"><h2 id="collection-remove-title">Убрать из списка?</h2>
 <p class="collection-dialog-list">Список: <strong data-collection-part="dialog-list"></strong></p>
 <div class="collection-dialog-film" data-collection-part="dialog-film"></div>
 <label><input type="checkbox" data-collection-part="global"> Исключить из всех списков, в том числе будущих</label>
 <p class="collection-dialog-scope" role="status" data-collection-part="scope" hidden>Исключение будет действовать во всех текущих и будущих списках. Фильм останется в каталоге; Watchlist и Программа не меняются.</p>
-<div class="catalog-actions"><button type="submit" value="cancel" class="catalog-button" autofocus>Отмена</button><button type="submit" value="remove" class="catalog-button collection-danger">Убрать</button></div></form></dialog>`;
+<div class="catalog-actions"><button type="submit" value="cancel" class="catalog-button" autofocus>Отмена</button><button type="submit" value="remove" class="catalog-button collection-danger">Убрать</button></div></form></dialog>
+<dialog class="collection-picker" data-collection-part="picker" aria-labelledby="collection-picker-title"></dialog>`;
 
- let model=null,presets=null,remembered=null,searchTimer=null;
+ let model=null,presets=null,remembered=null,picker=null,tail=null;
  const bound=new WeakSet();
  const part=name=>model.root.querySelector(`[data-collection-part="${name}"]`);
  const action=name=>model.root.querySelector(`[data-collection-action="${name}"]`);
@@ -151,12 +152,13 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  }
  const cardsFailed=()=>model.items.some(item=>model.cards.get(item.filmId)?.failed);
  function statusText(){
-  const {data,items,loading,failure}=model;
-  if(failure)return failure;
+  const {data,items,loading,failure,appendFailed}=model;
+  if(failure&&!appendFailed)return failure;
   if(!data)return 'Загружаем список…';
-  if(loading)return 'Обновляем список…';
+  if(loading&&!model.appending)return 'Обновляем список…';
   const parts=[];
-  parts.push(countText(data,items.length,selected(model.filters)>0).join(' · ')+(data.total&&data.members?'.':''));
+  parts.push(countText(data,items.length,selected(model.filters)>0,model.appending||appendFailed).join(' · ')+(data.total&&data.members?'.':''));
+  if(appendFailed)parts.push(failure);
   if(cardsFailed())parts.push('Часть сведений о фильмах не загрузилась.');
   if(data.sources.programme==='incomplete')parts.push('Программа: данные неполные.');
   if(data.sources.prediction==='incomplete')parts.push('Прогноз: данные неполные, фильмы с непрочитанным прогнозом не показаны.');
@@ -164,67 +166,88 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  }
  function paint(){
   if(!model)return;
-  const {data,items,failure}=model,root=model.root;
+  const {data,failure}=model,root=model.root;
   part('name').textContent=data?.collection.name||(model.absent?'Список не найден':'Список');
   PageTitle.set(PageTitle.of(data?.collection.name||'Списки'));
   part('progress').innerHTML=data?progressHTML(data.progress,data.segments):'';
   part('status').textContent=statusText();
   paintCards();
-  action('more').hidden=model.loading||!!failure||data?.next==null;
   action('retry').hidden=model.loading||!failure&&!cardsFailed()||model.absent;
   action('add-open').disabled=!data;
   root.querySelector('.guide-workspace').setAttribute('aria-busy',String(model.loading));
   paintFilters();
+  // The rest of a long list is asked when its end comes near; a failure is never repeated by scrolling.
+  tail?.arm(part('end'),!model.loading&&!failure&&data?.next!=null);
  }
 
- // A repaint keeps what the card markup does not carry: the opened descriptions and source lists, and the focused control.
+ // A repaint rewrites only the cards whose markup changed, so a long list keeps its place, its posters, opened descriptions and source lists, and the focus.
  function paintCards(){
-  const cards=part('cards'),sources=sourcesByKey(),held=new Set(),listed=new Set();
-  for(const item of cards.querySelectorAll('.guide-item')){if(item.classList.contains('is-open'))held.add(item.dataset.filmId);if(item.querySelector('details[open]'))listed.add(item.dataset.filmId);}
-  const active=typeof document==='undefined'?null:document.activeElement,owner=active&&cards.contains?.(active)?active.closest('.guide-item'):null;
-  const focused=owner&&{id:owner.dataset.filmId,at:[...owner.querySelectorAll(CONTROLS)].indexOf(active)};
-  cards.innerHTML=model.items.map(member=>`<div class="guide-item${held.has(member.filmId)?' is-open':''}" data-film-id="${esc(member.filmId)}">${cardHTML(member,sources)}</div>`).join('');
-  for(const item of cards.querySelectorAll('.guide-item')){
-   if(listed.has(item.dataset.filmId)){const details=item.querySelector('details');if(details)details.open=true;}
-   if(focused&&item.dataset.filmId===focused.id)item.querySelectorAll(CONTROLS)[focused.at]?.focus({preventScroll:true});
-  }
-  if(typeof CardAbout!=='undefined')CardAbout.fit(cards);
+  const cards=part('cards'),sources=sourcesByKey(),markup=model.items.map(member=>[member.filmId,cardHTML(member,sources)]);
+  const wrap=([id,html])=>`<div class="guide-item" data-film-id="${esc(id)}">${html}</div>`;
+  if(!cards.children){cards.innerHTML=markup.map(wrap).join('');return;}
+  const held=new Map([...cards.children].map(node=>[node.dataset.filmId,node]));
+  markup.forEach(([id,html],at)=>{
+   let node=held.get(id);held.delete(id);
+   if(!node){node=document.createElement('div');node.className='guide-item';node.dataset.filmId=id;}
+   const changed=node.markup!==html;
+   if(changed){
+    const listed=!!node.querySelector('details[open]'),active=document.activeElement,focus=node.contains(active)?[...node.querySelectorAll(CONTROLS)].indexOf(active):-1;
+    node.markup=html;node.innerHTML=html;
+    const details=listed&&node.querySelector('details');if(details)details.open=true;
+    if(focus>=0)node.querySelectorAll(CONTROLS)[focus]?.focus({preventScroll:true});
+   }
+   if(cards.children[at]!==node)cards.insertBefore(node,cards.children[at]||null);
+   if(changed&&typeof CardAbout!=='undefined')CardAbout.fit(node);
+  });
+  for(const node of held.values())node.remove();
  }
 
  // ---- loading -------------------------------------------------------------------------------------------------------------------------
- // `more` appends the next page; anything else replaces the list, keeping as many films as were shown (`keep`).
+ const failureOf=(body,filters)=>body?.error==='collection_unknown'?'Такого списка нет.'
+  :body?.error!=='collections_filter_unavailable'?'Список не удалось прочитать. Это не значит, что он пуст.'
+  :BY_RATING.includes(filters.sort)?'Оценки сейчас не на чем посчитать: порядок по оценке или фильтр недоступны. Это не значит, что у фильмов нет оценок.':'Этот фильтр сейчас не на чем посчитать. Это не значит, что фильмов нет.';
+ const joined=(list,more)=>{const seen=new Set(list.map(item=>item.filmId));return [...list,...more.filter(item=>!seen.has(item.filmId))];};
+ // `more` appends the next page; anything else replaces the list at once, with at least as many films as were shown (`keep`). Only the latest call is painted.
  async function load({more=false,keep=0}={}){
   const current=model,run=++current.run;
-  for(const [id,card] of current.cards)if(card.failed)current.cards.delete(id);
-  const offset=more?current.data.next:0,limit=Math.min(MAX_RELOAD,Math.max(PAGE,more?PAGE:keep));
-  current.loading=true;current.failure='';paint();
-  const answer=await json(API+'/'+encodeURIComponent(current.id)+'?'+apiQuery(current.filters,offset,limit));
-  if(model!==current||run!==current.run)return;
-  current.loading=false;
-  const body=answer.body;
-  if(answer.status!==200||!Array.isArray(body?.items)){
-   const code=body?.error;
-   current.absent=code==='collection_unknown';
-   current.failure=current.absent?'Такого списка нет.':code==='collections_filter_unavailable'?'Этот фильтр сейчас не на чем посчитать. Это не значит, что фильмов нет.':'Список не удалось прочитать. Это не значит, что он пуст.';
-   if(!more){current.items=[];if(current.absent||code!=='collections_filter_unavailable')current.data=null;}
-   paint();return;
-  }
-  current.data=body;current.absent=false;
+  for(const [id,card] of current.cards)if(card.failed){current.cards.delete(id);current.fresh.delete(id);}
+  let offset=more?current.data.next:0,items=more?current.items:[],body;
+  Object.assign(current,{loading:true,appending:more,failure:'',appendFailed:false});paint();
+  do{
+   const answer=await json(API+'/'+encodeURIComponent(current.id)+'?'+apiQuery(current.filters,offset,PAGE_LIST));
+   if(model!==current||run!==current.run)return;
+   body=answer.body;
+   if(answer.status!==200||!Array.isArray(body?.items)){
+    const code=body?.error;
+    Object.assign(current,{loading:false,appending:false,appendFailed:more,absent:code==='collection_unknown',failure:more?'Остальные фильмы не загрузились.':failureOf(body,current.filters)});
+    if(!more){current.items=[];if(current.absent||code!=='collections_filter_unavailable')current.data=null;}
+    paint();return;
+   }
+   // The collection changed between two pages: the pages no longer fit, so the list is read again from the start.
+   if(more&&(body.total!==current.data.total||body.members!==current.data.members))return load({keep:items.length});
+   items=joined(items,body.items);offset=body.next;
+  }while(!more&&offset!=null&&items.length<keep);
+  Object.assign(current,{data:body,items,loading:false,appending:false,absent:false});
   // A replaced list reads its card facts again (rating, forecast, rarity and the rest): a card drawn before is shown only until then.
   if(!more)current.fresh=new Set();
-  current.items=more?[...current.items,...body.items.filter(item=>!current.items.some(old=>old.filmId===item.filmId))]:body.items;
   paint();readCards();
  }
+ // One card read at a time, in the order of the list, until every film of it has its facts.
  async function readCards(){
-  const current=model,fresh=current.fresh,wanted=current.items.map(item=>item.filmId).filter(id=>!fresh.has(id)||!current.cards.has(id));
-  for(let at=0;at<wanted.length;at+=PAGE){
-   const ids=wanted.slice(at,at+PAGE),answer=await json('/api/guide/cards?'+ids.map(id=>'film='+encodeURIComponent(id)).join('&'));
+  const current=model,fresh=current.fresh;
+  if(current.reading===fresh)return;
+  current.reading=fresh;
+  for(;;){
+   const ids=current.items.map(item=>item.filmId).filter(id=>!fresh.has(id)||!current.cards.has(id)).slice(0,PAGE_CARDS);
+   if(!ids.length)break;
+   const answer=await json('/api/guide/cards?'+ids.map(id=>'film='+encodeURIComponent(id)).join('&'));
    if(model!==current||current.fresh!==fresh)return;
    // An unanswered read is marked `failed`: it is drawn as unavailable and read again by «Повторить» or the next read of the list.
    const failed=answer.status!==200||!answer.body?.films;
    for(const id of ids){const card=answer.body?.films?.[id];current.cards.set(id,card||{state:'unavailable',failed});fresh.add(id);}
    paint();
   }
+  if(current.reading===fresh)current.reading=null;
  }
  function setFilters(filters,{remember=true}={}){
   model.filters=filters;
@@ -289,38 +312,6 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   notice(answer.status===200?'Возвращено.':failureText(answer),answer.status===200?null:body);
   await load({keep:current.items.length+1});
  }
- // The catalog search of /films; the panel stays open so that several films are added in a row.
- async function search(){
-  const current=model,text=part('search').value.trim(),run=++current.searchRun;
-  if(!text){part('results').innerHTML='';part('add-status').textContent='';return;}
-  part('add-status').textContent='Ищем…';
-  const answer=await json('/api/catalog/search?q='+encodeURIComponent(text));
-  if(model!==current||run!==current.searchRun)return;
-  const items=answer.body?.contract==='film-search/1'&&!answer.body.error?(answer.body.items||[]).filter(item=>CatalogSearch.filmLink(item.filmId)):null;
-  if(!items){part('results').innerHTML='';part('add-status').textContent='Поиск сейчас недоступен. Это не значит, что фильма нет.';return;}
-  part('add-status').textContent=items.length?`Найдено: ${items.length}.`:'Ничего не найдено.';
-  part('results').innerHTML=items.map(item=>`<li><span><strong>${esc(item.title||item.originalTitle||'Без названия')}</strong> <small>${esc([item.originalTitle!==item.title?item.originalTitle:'',item.year].filter(Boolean).join(' · '))}</small></span><span data-collection-result="${esc(item.filmId)}"><button type="button" class="catalog-button" data-collection-add="${esc(item.filmId)}">Добавить</button></span></li>`).join('');
- }
- async function add(filmId,cell,lift){
-  const current=model;
-  cell.querySelector('button').disabled=true;
-  if(lift){
-   const lifted=await command(lift==='restore_global'?{action:lift,filmId}:{action:lift,collectionId:current.id,filmId});
-   if(model!==current)return;
-   if(lifted.status!==200){cell.innerHTML=esc(failureText(lifted));return;}
-  }
-  const answer=await command({action:'add',collectionId:current.id,filmId});
-  if(model!==current)return;
-  if(answer.status!==200){cell.innerHTML=`${esc(failureText(answer))} <button type="button" class="catalog-button" data-collection-add="${esc(filmId)}">Повторить</button>`;return;}
-  const {visibility,changed}=answer.body;
-  const excluded=(text,command,label)=>`${text} <button type="button" class="catalog-button" data-collection-add="${esc(filmId)}" data-collection-lift="${command}">${label}</button>`;
-  cell.innerHTML=visibility==='excluded_local'?excluded('Исключён из этого списка.','restore','Вернуть')
-   :visibility==='excluded_global'?excluded('Исключён из всех списков.','restore_global','Вернуть везде')
-   :visibility==='hidden_removed'?'Фильм убран из каталога и в списке не виден.'
-   :changed?'Добавлен ✓':'Уже добавлен вручную ✓';
-  if(visibility==='active')await load({keep:current.items.length+1});
- }
-
  function onClick(event){
   if(!model)return;
   const target=event.target,filter=target.closest?.('[data-collection-filter]');
@@ -331,13 +322,11 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(toggle){const side=model.root.querySelector('.guide-side'),open=side.dataset.open!=='true';side.dataset.open=String(open);toggle.setAttribute('aria-expanded',String(open));return;}
   const removing=target.closest?.('[data-collection-remove]');
   if(removing){askRemove(removing.dataset.collectionRemove);return;}
-  const adding=target.closest?.('[data-collection-add]');
-  if(adding){add(adding.dataset.collectionAdd,adding.parentElement,adding.dataset.collectionLift);return;}
   const button=target.closest?.('[data-collection-action]');
   if(button){
    const name=button.dataset.collectionAction;
-   if(name==='more')load({more:true});else if(name==='retry'){load({keep:model.items.length});}else if(name==='undo')undo();
-   else if(name==='add-open'){const panel=part('add');panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)part('search').focus();}
+   if(name==='retry')load(model.appendFailed?{more:true}:{keep:model.items.length});else if(name==='undo')undo();
+   else if(name==='add-open')openPicker(button);
    return;
   }
   const more=target.closest?.('[data-guide-more]');
@@ -353,7 +342,15 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(event.target===part('global'))part('scope').hidden=!event.target.checked;
   if(event.target===part('sort'))change({sort:Object.hasOwn(SORTS,event.target.value)?event.target.value:'title'});
  }
- function onInput(event){if(model&&event.target===part('search')){clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(model)search();},300);}}
+// The picker writes by itself; the list is read again after every change it confirms.
+ function openPicker(opener){
+  const current=model;
+  if(!current.data)return;
+  document.documentElement.classList.add(LOCK);
+  picker=CollectionPicker.open({dialog:part('picker'),collectionId:current.id,name:current.data.collection.name,command,
+   onChanged:added=>{if(model===current)load({keep:current.items.length+added});},
+   onClose:()=>{picker=null;unlock();if(model===current)opener.focus({preventScroll:true});}});
+ }
  function onClose(event){
   if(!model||event.target!==part('dialog'))return;
   unlock();
@@ -376,14 +373,16 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  function show(root,context){
   if(!bound.has(root)){
    bound.add(root);
-   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('input',onInput);root.addEventListener('keydown',onKeydown);root.addEventListener('close',onClose,true);
+   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('keydown',onKeydown);root.addEventListener('close',onClose,true);
   }
   const saved=context.navigation==='pop'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('collection',context.url.search);
   const filters=readFilters(saved||context.url.search);
   if(saved)context.replace(query(filters));
   const memory=context.navigation==='pop'&&remembered?.id===context.id&&query(remembered.filters)===query(filters)?remembered:null;
   root.innerHTML=SHELL;
-  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,failure:'',absent:false,run:0,searchRun:0,undo:null};
+  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,appending:false,failure:'',appendFailed:false,absent:false,run:0,undo:null,reading:null};
+  tail?.disconnect();
+  tail=typeof ScrollTail==='undefined'?null:ScrollTail.create({Observer:globalThis.IntersectionObserver,margin:NEAR_END,onVisible:()=>{if(model&&!model.loading&&!model.failure&&model.data?.next!=null)load({more:true});}});
   mountPresets(root);
   if(memory){
    // Back from a Film: the same films at the same place at once, then read again.
@@ -395,7 +394,8 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  }
  function hide(){
   if(!model)return;
-  clearTimeout(searchTimer);
+  picker?.destroy();
+  tail?.disconnect();tail=null;
   if(model.data)remembered={id:model.id,filters:model.filters,data:model.data,items:model.items,cards:model.cards,scroll:window.scrollY||0};
   if(part('dialog').open)part('dialog').close();
   unlock();

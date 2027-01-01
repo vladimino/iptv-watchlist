@@ -274,6 +274,21 @@ export async function moveExclusion(env,{filmId,collectionId,scope,origin,at}){
 }
 
 // ---- composition reads ----
+// AIR-1262: the stored standing of a page of search results in one collection, for the picker: one set read, nothing written. An id the catalogue does not know is left out.
+export const STANDING_MAX=50;
+export async function readStanding(env,{collectionId,filmIds}){
+ const db=handle(env),collection=await requireCollection(db,collectionId);
+ if(!Array.isArray(filmIds)||!filmIds.length||filmIds.length>STANDING_MAX)throw fail('collection_invalid','films');
+ const requested=filmIds.map(filmIdOf),survivors=await survivorsOf(db,requested);
+ const ids=[...new Set(requested.map(id=>survivors.get(id)).filter(Boolean))];
+ const rows=new Map((ids.length?await many(db,BATCH_FACTS_SQL,[collection.id,collection.id,collection.id,JSON.stringify(ids)]):[]).map(row=>[row.id,row]));
+ const films=requested.flatMap(filmId=>{
+  const row=rows.get(survivors.get(filmId));
+  return row?[{filmId,...Object.fromEntries(['removed','global','local','manual','recommended'].map(key=>[key,Number(row[key])===1]))}]:[];
+ });
+ return {collectionId:collection.id,films};
+}
+
 // AIR-1263: every collection with this Film's standing in it, for the Film page. `active`, `excluded_local` or `not_member`; a global exclusion is the Film's own flag. Reads only.
 const FILM_SQL='SELECT c.id,c.name,EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=c.id AND e.film_id=?) AS excluded,'
  +'(EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=c.id AND r.film_id=?) OR EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=c.id AND a.film_id=?)) AS member'

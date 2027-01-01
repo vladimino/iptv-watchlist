@@ -231,10 +231,11 @@ const CatalogSearch=(()=>{
 
  // ---- lookup (the Film page's comparison picker) ----------------------------------------------------------------------------------
  // The first films of the same text search, one row per Film; a refusal or a failed read is a line, never an empty result. As on the main
- // page, a page that brings nothing to show but has `next` is continued, at most `AUTO_CONTINUE_MAX` times; `exclude` names Films not offered.
- async function lookup(query,{fetch:fetcher,signal,exclude=[]}={}){
-  const skip=new Set(exclude);
-  let cursor=null,auto=0,restarts=0;
+ // page, a page that brings nothing to show but has `next` is continued, at most `AUTO_CONTINUE_MAX` times; `exclude` names Films not offered. `cursor` reads
+ // the page a former answer named as `next`; `verdicts` are the lines of typed ids that found no Film.
+ async function lookup(query,{fetch:fetcher,signal,exclude=[],cursor:from=null}={}){
+  const skip=new Set(exclude),verdicts=[];
+  let cursor=from,auto=0,restarts=0;
   for(;;){
    let http=0,body=null;
    try{const response=await fetcher(requestPath({query,cursor}),{headers:{Accept:'application/json'},signal});http=response.status;body=await response.json();}catch{}
@@ -245,10 +246,16 @@ const CatalogSearch=(()=>{
     if(failed.kind==='stale'&&restarts<1){restarts++;cursor=null;continue;}
     return {failure:failed.kind==='stale'?failure(0,null).text:failed.text};
    }
-   const films=mergeEntries([],entriesOf(body)).list.flatMap(entry=>entry.type==='film'&&filmLink(entry.item.filmId)&&!skip.has(entry.item.filmId)?[{id:entry.item.filmId,title:titleView(entry.item).text,year:Number.isInteger(entry.item.year)?entry.item.year:null,original:text(entry.item.originalTitle)}]:[]);
+   const entries=mergeEntries([],entriesOf(body)).list;
+   for(const entry of entries)if(entry.type==='verdict')verdicts.push(verdictView(entry.entry).text);
+   const films=entries.flatMap(entry=>{
+    if(entry.type!=='film'||!filmLink(entry.item.filmId)||skip.has(entry.item.filmId))return [];
+    const item=entry.item,view=titleView(item);
+    return [{id:item.filmId,title:view.text,note:view.note,year:Number.isInteger(item.year)?item.year:null,original:text(item.originalTitle),poster:posterSrc(item.poster)}];
+   });
    const next=typeof body.next==='string'&&body.next?body.next:null;
    if(!films.length&&next&&auto<AUTO_CONTINUE_MAX){auto++;cursor=next;continue;}
-   return {films,more:!!next};
+   return {films,more:!!next,next,verdicts};
   }
  }
 

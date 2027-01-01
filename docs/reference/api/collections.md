@@ -16,12 +16,15 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | `GET /api/collections/candidates?importKey=&itemKey=&q=` | up to six TMDB movies for one item, searched as «Лимб» searches (a pasted movie link is read by id; without `q` the supplied TMDB id comes first), each with the card facts, `filmId` when the catalogue holds it and `removed`; `searchFailed` |
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
 | `GET /api/collections/selection?collection=<id>&collection=<id>` | `collections` (`id`, `name` of every collection, by name) and `ids`: the active members of the chosen ones (OR) as `film.id`, Letterboxd id, `tmdb_<n>` and `tmdb_tv:<n>`; an unknown id adds none. `facet=1` adds `facet.members` (every collection id to its active `film.id`s) and `facet.aliases` (each of those ids and typed ids to `film.id`) |
+| `GET /api/collections/standing?collectionId=&film=<film.id>&film=…` (1 to 50) | per requested Film the stored flags `removed`, `global`, `local`, `manual`, `recommended` in that collection, from one set read; a Film the catalogue does not know is left out |
 | `GET /api/collections/film?filmId=<film.id>` | `filmId`, `globallyExcluded`, `removed` and every collection with `state` `active`, `excluded_local` or `not_member` (under a global exclusion the state is the one that returns when it is lifted) |
 | `POST /api/collections` | one command |
 
 Release state is read from Film metadata (`film_release`) and computed at read time: `released`, `unreleased` or `unknown`. A Film with no stored facts is `unknown`, which matches `release=unknown` only. `sources.release` is `read`; only where the release store does not exist is it `unavailable`, members carry `release: null` and a release filter is refused.
 
 The collection answer also carries `members` (active members before filters) and `facets` (`years`, `genres`, `countries` of all active members). Each item carries `rating`, `prediction`, `genres`, `countries`, `started` and `anticipated`. `started`, `anticipated` and `prediction` are read only when their filter is asked for (otherwise `null`); `sources` then names how the read went: `read`, `unavailable` (the filter is refused) or, for `prediction`, `incomplete` (only Films with a proven forecast are returned).
+
+`sort` is `title` (default), `year`, `sources`, `added` or `rating`, with `direction` `asc` or `desc`; the order applies to the whole filtered collection before the page is cut, an absent value is last in both directions and ties end in title and `film.id`. `rating` is the owner's own rating, never a forecast; when the Personal facts of a member cannot be read it answers `collections_filter_unavailable`. MCP `collection_get` takes the same two arguments.
 
 | Query | Values |
 | --- | --- |
