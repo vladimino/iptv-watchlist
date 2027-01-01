@@ -87,13 +87,16 @@ const Page = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8'
 const filters = Page.readFilters('watched=no&watchlist=1&source=s1&sort=sources&release=unknown&year=abc');
 assert.equal(Page.query(filters), 'watched=no&watchlist=1&source=s1&sort=sources', 'an unreadable value is dropped');
 assert.equal(Page.apiQuery(filters, 24, 24), 'watched=false&watchlist=true&sourceKey=s1&sort=sources&direction=desc&offset=24&limit=24');
-const show = (start, end) => ({start, end}), shows = new Map([['film:a', [show(10, 20), show(90, 110), show(200, 210)]]]);
-assert.equal(Page.showOf(shows, {filmId: 'film:a', programme: 'archive'}, '', 100).start, 90, 'an archive Film names its latest started show');
-assert.equal(Page.showOf(shows, {filmId: 'film:a', programme: 'soon'}, '', 100).start, 90, 'else the first not ended');
-assert.equal(Page.showOf(shows, {filmId: 'film:a', programme: 'archive'}, 'soon', 115).start, 200);
-assert.equal(Page.showOf(null, {filmId: 'film:a'}, '', 100), null);
+const count = (total, members, shown, filtered) => Page.countText({total, members}, shown, filtered).join(' · ');
+assert.equal(count(56, 56, 56, false), '56 фильмов');
+assert.equal(count(24, 56, 24, true), 'Найдено 24 из 56 фильмов');
+assert.equal(count(24, 56, 20, true), 'Найдено 24 из 56 фильмов · Показано 20 из 24 найденных');
+assert.equal(count(1, 21, 1, true), 'Найдено 1 из 21 фильма');
+assert.match(count(0, 56, 0, true), /^Найдено 0 из 56 фильмов · Нет фильмов/);
+assert.equal(count(0, 0, 0, false), 'В списке пока нет фильмов.');
 const from = Page.provenanceHTML({sources: ['s1', 'bad'], manual: true}, new Map([['s1', {name: 'One<', url: 'https://example.org/1'}], ['bad', {name: 'Two', url: 'javascript:alert(1)'}]]));
-assert.match(from, /Источники \(2\): <a href="https:\/\/example\.org\/1"[^>]*>One&lt;<\/a> · Two<\/span><span class="collection-manual">Добавлен вручную/);
+assert.match(from, /<summary>[\s\S]*2 источника[\s\S]*<li><a href="https:\/\/example\.org\/1"[^>]*>One&lt;<\/a><\/li><li>Two<\/li><\/ul><\/details><span class="collection-manual">Добавлено мной/);
+assert.doesNotMatch(Page.provenanceHTML({sources: [], manual: true}, new Map()), /<details/, 'no empty dropdown');
 assert.doesNotMatch(from, /javascript:/);
 assert.match(Page.progressHTML({state: 'unavailable', total: 3}, null), /неизвестен/);
 assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 33}, {watched: 1, released: 1, unreleased: 0, unknown: 1, unreadRelease: 0}), /1 из 3<\/strong> · 33%[\s\S]*релиз неизвестен: 1/);
@@ -104,7 +107,7 @@ const get = path => bundle.worker.fetch(new Request(SITE + path), {}, {waitUntil
 const document = await get('/collections/collection%3A1');
 assert.equal(document.status, 200);
 assert.match(await document.text(), /id="collection-screen"/);
-for (const path of ['/collection-page.js', '/collection-page.css']) assert.equal((await get(path)).status, 200, path);
+for (const path of ['/collection-page.js', '/collection-page.css', '/card-about.js']) assert.equal((await get(path)).status, 200, path);
 
 // ---- the scenarios are a second document: a release that does not know `page=collection` never reads it ----
 {

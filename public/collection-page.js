@@ -1,10 +1,10 @@
 'use strict';
 // AIR-1262: the page of one collection, `/collections/<collectionId>`. The members, their order and their filters are the server's
-// (GET /api/collections/<id>, docs/reference/api/collections.md); a card is the card of «Программа» (app.js guideCard) over GET /api/guide/cards,
-// with the show of GET /api/guide/index. Progress is the server's over all members and never follows a filter. Writes are commands of
+// (GET /api/collections/<id>, docs/reference/api/collections.md); a card is app.js guideCard in its collection layout over GET /api/guide/cards;
+// the show it is in is only the member's `programme` mark. Progress is the server's over all members and never follows a filter. Writes are commands of
 // POST /api/collections. An unknown fact is said as unknown, never drawn as «нет».
 const CollectionPage=(()=>{
- const API='/api/collections',PAGE=24,MAX_RELOAD=192,ADDED_HINT=8000;
+ const API='/api/collections',PAGE=24,MAX_RELOAD=192,ADDED_HINT=8000,LOCK='collection-locked',CONTROLS='a,button,summary';
  const SORTS={title:['title','asc','По названию'],new:['year','desc','Сначала новые'],old:['year','asc','Сначала старые'],sources:['sources','desc','По числу источников'],added:['added','desc','Недавно добавленные']};
  // The keys of the address, the saved «Сценарии» and the remembered state (filter-memory.js). `source` belongs to one collection and is in the address only.
  const CHOICES={watched:['yes','no'],programme:['archive','soon'],release:['released','unreleased'],rating:['4','3','low','none'],prediction:['3.5','4','4.5']};
@@ -55,24 +55,22 @@ const CollectionPage=(()=>{
    +(parts.length?`<ul class="collection-legend">${parts.map(([key,label])=>`<li class="is-${key}">${label}: ${segments[key]}</li>`).join('')}</ul>`:'');
  }
  const webLink=url=>/^https?:\/\/[^\s"'<>]+$/.test(url||'')?url:'';
- // The external sources of one Film; the owner's own addition is named apart and is not one of them.
+ const plural=(n,one,few,many)=>n%10===1&&n%100!==11?one:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?few:many;
+ const icon=(body,size=18)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+ const LAYERS=icon('<path d="M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5"/>',16),CHEVRON=icon('<path d="m6 9 6 6 6-6"/>',14),CROSS=icon('<path d="M6 6l12 12M18 6 6 18"/>');
+ // The external sources of one Film, opened from their count; the owner's own addition is named apart and is not one of them.
  function provenanceHTML(member,sources){
-  const links=member.sources.map(key=>{const source=sources.get(key),name=esc(source?.name||key),url=webLink(source?.url);return url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name}</a>`:name;});
-  return `<div class="collection-from">${links.length?`<span>Источники (${links.length}): ${links.join(' · ')}</span>`:''}${member.manual?'<span class="collection-manual">Добавлен вручную</span>':''}</div>`;
+  const links=member.sources.map(key=>{const source=sources.get(key),name=esc(source?.name||key),url=webLink(source?.url);return `<li>${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name}</a>`:name}</li>`;});
+  const count=links.length;
+  return `<div class="collection-from">${count?`<details class="coll-sources"><summary>${LAYERS}<span>${count} ${plural(count,'источник','источника','источников')}</span>${CHEVRON}</summary><ul>${links.join('')}</ul></details>`:''}${member.manual?'<span class="collection-manual">Добавлено мной</span>':''}</div>`;
  }
- const day=ms=>new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',weekday:'short',day:'numeric',month:'short'}).format(new Date(ms));
- const clock=ms=>new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',hour:'2-digit',minute:'2-digit'}).format(new Date(ms));
- // The show a card names: the latest past one for an archive Film, else the first not ended. `shows` is null while the programme is unreadable.
- function showOf(shows,member,filter,now){
-  const list=shows?.get(member.filmId)||[];
-  const past=list.filter(show=>show.start<=now),ahead=list.filter(show=>show.end===null?show.start>now:show.end>now);
-  return (filter==='archive'||!filter&&member.programme==='archive')?past.at(-1)||ahead[0]||null:ahead[0]||past.at(-1)||null;
- }
- function whenHTML(shows,member,show){
-  const tag={archive:'В архиве',soon:'Скоро'}[member.programme];
-  if(show)return `${tag?`<span class="collection-tag is-${member.programme}">${tag}</span>`:''}<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${clock(show.start)}</time><p class="collection-when">${esc(day(show.start))} · ${esc(show.channelName)}</p>`;
-  const none=shows===undefined?'Показы загружаются…':shows===null?'Программа недоступна':'Нет в программе';
-  return `${tag?`<span class="collection-tag is-${member.programme}">${tag}</span>`:''}<p class="collection-when">${none}</p>`;
+ // The count line over the cards: all members, or the matching ones of all, and apart from it how many of them are shown.
+ function countText({total,members},shown,filtered){
+  if(!members)return ['В списке пока нет фильмов.'];
+  const of=n=>n%10===1&&n%100!==11?'фильма':'фильмов';
+  if(!total)return [`Найдено 0 из ${members} ${of(members)}`,'Нет фильмов с такими условиями. Измени или сбрось фильтры.'];
+  const head=filtered?`Найдено ${total} из ${members} ${of(members)}`:`${total} ${plural(total,'фильм','фильма','фильмов')}`;
+  return shown<total?[head,`Показано ${shown} из ${total}${filtered?' '+(total%10===1&&total%100!==11?'найденного':'найденных'):''}`]:[head];
  }
 
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
@@ -98,9 +96,12 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
 <div class="guide-feed" data-collection-part="cards"></div>
 <div class="catalog-actions"><button type="button" class="catalog-button" data-collection-action="more" hidden>Показать ещё</button><button type="button" class="catalog-button" data-collection-action="retry" hidden>Повторить</button></div>
 </div></div>
-<dialog class="collection-dialog" data-collection-part="dialog" aria-labelledby="collection-remove-title"><form method="dialog"><h2 id="collection-remove-title">Убрать из списка?</h2><p data-collection-part="dialog-film"></p>
+<dialog class="collection-dialog" data-collection-part="dialog" aria-labelledby="collection-remove-title"><form method="dialog"><h2 id="collection-remove-title">Убрать из списка?</h2>
+<p class="collection-dialog-list">Список: <strong data-collection-part="dialog-list"></strong></p>
+<div class="collection-dialog-film" data-collection-part="dialog-film"></div>
 <label><input type="checkbox" data-collection-part="global"> Исключить из всех списков, в том числе будущих</label>
-<div class="catalog-actions"><button type="submit" value="cancel" class="catalog-button">Отмена</button><button type="submit" value="remove" class="catalog-button collection-danger">Убрать</button></div></form></dialog>`;
+<p class="collection-dialog-scope" role="status" data-collection-part="scope" hidden>Исключение будет действовать во всех текущих и будущих списках. Фильм останется в каталоге; Watchlist и Программа не меняются.</p>
+<div class="catalog-actions"><button type="submit" value="cancel" class="catalog-button" autofocus>Отмена</button><button type="submit" value="remove" class="catalog-button collection-danger">Убрать</button></div></form></dialog>`;
 
  let model=null,presets=null,remembered=null,searchTimer=null;
  const bound=new WeakSet();
@@ -143,10 +144,10 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   root.querySelector('[data-collection-toggle]').textContent=count?`Фильтры (${count})`:'Фильтры';
   presets?.refresh();
  }
- function cardHTML(member,sources,now){
-  const data=model.cards.get(member.filmId)??null,show=showOf(model.shows,member,model.filters.programme,now);
-  const tail=provenanceHTML(member,sources)+`<button type="button" class="collection-remove" data-collection-remove="${esc(member.filmId)}" aria-label="Убрать из списка: ${esc(member.title||'фильм без названия')}">Убрать из списка</button>`;
-  return model.hooks.card(data,show,now,{when:whenHTML(model.shows,member,show),kind:!show?'':show.start>now?'is-future':'is-past',tail,title:member.title,filmId:member.filmId});
+ function cardHTML(member,sources){
+  const data=model.cards.get(member.filmId)??null;
+  const remove=`<button type="button" class="collection-remove" data-collection-remove="${esc(member.filmId)}" aria-label="Убрать из списка: ${esc(member.title||'фильм без названия')}" title="Убрать из списка">${CROSS}</button>`;
+  return model.hooks.card(data,null,Date.now(),{filmId:member.filmId,title:member.title,watched:member.watched===true,programme:member.programme,sources:provenanceHTML(member,sources),remove});
  }
  const cardsFailed=()=>model.items.some(item=>model.cards.get(item.filmId)?.failed);
  function statusText(){
@@ -155,9 +156,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(!data)return 'Загружаем список…';
   if(loading)return 'Обновляем список…';
   const parts=[];
-  if(!data.members)parts.push('В списке пока нет фильмов.');
-  else if(!data.total)parts.push('Нет фильмов с такими условиями.');
-  else parts.push(selected(model.filters)?`Подходит: ${data.total} из ${data.members}. Показано: ${items.length}.`:`Фильмов: ${data.total}. Показано: ${items.length}.`);
+  parts.push(countText(data,items.length,selected(model.filters)>0).join(' · ')+(data.total&&data.members?'.':''));
   if(cardsFailed())parts.push('Часть сведений о фильмах не загрузилась.');
   if(data.sources.programme==='incomplete')parts.push('Программа: данные неполные.');
   if(data.sources.prediction==='incomplete')parts.push('Прогноз: данные неполные, фильмы с непрочитанным прогнозом не показаны.');
@@ -170,15 +169,26 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   PageTitle.set(PageTitle.of(data?.collection.name||'Списки'));
   part('progress').innerHTML=data?progressHTML(data.progress,data.segments):'';
   part('status').textContent=statusText();
-  const sources=sourcesByKey(),now=Date.now(),cards=part('cards');
-  const open=new Set([...cards.querySelectorAll('.guide-item.is-open')].map(item=>item.dataset.filmId));
-  cards.innerHTML=items.map(member=>`<div class="guide-item${open.has(member.filmId)?' is-open':''}" data-film-id="${esc(member.filmId)}">${cardHTML(member,sources,now)}</div>`).join('');
-  for(const item of cards.querySelectorAll('.guide-item.is-open')){const button=item.querySelector('[data-guide-more]');if(button){button.textContent='Свернуть';button.setAttribute('aria-expanded','true');}}
+  paintCards();
   action('more').hidden=model.loading||!!failure||data?.next==null;
   action('retry').hidden=model.loading||!failure&&!cardsFailed()||model.absent;
   action('add-open').disabled=!data;
   root.querySelector('.guide-workspace').setAttribute('aria-busy',String(model.loading));
   paintFilters();
+ }
+
+ // A repaint keeps what the card markup does not carry: the opened descriptions and source lists, and the focused control.
+ function paintCards(){
+  const cards=part('cards'),sources=sourcesByKey(),held=new Set(),listed=new Set();
+  for(const item of cards.querySelectorAll('.guide-item')){if(item.classList.contains('is-open'))held.add(item.dataset.filmId);if(item.querySelector('details[open]'))listed.add(item.dataset.filmId);}
+  const active=typeof document==='undefined'?null:document.activeElement,owner=active&&cards.contains?.(active)?active.closest('.guide-item'):null;
+  const focused=owner&&{id:owner.dataset.filmId,at:[...owner.querySelectorAll(CONTROLS)].indexOf(active)};
+  cards.innerHTML=model.items.map(member=>`<div class="guide-item${held.has(member.filmId)?' is-open':''}" data-film-id="${esc(member.filmId)}">${cardHTML(member,sources)}</div>`).join('');
+  for(const item of cards.querySelectorAll('.guide-item')){
+   if(listed.has(item.dataset.filmId)){const details=item.querySelector('details');if(details)details.open=true;}
+   if(focused&&item.dataset.filmId===focused.id)item.querySelectorAll(CONTROLS)[focused.at]?.focus({preventScroll:true});
+  }
+  if(typeof CardAbout!=='undefined')CardAbout.fit(cards);
  }
 
  // ---- loading -------------------------------------------------------------------------------------------------------------------------
@@ -214,17 +224,6 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
    paint();
   }
  }
- async function readShows(){
-  const current=model,answer=await json('/api/guide/index');
-  if(model!==current)return;
-  if(answer.status!==200||!Array.isArray(answer.body?.channels))current.shows=null;
-  else{
-   const shows=new Map();
-   for(const show of GuideModel.flatten(answer.body).sort((a,b)=>a.start-b.start)){if(!shows.has(show.filmId))shows.set(show.filmId,[]);shows.get(show.filmId).push(show);}
-   current.shows=shows;
-  }
-  if(current.data)paint();
- }
  function setFilters(filters,{remember=true}={}){
   model.filters=filters;
   model.context.replace(query(filters));
@@ -242,14 +241,33 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(!undo)setTimeout(()=>{if(box.isConnected&&!model?.undo)box.hidden=true;},ADDED_HINT);
  }
  const failureText=answer=>answer.body?.error==='collection_film_unknown'?'Этого фильма больше нет в каталоге.':answer.status===403?'Изменять списки может только владелец.':'Не удалось сохранить. Повтори.';
+ // Everything the dialog names is taken when it opens; a later read of the list never changes the object of the action.
  function askRemove(filmId){
   const member=model.items.find(item=>item.filmId===filmId);
   if(!member)return;
-  model.removing={filmId,title:member.title||'фильм без названия'};
-  part('dialog-film').textContent=model.removing.title;
-  part('global').checked=false;
+  const card=model.cards.get(filmId),title=member.title||'фильм без названия',year=member.year??card?.year??null;
+  model.removing={filmId,title};
+  const facts=[year,card?.runtime?`${Math.round(card.runtime)} мин`:'',(card?.genres||[]).join(', ')].filter(Boolean).join(' · ');
+  part('dialog-list').textContent=model.data.collection.name;
+  part('dialog-film').innerHTML=(card?.poster?`<img class="poster" src="${esc(card.poster)}" alt="" width="72" height="108" referrerpolicy="no-referrer">`:'<div class="poster no-poster" role="img" aria-label="Постер недоступен">Кино</div>')
+   +`<div><p class="collection-dialog-title">${esc(title)}</p>${facts?`<p class="collection-dialog-facts">${esc(facts)}</p>`:''}</div>`;
+  part('global').checked=false;part('scope').hidden=true;
   part('dialog').returnValue='';
+  document.documentElement.classList.add(LOCK);
   part('dialog').showModal();
+ }
+ function unlock(){if(typeof document!=='undefined')document.documentElement?.classList.remove(LOCK);}
+ // Tab stays inside the open dialog.
+ function trap(event,dialog){
+  const controls=[...dialog.querySelectorAll('input,button')],first=controls[0],last=controls.at(-1);
+  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+ }
+ const closeSources=except=>{for(const details of model.root.querySelectorAll('.coll-sources[open]'))if(details!==except)details.open=false;};
+ function onKeydown(event){
+  if(!model)return;
+  if(event.key==='Tab'&&part('dialog').open){trap(event,part('dialog'));return;}
+  if(event.key==='Escape'){const details=event.target.closest?.('.coll-sources[open]');if(details){details.open=false;details.querySelector('summary').focus();}}
  }
  async function remove(){
   const current=model,{filmId,title}=current.removing,global=part('global').checked;
@@ -304,6 +322,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  function onClick(event){
   if(!model)return;
   const target=event.target,filter=target.closest?.('[data-collection-filter]');
+  closeSources(target.closest?.('.coll-sources'));
   if(filter){const name=filter.dataset.collectionFilter,value=filter.dataset.value;change({[name]:FLAGS.includes(name)&&model.filters[name]?'':value});return;}
   if(target.closest?.('[data-collection-reset]')){setFilters({...readFilters(''),sort:model.filters.sort});return;}
   const toggle=target.closest?.('[data-collection-toggle]');
@@ -315,24 +334,31 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   const button=target.closest?.('[data-collection-action]');
   if(button){
    const name=button.dataset.collectionAction;
-   if(name==='more')load({more:true});else if(name==='retry'){load({keep:model.items.length});readShows();}else if(name==='undo')undo();
+   if(name==='more')load({more:true});else if(name==='retry'){load({keep:model.items.length});}else if(name==='undo')undo();
    else if(name==='add-open'){const panel=part('add');panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)part('search').focus();}
    return;
   }
   const more=target.closest?.('[data-guide-more]');
-  if(more){const item=more.closest('.guide-item'),open=item.classList.toggle('is-open');more.textContent=open?'Свернуть':'Ещё';more.setAttribute('aria-expanded',String(open));return;}
-  // A source is an ordinary external link: it is not a press on the card.
-  if(target.closest?.('.collection-from a'))return;
+  if(more){const item=more.closest('.guide-item');item.classList.toggle('is-open');if(typeof CardAbout!=='undefined')CardAbout.fit(item);return;}
+  // The bottom row is not a press on the card: its sources open and its actions are their owners'.
+  if(target.closest?.('.coll-foot')&&!target.closest('[data-started-id]'))return;
   if(target.closest?.('.guide-feed'))model.hooks.click(event);
  }
  function onChange(event){
   if(!model)return;
   const select=event.target.closest?.('[data-collection-select]');
   if(select){change({[select.dataset.collectionSelect]:select.value});return;}
+  if(event.target===part('global'))part('scope').hidden=!event.target.checked;
   if(event.target===part('sort'))change({sort:Object.hasOwn(SORTS,event.target.value)?event.target.value:'title'});
  }
  function onInput(event){if(model&&event.target===part('search')){clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(model)search();},300);}}
- function onClose(event){if(model&&event.target===part('dialog')&&event.target.returnValue==='remove')remove();}
+ function onClose(event){
+  if(!model||event.target!==part('dialog'))return;
+  unlock();
+  if(event.target.returnValue==='remove'){remove();return;}
+  // Back to the control that opened it, wherever a repaint has put it.
+  model.root.querySelector(`[data-collection-remove="${CSS.escape(model.removing.filmId)}"]`)?.focus({preventScroll:true});
+ }
 
  // A stored scenario holds the filters only, for every collection alike: not the source of this one and not the order (src/filter-presets.js).
  const scenarioQuery=filters=>query({...filters,source:'',sort:'title'});
@@ -348,30 +374,30 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  function show(root,context){
   if(!bound.has(root)){
    bound.add(root);
-   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('input',onInput);root.addEventListener('close',onClose,true);
+   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('input',onInput);root.addEventListener('keydown',onKeydown);root.addEventListener('close',onClose,true);
   }
   const saved=context.navigation==='pop'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('collection',context.url.search);
   const filters=readFilters(saved||context.url.search);
   if(saved)context.replace(query(filters));
   const memory=context.navigation==='pop'&&remembered?.id===context.id&&query(remembered.filters)===query(filters)?remembered:null;
   root.innerHTML=SHELL;
-  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),shows:undefined,loading:false,failure:'',absent:false,run:0,searchRun:0,undo:null};
+  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),loading:false,failure:'',absent:false,run:0,searchRun:0,undo:null};
   mountPresets(root);
   if(memory){
    // Back from a Film: the same films at the same place at once, then read again.
-   Object.assign(model,{data:memory.data,items:memory.items,cards:memory.cards,shows:memory.shows});
+   Object.assign(model,{data:memory.data,items:memory.items,cards:memory.cards});
    paint();window.scrollTo(0,memory.scroll);
    load({keep:memory.items.length});
   }else{window.scrollTo(0,0);paint();load();}
-  readShows();
   part('name').focus({preventScroll:true});
  }
  function hide(){
   if(!model)return;
   clearTimeout(searchTimer);
-  if(model.data)remembered={id:model.id,filters:model.filters,data:model.data,items:model.items,cards:model.cards,shows:model.shows,scroll:window.scrollY||0};
+  if(model.data)remembered={id:model.id,filters:model.filters,data:model.data,items:model.items,cards:model.cards,scroll:window.scrollY||0};
   if(part('dialog').open)part('dialog').close();
+  unlock();
   model=null;presets=null;
  }
- return {show,hide,paint,readFilters,query,apiQuery,showOf,progressHTML,provenanceHTML};
+ return {show,hide,paint,readFilters,query,apiQuery,progressHTML,provenanceHTML,countText};
 })();

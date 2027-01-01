@@ -17,7 +17,7 @@ const nodes=new Map();
 const node=selector=>{if(!nodes.has(selector))nodes.set(selector,box());return nodes.get(selector);};
 const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,
  document:{querySelector:node,querySelectorAll:()=>[],documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''}}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+fs.readFileSync('public/person-card.js','utf8')+fs.readFileSync('public/person-page.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/rare-comet.js','utf8')+fs.readFileSync('public/person-card.js','utf8')+fs.readFileSync('public/card-about.js','utf8')+'\n'+fs.readFileSync('public/person-page.js','utf8')+source.replace(/init\(\);\s*$/,''),ctx);
 const run=code=>vm.runInContext(code,ctx);
 const show=start=>({channelId:'c',channel:'Кино',start,end:start+2*hour});
 const film=(id,rarity)=>({id,tmdbId:id.replace('tmdb_',''),title:id,original:id,year:2020,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[show(t0-10*hour)],...(rarity?{rarity:{status:rarity}}:{})});
@@ -93,6 +93,13 @@ run("findsSource={films:[],ready:false,error:false};state.rareOnly=false;delete 
 // The guide card reads `card.rarity`.
 ctx.card={state:'present',filmId:'film:x',title:'X',rarity:{status:'rare'}};ctx.showing=show(t0);
 assert.match(run(`guideCard(card,showing,${t0}).toString()`),/rare-badge/);
+// AIR-1262: both layouts tag a proven Watchlist member only; the collection card names no show, and archive or soon is the member's mark.
+assert.doesNotMatch(run(`guideCard(card,showing,${t0})`),/Watchlist<\/span>/);
+ctx.card={...ctx.card,watchlist:{state:'present',member:true}};ctx.options={filmId:'film:x',title:'X',watched:true,programme:'archive',sources:'<i data-sources></i>',remove:'<i data-remove></i>'};
+assert.match(run(`guideCard(card,showing,${t0})`),/guide-rare"><span class="rare-badge[\s\S]*?catalog-tag-watchlist">Watchlist<\/span>/);
+const own=run(`guideCard(card,null,${t0},options)`);
+assert.match(own,/coll-card is-watched[\s\S]*coll-status"><span class="catalog-tag catalog-tag-watchlist">Watchlist<\/span><span class="collection-tag is-archive">В архиве<\/span><span class="rare-badge[\s\S]*data-sources[\s\S]*data-remove/);
+assert.doesNotMatch(own,/guide-time|guide-when|Нет в программе/);
 
 // «Похожие фильмы»: the same tag for watchlist and catalog candidates, only for rare with a current or upcoming show.
 const similar=(source,status,start)=>{ctx.row={source,badge:source==='catalog'?'new':'watchlist',label:'x',prediction:null,film:{...film('tmdb_1',status),shows:start===null?[]:[show(start)]}};return run(`similarCard(row,${t0})`);};
