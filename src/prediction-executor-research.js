@@ -40,14 +40,47 @@ const NOT_A_REVIEW_HOST=/(^|\.)(wikipedia|wikiwand|wikimedia|amazon|ebay|ozon|wi
 const UNSPACED=/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Hangul}]/u;
 const holds=(text,name)=>text.includes(name)||UNSPACED.test(name)&&name.trim().length>=2&&text.includes(name.trim());
 const NOT_A_REVIEW_PAGE=/ (interviews?|интервью|shop|store|product|купить) /;
-// A page about this Film: its title (any stored one) as a phrase in the result title or URL, its year or a director's surname somewhere in the
+// The title must be the subject of the result title or of one address segment, not part of a longer title or of a person's name: on each side of it
+// stands the end, punctuation, the Film's year or a word of the review itself. A sequel number, «chapter», «part» or a subtitle after a colon names
+// another Film. An unspaced script has no such boundaries, so there the title only has to be there and not be followed by a number.
+const wordsIn=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+const BREAK=/\s[-‐-―]+\s|[|:;,.!?()\[\]{}<>«»"“”„\/\\•·~*=+–—―]/u;
+const REVIEW_WORD=/^(?:reviews?|reviewed|critique|kritik|cr[ií]tica|recensione|рецензия|обзор|отзывы?|movie|film|фильм[а]?|dvd|blu|bluray|uhd|4k)$/u;
+const SEQUEL=/^(?:\d{1,2}|ii|iii|iv|v|vi|chapter|part|часть|глава)$/;
+// Every place the title stands in the parts of a text split by punctuation: {subject} or, when the words after it make it another title, {extended}.
+function placesOf(text,name,year){
+ const words=[],breaks=[];
+ for(const part of String(text??'').split(new RegExp('('+BREAK.source+')','u'))){
+  if(BREAK.test(part)&&!wordsIn(part).length){breaks[words.length]=(breaks[words.length]??'')+part;continue;}
+  words.push(...wordsIn(part));
+ }
+ const title=wordsIn(name),places=[];
+ for(let at=0;at+title.length<=words.length;at++){
+  if(!title.every((word,index)=>words[at+index]===word))continue;
+  const end=at+title.length,next=words[end],before=words[at-1]==='of'||words[at-1]==='на'?words[at-2]:words[at-1];
+  const left=at===0||breaks[at]!==undefined||REVIEW_WORD.test(before)||before===year;
+  const colon=next!==undefined&&breaks[end]?.includes(':')&&next!==year&&!REVIEW_WORD.test(next);
+  const sequel=next!==year&&SEQUEL.test(next??'')&&!(breaks[end]&&!/^(?:chapter|part|часть|глава)$/.test(next));
+  const right=end===words.length||breaks[end]!==undefined||next===year||REVIEW_WORD.test(next);
+  places.push({subject:left&&right&&!colon&&!sequel,extended:colon||sequel});
+ }
+ return places;
+}
+function titled(row,url,names,year){
+ const spaced=names.filter(name=>!UNSPACED.test(name)),head=phrase(row.name),path=decoded(url.pathname+url.search);
+ if(names.some(name=>UNSPACED.test(name)&&[head,phrase(path)].some(value=>holds(value,name)&&!new RegExp(name.trim()+'\\s*(?:\\d{1,2}(?!\\d)|ii)').test(value))))return true;
+ const heads=spaced.flatMap(name=>placesOf(row.name,name,year));
+ if(heads.some(place=>place.subject))return true;
+ return !heads.some(place=>place.extended)&&path.split(/[\/?&=]/).some(segment=>spaced.some(name=>placesOf(segment.replace(/\.[a-z]{2,5}$/i,'').replace(/[-_+.]+/g,' '),name,year).some(place=>place.subject)));
+}
+// A page about this Film: its title (any stored one) as the subject of the result title or URL, its year or a director's surname somewhere in the
 // result, no other year in the result title, and not an encyclopedia, a social network, a shop or an interview. `row` carries the unfiltered result title as `name`.
 export function relevantPage(row,metadata,titles=[]){
  let url;
  try{url=new URL(row.url);}catch{return false;}
  const names=[...new Set([metadata.original,metadata.title,...titles].map(phrase).filter(name=>name.trim()))];
  const head=phrase(row.name),path=phrase(decoded(url.pathname+url.search)),whole=head+phrase(decoded(url.href))+phrase(row.text);
- if(!names.some(name=>holds(head,name)||holds(path,name)))return false;
+ if(!titled(row,url,[metadata.original,metadata.title,...titles].filter(value=>phrase(value).trim()),String(metadata.year??'')))return false;
  // the Film's own title may hold a year or a word such as "interview"
  const [restHead,restPath]=[head,path].map(value=>names.reduce((rest,name)=>rest.replaceAll(UNSPACED.test(name)?name.trim():name,' '),value));
  const host=url.hostname.toLowerCase();
