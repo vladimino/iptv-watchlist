@@ -43,7 +43,7 @@ Active members are the Films with a recommendation or a manual addition in the c
 2. Otherwise a movie TMDB id is verified by a fresh TMDB movie document and admitted through the one admission coordinator with the proof kind `collections_import`. Its digest binds the source, the TMDB id, the import and the item key; the item must still be open. A year more than one away from the release year is checked before admission.
 3. Otherwise the item is `unresolved`: `no_trusted_identity`, `film_unknown` or `external_id_unknown`. A title and a year are never identity.
 
-Final refusals: `not_a_movie` (TMDB 404), `policy_excluded`, `title_missing` and the coordinator's conflicts (a retired id, an identity collision). Everything temporary (TMDB unavailable or cooled down, a live reservation, a lost race, a moved Film) leaves the item `pending`; a closed admission marker stops the step. A step with nothing left pending marks the import `processed`.
+Final refusals: `not_a_movie` (TMDB 404), `policy_excluded` (the presented-film policy, an adult movie, or the [owner's exclusion](../../adr/0321-collections-are-derived-from-provenance-and-exclusions.md#amendment-1-2027-01-01-the-owners-exclusion-applies-to-an-import): the excluded TMDB id list or a movie admission row that is not current; it is asked at step 2 before TMDB, so a Film the catalogue already holds is still resolved at step 1), `title_missing` and the coordinator's conflicts (a retired id, an identity collision). Everything temporary (TMDB unavailable or cooled down, a live reservation, a lost race, a moved Film) leaves the item `pending`; a closed admission marker stops the step. A step with nothing left pending marks the import `processed`.
 
 The report derives, with no stored counter:
 

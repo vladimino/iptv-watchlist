@@ -69,6 +69,8 @@ const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE 
 const RETIRED_SQL='SELECT 1 AS hit WHERE NOT ('+RETIRED_GUARD+')';
 // AIR-1200: the same question for a movie id that is about to be added by the owner.
 export async function retiredTmdbMovie(env,tmdb){return !!await one(database(env),RETIRED_SQL,[String(tmdb),String(tmdb)]);}
+// A movie admission row that is not current is an exclusion: neither «Это он» (ADR 0313) nor a Collections import (ADR 0321, amendment 2027-01-01) admits that movie id.
+export async function excludedTmdbMovie(env,tmdb){return (await many(database(env),"SELECT state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=?",[String(tmdb)])).some(row=>row.state!=='current');}
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;

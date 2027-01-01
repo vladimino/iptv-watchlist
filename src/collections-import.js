@@ -4,7 +4,7 @@
 import {database,many,one} from './film-person-authority.js';
 import {callBudget,inTmdbGroups,withOneWake} from './call-budget.js';
 import {CollectionsError,answerImportItem,finishImport,getCollection,openImport,readActiveMembers,readImport,readImportItem,settleImportItems,survivorsOf} from './collections-store.js';
-import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest} from './film-admission-unified.js';
+import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest,excludedTmdbMovie} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 // One step stays far under the Worker's D1 query and subrequest limits: an admission costs tens of queries and one TMDB request.
@@ -83,6 +83,8 @@ const presented=(movie,tmdb)=>({title:movie.title,original:movie.original_title,
 // Verifies the TMDB movie of one item. -> {input} for the bulk admission | {outcome,reason} (ends the item) | {pending:reason}. `readMovie(env,tmdb)` answers the TMDB movie document.
 async function admissionOf(env,{importKey,sourceKey},item,readMovie){
  const tmdb=item.tmdb_id;
+ // The owner's exclusion holds for an import too. Asked only for a movie no Film holds: an existing Film is resolved before this.
+ if(ownerPolicyExcludedTmdb(tmdb)||await excludedTmdbMovie(env,tmdb))return {outcome:'refused',reason:'policy_excluded'};
  let movie;
  try{movie=await readMovie(env,tmdb);}
  catch(error){return error?.message==='TMDB HTTP 404'?{outcome:'refused',reason:'not_a_movie'}:{pending:'source_unavailable'};}

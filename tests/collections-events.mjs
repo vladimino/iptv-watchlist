@@ -1,5 +1,7 @@
 // AIR-1265 (ADR 0321 decision 8): the `collection` Events and the milestone evaluator on the real migration chain, with Events on D1. Offline scratch sqlite; no network or production.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -10,6 +12,8 @@ import {listCollections,readCollection} from '../src/collections-read.js';
 import {evaluateCollection,evaluateForFilms,sweepCollections,IMPORT_IDLE_MS} from '../src/collection-evaluator.js';
 import {runCollectionCommand} from '../src/collections-api.js';
 import {milestonePlan} from '../src/domain/collections.js';
+// The owner's exclusion list is a global of the built Worker; the direct imports of src need it too.
+vm.runInThisContext(fs.readFileSync('src/domain/resolution-acceptance.js','utf8'));
 
 const T='2026-12-01T00:00:00.000Z';
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
