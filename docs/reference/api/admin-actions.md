@@ -325,6 +325,20 @@ The [Collections actions](collections.md#mcpsite) `collection_*` are owner actio
 
 Refusals (each refuses the whole list, nothing written): `invalid_request`, `invalid_change`, `duplicate_film` (two ids of one Film), `film_not_in_catalog`, `anticipated_unavailable` (also while the list is unreadable), `confirmation_expired`, and `state_changed` when a bell is no longer in the confirmed state and not already in the requested one, or a merge moved the Film. An unchanged Film publishes no Event. Repeating an executed `run` answers the current state with `replayed: true` and writes nothing, so it never undoes a later click. Compensation is the opposite value.
 
+### Owner admission of films: `film_admit` (AIR-1326)
+
+[`src/mcp-tools/film-admit.js`](../../../src/mcp-tools/film-admit.js) over [`src/film-owner-admit.js`](../../../src/film-owner-admit.js), acceptance `tests/film-admit-mcp.mjs`; [ADR 0337](../../adr/0337-an-approved-owner-command-is-an-admission-source.md). It has no browser route.
+
+| Stage | Arguments | Behaviour |
+| --- | --- | --- |
+| `admin_preview` | `admitTmdbIds`: 1–2000 TMDB movie ids | Writes no catalogue fact. Per id once: `existing` (with `filmId`, `removed`, title, year), `refused` with `reason`, `new` with the title and year TMDB answers, `unavailable`, or `unverified` (not read within 45 seconds; nothing is promised). Titles are cut to 80 characters, and shorter when a long list would pass the answer cap. `admission` is `open` or `closed`. |
+| `confirm` | `admitTmdbIds` | Binds the exact list, for one hour. Reads no TMDB. |
+| `run` | `confirmation` | Per id: `admitted`, `already_exists` (`removed: true` for a removed Film, which is not restored), `refused`, `temporary`, `unknown`, `not_processed`; `filmId`, `totals`, `remaining`, `stopped`, and a readback of id to `filmId`. |
+
+Refusal reasons: `not_a_movie_id` (anything but a movie id, such as `tv:5`), `not_a_movie` (TMDB answers 404), `policy_excluded` (adult, documentary, concert, owner exclusion list), `film_excluded` (an admission row that is not current), `tmdb_retired`, `identity_conflict`, `title_missing`, and the admission coordinator's own. A TMDB TV id given as a movie id cannot be detected: it names the movie with that number.
+
+One invocation stops at 7,500 D1 queries by item weight (140, about 53 films) or 45 seconds (`stopped: "call_budget"`); while `remaining` is above 0, repeat the same `run`. Nothing starts after the confirmation expires. Final refusals and temporary failures are kept beside the confirmation, so a later run does not read a refused id again and takes the untried ids first. The record is `admin/actions/mcp/v1/<idempotencyKey>.progress.json`, kept and deleted like the confirmation itself. It only saves reads: an admission is proved by the claim's provenance, which names the command, so a lost reply is answered `admitted` and writes nothing again. A finished command answers `replayed: true`. Admissions are independent, not all or nothing. A new Film enters the ordinary lifecycle; the action adds nothing to the Watchlist, a collection, recommendations or Personal facts.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.

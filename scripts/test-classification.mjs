@@ -2745,6 +2745,10 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admit-mcp.mjs": {
+  "suite": "core",
+  "note": "AIR-1326, ADR 0337. /mcp/site film_admit through the built Worker: owner only, no write on preview or confirm, refusals, per-item outcomes, provenance and receipt, untouched existing Films, continuation, lost reply, concurrent admission, expiry, closed marker, D1 bound."
+ },
  "film-admission-many.mjs": {
   "suite": "core"
  },
