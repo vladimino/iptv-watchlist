@@ -863,7 +863,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {readCompletedAt}=CollectionEvents;\nconst {listAnticipated}=FilmAnticipation;\nconst {genreKey,genresOf,startedFilmsStatement}=FilmSearchReader;\nconst {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {readCountriesByFilm}=FilmTmdbDetail;\nconst {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
-  'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
+  'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,countUnwatchedMatches,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers,unwatchedCounts}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,settleImportItems,survivorsOf}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget,inTmdbGroups,withOneWake}=CallBudget;\n'+
