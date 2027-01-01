@@ -9,7 +9,7 @@ import {readControl} from './catalog-enrichment-store.js';
 import {createPacer,raisedPace,timerSleep,PACE_STEP_WAIT_MS} from './d1-pacing.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,closeMergedAwayWork,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {readPersonFooterCounts} from './person-footer-counts.js';
 import {priorityWork} from './person-enrichment-priority.js';
@@ -140,6 +140,8 @@ async function personSlice(rawEnv,{runId,clock,fetchImpl:rawFetch,coordinator=nu
   await overhead(async canStart=>{
    // AIR-946: signals of merged-away Persons are closed here
    if(canStart())try{await mootSignals(env,{generation,leaseId,now:clock()});}catch{counts.personErrors++;spared++;}
+   // AIR-1325: and so are their due work rows, which no unit can ever commit
+   if(canStart())try{const closed=await closeMergedAwayWork(env,{generation,leaseId,now:clock()});if(closed)counts.personWorkClosed=closed;}catch{counts.personErrors++;spared++;}
    if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
    if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
    // At most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0. Once the trigger-maintained totals of ADR 0309 are ready they are the

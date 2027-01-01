@@ -12,6 +12,7 @@ import * as E from '../src/person-enrichment-executor.js';
 import * as D from '../src/catalog-enrichment-drain.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
+import {ownerMerge,ownerUndo} from './support/person-merge-fixture.mjs';
 import * as PStore from '../src/person-enrichment-store.js';
 import * as Lane from '../src/person-enrichment-lane.js';
 import * as Priority from '../src/person-enrichment-priority.js';
@@ -493,6 +494,81 @@ for(const [stop,off] of [['paused',w=>exec(w,"UPDATE catalog_enrichment_control 
  for(let n=101;n<=112;n++)exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='person:tmdb_actor/${n}' AND part='name';`);
  await run(w,nameless,{personAi:runner,clock:now});
  assert.ok(runner.asked.length&&runner.asked[0].length<=5,'small page: '+JSON.stringify(runner.asked.map(ids=>ids.length)));
+}
+// AIR-1325: due work of merged-away Persons fills the head of the history queue. It never commits, so it must neither hide the units behind it nor stay queued; the owner undo of the merge brings it back
+{
+ const w=await starved({history:4}),ids=[100,101,102],old=n=>'person:actor/p'+n;
+ // one Film per pair: the older (Letterboxd) record and the TMDB record share a name and a credit
+ addFilms(w,ids.map(n=>900+n));
+ exec(w,"DELETE FROM enrichment_signal WHERE kind='admitted';");
+ for(const n of ids){
+  exec(w,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${old(n)}','actor/p${n}',1,'${T}');`);
+  for(const [id,source,scheme,value] of [[old(n),'letterboxd','letterboxd_person','p'+n],['person:tmdb_actor/'+n,'tmdb','tmdb_person',String(n)]])
+   await Members.writeRecordEvidence(w.env,{at:T,personId:id,expectedRevision:Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${id}'),0) r`)[0].r),records:[{recordId:id,source,externalIds:[{scheme,value,trusted:true,source,obtained:'credit',observedAt:T}],aliases:[{value:'Pair '+n,source,type:'credit',observedAt:T}],credits:[{filmId:'film:tmdb:'+(900+n),role:'actor',source,sourceOrdinal:0,observedAt:T}]}]});
+ }
+ const lease='lease-merge';
+ exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment';`);
+ const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
+ const consume=async()=>{for(let pass=0;pass<10;pass++)if(!await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation,leaseId:lease,now:clock(),canStart:()=>true,limit:200}))break;};
+ exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE state='pending'");
+ await consume();
+ const rev=id=>Number(rows(w.file,`SELECT revision r FROM canonical_revision WHERE kind='person' AND id='${id}'`)[0].r);
+ const RETIRED=`person_id IN (${ids.map(n=>"'"+old(n)+"'")})`;
+ // the retired rows are the oldest due ones: the head of the history queue
+ exec(w,`UPDATE person_enrichment_state SET due_since='2026-01-01T00:00:00.000Z' WHERE ${RETIRED} AND part<>'person';`);
+ // pair 100 is merged by the owner, whose merge has an exact undo
+ exec(w,"UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ const owned=await ownerMerge(w.file,['person:tmdb_actor/100',old(100)],{at:T});
+ for(const n of ids.slice(1)){const pair=['person:tmdb_actor/'+n,old(n)];
+  await Membership.mergePersons(w.env,{mergeId:'m'+n,personIds:pair,expectedRevisions:Object.fromEntries(pair.map(id=>[id,rev(id)])),basis:'co_credit',at:T});}
+ assert.equal(one(w,`SELECT COUNT(*) n FROM person_redirect WHERE from_id LIKE 'person:actor/p%'`),3);
+ const open=()=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${RETIRED} AND part<>'person' AND status IN ('due','deferred_repair')`);
+ assert.equal(open(),12,'more than one head page of the due selection');
+ // the merge's signals: the survivors' are consumed (their rows move to `new`), the retired ids' are never runnable
+ await consume();
+ const head=async()=>(await PStore.dueWork(w.env,{now:clock(),cohort:'history',limit:10})).map(work=>work.personId);
+ assert.ok((await head()).includes('person:tmdb_actor/103'),'the selection looks past them: '+(await head()).join(','));
+ assert.ok((await head()).every(id=>!id.startsWith('person:actor/p')));
+ exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
+ const fetchImpl=provider(),result=await run(w,fetchImpl);
+ assert.ok(fetchImpl.persons().includes('103'),'the history unit behind them is worked: '+JSON.stringify(result.counts));
+ assert.equal(result.counts.personWorkClosed,12);
+ assert.equal(open(),0,'closed, not left in the queue');
+ assert.equal(one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${RETIRED} AND status='not_applicable' AND reason='person_gone'`),12);
+ const work=(id,status)=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE person_id='${id}' AND part<>'person' AND status='${status}'`);
+ const lock=()=>exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment';`);
+ const unlock=()=>exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
+ // neither the AI page nor a recheck takes a merged-away Person; 104 is a history Person without a name, ready for the model
+ await addPerson(w,{id:'person:tmdb_actor/104',roleId:'tmdb_actor/104',tmdb:'104'});
+ exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE subject='person:tmdb_actor/104' AND state='pending'");
+ lock();await consume();unlock();
+ exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='person:tmdb_actor/104' AND part='name';`);
+ const page=await Lane.aiPage(w.env,{now:clock(),ids:[old(100),'person:tmdb_actor/104'],limit:1});
+ assert.deepEqual(page.persons.map(person=>person.personId),['person:tmdb_actor/104'],'a retired Person takes no place of the page');
+ exec(w,`UPDATE person_enrichment_state SET status='complete',recheck_at='2026-01-01T00:00:00.000Z' WHERE person_id='${old(101)}' AND part='name';`);
+ lock();
+ await PStore.rearmRechecks(w.env,{generation,leaseId:lease,now:clock()});
+ assert.equal(work(old(101),'complete'),2,'a retired Person is not reopened by a recheck');
+ // the owner undo restores the retired id: the membership trigger's signal reopens its closed work
+ await ownerUndo(w.file,{personId:'person:tmdb_actor/100',mergeId:owned.mergeId,at:T});
+ assert.equal(one(w,`SELECT COUNT(*) n FROM person_redirect WHERE from_id='${old(100)}'`),0);
+ await consume();
+ assert.equal(work(old(100),'due'),4,'work of the restored Person is due again');
+ // merged again, it is closed again
+ unlock();
+ await ownerMerge(w.file,['person:tmdb_actor/100',old(100)],{at:clock()});
+ lock();await consume();unlock();
+ assert.equal((await run(w,provider())).counts.personWorkClosed,4);
+ assert.equal(work(old(100),'not_applicable'),4);
+ // a free split mints a new id with its own work; the retired id stays redirected and closed
+ const rev101=rev('person:tmdb_actor/101');
+ const split=await Membership.splitPerson(w.env,{splitId:'s101',personId:'person:tmdb_actor/101',expectedRevision:rev101,separate:[old(101)],reverts:'m101',basis:'split',at:clock()});
+ const fresh=split.created[0].personId;
+ assert.notEqual(fresh,old(101));
+ lock();await consume();
+ assert.equal(work(fresh,'due'),4,'work of the new Person '+fresh);
+ assert.equal(work(old(101),'due'),0);
+ assert.equal(one(w,`SELECT COUNT(*) n FROM person_redirect WHERE from_id='${old(101)}'`),1);
 }
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});

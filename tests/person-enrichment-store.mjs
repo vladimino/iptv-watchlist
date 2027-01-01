@@ -212,3 +212,26 @@ console.log('person enrichment store: ok');
  assert.equal(await Store.mootSignals(env,ctx()),0,'idempotent');
 }
 console.log('person moot signals: ok');
+
+// AIR-1325: the work of a merged-away Person is not due; the closing write takes the head rows of a merged-away Person, under the same fences, once
+{
+ const file=world();
+ const env={DB:d1Standin(file,{batchMeta:true})};
+ const states=(n,text)=>Number(q(file,`SELECT COUNT(*) AS n FROM person_enrichment_state WHERE person_id='person:tmdb_actor/${n}' AND part<>'person' AND ${text}`)[0].n);
+ exec(file,`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('person:tmdb_actor/1','name','tmdb','due','new_person','history','${AT}','${AT}'),('person:tmdb_actor/2','name','tmdb','due','new_person','history','${AT}','${AT}');
+  INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,retry_at,updated_at) VALUES ('person:tmdb_actor/1','name','ai','due','model_null','history','${AT}','${AT}','${AT}');
+  UPDATE enrichment_signal SET acked_version=version,state='consumed';`);
+ const due=async()=>[...await Store.dueWork(env,{now:AT,cohort:'history',limit:50,aiOn:true}),...await Store.dueAiRetries(env,{now:AT,limit:10})].map(work=>work.personId);
+ assert.ok((await due()).includes('person:tmdb_actor/2'));
+ exec(file,`PRAGMA foreign_keys=OFF;INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/1','person:tmdb_actor/2','${AT}');`);
+ assert.ok(!(await due()).includes('person:tmdb_actor/1'),'the work of a merged-away Person is not due');
+ const open=states(1,"status IN ('due','deferred_repair')");
+ assert.ok(open>=2);
+ assert.equal(await Store.closeMergedAwayWork(env,ctx({generation:6})),0,'stale generation');
+ assert.equal(await Store.closeMergedAwayWork(env,ctx({leaseId:'other'})),0,'foreign lease');
+ assert.equal(await Store.closeMergedAwayWork(env,ctx()),open,'the name rows and the AI retry row');
+ assert.equal(states(1,"status='not_applicable' AND reason='person_gone'"),open);
+ assert.ok(states(2,"status='due'")>0,'a live Person is left');
+ assert.equal(await Store.closeMergedAwayWork(env,ctx()),0,'idempotent');
+}
+console.log('person merged-away work: ok');

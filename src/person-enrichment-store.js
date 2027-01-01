@@ -23,6 +23,10 @@ export async function readScope(env){
 const SCOPE_ON="EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person' AND activated=1 AND enabled=1)";
 const PERSON_LIVE=id=>({sql:'EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',params:[id,id]});
 
+// A work row of a merged-away Person: every outcome statement refuses a retired id (`PERSON_LIVE`), so no unit can ever move it. The due selections leave such rows out, or they would fill the head page of a class
+// for ever and hide every row behind them (AIR-1325). A primary-key seek per row.
+const REDIRECTED_ROW="EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=person_enrichment_state.person_id)";
+
 // ---- the inbox ----
 export function emitStatement({kind,subject,cause=null,at}){
  instant(at);
@@ -104,7 +108,7 @@ export async function bootstrapPage(env,{generation,leaseId,now,limit=200}){
 const workOf=row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),parentEpoch:row.parent_epoch===null||row.parent_epoch===undefined?null:Number(row.parent_epoch),sourceVersion:row.source_version??null,refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since,cursor:[row.retry_at??'',row.due_since,row.person_id,row.part,row.source]});
 // Owner decision (2026-12-25): the overdue AI name retries of history Persons, taken ahead of the ordinary history rows. Those never tried have no `retry_at`, so they sort first in `dueWork` and a dated retry behind ~100k of
 // them is never reached. A range seek on `person_enrichment_state_runnable` over the rows whose retry time is set and has passed (no row-value cursor: it would become the lower bound and walk the never-tried rows).
-export const AI_RETRY_SQL=`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort='history' AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')>'' AND COALESCE(retry_at,'')<=? AND source='ai' AND part='name' AND status='due' AND ${SCOPE_ON} ORDER BY COALESCE(retry_at,''),due_since,person_id LIMIT ?`;
+export const AI_RETRY_SQL=`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort='history' AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')>'' AND COALESCE(retry_at,'')<=? AND source='ai' AND part='name' AND status='due' AND ${SCOPE_ON} AND NOT ${REDIRECTED_ROW} ORDER BY COALESCE(retry_at,''),due_since,person_id LIMIT ?`;
 export async function dueAiRetries(env,{now,limit}){
  instant(now);
  return (await many(db(env),AI_RETRY_SQL,[now,limit])).map(workOf);
@@ -112,7 +116,7 @@ export async function dueAiRetries(env,{now,limit}){
 export async function dueWork(env,{now,cohort,after=null,limit=50,aiOn=false}){
  instant(now);
  const k=after||['','','','',''];
- const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON}${aiOn?'':" AND source<>'ai'"} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
+ const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON}${aiOn?'':" AND source<>'ai'"} AND NOT ${REDIRECTED_ROW} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
  return rows.map(workOf);
 }
 // The pending signals of the given Persons (ADR 0287 priority), the admission before the change. A Person with ANY pending signal refuses every unit outcome (`PENDING_CAUSE`), so their bootstrap admission must not wait behind the backlog.
@@ -122,6 +126,21 @@ export async function signalsOfPersons(env,{ids,now,limit}){
  if(!ids.length)return [];
  const rows=await many(db(env),PERSON_SIGNALS_SQL,[JSON.stringify(ids),now,limit]);
  return rows.map(row=>({kind:row.kind,subject:row.subject,source:'',part:'',version:Number(row.version),cause:row.cause_ref??null}));
+}
+// ---- work of merged-away Persons ----
+// The state write that takes their due rows out of the queue (no outcome can, see `REDIRECTED_ROW`): `not_applicable`/`person_gone`. Nothing is deleted. The owner undo of the merge (`revertMerge`) restores the retired
+// id and moves its records back, the 0065 `person_record` trigger emits `person_changed` for it and consuming that signal reopens every work row, `not_applicable` included. A free split mints a fresh id with its own
+// work and leaves the retired id redirected, so its rows stay closed. One statement over a bounded HEAD of each due order (the runnable index, and the AI retry order), never over the whole backlog: rows further back
+// are closed when they reach a head. -> rows closed
+export const HEAD_WINDOW=200;
+const dueHead=cohort=>`SELECT * FROM (SELECT rowid FROM person_enrichment_state WHERE cohort='${cohort}' AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?)`;
+const AI_HEAD=`SELECT * FROM (SELECT rowid FROM person_enrichment_state WHERE cohort='history' AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')>'' AND COALESCE(retry_at,'')<=? AND source='ai' ORDER BY COALESCE(retry_at,''),due_since,person_id LIMIT ?)`;
+const HEADS=[...['live','new','history'].map(dueHead),AI_HEAD];
+export async function closeMergedAwayWork(env,{generation,leaseId,now,window=HEAD_WINDOW}){
+ instant(now);
+ const control=controlGuard(generation),lease=leaseGuard(leaseId,now);
+ const sql=`UPDATE person_enrichment_state SET status='not_applicable',reason='person_gone',failures=0,failure_class=NULL,failure_signature=NULL,retry_at=NULL,recheck_at=NULL,revision=revision+1,updated_at=? WHERE rowid IN (${HEADS.join(' UNION ')}) AND ${REDIRECTED_ROW} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} RETURNING person_id`;
+ try{return (await db(env).prepare(sql).bind(now,...HEADS.flatMap(()=>[now,window]),...control.params,...lease.params).all()).results?.length??0;}catch(error){throw failed('film_person_unavailable',error);}
 }
 // ---- the guarded outcome of one work row ----
 // The row still has the epochs and the revision that were planned, the PARENT Person epoch is the one the plan saw, no causal signal for the Person is pending (a change that was armed but not yet consumed already makes
@@ -196,7 +215,7 @@ const PENDING_CAUSE_ROW="NOT EXISTS (SELECT 1 FROM enrichment_signal g INDEXED B
 export async function rearmRechecks(env,{generation,leaseId,now,limit=50}){
  instant(now);
  const control=controlGuard(generation),lease=leaseGuard(leaseId,now);
- const sql=`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='recheck',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE rowid IN (SELECT rowid FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=? ORDER BY recheck_at LIMIT ?) AND ${PENDING_CAUSE_ROW} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} RETURNING person_id`;
+ const sql=`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='recheck',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE rowid IN (SELECT rowid FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=? AND NOT ${REDIRECTED_ROW} ORDER BY recheck_at LIMIT ?) AND ${PENDING_CAUSE_ROW} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} RETURNING person_id`;
  try{return (await db(env).prepare(sql).bind(now,now,now,limit,...control.params,...lease.params).all()).results?.length??0;}catch(error){throw failed('film_person_unavailable',error);}
 }
 // ---- metrics: coverage, retries, backlog per cohort and status ----
