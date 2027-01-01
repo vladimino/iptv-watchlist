@@ -80,7 +80,6 @@ const flag=(file,on)=>sql(file,`UPDATE catalog_enrichment_control SET universal_
 const generationOf=file=>Number(one(file,'SELECT generation FROM catalog_enrichment_control WHERE id=1').generation);
 const state=(file,filmId)=>rows(file,`SELECT part,source,slot,status,reason,held,cohort,retry_at,plan_epoch FROM catalog_enrichment_state WHERE film_id='${filmId}' ORDER BY part,source,slot`);
 const statesOf=file=>rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_state')[0].n;
-const members=file=>rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n;
 const signals=(file,where='1')=>rows(file,`SELECT kind,subject,state,version,acked_version FROM enrichment_signal WHERE ${where} ORDER BY kind,subject`);
 // A hand-written state row of a fixture (the planner is not run): the Film row and the part rows of the due selection.
 const filmRow=(id,{reason='check_anchors',status='active',due=T,retry=null,held=0,cohort='live',json=null}={})=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,held,due_since,retry_at,updated_at,plan_epoch,film_json) VALUES ('${id}','film','*',0,'${status}',${reason===null?'NULL':`'${reason}'`},'${cohort}',${held},'${due}',${retry?`'${retry}'`:'NULL'},'${due}',0,${json?`'${json}'`:'NULL'});`;
@@ -148,7 +147,6 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  const lid=await lease(w),gen=generationOf(w.file);
  for(const signal of found)assert.deepEqual(await S.consumeSignal(w.env,{signal,generation:gen,leaseId:lid,now:clock()}),{consumed:true});
  assert.deepEqual(state(w.file,'film:lid:one').map(row=>[row.part,row.source,row.status,row.reason,row.held,row.cohort]),[['film','*','active','check_anchors',0,'live']]);
- assert.equal(members(w.file),0,'no membership is created by the universal path');
  assert.deepEqual(signals(w.file,"kind='present'").map(row=>row.state),['consumed','consumed']);
  // a replay writes nothing
  assert.deepEqual(await S.consumeSignal(w.env,{signal:found[0],generation:gen,leaseId:lid,now:clock()}),{consumed:false,reason:'already_consumed'});
@@ -218,7 +216,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(facts.get('film:tmdb:2').available,null);
  assert.equal(priorityClass(facts.get('film:tmdb:2')),'live','available unknown keeps the Film live');
  // the stored cohort and membership are not inputs: a Film that only HAS a history member with every fact absent is background by the facts, and an unknown fact stays live in a history cohort row
- sql(w.file,"UPDATE published_epg_authority SET mode='d1' WHERE id=1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'"+T+"');INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES ('film:tmdb:4','c3a','"+T+"','k');");
+ sql(w.file,"UPDATE published_epg_authority SET mode='d1' WHERE id=1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'"+T+"');");
  facts=await D.relevanceFacts(w.env,['film:tmdb:4'],{occurrences:{state:'absent'}});
  assert.equal(priorityClass(facts.get('film:tmdb:4')),'background','absent facts decide, not the c3a membership');
  sql(w.file,filmRow('film:tmdb:4',{reason:null,cohort:'history'})+partRow('film:tmdb:4',{cohort:'history'}));
@@ -624,7 +622,6 @@ const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReade
  for(let i=0;i<6&&result.stop==='handover';i++)result=await drain(w,up);
  assert.equal(result.stop,'idle');
  assert.deepEqual(enriched(w.file).sort(),['film:tmdb:101','film:tmdb:102','film:tmdb:103']);
- assert.equal(members(w.file),0,'no membership registry is created');
  assert.ok(up.calls.some(url=>url.includes('/movie/101')));
  assert.equal(signals(w.file,"kind='present' AND state<>'consumed'").length,0);
 
@@ -933,7 +930,6 @@ function oldWorld(){
  assert.ok(probe.counter.n<=12,'a page is a bounded number of statements: '+probe.counter.n);
  assert.deepEqual(state(w.file,'film:tmdb:400').map(row=>[row.part,row.reason,row.held]),[['film','check_anchors',0]],'a Film with no row is seeded');
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE film_id='film:tmdb:402' AND held=1")[0].n,0,'a held row is un-held');
- assert.equal(members(w.file),0);
  const page2=await S.catchupStep(w.env,{generation:gen,leaseId:lid,now:clock(),window:3});
  assert.deepEqual([page2.progress,page2.films,page2.cursor],[true,3,'film:tmdb:406']);
  assert.equal(state(w.file,'film:tmdb:403').find(row=>row.part==='film').reason,'check_anchors','a settled Film with a missing applicable part is reopened');

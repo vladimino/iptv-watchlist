@@ -673,7 +673,6 @@ for(const middle of ['off','hold']){
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-universal-aaaaaaaa',now:T});
  const w={file,env,generation,leaseId:lease.leaseId};
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,'memberless: no membership registry row exists');
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1')[0].n,0,'and no enabled scope');
  const universalStep=(fetchImpl,now)=>PR.processFilm(env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env});
  for(const signal of await S.runnableSignals(env,{now:at(1)}))assert.equal((await S.consumeSignal(env,{signal,generation:w.generation,leaseId:w.leaseId,now:at(1)})).consumed,true);
@@ -942,7 +941,6 @@ for(const scenario of ['unknown_observation','verified_ru','absence']){
  setMode(w.file,'enforce',2);
  const insert=`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<55)
   INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) SELECT 'film:tmdb:'||(9000+i),2,NULL,'P'||i,'${T}' FROM n;
-  INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) SELECT id,'rated','${T}','k'||id FROM film WHERE id LIKE 'film:tmdb:9%';
   INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_digest,cause_ref,armed_at,attempts) SELECT 'source_changed',id,'','core',1,0,'pending','${'b'.repeat(64)}','language_upgrade',substr('${T}',1,20)||printf('%03d',abs(random())%1000)||'Z',0 FROM film WHERE id LIKE 'film:tmdb:9%';`;
  assert.equal(sqlite(w.file,insert).status,0);
  const seen=new Set();let pages=0;

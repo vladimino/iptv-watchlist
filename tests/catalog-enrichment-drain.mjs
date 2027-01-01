@@ -210,7 +210,7 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
 {
  const at0=sec=>new Date(Date.parse(T)+sec*1000).toISOString();
  const heavy=world(0);
- sqlite(heavy.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'${T}');`+Array.from({length:150},(_,i)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${1000+i}',2,NULL,'K','${T}');INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${1000+i}','discovery','${T}','k${i}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${1000+i}','core','tmdb',0,'due','live',${i<100?"'2099-01-01T00:00:00.000Z'":'NULL'},'${T}','${T}');`).join(''));
+ sqlite(heavy.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'${T}');`+Array.from({length:150},(_,i)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${1000+i}',2,NULL,'K','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${1000+i}','core','tmdb',0,'due','live',${i<100?"'2099-01-01T00:00:00.000Z'":'NULL'},'${T}','${T}');`).join(''));
  const d=await D.dueFilms(heavy.env,{now:at0(1),window:20});
  assert.equal(d.examined.live,20,'a pick examines at most the window per cohort ('+d.examined.live+')');
  assert.equal(d.live.length+d.background.length,20);
@@ -408,21 +408,20 @@ await nonFunctional('epg-publication-window',async()=>{
  const T0=T;
  const state=(film,part,source,slot,status,due,retry='NULL',cohort='live')=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('${film}','${part}','${source}',${slot},'${status}','${cohort}',${retry},'${due}','${T0}');`;
  const film=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K','${T0}');`;
- const member=(id,scope)=>`INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${id}','${scope}','${T0}','k${id}');`;
  const early=i=>`2026-11-01T00:${String(Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}.000Z`;
  const late=i=>`2026-11-20T00:00:${String(i).padStart(2,'0')}.000Z`;
 
  // 2. one Film with 100 repeated slots ahead of 10 other Films never occupies the whole first page
  {
   const w=world(0);
-  sqlite(w.file,film(4000)+member(4000,'rated')+Array.from({length:100},(_,i)=>state('film:tmdb:4000','credits','tmdb',i,'due',early(0))).join('')+Array.from({length:10},(_,i)=>film(4100+i)+member(4100+i,'rated')+state('film:tmdb:4'+String(100+i),'core','tmdb',0,'due',late(i))).join(''));
+  sqlite(w.file,film(4000)+Array.from({length:100},(_,i)=>state('film:tmdb:4000','credits','tmdb',i,'due',early(0))).join('')+Array.from({length:10},(_,i)=>film(4100+i)+state('film:tmdb:4'+String(100+i),'core','tmdb',0,'due',late(i))).join(''));
   const d=await D.dueFilms(w.env,{now:'2026-11-26T10:00:00.000Z'});
   assert.equal(new Set([...d.live,...d.background].map(item=>item.filmId)).size,11,'the 100 slots of one Film and the 10 other Films are all found');
  }
  // 3. owner-locked rows at the head are reported as blocked and deferred durably: they leave the head
  {
   const w=world(0);
-  sqlite(w.file,Array.from({length:120},(_,i)=>film(5000+i)+member(5000+i,'rated')+state('film:tmdb:'+(5000+i),'core','tmdb',0,'due',early(i))+`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('film:tmdb:${5000+i}','metadata','reviewed','owner',NULL,NULL,NULL,'owner',NULL,NULL,NULL,0,'none','${T0}');`).join('')+Array.from({length:5},(_,i)=>film(5200+i)+member(5200+i,'rated')+state('film:tmdb:'+(5200+i),'core','tmdb',0,'due',late(i))).join(''));
+  sqlite(w.file,Array.from({length:120},(_,i)=>film(5000+i)+state('film:tmdb:'+(5000+i),'core','tmdb',0,'due',early(i))+`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('film:tmdb:${5000+i}','metadata','reviewed','owner',NULL,NULL,NULL,'owner',NULL,NULL,NULL,0,'none','${T0}');`).join('')+Array.from({length:5},(_,i)=>film(5200+i)+state('film:tmdb:'+(5200+i),'core','tmdb',0,'due',late(i))).join(''));
   const now='2026-11-26T10:00:00.000Z';
   const first=await D.dueFilms(w.env,{now});
   assert.equal(new Set([...first.live,...first.background].map(item=>item.filmId)).size,5,'the five ordinary Films are found behind 120 locked ones');
@@ -439,7 +438,7 @@ await nonFunctional('epg-publication-window',async()=>{
  // 4. an unreadable fact source is UNKNOWN, never a negative: a Discovery-only Film stays live when the Watchlist read fails
  {
   const w=world(0);
-  sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'"+T0+"');"+film(6000)+member(6000,'discovery')+state('film:tmdb:6000','core','tmdb',0,'due',late(0)));
+  sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('discovery',1,1,1,'"+T0+"');"+film(6000)+state('film:tmdb:6000','core','tmdb',0,'due',late(0)));
   const readable=await D.relevanceFacts(w.env,['film:tmdb:6000'],{occurrences:{state:'absent'}});
   assert.equal(readable.get('film:tmdb:6000').personal,false,'every source of personal facts was read and none names the Film');
   const broken={DB:d1Standin(w.file,{rewrite:sql=>/FROM watchlist_film WHERE film_id IN/.test(sql)?'SELECT broken FROM nowhere':sql})};
@@ -481,7 +480,6 @@ await nonFunctional('epg-publication-window',async()=>{
 {
  const T0=T;
  const film=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K','${T0}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
- const member=(id,scope)=>`INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:${id}','${scope}','${T0}','k${id}');`;
  const state=(film,part,source,slot,due)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES ('film:tmdb:${film}','${part}','${source}',${slot},'due','live',NULL,'${due}','${T0}');`;
  const early=i=>`2026-11-01T0${Math.floor(i/3600)}:${String(Math.floor(i/60)%60).padStart(2,'0')}:${String(i%60).padStart(2,'0')}.000Z`;
  const late='2026-11-20T00:00:00.000Z';
@@ -491,7 +489,7 @@ await nonFunctional('epg-publication-window',async()=>{
  {
   const w=world(0);
   sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'"+T0+"');");
-  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS+60},(_,i)=>film(50000+i)+member(50000+i,'rated')+state(50000+i,'core','tmdb',0,early(i))+`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('film:tmdb:${50000+i}','metadata','reviewed','owner',NULL,NULL,NULL,'owner',NULL,NULL,NULL,0,'none','${T0}');`).join('')+film(59999)+member(59999,'rated')+`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('film:tmdb:59999','film','*',0,'active','check_anchors','live','${late}','${T0}');COMMIT;`);
+  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS+60},(_,i)=>film(50000+i)+state(50000+i,'core','tmdb',0,early(i))+`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at) VALUES ('film:tmdb:${50000+i}','metadata','reviewed','owner',NULL,NULL,NULL,'owner',NULL,NULL,NULL,0,'none','${T0}');`).join('')+film(59999)+`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('film:tmdb:59999','film','*',0,'active','check_anchors','live','${late}','${T0}');COMMIT;`);
   let result=await run(w,upstream());
   const done=()=>rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id='film:tmdb:59999'")[0].n===1&&rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE reason='owner_blocked'")[0].n===BUDGET_ROWS+60;
   for(let hop=0;!done()&&hop<10;hop++)result=await run(w,upstream()); // each successor continues where the last stopped
@@ -502,7 +500,7 @@ await nonFunctional('epg-publication-window',async()=>{
  {
   const w=world(0);
   sqlite(w.file,"INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'"+T0+"');");
-  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS*2+30},(_,i)=>film(60000+i)+member(60000+i,'rated')+state(60000+i,'core','tmdb',0,early(i))).join('')+film(69999)+member(69999,'rated')+state(69999,'core','tmdb',0,late)+'COMMIT;');
+  sqlite(w.file,'BEGIN;'+Array.from({length:BUDGET_ROWS*2+30},(_,i)=>film(60000+i)+state(60000+i,'core','tmdb',0,early(i))).join('')+film(69999)+state(69999,'core','tmdb',0,late)+'COMMIT;');
   const skip=new Set(Array.from({length:BUDGET_ROWS*2+30},(_,i)=>'film:tmdb:'+(60000+i)));
   const cursors=new Map();
   const now='2026-11-26T10:00:00.000Z';
