@@ -3632,6 +3632,10 @@ export const FILES={
  "limbo-inventory.mjs": {
   "suite": "core"
  },
+ "screen-reads.mjs": {
+  "suite": "core",
+  "note": "AIR-1321: the programme, view and Finds requests of every screen on open, focus and client-side or Back/Forward transitions, and the badge."
+ },
  "live-refresh.mjs": {
   "suite": "core"
  },
