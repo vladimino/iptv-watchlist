@@ -1,6 +1,6 @@
 # Catalog Enrichment Film membership retirement, migration 0127: apply plan (AIR-822)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present state is read live before any apply.
+**Status: applied on 1 January 2027 and accepted** ([evidence](../evidence/d1-migration/air-822-0127-apply-2027-01-01.md)). Do not run it again. The plan below is kept as the record of the operation.
 
 ## Scope and pins
 
