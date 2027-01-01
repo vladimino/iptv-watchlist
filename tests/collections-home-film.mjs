@@ -67,6 +67,8 @@ await Store.addManual(env,{collectionId:'collection:b',filmId:'film:other',origi
  assert.ok(pages.length&&pages.every(item=>item.values.includes(JSON.stringify(['film:other','film:tmdb:42']))||item.values.includes(JSON.stringify(['film:tmdb:42','film:other']))),'the union of all lists, whatever is chosen');
  assert.ok(pages.every(item=>item.values.at(-1)===80),'the SQL cap, not the page of the block');
  assert.equal((await call('/api/catalog/available')).body.capped,undefined);
+ pages.length=0;await call('/api/catalog/available?facet=collections&facetOffset=80');
+ assert.ok(pages.length&&pages.every(item=>/LIMIT \? OFFSET \?/.test(item.text)&&item.values.at(-1)===80));
 }
 // ---- the Film page: every list with the Film's standing ----
 {
@@ -114,6 +116,7 @@ await Store.addManual(env,{collectionId:'collection:b',filmId:'film:other',origi
  const input={programmeRunId:G,generation:1,from:now-96*hour,to:now+24*hour,now,minRating:4,minProbability:.7,limit:1};
  const read=async extra=>(await PublishedEpg.readFindsPage({DB:db},{...input,...extra})).tmdbIds;
  assert.deepEqual(await read({}),['1001']);
+ assert.deepEqual(await read({offset:1}),['1002'],'the next page of the same order');
  assert.deepEqual(await read({filmPredicate:{sql:CUT,params:[JSON.stringify(['film:tmdb:1003'])]}}),['1003'],'the lowest rated member takes the only place of the page');
 }
 // ---- saved scenarios keep the choice; other pages do not ----

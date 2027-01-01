@@ -946,6 +946,7 @@ function findsPageInput(publication,query,now,predictionScope){
   minRating:Math.max(query.home?.minRating??AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(query.home?.minProbability??AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
+  ...(query.facetOffset?{offset:query.facetOffset}:{}),
   predictionAuthority:predictionScope?'film_id':'legacy'
  };
 }
@@ -1357,7 +1358,7 @@ function availablePageQuery(request){
   ...(params.get('rare')==='1'?{rareOnly:true}:{}),
   ...(collections.length?{collections}:{}),
   // AIR-1263: the counting read of the «Списки» group: every eligible Find that is in any collection, up to the SQL cap, and whether the cap cut it.
-  ...(params.get('facet')==='collections'?{collectionFacet:true}:{}),
+  ...(params.get('facet')==='collections'?{collectionFacet:true,...(/^[1-9]\d{0,5}$/.test(params.get('facetOffset')||'')?{facetOffset:Number(params.get('facetOffset'))}:{})}:{}),
   anticipatedOnly:params.get('anticipated')==='1',
   minPrediction:[3.5,4,4.5].includes(prediction)?prediction:null,
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
@@ -1377,7 +1378,7 @@ function availablePageEmpty(query,d1Page){
 }
 // The answer names the block's floor and card count only when the owner changed them, so the page applies the same ones.
 function withFindsRules(answer,query){
- if(query?.collectionFacet)answer.capped=!!query.capped;
+ if(query?.collectionFacet){answer.capped=!!query.capped;if(query.capped)answer.next=(query.facetOffset||0)+query.pageLimit;}
  if(query?.home?.custom)answer.finds={minRating:query.home.minRating,minProbability:query.home.minProbability,cards:query.home.cards};
  return answer;
 }

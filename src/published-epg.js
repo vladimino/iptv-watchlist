@@ -638,6 +638,8 @@ export function findsPageQuery(input={}){
  const grouped=' GROUP BY '+key+(having.length?' HAVING '+having.join(' AND '):'');
  sql+=grouped+` ORDER BY ${rating} DESC, ${chance} DESC, ${key} LIMIT ?`;
  params.push(limit);
+ // AIR-1263: a counting reader walks the whole ordered set page by page.
+ if(Number.isInteger(input.offset)&&input.offset>0){sql+=' OFFSET ?';params.push(input.offset);}
  return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy',carryRunId:carry};
 }
 // `execute(sql, params)`, when given, runs the page statement: Finds runs it in the one batch that also reads the showings by `film.id` (AIR-1155).

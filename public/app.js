@@ -1425,6 +1425,7 @@ function buildFacetCatalog(){
 // choice left out as for countries). The Finds are read apart, before the card limit (`facet=collections`). While any part is unknown or cut, no number is shown
 // and no list is hidden; a chosen list always stays.
 let listsFinds={key:'',status:'idle',films:[]};
+const LISTS_FINDS_PAGES=10;
 function listNames(){return typeof FilmLists!=='undefined'?FilmLists.options(state.lists):[];}
 function listFacetItems(){
  const names=listNames(),counts=names.length&&(openFacets.has('lists')||state.lists?.size)?listCounts():null;
@@ -1433,17 +1434,26 @@ function listFacetItems(){
 }
 function listsFindsUrl(){const url=new URL(catalogAvailableUrl(),'https://iptv.local');url.searchParams.delete('collection');url.searchParams.set('facet','collections');return url.pathname+url.search;}
 function wantListsFinds(){
- const key=listsFindsUrl()+'\n'+(report?.runId||'');
+ // The Finds are cut to the members of the lists, so a membership change reads them again.
+ const key=listsFindsUrl()+'\n'+(report?.runId||'')+'\n'+FilmLists.facet().version;
  if(listsFinds.key===key)return;
  listsFinds={key,status:'loading',films:[]};
  heavyTurn('lists-facet',async signal=>{
   const wanted=listsFinds.key;
   let next={key:wanted,status:'unavailable',films:[]};
   try{
-   const response=await fetchUserRead(wanted.split('\n')[0],{signal});
-   const data=response.ok?await response.json():null;
-   // A page that reached its limit, or of another programme run, counts nothing.
-   if(Array.isArray(data?.films)&&data.capped===false&&data.programmeRunId===report?.runId)next={key:wanted,status:'ready',films:data.films};
+   // Page by page until the last one, so no count is cut; past LISTS_FINDS_PAGES, or on a page of another programme run, nothing is counted.
+   const url=wanted.split('\n')[0],films=[];
+   let offset=0;
+   for(let page=0;page<LISTS_FINDS_PAGES&&listsFinds.key===wanted;page++){
+    const response=await fetchUserRead(offset?url+'&facetOffset='+offset:url,{signal});
+    const data=response.ok?await response.json():null;
+    if(!Array.isArray(data?.films)||data.programmeRunId!==report?.runId)break;
+    films.push(...data.films);
+    if(data.capped===false){next={key:wanted,status:'ready',films};break;}
+    if(data.capped!==true||!(data.next>offset))break;
+    offset=data.next;
+   }
   }catch{}
   if(listsFinds.key!==wanted)return;
   listsFinds=next;renderFacet('lists');

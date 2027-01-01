@@ -432,7 +432,7 @@ Home, «Что посмотреть», Finds and Similar films draw the rows of 
 
 ### Collection counting read (AIR-1263)
 
-`GET /api/catalog/available?facet=collections` ignores `collection`, cuts the Finds page to the active members of any collection, raises the page to its SQL cap (80 Films) and adds `capped` (the page reached the cap). It is the input of the [«Списки» counts](../domain/programme-filters.md#списки-main-page-only). It reads only; an unread membership answers `503 collections_unavailable`.
+`GET /api/catalog/available?facet=collections` ignores `collection`, cuts the Finds page to the active members of any collection, raises the page to its SQL cap (80 Films) and adds `capped` (the page reached the cap) with `next`, the `facetOffset` of the following page in the same order. It is the input of the [«Списки» counts](../domain/programme-filters.md#списки-main-page-only). It reads only; an unread membership answers `503 collections_unavailable`.
 
 ## Country filter (AIR-1236)
 

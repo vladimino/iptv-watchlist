@@ -161,11 +161,11 @@ assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.met
 {
  const block=app.slice(app.indexOf('let listsFinds='),app.indexOf('// The sidebar pickers (`ccountries`'));
  const names=[{value:'a',label:'А'},{value:'b',label:'Б'},{value:'none',label:'Пусто'},{value:'z',label:'Я'}];
- const answers={capped:false};
+ const answers={capped:false},asked=[];
  const context={URL,state:{lists:new Set(),anticipatedOnly:false},openFacets:new Set(['lists']),report:{runId:'run'},renderFacet(){},
-  FilmLists:{options:()=>names,facet:()=>({status:'ready',members:new Map([['a',['f1','f2']],['b',['f2','f3']],['none',['f9']],['z',['f1','f2','f3']]]),aliases:new Map([['lid1','f1'],['lid2','f2'],['tmdb_2','f2'],['tmdb_3','f3']])})},
+  FilmLists:{options:()=>names,facet:()=>({status:'ready',version:context.version||1,members:new Map([['a',['f1','f2']],['b',['f2','f3']],['none',['f9']],['z',['f1','f2','f3']]]),aliases:new Map([['lid1','f1'],['lid2','f2'],['tmdb_2','f2'],['tmdb_3','f3']])})},
   findsContext:()=>({valid:true}),anticipatedState:()=>'ready',rarityGap:()=>false,catalogAvailableUrl:()=>'/api/catalog/available?genre=x&collection=a',
-  fetchUserRead:async url=>{context.asked=url;return {ok:true,json:async()=>({capped:answers.capped,programmeRunId:'run',films:[{id:'tmdb_2'},{id:'tmdb_3'}]})};},
+  fetchUserRead:async url=>{context.asked=url;asked.push(url);const second=url.includes('facetOffset=80');return {ok:true,json:async()=>({capped:answers.capped&&!second,next:80,programmeRunId:'run',films:[{id:second?'tmdb_3':'tmdb_2'},...(answers.capped?[]:[{id:'tmdb_3'}])]})};},
   heavyTurn:(key,load)=>load(),nowMs:()=>0,findsScope:()=>null,watchlistIdentities:()=>({}),findsEligible:()=>true,findsMatchesContext:()=>true,
   filmsMatching:except=>{assert.equal(except,'lists');return [{id:'lid1'},{id:'lid2'},{id:'other'}];},inSelectedScope:()=>true,anticipationIds:film=>[film.id]};
  vm.createContext(context);vm.runInContext(block,context);
@@ -176,9 +176,13 @@ assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.met
  assert.deepEqual(items(),[['z',3],['a',2],['b',2]],'unique Films of cards and Finds; zero is hidden');
  context.state.lists=new Set(['none']);
  assert.deepEqual(items().at(-1),['none',0],'a chosen list stays');
- context.state.lists=new Set();answers.capped=true;context.report={runId:'next'};
+ // A membership change reads the Finds again; a capped read goes on page by page, so nothing is cut.
+ context.state.lists=new Set();asked.length=0;context.version=2;answers.capped=true;
  context.listFacetItems();await settle();
- assert.deepEqual(items().map(item=>item[1]),[undefined,undefined,undefined,undefined],'a cut Finds page counts nothing');
+ assert.deepEqual(asked,['/api/catalog/available?genre=x&facet=collections','/api/catalog/available?genre=x&facet=collections&facetOffset=80']);
+ assert.deepEqual(items(),[['z',3],['a',2],['b',2]]);
+ context.fetchUserRead=async()=>({ok:false});context.version=3;context.listFacetItems();await settle();
+ assert.deepEqual(items().map(item=>item[1]),[undefined,undefined,undefined,undefined],'an unread page counts nothing');
 }
 assert.match(app,/facetChip\(item,selected\.has\(item\.value\),dimension,kind!=='lists'\)/,'no check mark on a list chip');
 console.log('collections-ui: ok');
