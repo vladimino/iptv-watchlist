@@ -7,11 +7,11 @@ import {costOf,readReply} from './person-enrichment-ai.js';
 import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {adjustSpend,recordSpend,readSeriesFilmIds,readSpend,readResearch,writeFilmCollection,writeResearch} from './prediction-research-store.js';
-import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,scrubTarget,usableFacts,withoutTarget} from './prediction-executor-prompt.js';
+import {EXECUTOR_MODEL,FACTS_SYSTEM,PREDICT_SYSTEM,buildFingerprint,buildPrediction,cleanFacts,parseAnswer,predictionFacts,scrubTarget,usableFacts,verifyFacts,withoutTarget} from './prediction-executor-prompt.js';
 import {SEARCH_USD,SourceStop,WEB_MAX_CHARS,readCollectionBacklog,readExamples,readTmdbMovie,readWikipedia,searchWeb,tmdbIdOf,within} from './prediction-executor-sources.js';
-import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,ARM_REVIEW_FACTS_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantPage,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
+import {ARMS,ARM_FACTS_SYSTEM,ARM_FACTS_TOKENS,ARM_PREDICT_SYSTEM,ARM_REVIEW_FACTS_SYSTEM,MAX_ARM_FILMS,MIN_RELEVANT,TARGETED_LIMIT,cleanAspects,generalQuery,hasReviewObservations,missingAspects,observedBy,rankCandidates,readKinopoiskReviews,readPublications,relevantRows,reviewPage,targetedQuery,withoutPublicOpinion,withoutPublicSections} from './prediction-executor-research.js';
 
-export const EXECUTOR_PROMPT_VERSION='px-4';
+export const EXECUTOR_PROMPT_VERSION='px-5';
 // Stronger models a named shadow run may compare on the prediction call (USD per million tokens). Never used by `on`.
 export const COMPARE_MODELS={
  '@cf/deepseek-ai/deepseek-v4.1-flash-1214':{input:0.3,output:1.2,effort:'none',maxTokens:1800},
@@ -27,6 +27,8 @@ const priceOf=(model,usage)=>{
 export const FIRST_RUN_LIMIT_USD=50,FIRST_RUN_MONTHS=2,MONTH_LIMIT_USD=20;
 // A collection page is one Workflow step: three calls a Film (pause excluded) stay far below the per-invocation limits.
 export const DEFAULT_SIZE=5,PORTION_SIZE=20,MAX_SIZE=20,COLLECTION_PAGE=100,PAUSE_EVERY=20;
+// The facts answer carries a quote for every claim.
+export const FACTS_TOKENS=4000;
 // Films computed at once. Their D1 writes and heartbeats still go one at a time, and their results go to the submit as one batch.
 export const CONCURRENCY=3,SUBMIT_MAX_BYTES=50000;
 const serialQueue=()=>{let tail=Promise.resolve();return work=>{const out=tail.then(work);tail=out.catch(()=>{});return out;};};
@@ -139,18 +141,22 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
   const page=tmdb.known?await readWikipedia(tmdb,fetchImpl):{ref:null,text:''},text=withoutPublicOpinion(withoutPublicSections(page.text)),wiki={...page,text,ref:text?page.ref:null};
   await alive();
   await reserve(env,now,'search',SEARCH_USD,patient,serial);
-  const web=(await searchWeb(env.AI,metadata)).map(row=>({url:row.url,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text)})).filter(row=>row.text);
-  const excerpts=web.map((row,index)=>'['+(index+1)+'] '+row.title+': '+row.text).join('\n');
+  // every result is looked at before the size budget, so a page about another Film takes no room of a page about this one
+  const found=(await searchWeb(env.AI,metadata,null,{maxChars:5*2000})).map(row=>({url:row.url,name:row.title,title:withoutPublicOpinion(row.title),text:withoutPublicOpinion(row.text)})).filter(row=>row.text);
+  const web=relevantRows([],found,raw,tmdb.titles,WEB_MAX_CHARS),reviews=new Set(web.flatMap((row,index)=>reviewPage(row,raw,tmdb.titles)?[index+1]:[]));
+  console.log(JSON.stringify({event:'prediction_search_filtered',filmId,found:found.length,kept:web.length,reviews:reviews.size}));
+  const excerpts=web.map((row,index)=>'['+(index+1)+'] ('+(reviews.has(index+1)?'рецензия':'не рецензия')+') '+row.title+': '+row.text).join('\n');
   const material={role:'user',content:'ФИЛЬМ:\n'+JSON.stringify(metadata)+'\nВИКИПЕДИЯ:\n'+(wiki.text||'(нет)')+'\nВЫДЕРЖКИ:\n'+(excerpts||'(нет)')};
-  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},material],usableFacts,2000,patient,serial);
+  const facts=await ask(env,now,alive,[{role:'system',content:FACTS_SYSTEM},material],usableFacts,FACTS_TOKENS,patient,serial);
   if(!facts)return {item:failure,failed:'facts_unreadable'};
   const read={wiki:wiki.ref,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:web.map(row=>row.url),webChars:web.reduce((total,row)=>total+row.text.length,0)};
   // the stored row holds the URL list; which of them is the article, the excerpts in their numbered order, and how much text was read travel with the facts
-  research={facts:{...withoutPublicOpinion(cleanFacts(facts)),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
+  const proven=verifyFacts(facts,{texts:{wiki:wiki.text,meta:metadata.synopsis,...Object.fromEntries(web.map((row,index)=>[index+1,row.text]))},reviews});
+  research={facts:{...withoutPublicOpinion(cleanFacts(proven)),read},sources:[...new Set([wiki.ref,...read.web].filter(Boolean))]};
   if(write)await serial(()=>patient(()=>writeResearch(env,{filmId,inputDigest,model:EXECUTOR_MODEL,...research,now:now()})));
  }
  // stored research goes through the same shaping as a fresh answer, so a stored placeholder never reaches the next call
- const {read,...stored}=research.facts,facts=cleanFacts(stored),sources=read,reuse=film.plan==='prediction_only',fingerprint=reuse?film.fingerprint:buildFingerprint(facts,sources,metadata);
+ const {read,...stored}=research.facts,facts=cleanFacts(stored),sources=read,reuse=film.plan==='prediction_only',built=buildFingerprint(facts,sources,metadata),fingerprint=reuse?film.fingerprint:built;
  // a reused fingerprint keeps its own confidence: this run's research did not produce it
  const confidence=['low','medium','high'].includes(fingerprint?.confidence)?fingerprint.confidence:'low';
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
@@ -160,7 +166,7 @@ export async function computeFilm(env,{film,profile,filmId,write,now,fetchImpl=f
  const body=forTarget(profile.body);
  // AIR-1285: what the facts call noted about the making of the Film, scrubbed again (stored research may predate a pattern); an empty list is left out
  const observations=Object.fromEntries(Object.entries(withoutPublicOpinion({strengths:facts.strengths,risks:facts.risks})).filter(([,items])=>items.length));
- const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,execution:fingerprint?.execution,plotMechanics:fingerprint?.plotMechanics,...observations,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
+ const plot={...predictionFacts(facts,built,sources),...observations,...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
  const messagesFor=profileBody=>[{role:'system',content:PREDICT_SYSTEM},{role:'user',content:'ПРОФИЛЬ ВКУСА:\n'+JSON.stringify(profileBody)+'\nОЦЕНКИ ДРУГИХ ЧАСТЕЙ СЕРИИ:\n'+JSON.stringify(examples.series)+'\nОЦЕНКИ ФИЛЬМОВ ТЕХ ЖЕ ЖАНРОВ (слабое сходство):\n'+JSON.stringify(examples.similar)+'\nФИЛЬМ:\n'+JSON.stringify(metadata)+'\nФАКТЫ:\n'+JSON.stringify(plot)}],usable=candidate=>Number.isFinite(Number(candidate.predictedRating));
  const messages=messagesFor(body);
  const answer=await ask(env,now,alive,messages,usable,1800,patient,serial);
@@ -199,12 +205,7 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
   }
   return searched.get(query);
  };
- // the pages about this Film only, the new ones after the ones already chosen, within the usual size of the excerpts
- const addRelevant=(chosen,found)=>{
-  const rows=[...chosen];let chars=rows.reduce((total,row)=>total+row.text.length,0);
-  for(const row of found)if(chars+row.text.length<=WEB_MAX_CHARS&&!rows.some(other=>other.url===row.url)&&relevantPage(row,raw,tmdb.titles)){rows.push(row);chars+=row.text.length;}
-  return rows;
- };
+ const addRelevant=(chosen,found)=>relevantRows(chosen,found,raw,tmdb.titles,WEB_MAX_CHARS);
  const examples=await patient(async()=>readExamples(env,filmId,await readSeriesFilmIds(env,filmId)));
  const names=[raw.title,raw.original,...(tmdb.titles??[])];
  const body=scrubTarget({...profile.body,anchorFilms:withoutTarget(profile.body?.anchorFilms,raw,filmId)},names);
@@ -215,10 +216,11 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
  const unstored=text=>'[текст не сохраняется: '+text.length+' знаков, sha256 '+sha256Hex(text)+']';
  // one extraction over numbered materials: every search excerpt, then the text of each read publication (arm D) or viewer review (arm E) under its own number
  const extract=async(rows,pages=[],reviews=[])=>{
-  const materialOf=record=>[...rows.map((row,index)=>'['+(index+1)+'] '+row.title+' (выдержка поиска): '+row.text),
+  const proof=new Set([...rows.flatMap((row,index)=>reviewPage(row,raw,tmdb.titles)?[index+1]:[]),...[...pages,...reviews].map((one,index)=>rows.length+index+1)]);
+  const materialOf=record=>[...rows.map((row,index)=>'['+(index+1)+'] ('+(proof.has(index+1)?'рецензия':'не рецензия')+') '+row.title+' (выдержка поиска): '+row.text),
    ...pages.map((one,index)=>{const excerpt=rows.findIndex(row=>row.url===one.candidate);
-    return '['+(rows.length+index+1)+'] '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?unstored(one.text):one.text);}),
-   ...reviews.map((one,index)=>'['+(rows.length+index+1)+'] (отзыв зрителя'+(one.access==='full'?'':', прочитан частично')+'): '+(record?unstored(one.text):one.text))].join('\n');
+    return '['+(rows.length+index+1)+'] (рецензия) '+rows[excerpt].title+' (публикация из выдержки ['+(excerpt+1)+'], '+(one.access==='full'?'прочитана':'прочитана частично')+'): '+(record?unstored(one.text):one.text);}),
+   ...reviews.map((one,index)=>'['+(rows.length+index+1)+'] (рецензия) (отзыв зрителя'+(one.access==='full'?'':', прочитан частично')+'): '+(record?unstored(one.text):one.text))].join('\n');
   const answer=await ask(env,now,alive,[{role:'system',content:reviews.length?ARM_REVIEW_FACTS_SYSTEM:ARM_FACTS_SYSTEM},{role:'user',content:inputPrefix.extraction+(materialOf(false)||'(нет)')}],usableFacts,ARM_FACTS_TOKENS,patient,serial);
   const count=rows.length+pages.length+reviews.length;
   const sources={wiki:wiki.text?wiki.ref:null,wikiChars:wiki.text.length,...(wiki.partial?{wikiPartial:true}:{}),web:[...rows.map(row=>row.url),...pages.map(one=>one.candidate),...reviews.map(one=>one.url)],webChars:[...rows,...pages,...reviews].reduce((total,one)=>total+one.text.length,0)};
@@ -228,7 +230,8 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
    ...reviews.map((one,index)=>({n:rows.length+index+1,url:one.url,kind:'viewer_review',access:one.access,chars:one.text.length}))];
   const input=materialOf(true)||'(нет)';
   if(!answer)return {failed:'facts_unreadable',sources:listed,input:{extraction:input}};
-  const limit=count+1,facts=withoutPublicOpinion(cleanFacts(answer,limit)),aspects=cleanAspects(answer.aspects,!!sources.wiki,count,rows.length,reviews.length?'viewer_review':'publication');
+  const texts={wiki:wiki.text,meta:metadata.synopsis,...Object.fromEntries([...rows,...pages,...reviews].map((one,index)=>[index+1,one.text]))};
+  const limit=count+1,checked=verifyFacts(answer,{texts,reviews:proof}),facts=withoutPublicOpinion(cleanFacts(checked,limit)),aspects=cleanAspects(checked.aspects,!!sources.wiki,count,rows.length,reviews.length?'viewer_review':'publication');
   return {facts,aspects,reviewed:hasReviewObservations(aspects,rows,raw,tmdb.titles),observedBy:observedBy(aspects),missing:missingAspects(aspects),read:sources,sources:listed,limit,input:{extraction:input}};
  };
  const predict=async found=>{
@@ -236,7 +239,9 @@ export async function computeArms(env,{film,profile,filmId,arms,now,fetchImpl=fe
   const {facts,aspects,read,limit,reviewed,...rest}=found,fingerprint=buildFingerprint(facts,read,metadata,limit);
   // no review was seen: the code, whatever the model says, marks the prediction as low confidence
   if(!reviewed)fingerprint.confidence='low';
-  const plot={setup:facts.setup,goals:facts.goals,events:facts.events,scenes:facts.scenes,ending:facts.ending,tone:facts.tone,aspects:Object.fromEntries(Object.entries(aspects).filter(([,one])=>one.text).map(([key,one])=>[key,one.text])),execution:fingerprint.execution,plotMechanics:fingerprint.plotMechanics,...(reviewed?{}:{reviewObservations:'нет'}),...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
+  const observations=Object.fromEntries(Object.entries({strengths:facts.strengths,risks:facts.risks}).filter(([,items])=>items.length));
+  // an observation whose source was not read is the model's memory and stays out
+  const plot={...predictionFacts(facts,fingerprint,read),...observations,aspects:Object.fromEntries(Object.entries(aspects).filter(([,one])=>one.status==='observed').map(([key,one])=>[key,one.text])),...(reviewed?{}:{reviewObservations:'нет'}),...(tmdb.blackAndWhite?{color:'чёрно-белый'}:{})};
   const part=JSON.stringify(plot);
   const answer=await ask(env,now,alive,[{role:'system',content:ARM_PREDICT_SYSTEM},{role:'user',content:inputPrefix.prediction+part}],candidate=>Number.isFinite(Number(candidate.predictedRating)),1800,patient,serial);
   const input={...rest.input,prediction:part};
