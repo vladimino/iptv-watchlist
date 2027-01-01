@@ -19,8 +19,18 @@ export function segmentsOf(members){
 }
 // The conditions about one unwatched Film: all of them must hold for the SAME Film.
 const UNWATCHED_CONDITIONS={programme:(member,value)=>value==='any'?member.programme!==null:member.programme===value,watchlist:(member,value)=>member.watchlist===value,release:(member,value)=>member.release===value};
+const unwatchedMatches=(members,conditions)=>members.filter(member=>member.watched===false&&Object.entries(conditions).every(([key,value])=>UNWATCHED_CONDITIONS[key](member,value)));
 export function hasUnwatchedMatch(members,conditions){
- return members.some(member=>member.watched===false&&Object.entries(conditions).every(([key,value])=>UNWATCHED_CONDITIONS[key](member,value)));
+ return unwatchedMatches(members,conditions).length>0;
+}
+export const countUnwatchedMatches=(members,conditions)=>unwatchedMatches(members,conditions).length;
+// The unwatched Films of one list that are in the archive, shown soon and in the Watchlist; one Film may be in several. null is "not known", never 0:
+// a watched mark that is not read makes all three unknown, an unread programme the first two, an unread Watchlist mark the third.
+export function unwatchedCounts(members,{programmeRead=true}={}){
+ if(members.some(member=>member.watched===null))return {archive:null,soon:null,watchlist:null};
+ const count=conditions=>countUnwatchedMatches(members,conditions);
+ return {archive:programmeRead?count({programme:'archive'}):null,soon:programmeRead?count({programme:'soon'}):null,
+  watchlist:members.some(member=>!member.watched&&member.watchlist===null)?null:count({watchlist:true})};
 }
 // The progress conditions of the overview. They compare exact counts, never the floored percent. An empty collection matches none.
 export const PROGRESS_FILTERS={

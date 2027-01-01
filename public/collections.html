@@ -27,7 +27,6 @@
         <div class="lists-shows" role="group" aria-label="Показы"><span class="f-label">Показы</span><div class="f-seg"><button type="button" data-shows="" aria-pressed="true">Все</button><button type="button" data-shows="archive" aria-pressed="false">Есть в архиве</button><button type="button" data-shows="soon" aria-pressed="false">Скоро</button></div></div>
         <div class="f-switches" role="group" aria-label="Фильмы списка">
           <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-watchlist"><span>Только Watchlist</span><i aria-hidden="true"></i></button>
-          <button type="button" class="f-switch" role="switch" aria-checked="false" id="lists-future"><span>Будущие релизы</span><i aria-hidden="true"></i></button>
         </div>
         <!--activity-feed-->
       </aside>
@@ -36,6 +35,7 @@
           <h1 id="lists-title">Списки</h1>
           <button type="button" class="lists-button is-primary" id="lists-create"><span aria-hidden="true">＋ </span>Новый список</button>
         </div>
+        <div class="lists-search" id="lists-search-panel"><label class="search-box"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="lists-search" type="search" placeholder="Название списка" aria-label="Найти список" maxlength="200" autocomplete="off" spellcheck="false" enterkeyhint="search"></label></div>
         <div class="lists-toolbar" id="lists-toolbar">
           <p class="lists-count" id="lists-count"></p>
           <label class="lists-sort"><span class="visually-hidden">Сортировка</span><select id="lists-sort">
@@ -48,6 +48,11 @@
         </div>
         <p class="lists-status" id="lists-status" role="status">Загружаем…</p>
         <ul class="lists-grid" id="lists-grid"></ul>
+        <div class="lists-empty" id="lists-none" hidden>
+          <h2>Ничего не найдено</h2>
+          <p>Списков с таким названием нет среди выбранных.</p>
+          <button type="button" class="lists-button" id="lists-clear">Очистить поиск</button>
+        </div>
         <div class="lists-empty" id="lists-empty" hidden>
           <h2>Списков пока нет</h2>
           <p>Собери первый и следи, сколько в нём уже посмотрено.</p>

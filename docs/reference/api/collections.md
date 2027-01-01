@@ -8,7 +8,7 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 
 | Request | Answer |
 | --- | --- |
-| `GET /api/collections` | every collection with progress, `segments` and `sourceCount`; query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
+| `GET /api/collections` | every collection with progress, `segments`, `sourceCount`, `unwatched` (`archive`, `soon`, `watchlist`: unwatched Films of each kind, overlapping; `null` = not read, never 0) and, under `programme`, `watchlist` or `release`, `matching` (unwatched Films holding all of them at once); query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
 | `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/exclusions?detail=1&q=&offset=&limit=` | one page (20, `limit` ≤200) of exclusions by Film title, a row per global or per-list exclusion: `filmId`, `title`, `year`, `removed`, `scope` (`global` or `list`), `collectionId`, `name`, `memberOf[]` (lists with a recommendation or manual addition), `hiddenIn[]` (lists with their own exclusion); plus `next` (offset or `null`), `lists[]` and `counts`. `q` matches the shown or original title over all exclusions |
@@ -58,12 +58,14 @@ Every command is a set-state or keyed by an id, so a repeated call repeats nothi
 `/collections` ([`public/collections.js`](../../../public/collections.js)) is the only browser client of the overview. A card links to `/collections/<collectionId>`, the address of the collection page.
 
 - Ring: gray at 0, red below 25%, yellow from 25%, blue when the remainder is below the «почти завершены» limit ([owner setting](#limits)), green only when every member is watched. The colour compares exact counts; the number is the floored percent. Unreadable Personal facts show «—».
-- Bar: watched, released and unwatched, future, unknown release date. Unknown is its own part, never counted as released or future.
-- Sidebar: «Все», «Больше 50%», «Почти завершены», «Осталось мало» (fewer than N films left), «Завершены»; «Показы» (all, archive, soon), «Только Watchlist», «Будущие релизы». The last three must hold for one unwatched Film. Both remainder views include completed collections and never an empty one.
+- Bar: watched, released and unwatched, future, unknown release date. Unknown is its own part, never counted as released or future. The future part (its legend label and segment) opens the list page with `watched=no&release=unreleased`.
+- Counters under the legend: unwatched «В архиве N», «Скоро N», «Watchlist N», each opening the list page with `watched=no` and `programme=archive`, `programme=soon` or `watchlist=1`. A zero or unread count is not shown; a line above the cards says when the programme or the Watchlist was not read (or read only partly). One set of reads answers all cards.
+- Sidebar: «Все», «Больше 50%», «Почти завершены», «Осталось мало» (fewer than N films left), «Завершены»; «Показы» (all, archive, soon), «Только Watchlist». The last two must hold for one unwatched Film; while either is on, each card shows the number of such Films and «Открыть», which opens the list page with `watched=no` and the same conditions. Progress and the bar do not change. Opening the list page this way does not change its remembered filters. Both remainder views include completed collections and never an empty one.
 - Layout: the heading with «＋ Новый список», then the number of shown lists and the sorting above the cards. With no list at all and no filter, a card offering to create the first one replaces the toolbar and the header button.
+- Search by a part of the name (case and ё/е aside), over the answered lists with no new read; the count and the empty state follow it. It is in the address (`q`) and is not remembered; «Сбросить» leaves it, as on «Люди», and it has its own clear.
 - Sorting: name, progress and remainder, each progress and remainder direction.
 - Filters and sorting are in the address and remembered in the browser (`iptv.filters.lists`). The limits are not: see below.
-- Create, rename and delete; delete asks first. A repeated submit of one «Новый список» dialog sends the same id.
+- Create, rename and delete (icon buttons «Переименовать» and «Удалить»); delete asks first. A repeated submit of one «Новый список» dialog sends the same id.
 - A filter that cannot be answered is shown as unavailable with a retry, never as an empty list. Under «Показы», a partly read programme (`sources.programme` `incomplete`) is said to make the result possibly incomplete, empty or not.
 - Closing a dialog while its command is on the way still reads the list again.
 
