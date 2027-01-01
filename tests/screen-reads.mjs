@@ -20,7 +20,7 @@ function payload(path){
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-function page(start,{fail=()=>false,retryAfter=null}={}){
+function page(start,{fail=()=>false,retryAfter=null,saved=null}={}){
  const listeners={document:new Map(),window:new Map()},add=(map,type,fn)=>map.set(type,[...map.get(type)||[],fn]);
  const nodes=new Map();
  const el=selector=>{
@@ -45,7 +45,10 @@ function page(start,{fail=()=>false,retryAfter=null}={}){
    return new Promise(resolve=>pending.push(()=>{const failed=fail(path);resolve({ok:!failed,status:failed?503:200,headers:{get(name){return failed&&name==='Retry-After'?retryAfter:null;}},json:async()=>failed?{}:payload(path)});}));
   },
  });
- vm.runInContext(source,context);
+ // The remembered filters of the programme page (AIR-1204), as a browser that has them.
+ const store=new Map(saved?[['iptv.filters.main',saved]]:[]);
+ context.localStorage={getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value),removeItem:key=>store.delete(key)};
+ vm.runInContext(fs.readFileSync('public/filter-memory.js','utf8')+source,context);
  const run=code=>vm.runInContext(code,context);
  const settle=async()=>{for(let i=0;i<60;i++){for(const finish of pending.splice(0))finish();await tick();}};
  // What was asked since the last look, as the three large reads plus whether the footer was read.
@@ -53,6 +56,7 @@ function page(start,{fail=()=>false,retryAfter=null}={}){
  const asked=()=>{const fresh=calls.slice(seen);seen=calls.length;return {reads:fresh.filter(path=>READS.includes(path)),footer:fresh.includes(FOOTER)};};
  return {
   run,el,asked,location,settle,
+  saved:()=>store.get('iptv.filters.main')??null,
   async timer(ms){for(const timer of timers.filter(t=>t.ms===ms&&!t.done)){timer.done=true;timer.fn();}await settle();},
   async open(){const done=run('init()');await settle();await done;await settle();},
   // The dwell of a deep page and the pause before the footer.
@@ -70,7 +74,7 @@ function page(start,{fail=()=>false,retryAfter=null}={}){
 for(const [name,url,open,focus,hidden] of [
  ['Home','/',READS,READS,false],
  ['Film','/film/abc',READS,[],false],
- ['«Фильмы»','/films',READS,[],true],
+ ['«Фильмы»','/films',[],[],true],
  ['Person','/person/p1',[],[],true],
  ['«Люди»','/people',[],[],true],
  ['«Программа»','/guide',[],[],true],
@@ -94,6 +98,7 @@ for(const [name,url,leave] of [
  ['Person','/person/p1','showHome(homeTarget())'],
  ['«Люди»','/people','showHome(homeTarget())'],
  ['Collection','/collections/c1','showHome(homeTarget())'],
+ ['«Фильмы»','/films','showHome(homeTarget())'],
 ]){
  const target=url.includes('return=')?url:url+'?return=%2F%3Fgenre%3D%25D0%2594';
  const p=page(target);
@@ -137,6 +142,20 @@ for(const [name,url,leave] of [
  assert.equal(new URL(new URL(p.location.href).searchParams.get('return'),p.location.href).searchParams.get('genre'),'Д','the return target keeps its filter');
  await p.focus();
  assert.deepEqual(p.asked().reads,[],'and does not refresh them');
+}
+
+// The return address of these screens names no filter: the Film page reached from them takes the remembered ones and does not overwrite them.
+for(const url of ['/guide','/person/p1','/people','/collections/c1','/events','/films']){
+ const p=page(url,{saved:'genre=%D0%94'});
+ await p.open();
+ await p.act("openFilm('abc')");
+ await p.wait();
+ assert.equal(p.run('[...state.genres].join()'),'Д',`${url} → Film: the remembered filter`);
+ await p.act('render()');
+ assert.equal(p.saved(),'genre=%D0%94',`${url} → Film: and it stays remembered`);
+ await p.act("showHome('/')");
+ assert.equal(new URL(p.location.href).searchParams.get('genre'),'Д',`${url} → Film → Home`);
+ assert.equal(p.saved(),'genre=%D0%94');
 }
 
 // A failed first read of a Film page is retried; what was read is not read again.

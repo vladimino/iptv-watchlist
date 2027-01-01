@@ -390,12 +390,12 @@ function markNav(){
  const badge=$('#connection-badge');if(badge)badge.hidden=!filmScreen&&pageReads()!=='live';
  if(typeof pageStarted!=='undefined'&&pageStarted)Promise.resolve().then(syncScreenReads);
 }
-// AIR-1321: what the shown screen needs of the programme, the view and the Finds. `live`: Home, read and kept fresh. `once`: a Film page and «Фильмы»
-// (its heading shows the programme's dates), read and not refreshed. `none`: Person, «Люди», «Программа», a collection and «События» show nothing of them.
+// AIR-1321: what the shown screen needs of the programme, the view and the Finds. `live`: Home, read and kept fresh. `once`: a Film page, read and not
+// refreshed. `none`: «Фильмы», Person, «Люди», «Программа», a collection and «События» show nothing of them.
 function pageReads(){
  if(filmScreen)return 'once';
  if(personScreen||eventsScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen)return 'none';
- return currentPathname()==='/films'?'once':'live';
+ return currentPathname()==='/films'?'none':'live';
 }
 // AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
 function syncPageTitle(path){
@@ -3196,8 +3196,11 @@ function render(){
   renderShortlist(visible,valid);
   resultsView={visible:visible.length,valid};
   const filterKey=filterStateKey(state);
-  if(catalogFilterKey!==null&&catalogFilterKey!==filterKey)loadCatalog();
-  if(enrichmentFilterKey!==null&&enrichmentFilterKey!==filterKey)loadEnrichment();
+  // AIR-1321: a screen that shows nothing of them does not read them again for a restored filter; Home does when it is painted.
+  if(typeof pageReads!=='function'||pageReads()!=='none'){
+   if(catalogFilterKey!==null&&catalogFilterKey!==filterKey)loadCatalog();
+   if(enrichmentFilterKey!==null&&enrichmentFilterKey!==filterKey)loadEnrichment();
+  }
   renderFinds();
   armSoonTick();
   // A rating-based filter restored before the ratings arrive is not an empty result: say they are loading (AIR-585).
@@ -3471,7 +3474,7 @@ async function finishProgrammeUi(){
  // AIR-1321: a Film page reached from a screen that skipped the programme takes the filters of its return target, which its sidebar writes back,
  // and is repainted in place: opening it again would move its scroll and focus.
  if(openingFilm&&programmeSkipped&&filmScreen){
-  restoreUrl(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search)));
+  restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
   filmFiltersAtOpen=filterStateKey(state);renderFilmShell();
  }
  else if(openingFilm)applyFilmScreen(openingFilm);
