@@ -30,14 +30,21 @@ const DENIALS_SQL=nowIso=>`SELECT i.canonical_film_id AS film_id, i.mode AS mode
 // A scalar of the stored basis (generated_with, else observed_baseline) that differs from the Film's current material value. An unknown value on either side is not a change (B1); credits and title need a holder proof and are not judged here.
 // One pass over the predicted Films: a row per differing scalar (a NULL stored digest compares as unknown).
 const STORED_DIGEST=`CASE f.field ${['year','runtime','synopsis','genres'].map(name=>`WHEN '${name}' THEN b.${name}_digest`).join(' ')} END`;
-const MATERIAL_SQL=`SELECT p.film_id AS film_id, p.version_id AS version_id, f.field AS field, ${STORED_DIGEST} AS stored, f.value_digest AS current FROM film_prediction_pointer p CROSS JOIN film_prediction_basis b ON b.id=(SELECT b2.id FROM film_prediction_basis b2 WHERE b2.film_id=p.film_id AND b2.version_id=p.version_id ORDER BY CASE b2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1) CROSS JOIN film_metadata_field f ON f.film_id=p.film_id AND f.field IN ('year','runtime','synopsis','genres') WHERE p.state='present' AND b.basis_version=1 AND ${STORED_DIGEST}<>f.value_digest`;
+export const MATERIAL_SQL=`SELECT p.film_id AS film_id, p.version_id AS version_id, f.field AS field, ${STORED_DIGEST} AS stored, f.value_digest AS current FROM film_prediction_pointer p CROSS JOIN film_prediction_basis b ON b.id=(SELECT b2.id FROM film_prediction_basis b2 WHERE b2.film_id=p.film_id AND b2.version_id=p.version_id ORDER BY CASE b2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1) CROSS JOIN film_metadata_field f ON f.film_id=p.film_id AND f.field IN ('year','runtime','synopsis','genres') WHERE p.state='present' AND b.basis_version=1 AND ${STORED_DIGEST}<>f.value_digest`;
 
-// AIR-1313: page reads keep the outcome of the pass over every predicted Film for a short time in the ISOLATE (owner decision: a prediction may be hidden up to a minute after a material change).
-// Only a finished result is kept, never a pending read: one request must not wait on another request's I/O. A failed pass is not kept. The revision and the denials are always read.
+// AIR-1313 (ADR 0336): from schema 128 the triggers of migration 0128 keep the differing scalars in `film_stale_prediction_input` (the same rows as MATERIAL_SQL), so every reader reads them and nothing is
+// reused across requests. The synopsis excusal is computed at read.
+export const STALE_SQL='SELECT film_id,version_id,field,stored_digest AS stored,current_digest AS current FROM film_stale_prediction_input';
+const staleInstalled=db=>readSchemaFact(db,'film_stale_prediction_input',async()=>(await rowsOf(db)("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_stale_prediction_input'")).length>0);
+
+// FALLBACK before migration 0128: the pass over every predicted Film, with the reuse of a finished result for a short time in the ISOLATE on page reads (owner decision: a prediction may be hidden up to a
+// minute after a material change). Only a finished result is kept, never a pending read: one request must not wait on another request's I/O. A failed pass is not kept.
+// RETIREMENT: once 0128 is applied and accepted on production (the version never goes back), remove MATERIAL_SQL, STORED_DIGEST, this memo, MATERIAL_READ_TTL_MS, `materialTtlMs`, the `MATERIAL_READ`
+// flag of src/enrichment.js and the probe.
 export const MATERIAL_READ_TTL_MS=60000;
 const materialMemo=new WeakMap();
-async function materiallyStaleVersions(rows){
- const differing=await rows(MATERIAL_SQL);
+async function materiallyStaleVersions(rows,sql){
+ const differing=await rows(sql);
  const synopsis=differing.filter(row=>row.field==='synopsis');
  const excused=synopsis.length?await synopsisLanguageOnlyMany(rows,synopsis.map(row=>({filmId:row.film_id,storedDigest:row.stored,currentDigest:row.current}))):[];
  return new Map(differing.filter(row=>row.field!=='synopsis').concat(synopsis.filter((row,at)=>!excused[at])).map(row=>[row.film_id,row.version_id]));
@@ -50,7 +57,11 @@ export async function canonicalRecoveryProvider(db,{nowMs=Date.now(),materialTtl
  for(const row of await rows(DENIALS_SQL(new Date(nowMs).toISOString())))denied.set(row.film_id,row);
  const binding=db?.[Symbol.for('iptv.d1.binding')]??db,kept=materialTtlMs>0?materialMemo.get(binding):null;
  let stale=kept&&nowMs>=kept.at&&nowMs-kept.at<materialTtlMs?kept.stale:null;
- if(!stale){stale=await materiallyStaleVersions(rows);if(materialTtlMs>0)materialMemo.set(binding,{at:nowMs,stale});}
+ // a kept fallback result is used before the probe, so an isolate asks about the schema at most once a minute before the apply
+ if(!stale){
+  if(await staleInstalled(db))stale=await materiallyStaleVersions(rows,STALE_SQL);
+  else{stale=await materiallyStaleVersions(rows,MATERIAL_SQL);if(materialTtlMs>0)materialMemo.set(binding,{at:nowMs,stale});}
+ }
  const observed={coverage:'canonical',ready:true,revision};
  return Object.freeze({...observed,size:denied.size,
   deniesPrediction:({filmId,versionId})=>denied.get(filmId)?.version_id===versionId,
@@ -169,7 +180,7 @@ export async function createFilmRuntime(env,{contracts,presentation,rule,verdict
  const db=env?.DB;
  if(!db||typeof db.prepare!=='function')throw new FilmRuntimeError('d1_binding_required');
  const repository=createFilmPredictionRepository(db),openedAt=now();
- // AIR-946: the recovery facts cost a pass over every predicted Film (MATERIAL_SQL) and only the compatibility verdict of `start` and `submit` reads them, so manifest, heartbeat, hold, complete and the dry run of a submit do not load them.
+ // AIR-946: the recovery facts cost a read of the material-change rows (before 0128 a pass over every predicted Film) and only the compatibility verdict of `start` and `submit` reads them, so manifest, heartbeat, hold, complete and the dry run of a submit do not load them.
  // They are loaded BEFORE the runner method, never inside the verdict: an unreadable recovery fails the call as before instead of reading as an unknown verdict.
  let facts=null;
  const loadRecovery=async()=>facts??=await canonicalRecoveryProvider(db,{nowMs:openedAt});

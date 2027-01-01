@@ -2133,7 +2133,11 @@ export const FILES={
  "hourly-tick-handoff.mjs": {
   "suite": "core"
  },
- "prediction-material-read-cache.mjs": {
+"film-stale-prediction-input.mjs": {
+  "suite": "core",
+  "note": "AIR-1313 / ADR 0336. Numbered 0128: the trigger-kept table equals the computed material-change comparison after the real writers, negative cases, migration refusals and fill, same reader answer with and without the table. Assignment is not an apply GO."
+ },
+  "prediction-material-read-cache.mjs": {
   "suite": "core"
  },
  "prediction-rated-examples.mjs": {
