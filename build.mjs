@@ -42,6 +42,7 @@ assets['/events-feed.js']={body:'(()=>{\n'+sharedDeclarations(fs.readFileSync('p
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
 assets['/card-about.js']={body:fs.readFileSync('public/card-about.js','utf8'),type:'text/javascript'};
 assets['/collection-page.js']={body:fs.readFileSync('public/collection-page.js','utf8'),type:'text/javascript'};
+assets['/collection-picker.js']={body:fs.readFileSync('public/collection-picker.js','utf8'),type:'text/javascript'};
 assets['/collection-page.css']={body:fs.readFileSync('public/collection-page.css','utf8'),type:'text/css'};
 assets['/guide-page.js']={body:fs.readFileSync('public/guide-page.js','utf8'),type:'text/javascript'};
 assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),type:'text/css'};
@@ -869,7 +870,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
   'const {MATCH_KEY}=CollectionsImport;\nconst {CollectionsError,MEMBERSHIP_ROW_MAX,OPEN_ITEM_SQL,survivorsOf}=CollectionsStore;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {filmsByTmdb,readExclusionPage,readUnsettled}=CollectionsAdmin;\n'+
-  'const {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
+  'const {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readStanding,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
   'const {listCollections,readCollection,readSelection,titlesOf}=CollectionsRead;\nconst {readCollectionLimits}=OwnerSettings;\nconst {dismissImportItem,importReport,matchImportItem,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+

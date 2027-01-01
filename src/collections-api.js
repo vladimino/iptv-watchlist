@@ -1,7 +1,7 @@
 // ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
 import {database,one} from './film-person-authority.js';
 import {readCollectionLimits} from './owner-settings.js';
-import {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
+import {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readStanding,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection,readSelection,titlesOf} from './collections-read.js';
 import {dismissImportItem,importReport,matchImportItem,runImportRun,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
@@ -58,6 +58,7 @@ export const titles=(env,filmIds)=>titlesOf(env,filmIds);
 // AIR-1263: the Film page's memberships and the main page's collection filter.
 export const readFilm=(env,{filmId}={})=>readFilmMemberships(env,{filmId});
 export const readSelected=(env,{collectionIds,facet}={})=>readSelection(env,{collectionIds,facet});
+export const readStandingOf=(env,{collectionId,filmIds}={})=>readStanding(env,{collectionId,filmIds});
 export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
 // The Admin section «Списки» (AIR-1264).
 export const readBoard=(env,{q,offset,limit}={})=>readExclusionPage(env,{q,offset:numberOr(offset,0),limit:numberOr(limit,undefined)});

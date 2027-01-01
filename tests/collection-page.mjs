@@ -66,6 +66,31 @@ exec(file, "UPDATE started_authority SET mode='r2',generation=2 WHERE id=1;");
 await assert.rejects(read({started: true}), error => error.code === 'collections_filter_unavailable', 'an unread mark store is refused, not «nothing started»');
 assert.equal(JSON.stringify(['film_anticipation', 'started_mark', 'personal_fact', 'collection_recommendation'].map(table => sql(file, `SELECT * FROM ${table}`))), before, 'reads write nothing');
 
+// ---- the order by my own rating: the whole filtered list before the page; unrated last both ways; ties by title, then id (AIR-1262) ----
+{
+ exec(file, film('d', 2002, ['Драма'], '1004') + film('e', 2003, ['Драма'], '1005') + ratedFactSql('film:d', 2) + ratedFactSql('film:e', 2));
+ await C.createCollection(env, {id: 'collection:2', name: 'Rated', at: AT});
+ for (const id of ['a', 'b', 'c', 'd', 'e']) await C.addRecommendation(env, {collectionId: 'collection:2', filmId: 'film:' + id, sourceKey: 's1', at: AT});
+ const ordered = async (direction, extra = {}) => (await readCollection(env, {id: 'collection:2', sort: 'rating', direction, ...extra}, deps)).items.map(item => item.filmId.slice(5)).join('');
+ assert.equal(await ordered('asc'), 'deabc', 'worst first, equal marks by title, unrated last: a forecast is not a rating');
+ assert.equal(await ordered('desc'), 'adebc');
+ assert.equal(await ordered('desc', {offset: 1, limit: 2}), 'de', 'ordered before the page is cut');
+ assert.equal(await ordered('asc', {filters: {genre: 'Драма'}}), 'dea');
+ // Personal facts that are not read are not «no rating»: the order is refused, the title order still answers.
+ const blind = {DB: d1Standin(file, {rewrite: text => /personal_fact/.test(text) ? text.replaceAll('personal_fact', 'personal_fact_absent') : text})};
+ await assert.rejects(readCollection(blind, {id: 'collection:2', sort: 'rating'}, deps), error => error.code === 'collections_filter_unavailable');
+ assert.equal((await readCollection(blind, {id: 'collection:2'}, deps)).total, 5);
+
+ // The picker's standing read: one set read, stored flags, unknown ids left out, nothing written.
+ await C.addManual(env, {collectionId: 'collection:2', filmId: 'film:a', origin: 'site'});
+ await C.excludeLocal(env, {collectionId: 'collection:2', filmId: 'film:b', origin: 'site'});
+ await C.excludeGlobal(env, {filmId: 'film:c', origin: 'site'});
+ const {films} = await C.readStanding(env, {collectionId: 'collection:2', filmIds: ['film:a', 'film:b', 'film:c', 'film:d', 'film:none']});
+ assert.deepEqual(films.map(item => [item.filmId.slice(5), ...['local', 'global', 'manual', 'recommended'].filter(key => item[key])]),
+  [['a', 'manual', 'recommended'], ['b', 'local', 'recommended'], ['c', 'global', 'recommended'], ['d', 'recommended']]);
+ await assert.rejects(C.readStanding(env, {collectionId: 'collection:2', filmIds: Array.from({length: 51}, () => 'film:a')}), error => error.code === 'collection_invalid');
+}
+
 // The names of a query: typed, and an unknown choice is refused.
 assert.deepEqual(collectionFilters({started: 'true', anticipated: true, prediction: '4', rating: 'low', country: 'FR', year: '2001'}, PAGE_FILTERS),
   {year: 2001, started: true, anticipated: true, rating: 'low', prediction: '4', country: 'FR'});
@@ -90,7 +115,8 @@ assert.equal(Page.apiQuery(filters, 24, 24), 'watched=false&watchlist=true&sourc
 const count = (total, members, shown, filtered) => Page.countText({total, members}, shown, filtered).join(' · ');
 assert.equal(count(56, 56, 56, false), '56 фильмов');
 assert.equal(count(24, 56, 24, true), 'Найдено 24 из 56 фильмов');
-assert.equal(count(24, 56, 20, true), 'Найдено 24 из 56 фильмов · Показано 20 из 24 найденных');
+assert.equal(count(24, 56, 20, true), 'Найдено 24 из 56 фильмов', 'one line while nothing is on its way');
+assert.equal(Page.countText({total: 24, members: 56}, 20, true, true).join(' · '), 'Найдено 24 из 56 фильмов · Показано 20 из 24');
 assert.equal(count(1, 21, 1, true), 'Найдено 1 из 21 фильма');
 assert.match(count(0, 56, 0, true), /^Найдено 0 из 56 фильмов · Нет фильмов/);
 assert.equal(count(0, 0, 0, false), 'В списке пока нет фильмов.');
@@ -127,13 +153,76 @@ assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 3
   assert.deepEqual([drawn.options.watchlist, drawn.options.rating, drawn.data.rarity?.status, cardReads.length], [true, 4.5, 'rare', 2]);
 }
 
+// ---- a long list is read to its end without a button; a failed page keeps what is shown and is repeated only by «Повторить» ----
+{
+ const total = 450, all = Array.from({length: total}, (_, at) => ({filmId: 'film:' + at, title: 'F' + at, sources: [], manual: false, watched: false, watchlist: false, rating: null, programme: null}));
+ const asked = [], cardSizes = [], nodes = new Map(), handlers = {};
+ let fail = true, near = null, armed = false;
+ const node = () => ({dataset: {}, classList: {add() {}, remove() {}}, innerHTML: '', textContent: '', value: '', querySelector: () => node(), querySelectorAll: () => [], setAttribute() {}, focus() {}});
+ const part = selector => {if (!nodes.has(selector)) nodes.set(selector, node()); return nodes.get(selector);};
+ const ctx = vm.createContext({URLSearchParams, Intl, Date, Set, Map, setTimeout, clearTimeout, window: {scrollTo() {}},
+  PageTitle: {set() {}, of: x => x}, CatalogSearch: {GENRES: []}, FilterUI: {paintSwitch() {}, paintReset() {}}, Countries: {name: x => x},
+  ScrollTail: {create: ({onVisible}) => {near = onVisible; return {arm: (sentinel, on) => {armed = on;}, disconnect() {}};}},
+  fetch: async url => {
+   const query = new URL(url, SITE).searchParams;
+   if (url.startsWith('/api/guide/cards')) {cardSizes.push(query.getAll('film').length); return {status: 200, json: async () => ({films: Object.fromEntries(query.getAll('film').map(id => [id, {}]))})};}
+   const offset = Number(query.get('offset')), limit = Number(query.get('limit'));
+   asked.push(`${offset}+${limit}`);
+   if (offset === 400 && fail) {fail = false; return {status: 503, json: async () => ({})};}
+   return {status: 200, json: async () => ({collection: {name: 'N'}, items: all.slice(offset, offset + limit), total, members: total, next: offset + limit < total ? offset + limit : null, sources: {}})};
+  }});
+ const live = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8') + '\n;CollectionPage', ctx);
+ const root = {...node(), querySelector: part, addEventListener: (type, handler) => {handlers[type] = handler;}};
+ const status = () => part('[data-collection-part="status"]').textContent;
+ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+ live.show(root, {navigation: 'push', id: 'collection:1', url: new URL(SITE + '/collections/collection%3A1'), replace() {}, hooks: {card: () => ''}});
+ await settle();
+ assert.deepEqual([asked.join(), armed, status()], ['0+200', true, '450 фильмов.']);
+ assert.ok(cardSizes.length === 9 && cardSizes.every(size => size <= 24), 'the card reads keep their bound');
+ near(); near(); await settle();
+ assert.equal(asked.join(), '0+200,200+200', 'one page at a time');
+ near(); await settle();
+ assert.deepEqual([armed, status()], [false, '450 фильмов · Показано 400 из 450. Остальные фильмы не загрузились.']);
+ assert.equal(part('[data-collection-action="retry"]').hidden, false);
+ handlers.click({target: {closest: selector => selector === '[data-collection-action]' ? {dataset: {collectionAction: 'retry'}} : null}});
+ await settle();
+ assert.deepEqual([asked.at(-1), armed, status()], ['400+200', false, '450 фильмов.']);
+}
+
+// ---- the picker: the catalog's own title states, and a Film that cannot be added is never offered as one that can ----
+{
+ const ctx = vm.createContext({URLSearchParams, URL, Intl, ReturnHome: {filmPath: id => '/film/' + id}});
+ const Search = vm.runInContext(fs.readFileSync('public/catalog-search.js', 'utf8') + '\n;CatalogSearch', ctx);
+ const Picker = vm.runInContext(fs.readFileSync('public/collection-picker.js', 'utf8') + '\n;CollectionPicker', ctx);
+ const item = (id, over) => ({filmId: 'film:' + id, titleState: 'resolved', title: {value: 'Название ' + id, tier: 't', source: 's'}, originalTitle: 'Orig ' + id, year: 2000, poster: null, ...over});
+ const pages = [{items: [item('a'), item('b', {titleState: 'title_conflict', title: null}), item('c', {titleState: 'title_missing', title: null})], next: 'n'}, {items: [item('a'), item('d')], next: null}];
+ const urls = [];
+ const fetcher = async url => {urls.push(url); const page = pages[url.includes('cursor=') ? 1 : 0]; return {status: 200, json: async () => ({contract: 'film-search/1', ...page})};};
+ const first = await Search.lookup('x', {fetch: fetcher});
+ assert.equal(JSON.stringify(first.films.map(film => [film.title, film.note])), JSON.stringify([['Название a', ''], ['Название не согласовано', 'несколько вариантов владельца'], ['Orig c', 'оригинальное название']]));
+ assert.equal(first.next, 'n');
+ await Search.lookup('x', {fetch: fetcher, cursor: first.next});
+ assert.match(urls[1], /cursor=n/);
+ const row = standing => Picker.rowHTML(first.films[0], standing, false, false);
+ assert.match(row({}), /<strong>Название a<\/strong>[\s\S]*Нет в списке/);
+ assert.doesNotMatch(row({}), /object Object|disabled/);
+ assert.match(row(null), /disabled[\s\S]*не прочитан/);
+ assert.match(row(undefined), /disabled[\s\S]*Проверяем/);
+ assert.match(row({manual: true, recommended: true}), /disabled[\s\S]*добавлен мной/);
+ assert.match(row({recommended: true}), /внешней рекомендации[\s\S]*Добавить личную рекомендацию/);
+ assert.doesNotMatch(row({recommended: true}), /disabled/);
+ assert.match(row({local: true}), /disabled[\s\S]*Исключён из этого списка[\s\S]*data-pick-restore="restore"/);
+ assert.match(row({local: true, global: true}), /Исключён из всех списков[\s\S]*data-pick-restore="restore_global"/);
+ assert.doesNotMatch(row({removed: true, global: true}), /data-pick-restore/);
+}
+
 // ---- the document and the assets ----
 const bundle = await loadBundle();
 const get = path => bundle.worker.fetch(new Request(SITE + path), {}, {waitUntil() {}});
 const document = await get('/collections/collection%3A1');
 assert.equal(document.status, 200);
 assert.match(await document.text(), /id="collection-screen"/);
-for (const path of ['/collection-page.js', '/collection-page.css', '/card-about.js']) assert.equal((await get(path)).status, 200, path);
+for (const path of ['/collection-page.js', '/collection-picker.js', '/collection-page.css', '/card-about.js']) assert.equal((await get(path)).status, 200, path);
 
 // ---- the scenarios are a second document: a release that does not know `page=collection` never reads it ----
 {

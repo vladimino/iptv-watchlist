@@ -148,6 +148,8 @@ export async function readCollection(env,{id,filters={},sort='title',direction='
  const progress=progressOf(all);
  const personal=progress.state==='known'||!['watched','rated','rating'].some(key=>key in filters);
  if(Object.keys(filters).length)requireSources(filters,facts.sources,personal);
+ // The order by the owner's rating needs the Personal facts: an unread mark is not «no rating».
+ if(sort==='rating'&&all.some(member=>member.rated===null))throw fail('collections_filter_unavailable','personal');
  const matched={...filters,...(filters.genre!==undefined?{genre:genreKey(normalizeFilmSearchText(filters.genre))}:{})};
  const matching=all.filter(member=>Object.entries(matched).every(([key,value])=>MEMBER_FILTERS[key](member,value)));
  const items=sortMembers(matching,sort,direction).slice(offset,offset+limit);

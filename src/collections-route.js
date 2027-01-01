@@ -40,6 +40,7 @@ async function collectionsRoute(request,env,url){
   let parts;try{parts=rest.map(decodeURIComponent);}catch{return refuse('not_found',404);}
   const work=parts.length===1&&parts[0]==='selection'?()=>CollectionsApi.readSelected(env,{collectionIds:url.searchParams.getAll('collection'),facet:url.searchParams.get('facet')==='1'})
    :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)
+   :parts.length===1&&parts[0]==='standing'?()=>CollectionsApi.readStandingOf(env,{collectionId:query.collectionId,filmIds:url.searchParams.getAll('film')})
    :!parts.length?()=>CollectionsApi.readOverview(env,query,collectionsReadDeps())
    :parts.length===1&&parts[0]==='limits'?()=>CollectionsApi.readLimits(env)
    :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env,query):CollectionsApi.readExcluded(env,query)

@@ -69,7 +69,7 @@ function sorted(list,valueOf,direction){
  });
 }
 export const COLLECTION_SORTS={name:item=>item.name??null,progress:item=>item.progress.total?item.progress.watched/item.progress.total:0,remaining:item=>item.progress.total-item.progress.watched};
-export const MEMBER_SORTS={title:item=>item.title,year:item=>item.year,sources:item=>item.sources.length,added:item=>item.addedAt};
+export const MEMBER_SORTS={title:item=>item.title,year:item=>item.year,sources:item=>item.sources.length,added:item=>item.addedAt,rating:item=>item.rating};
 export const sortCollections=(list,sort,direction)=>sorted(list,COLLECTION_SORTS[sort],direction);
 export const sortMembers=(list,sort,direction)=>sorted(list.map(member=>({...member,name:member.title,id:member.filmId})),MEMBER_SORTS[sort],direction).map(({name,id,...member})=>member);
 
