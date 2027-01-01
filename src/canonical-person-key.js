@@ -87,7 +87,7 @@ export async function readPersonSchema(env){
 //    not, rejected or not). Two Persons holding native records of one key have no claim until a merge makes them one;
 //  - a bridge-only key (no record carries it) maps to the ONE Person that holds its trusted, non-conflicting rows; a rejected row takes no part.
 // A claim whose holder is unchanged is left alone (its revision stays that of its holder); only a changed or ambiguous mapping is deleted and re-derived.
-const nativeIdSql=(k,role)=>"CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_"+role+"/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:"+role+"/'||"+k+".value END";
+export const nativeIdSql=(k,role)=>"CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_"+role+"/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:"+role+"/'||"+k+".value END";
 export const nativeIdsSql=k=>"("+nativeIdSql(k,'actor')+","+nativeIdSql(k,'director')+")";
 // The holder of the key whose columns scheme and value are those of alias `k`; NULL when there is none or it is ambiguous.
 export const holderSql=k=>"(CASE WHEN EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") THEN (SELECT CASE WHEN COUNT(DISTINCT r.person_id)=1 THEN MIN(r.person_id) END FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") ELSE (SELECT CASE WHEN COUNT(DISTINCT e.person_id)=1 THEN MIN(e.person_id) END FROM person_record_external_id e WHERE e.scheme="+k+".scheme AND e.value="+k+".value AND e.trusted=1 AND e.conflicting=0) END)";
