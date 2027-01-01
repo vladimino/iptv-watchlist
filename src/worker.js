@@ -1053,7 +1053,7 @@ async function catalogAvailableRoute(env,request,options={}){
    let filmIds;
    try{filmIds=await CollectionsRead.selectedFilmIds(env,query.collectionFacet?(await CollectionsRead.readCollectionIds(env)):query.collections);}
    catch{return json({error:'The collection filter is not available right now',code:'collections_unavailable'},503);}
-   query.filmPredicate=andFilmPredicate(query.filmPredicate,{sql:'pe.film_id IN (SELECT value FROM json_each(?))',params:[JSON.stringify(filmIds)]});
+   query.filmPredicate=andFilmPredicate(query.filmPredicate,PublishedEpg.findsFilmIdsPredicate(filmIds));
   }
   if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(withFindsRules(emptyAvailableAnswer(pinnedRunId,true,now),query));
