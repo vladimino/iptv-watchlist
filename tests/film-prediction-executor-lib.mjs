@@ -6,7 +6,7 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,verifyFacts,parseAnswer,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
+import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,verifyFacts,usableFacts,parseAnswer,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {ARM_FACTS_SYSTEM,ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
@@ -465,6 +465,17 @@ function provenanceCases(){
  const shaped=verifyFacts({plotMechanics:['heist','wiki','robs the vault at night'],strengths:[{name:'wits',source:'1',citation:said},['pace','1, рецензия, the pacing never lets up'],['drive','1','The pacing never lets up','1'],'bare'],
   risks:{'конкретная слабая сторона':'slack','номер выдержки':1,'цитата':'the pacing never lets up'},aspects:{action:{text:'seen',source:1,quote:said},humor:{text:''}}},read);
  assert.deepEqual([shaped.plotMechanics,shaped.strengths,shaped.risks,shaped.aspects],[[['heist','wiki']],['wits','pace','drive'],['slack'],{action:['seen',1],humor:['',null]}]);
+ // no claim borrows the quote or the proof of another
+ const other='the pacing never lets up',made='nobody wrote this';
+ assert.deepEqual([['A unproven','1',made,'B proven','1',other],['1, '+made,'1, '+other],[{text:'x',source:1,quote:made,note:other}],[['x','1',made,other]],['1']].map(strengths=>verifyFacts({strengths},read).strengths),[[],[],[],[],[]]);
+ assert.deepEqual([['slow','1',made,'fast','1',other],{value:'slow',fast:['1',other]},{value:'slow',source:1,quote:made,note:other},{value:'slow',source:1,quote:[made,other]},{slow:['1',made],source:'2'}].map(entry=>value(entry,'pace')),Array(5).fill(null));
+ assert.deepEqual([value({value:'slow',source:1,quote:'1, '+other},'pace'),value({mixed:['1',said]},'protagonist_competence'),value({medium:['1',said]},'protagonist_competence')],[null,'mixed 1','medium 1'],'a quote key is read as it stands; a synonym may be the key');
+ // «unknown» or nothing for a whole field is an answer with nothing proven, not an unreadable one
+ for(const answer of [{setup:'y',execution:'unknown',strengths:'unknown',risks:'unknown',plotMechanics:'unknown',events:'unknown',aspects:'unknown'},{setup:'y'}]){
+  assert.ok(usableFacts(answer));const none=verifyFacts(answer,read),clean=cleanFacts(none);
+  assert.deepEqual([clean.execution,clean.plotMechanics,clean.strengths,clean.risks,clean.events,none.aspects],[{},[],[],[],[],undefined]);
+ }
+ assert.deepEqual([null,{},{answer:'no'},{execution:'strong',setup:'y'},{execution:'unknown'}].map(usableFacts),Array(5).fill(false));
  assert.deepEqual(verifyFacts({plotMechanics:['heist','siege'],strengths:['a plain strength','another one']},read).strengths,[]);
  assert.deepEqual(parseAnswer('x {"execution":{"pace":{"unknown","unknown"}},"setup":"a {b}"} y'),{execution:{pace:['unknown','unknown']},setup:'a {b}'});
  const japanese={original:'七人の侍',year:1954},page=(name,text,url='https://example.test/x')=>({url,name,text});

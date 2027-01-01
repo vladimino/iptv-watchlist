@@ -27,11 +27,11 @@ confidence — одно слово: low, medium или high.
 world_discovery — открытие мира: герои постепенно узнают, как устроен незнакомый мир или закрытая система и по каким правилам он живёт, и это движет действие (просто путешествие или поиск — это expedition_discovery);
 causal_mosaic — причинная мозаика: отдельные линии, эпизоды или времена, причинная связь между которыми проясняется по ходу и складывается в целое;
 hidden_design — скрытый замысел: за событиями стоит чей-то неизвестный героям план или устройство, и его раскрытие меняет смысл уже увиденного.
-Образец формы (слова в угловых скобках замени своими): "execution":{"pace":{"value":"fast","source":<номер>,"quote":"<дословная цитата>"},"stakes":"unknown"}, "plotMechanics":[{"name":"heist","source":"wiki","quote":"<дословная цитата>"}], "risks":[{"text":"<слабое место>","source":<номер>,"quote":"<дословная цитата>"}]. Всегда пиши именно эти имена: value, name, text, source, quote. Значение без объекта, список вместо объекта и слово «рецензия» внутри ответа не нужны.
+Образец формы (слова в угловых скобках замени своими): "execution":{"pace":{"value":"<значение>","source":<номер>,"quote":"<дословная цитата>"},"stakes":"unknown"}, "plotMechanics":[{"name":"<механика>","source":"<источник>","quote":"<дословная цитата>"}], "risks":[{"text":"<слабое место>","source":<номер>,"quote":"<дословная цитата>"}]. Всегда пиши именно эти имена: value, name, text, source, quote. Значение без объекта, список вместо объекта и слово «рецензия» внутри ответа не нужны.
 «source» — откуда это видно, строго одно из: номер выдержки (1, 2, …), "wiki" (статья Википедии), "meta" (synopsis в metadata фильма). «quote» — короткий (до двадцати слов) дословный кусок этого источника на языке источника, без перевода, пересказа и многоточий внутри; из заголовка выдержки не цитируй. Цитата проверяется программой: значение или пункт без дословной цитаты отбрасывается.
 Как фильм сделан (execution, strengths, risks) берётся только из выдержек с пометкой «рецензия». Статья Википедии, metadata и выдержки с пометкой «не рецензия» говорят лишь о событиях: по ним заполняй сюжет и plotMechanics, но не execution, strengths и risks.
 Ключи ${Object.keys(GENRE_DIMENSIONS).join(', ')} — жанровые (action — боевик, comedy — комедия, horror — ужасы, scifi — фантастика, adventure — приключения): пиши такой ключ, только если фильм этого жанра и есть факты; иначе пропусти ключ.
-Нет фактов — unknown.`;
+execution — всегда объект: «unknown» пиши только у отдельного ключа, а не вместо всего поля; список, в который писать нечего, — пустой массив [].`;
 
 export const PREDICT_SYSTEM=`Ты предсказываешь личную оценку фильма одним конкретным зрителем (шкала 0.5-5, шаг 0.5). Он этот фильм ещё не оценил.
 О вкусе: профиль, его инструкция (predictionInstruction), оценки других частей серии и, как слабый фон, оценки фильмов тех же жанров. О фильме: metadata и извлечённые факты. Не используй память о чьих-либо личных оценках этого фильма.
@@ -67,7 +67,9 @@ export function parseAnswer(text){
  for(const json of [body,body.replace(BRACED_LIST,'[$1]')])try{const value=JSON.parse(json);return value&&typeof value==='object'&&!Array.isArray(value)?value:null;}catch{}
  return null;
 }
-export const usableFacts=facts=>!!facts&&!!facts.execution&&typeof facts.execution==='object';
+// «unknown» or nothing in place of the whole execution field or of a list says that nothing was found, which is an answer; an object with none of the facts is not one
+const FACT_KEYS=['setup','goals','events','scenes','ending','tone','plotMechanics','strengths','risks'];
+export const usableFacts=facts=>!!facts&&(typeof facts.execution==='object'&&!!facts.execution||[undefined,'unknown'].includes(facts.execution)&&FACT_KEYS.some(key=>key in facts));
 
 // A quote is matched on normalised text: case, ё, accents typed as marks, quote marks, dashes, soft hyphens, zero-width characters, whitespace and the
 // punctuation around it do not count. A quote of a script written with spaces is whole words, three at least; in Chinese, Japanese and Thai, which are
@@ -87,57 +89,64 @@ function quoted(text,want){
 // source text is stored (ADR 0318 decision 5). The retelling (setup, goals, events, scenes, ending, tone, mood) is not quoted: the code only empties what
 // nothing read can stand behind, and the rest is bound by the prompt.
 // The asked shape of a claim is {value|name|text, source, quote}; the model also answers triples and other spellings. Only a form that says which part
-// is the claim, which the source and which the quote is read, and the quote is checked the same way whatever the form.
-const QUOTE_KEYS=['quote','citation','cit','цитата'],SOURCE_KEYS=['source','number','источник','номер выдержки'];
+// is the claim, which the source and which the quote is read: one source and one quote each, checked the same way whatever the form. A claim never
+// takes the quote of another, so anything that offers two of either, or carries a key nothing here knows, is dropped.
+const QUOTE_KEYS=['quote','citation','cit','цитата'],SOURCE_KEYS=['source','number','источник','номер выдержки'],TEXT_KEYS=['value','name','text','content','risk','strength','конкретная слабая сторона','конкретная сильная сторона'];
 const SOURCE='\\[?\\s*(\\d+|wiki|meta)\\s*\\]?(?:\\s*[,(]?\\s*(?:не )?рецензия\\)?)?',ONLY_SOURCE=new RegExp(`^\\s*${SOURCE}\\s*$`,'i'),PACKED=new RegExp(`^\\s*${SOURCE}\\s*,\\s*(.+)$`,'is'),MARK=/^\s*(?:не )?(?:рецензия)?\s*$/i;
 const isRecord=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
-// every source named in the parts with every quote in them; a string may pack both: "1, рецензия, quote"
-function pairsOf(parts){
- const sources=[],quotes=[];
+const isSource=text=>ONLY_SOURCE.test(text)||PACKED.test(text);
+const proofKey=key=>QUOTE_KEYS.includes(key)||SOURCE_KEYS.includes(key)||key==='рецензия';
+// The one [source, quote] of a claim, or null. `parts` may name a source, hold a quote or pack both ("1, рецензия, quote"); `quotes` come from a quote key and are read as they stand.
+function proofPair(parts,quotes=[]){
+ const sources=new Set(),said=new Map(),say=quote=>{if(!MARK.test(quote))said.set(verbatim(quote),quote);};
  for(const part of parts.flat()){
   const text=typeof part==='number'?String(part):typeof part==='string'?part:'',only=ONLY_SOURCE.exec(text),packed=!only&&PACKED.exec(text);
-  if(only)sources.push(only[1].toLowerCase());
-  else if(packed){sources.push(packed[1].toLowerCase());quotes.push(packed[2]);}
-  else if(!MARK.test(text))quotes.push(text);
+  if(only)sources.add(only[1].toLowerCase());
+  else if(packed){sources.add(packed[1].toLowerCase());say(packed[2]);}
+  else say(text);
  }
- return sources.flatMap(source=>quotes.map(quote=>[source,quote]));
+ for(const quote of quotes.flat())if(typeof quote==='string')say(quote);
+ return sources.size===1&&said.size===1?[...sources,...said.values()]:null;
 }
+const proofOfRecord=(entry,keys,parts=[])=>proofPair([...parts,...keys.filter(key=>!QUOTE_KEYS.includes(key)).map(key=>entry[key])],keys.filter(key=>QUOTE_KEYS.includes(key)).map(key=>entry[key]));
 // A strength, risk, mechanic or aspect: its text and the proof offered for it.
 function claimOf(entry){
- if(Array.isArray(entry))return {text:entry[0],pairs:pairsOf(entry.slice(1))};
- if(!isRecord(entry))return {text:entry,pairs:[]};
- const keys=Object.keys(entry),named=keys.filter(key=>!QUOTE_KEYS.includes(key)&&!SOURCE_KEYS.includes(key)&&key!=='рецензия');
- return {text:named.length===1?entry[named[0]]:undefined,pairs:pairsOf(keys.filter(key=>key!==named[0]).map(key=>entry[key]))};
+ if(Array.isArray(entry))return {text:entry[0],proof:proofPair(entry.slice(1))};
+ if(!isRecord(entry))return {text:entry,proof:null};
+ const named=Object.keys(entry).filter(key=>TEXT_KEYS.includes(key)),rest=Object.keys(entry).filter(key=>!TEXT_KEYS.includes(key));
+ return named.length===1&&rest.every(proofKey)?{text:entry[named[0]],proof:proofOfRecord(entry,rest)}:{text:undefined,proof:null};
 }
+const claimText=text=>typeof text==='string'&&!isSource(text);
 // A list of claims, also when the model answers the only claim without the list around it.
 function claimsOf(value){
- const single=isRecord(value)||Array.isArray(value)&&value.every(part=>typeof part!=='object')&&(ONLY_SOURCE.test(String(value[1]))||PACKED.test(String(value[1])));
- return (single?[value]:Array.isArray(value)?value:[]).map(claimOf).filter(claim=>typeof claim.text==='string');
+ const single=isRecord(value)||Array.isArray(value)&&value.every(part=>typeof part!=='object')&&!isSource(String(value[0]))&&isSource(String(value[1]));
+ return (single?[value]:Array.isArray(value)?value:[]).map(claimOf).filter(claim=>claimText(claim.text));
 }
 // An execution value with its proof: {value,…}, [value,…], or the value used as the key of its own proof ({"medium":["1","quote"]}). A bare word proves nothing.
-function executionClaim(entry,values){
- if(Array.isArray(entry))return {text:entry[0],pairs:pairsOf(entry.slice(1))};
- if(!isRecord(entry))return {pairs:[]};
- const keys=Object.keys(entry),named=keys.includes('value')?['value']:keys.filter(key=>values.includes(key)),rest=keys.filter(key=>key!==named[0]).map(key=>entry[key]);
- if(named.length!==1)return {pairs:[]};
- return named[0]==='value'?{text:entry.value,pairs:pairsOf(rest)}:{text:named[0],pairs:pairsOf([entry[named[0]],...rest])};
+function executionClaim(entry,key){
+ if(Array.isArray(entry))return {text:entry[0],proof:proofPair(entry.slice(1))};
+ if(!isRecord(entry))return {proof:null};
+ const permitted=word=>DIMENSIONS[key].includes(SYNONYMS[key]?.[word]??word),keys=Object.keys(entry),named=keys.includes('value')?['value']:keys.filter(permitted);
+ const rest=keys.filter(word=>word!==named[0]);
+ if(named.length!==1||!rest.every(word=>proofKey(word)||/^\d+$/.test(word)))return {proof:null};
+ return named[0]==='value'?{text:entry.value,proof:proofOfRecord(entry,rest)}:{text:named[0],proof:proofOfRecord(entry,rest,[entry[named[0]]])};
 }
 export function verifyFacts(answer,{texts,reviews}){
  const read=Object.fromEntries(Object.entries(texts).filter(([,text])=>text).map(([key,text])=>[key,verbatim(text)]));
  const proven=(source,quote)=>{const word=source==='wiki'||source==='meta',key=word?source:String(Number(source));return Object.hasOwn(read,key)&&quoted(read[key],verbatim(quote))?word?key:Number(key):null;};
- const proofOf=(pairs,allowed=()=>true)=>{for(const [source,quote] of pairs){const key=proven(source,quote);if(key!==null&&allowed(key))return key;}return null;};
- const judged=pairs=>proofOf(pairs,key=>reviews.has(key));
- const items=value=>claimsOf(value).filter(claim=>judged(claim.pairs)!==null).map(claim=>claim.text);
+ const proofOf=pair=>pair?proven(...pair):null;
+ const judged=pair=>{const key=proofOf(pair);return reviews.has(key)?key:null;};
+ const items=value=>claimsOf(value).filter(claim=>judged(claim.proof)!==null).map(claim=>claim.text);
  const execution={};
- for(const [key,values] of Object.entries(DIMENSIONS)){
-  const claim=executionClaim(answer.execution?.[key],values),proof=judged(claim.pairs);
-  if(proof!==null)execution[key]=[claim.text,proof];
+ for(const key of Object.keys(DIMENSIONS)){
+  const claim=executionClaim(answer.execution?.[key],key),proof=judged(claim.proof);
+  if(proof!==null&&claimText(claim.text))execution[key]=[claim.text,proof];
  }
- const plotMechanics=claimsOf(answer.plotMechanics).map(claim=>[claim.text,proofOf(claim.pairs)]).filter(([,proof])=>proof!==null);
+ const plotMechanics=claimsOf(answer.plotMechanics).map(claim=>[claim.text,proofOf(claim.proof)]).filter(([,proof])=>proof!==null);
  // with no article and no excerpt nothing tells the course of the Film; with no synopsis either nothing tells anything about it
  const told=Object.keys(read).some(key=>key!=='meta'),untold=told?{}:{events:[],scenes:[],ending:'',...(read.meta?{}:{setup:'',goals:'',tone:'',moodLabels:[]})};
- const aspects=answer.aspects&&Object.fromEntries(Object.entries(answer.aspects).map(([key,entry])=>{const claim=claimOf(entry);return [key,[claim.text,proofOf(claim.pairs)]];}));
- return {...answer,execution,plotMechanics,mechanicSources:{},strengths:items(answer.strengths),risks:items(answer.risks),...(aspects?{aspects}:{}),...untold};
+ const aspects=isRecord(answer.aspects)&&Object.fromEntries(Object.entries(answer.aspects).map(([key,entry])=>{const claim=claimOf(entry);return [key,claimText(claim.text)?[claim.text,proofOf(claim.proof)]:['',null]];}));
+ return {...answer,execution,plotMechanics,mechanicSources:{},strengths:items(answer.strengths),risks:items(answer.risks),aspects:aspects||undefined,...untold};
 }
 
 // ADR 0318 decision 5: only these fields of the model's answer are kept, each clipped (the whole stays far below the 24000 characters of the column).
