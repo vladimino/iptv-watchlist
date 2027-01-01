@@ -148,6 +148,23 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   assert.deepEqual(await names({filters: {programme: 'archive', watchlist: true}}), ['Noir']);
   assert.deepEqual(await names({filters: {programme: 'soon', watchlist: true}}), []);
   assert.deepEqual(await names({filters: {release: 'unreleased'}}, {...deps, ...release}), ['Noir']);
+  // The counters of a card are the unwatched Films of each kind; `matching` holds every condition for the same Film and is absent without one.
+  const noir = async (input, d = deps) => (await listCollections(env, input, d)).items.find(i => i.name === 'Noir');
+  assert.deepEqual([(await noir({})).unwatched, (await noir({})).matching], [{archive: 1, soon: 1, watchlist: 1}, undefined]);
+  const narrowed = await noir({filters: {programme: 'archive', watchlist: true}});
+  assert.deepEqual([narrowed.matching, narrowed.progress, narrowed.segments], [1, (await noir({})).progress, (await noir({})).segments]);
+  assert.deepEqual(overview.items[0].unwatched, {archive: 0, soon: 0, watchlist: 0}, 'watched Films are not counted');
+  assert.deepEqual(overview.items[1].unwatched, {archive: 0, soon: 0, watchlist: 0}, 'an empty collection');
+  assert.deepEqual((await noir({}, {...deps, readProgramme: async () => ({state: 'unavailable', marks: new Map()})})).unwatched, {archive: null, soon: null, watchlist: 1});
+  // The same statements answer two lists and twenty-two: nothing is read per card.
+  {
+    const statements = async () => { let n = 0; const counted = {...env, DB: {...env.DB, prepare: text => { n += 1; return env.DB.prepare(text); }}}; await listCollections(counted, {filters: {watchlist: true}}); return n; };
+    const few = await statements();
+    for (let at = 0; at < 20; at++) { await C.createCollection(env, {id: 'collection:n' + at, name: 'N' + at}); await add(env, 'b', 's1', 'collection:n' + at); }
+    assert.equal(await statements(), few);
+    console.log('overview statements:', few);
+    for (let at = 0; at < 20; at++) await C.deleteCollection(env, {id: 'collection:n' + at});
+  }
   // The connected reader: no stored fact is `unknown`, never released or unreleased; a stored date of the Film's own trusted TMDB id decides.
   assert.deepEqual([await names({filters: {release: 'unreleased'}}), await names({filters: {release: 'unknown'}})], [[], ['Noir']]);
   assert.deepEqual((await readCollection(env, {id: 'collection:1'}, deps)).segments, {watched: 1, released: 0, unreleased: 0, unknown: 2, unreadRelease: 0});
@@ -159,6 +176,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   // A Watchlist that cannot be read although its authority says it can is reported and refuses the filter.
   const broken = {...env, DB: {...env.DB, prepare: text => { if (text.includes('FROM watchlist_film')) throw new Error('boom'); return env.DB.prepare(text); }}};
   assert.equal((await listCollections(broken, {}, deps)).sources.watchlist, false);
+  assert.equal((await listCollections(broken, {}, deps)).items.find(i => i.name === 'Noir').unwatched.watchlist, null, 'unread is not zero');
   await assert.rejects(listCollections(broken, {filters: {watchlist: true}}, deps), code('collections_filter_unavailable'));
   const one = input => readCollection(env, {id: 'collection:1', ...input}, deps);
   const page = await one({filters: {watched: false}, sort: 'year', direction: 'desc', limit: 1});
@@ -181,6 +199,7 @@ const add = (env, film, sourceKey = 's1', collectionId = 'collection:1', at = T(
   await assert.rejects(readCollection(env, {id: 'collection:1', filters: {watched: false}}, deps), code('collections_filter_unavailable'));
   await assert.rejects(listCollections(env, {sort: 'progress'}, deps), code('collections_filter_unavailable'));
   assert.equal((await listCollections(env, {}, deps)).items.find(i => i.id === 'collection:2').progress.percent, 0);
+  assert.deepEqual((await listCollections(env, {}, deps)).items.find(i => i.id === 'collection:1').unwatched, {archive: null, soon: null, watchlist: null});
 }
 
 // ---- without the release store a release filter is refused, never answered empty ----

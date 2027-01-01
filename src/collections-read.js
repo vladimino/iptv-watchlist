@@ -11,7 +11,7 @@ import {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMark
 import {readCompletedAt} from './collection-events.js';
 import {readFilmReleaseStates,releaseReady} from './film-release.js';
 import {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers} from './collections-store.js';
-import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers} from './domain/collections.js';
+import {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,countUnwatchedMatches,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers,unwatchedCounts} from './domain/collections.js';
 
 export const PAGE_DEFAULT=50;
 export const PAGE_MAX=200;
@@ -105,7 +105,8 @@ export async function readSelection(env,{collectionIds=[]}={}){
  return {collections:rows.map(({id,name})=>({id,name})).sort((a,b)=>collator.compare(a.name,b.name)||(a.id<b.id?-1:1)),ids:[...films,...aliases.map(row=>ALIAS_PREFIX[row.scheme]+row.value)]};
 }
 
-// The overview: every collection with its live progress.
+// The overview: every collection with its live progress and the counts of its unwatched Films, all from the one set of facts read for the request.
+// `matching` is the number of unwatched Films that hold every same-Film condition asked for; it is absent without such a condition.
 export async function listCollections(env,{filters={},sort='name',direction='asc'}={},deps={}){
  request(filters,[...Object.keys(PROGRESS_FILTERS),...SAME_FILM],sort,COLLECTION_SORTS,direction);
  const rows=await listCollectionRows(env);
@@ -122,7 +123,8 @@ export async function listCollections(env,{filters={},sort='name',direction='asc
  const matching=all.filter(item=>Object.entries(filters).every(([key,value])=>SAME_FILM.includes(key)||PROGRESS_FILTERS[key](item.progress,value))
   &&(!Object.keys(conditions).length||hasUnwatchedMatch(item.members,conditions)));
  const done=await readCompletedAt(database(env),matching.filter(item=>item.progress.complete).map(item=>item.id));
- return {items:sortCollections(matching,sort,direction).map(({members:_,...item})=>({...item,completedAt:done.get(item.id)??null})),total:matching.length,sources:facts.sources};
+ const narrowed=Object.keys(conditions).length>0,programmeRead=facts.sources.programme!=='unavailable';
+ return {items:sortCollections(matching,sort,direction).map(({members:list,...item})=>({...item,unwatched:unwatchedCounts(list,{programmeRead}),...(narrowed?{matching:countUnwatchedMatches(list,conditions)}:{}),completedAt:done.get(item.id)??null})),total:matching.length,sources:facts.sources};
 }
 // One collection: progress over all active members, and one page of the filtered and sorted ones.
 export async function readCollection(env,{id,filters={},sort='title',direction='asc',offset=0,limit=PAGE_DEFAULT}={},deps={}){

@@ -17,7 +17,7 @@ assert.equal(Page.tone({state:'unavailable',total:3},5),'unknown');
 assert.equal(Page.serialize(Page.parse('')),'');
 assert.equal(Page.serialize(Page.parse('view=x&shows=y&nearPercent=40&fewCount=9&sort=year&watchlist=2')),'','an unreadable value is dropped');
 assert.equal(Page.apiQuery(Page.parse('')),'sort=name&direction=asc');
-assert.equal(Page.apiQuery(Page.parse('view=near&nearPercent=40&shows=soon&watchlist=1&future=1&sort=progress-desc'),{nearPercent:7,fewCount:3}),'remainingPercentBelow=7&programme=soon&watchlist=true&release=unreleased&sort=progress&direction=desc');
+assert.equal(Page.apiQuery(Page.parse('view=near&nearPercent=40&shows=soon&watchlist=1&future=1&sort=progress-desc'),{nearPercent:7,fewCount:3}),'remainingPercentBelow=7&programme=soon&watchlist=true&sort=progress&direction=desc');
 assert.equal(Page.apiQuery(Page.parse('view=few')),'remainingCountBelow=5&sort=name&direction=asc');
 assert.equal(Page.apiQuery(Page.parse('view=few'),{nearPercent:7,fewCount:3}),'remainingCountBelow=3&sort=name&direction=asc');
 assert.equal(Page.apiQuery(Page.parse('view=half')),'overHalf=true&sort=name&direction=asc');
@@ -35,8 +35,35 @@ assert.match(empty,/Пока нет фильмов/);assert.doesNotMatch(empty,/
 const blind=Page.card({...item,progress:{state:'unavailable',watched:null,total:3,percent:null,complete:null},segments:null},5);
 assert.match(blind,/прогресс недоступен/);assert.doesNotMatch(blind,/lists-bar|0%/);
 
+// ---- counters, future links and the matched count (AIR-1261 rework) ----
+const counted={...item,progress:known(1,9),segments:{watched:1,released:4,unreleased:2,unknown:2,unreadRelease:0},unwatched:{archive:3,soon:0,watchlist:null},matching:2};
+const withCounts=Page.card(counted,5,Page.parse('shows=archive&watchlist=1'));
+assert.match(withCounts,/href="\/collections\/collection%3Aa%20b\?watched=no&amp;programme=archive"[^>]*>.*?В архиве <b>3<\/b>/);
+assert.doesNotMatch(withCounts,/Скоро <b>|Watchlist <b>/,'a zero and an unknown count are not shown');
+assert.match(withCounts,/<a href="\/collections\/collection%3Aa%20b\?watched=no&amp;release=unreleased">Будущие: <b>2<\/b><\/a>/);
+assert.doesNotMatch(withCounts,/release=unknown|>Дата выхода неизвестна: <b>2<\/b><\/a>/,'an unknown date is no future release and no link');
+assert.match(withCounts,/Не смотрел, в архиве и в Watchlist: <b>2<\/b>/);
+assert.match(withCounts,/watched=no&amp;programme=archive&amp;watchlist=1" aria-label="Открыть/);
+assert.doesNotMatch(Page.card(counted,5),/lists-match/,'only under «Показы» or «Только Watchlist»');
+assert.match(Page.card({...counted,unwatched:{archive:0,soon:1,watchlist:4}},5),/programme=soon"[\s\S]*watched=no&amp;watchlist=1"/);
+const bars=card=>card.match(/<div class="lists-bar">.*?<\/ul>/)[0];
+assert.equal(bars(withCounts),bars(Page.card(counted,5)),'filters change neither bar nor legend');
+assert.match(withCounts,/data-rename title="Переименовать" aria-label="Переименовать «[^"]+»"><svg/);
+assert.match(withCounts,/data-delete title="Удалить" aria-label="Удалить «[^"]+»"><svg/);
+
+// ---- search: a part of the name, case and ё aside; in the address, not remembered; reset keeps it ----
+const named=['Лучшие фильмы 2025','Лучшие фильмы 2026','Нуар','Ёлки'].map(name=>({name}));
+const found=q=>Page.search(named,q).map(entry=>entry.name);
+assert.deepEqual(found(' лучшие ФИЛЬМЫ '),['Лучшие фильмы 2025','Лучшие фильмы 2026']);
+assert.deepEqual([found('елк'),found('xyz'),found('').length],[['Ёлки'],[],4]);
+assert.equal(Page.serialize(Page.parse('q=%D0%BD%D1%83%D0%B0%D1%80&future=1')),'q=%D0%BD%D1%83%D0%B0%D1%80');
+assert.equal(Page.apiQuery(Page.parse('q=x')),'sort=name&direction=asc','the search needs no read');
+const Memory=new Function(fs.readFileSync('public/filter-memory.js','utf8')+';return FilterMemory;')();
+assert.equal(Memory.pick('lists','q=x&view=half&future=1'),'view=half');
+assert.match(Page.statusText(Page.parse(''),{items:[item],sources:{programme:'unavailable',watchlist:false}}),/не прочитана.*Watchlist прочитан не полностью/);
+
 // ---- a filter that cannot be answered is said, not shown as an empty answer ----
-assert.match(Page.failureText(409,{error:'collections_filter_unavailable',message:'collections_filter_unavailable: release'}),/даты выхода.*не значит/);
+assert.match(Page.failureText(409,{error:'collections_filter_unavailable',message:'collections_filter_unavailable: release'}),/нужные данные.*не значит/);
 assert.match(Page.failureText(403,{error:'forbidden'}),/владельцу/);
 assert.match(Page.failureText(503,undefined),/недоступны/);
 
@@ -46,8 +73,8 @@ assert.match(Page.statusText(shows,partly([])),/может быть неполн
 assert.doesNotMatch(Page.statusText(shows,partly([])),/не подходит ни один/);
 assert.match(Page.statusText(shows,partly([item])),/^Программа передач прочитана не полностью/);
 assert.equal(Page.statusText(shows,{items:[],sources:{programme:'complete'}}),'Под выбранные фильтры не подходит ни один список.');
-assert.equal(Page.statusText(Page.parse(''),partly([item])),'','without a programme filter nothing depends on the programme');
-assert.equal(Page.statusText(Page.parse(''),partly([])),'','no lists at all is said by the empty card');
+assert.match(Page.statusText(Page.parse(''),partly([item])),/могут быть занижены\.$/,'the counters depend on the programme without a filter too');
+assert.equal(Page.statusText(Page.parse(''),{items:[],sources:{programme:'complete'}}),'','no lists at all is said by the empty card');
 assert.deepEqual([0,1,3,5,11,21,22,112].map(Page.countText),['','1 список','3 списка','5 списков','11 списков','21 список','22 списка','112 списков']);
 
 // ---- a dialog closed while its command is on the way still reads the list again ----
@@ -73,6 +100,8 @@ for(const ok of [true,false]){
 
 // ---- the limits are the owner's stored setting: none on the public page, no standing explanation, no browser copy ----
 const overview=fs.readFileSync('public/collections.html','utf8');
+assert.doesNotMatch(overview,/Будущие релизы|lists-future/);
+assert.match(overview,/id="lists-search" type="search"/);
 assert.doesNotMatch(overview,/near-percent|few-count|остаток меньше|непросмотренного/);
 assert.doesNotMatch(fs.readFileSync('public/filter-memory.js','utf8'),/nearPercent|fewCount/);
 
