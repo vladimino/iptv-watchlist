@@ -2,7 +2,7 @@
 
 [ADR 0334](../adr/0334-the-derived-person-name-is-stored-and-read-by-bulk-name-readers.md). Procedure, **not a GO**. Every step below that touches production needs its own owner operation approval.
 
-**Status: migration 0126 applied on 31 December 2026 (about 17:25 UTC, schema 126). Do not re-run step 2.** [Apply evidence](../evidence/d1-migration/air-1319-0126-apply-2026-12-31.md); Controller acceptance is not independently reviewed yet. No backfill has run: the dry run failed twice on D1 overload (31 December 2026).
+**Status: migration 0126 applied on 31 December 2026 (about 17:25 UTC, schema 126). Do not re-run step 2.** [Apply evidence](../evidence/d1-migration/air-1319-0126-apply-2026-12-31.md); Controller acceptance is not independently reviewed yet. Backfilled 31 December 2026 – 1 January 2027 and compared with no difference ([evidence](../evidence/d1-migration/air-1319-backfill-2027-01-01.md)).
 
 ## What is delivered
 
