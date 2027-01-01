@@ -4594,6 +4594,9 @@ function collectionHeadline(event,film){
   case 'created':return {title:`Создан список ${list}`};
   case 'renamed':return {title:`Список переименован в ${list}`,lines:[event.previousName?`Раньше: «${escapeHTML(event.previousName)}»`:'']};
   case 'deleted':return {title:`Удалён список ${list}`};
+  // AIR-1324: one Event for a change to a list of Films.
+  case 'batch':{const films=eventInt(event.count)?countRu(event.count,'фильм','фильма','фильмов'):'фильмы';
+   return {title:{add:`Добавлено в ${list}: ${films}`,remove:`Убрано из ${list}: ${films}`,restore:`Возвращено в ${list}: ${films}`,exclude_global:`Исключено из всех списков: ${films}`,restore_global:`Возвращено во все списки: ${films}`}[event.change]||`Список ${list}`};}
   case 'added':return {title:`Добавлен в ${list}: ${film}`};
   case 'excluded':return {title:`Убран из ${list}: ${film}`};
   case 'restored':return {title:`Возвращён в ${list}: ${film}`};
@@ -4677,7 +4680,7 @@ const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new M
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
-  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||'';return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
+  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||(event.kind==='batch'?{add:'добавлены фильмы',remove:'убраны фильмы',restore:'возвращены фильмы',exclude_global:'фильмы исключены из всех списков',restore_global:'фильмы возвращены во все списки'}[event.change]||'':'');return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
   case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),named=f.titleLabel==='original_title'&&t?t+', исходное название':'',label=status||named||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
   case 'watchlist':{
    const status=eventPresentationStatus(event);

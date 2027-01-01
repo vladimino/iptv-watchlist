@@ -1,8 +1,8 @@
 // ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
 import {database,one} from './film-person-authority.js';
 import {readCollectionLimits} from './owner-settings.js';
-import {CollectionsError,addManual,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
-import {listCollections,readCollection,readSelection} from './collections-read.js';
+import {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
+import {listCollections,readCollection,readSelection,titlesOf} from './collections-read.js';
 import {importReport,runImportRun,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
 import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
@@ -23,7 +23,7 @@ export async function collectionAnswer(work){
  catch(error){
   const code=error instanceof CollectionsError?error.code:'collections_unavailable';
   if(!(error instanceof CollectionsError))console.error(JSON.stringify({event:'collections_failed',code:String(error?.code||error?.name||'error').slice(0,60)}));
-  return {status:STATUS[code]??503,body:{error:code,...(error instanceof CollectionsError?{message:error.message}:{})}};
+  return {status:STATUS[code]??503,body:{error:code,...(error instanceof CollectionsError?{message:error.message,...(error.filmIds?{filmIds:error.filmIds}:{})}:{})}};
  }
 }
 
@@ -53,6 +53,8 @@ export async function readOne(env,source,deps={}){
  return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
 }
 export const readLimits=env=>readCollectionLimits(env);
+// The canonical display titles of a set of Films, in bounded chunks.
+export const titles=(env,filmIds)=>titlesOf(env,filmIds);
 // AIR-1263: the Film page's memberships and the main page's collection filter.
 export const readFilm=(env,{filmId}={})=>readFilmMemberships(env,{filmId});
 export const readSelected=(env,{collectionIds}={})=>readSelection(env,{collectionIds});
@@ -73,6 +75,7 @@ const COMMANDS={
  restore:{keys:['collectionId','filmId'],run:(env,{collectionId,filmId})=>restoreLocal(env,{collectionId,filmId})},
  exclude_global:{keys:['filmId'],run:(env,{filmId},{origin})=>excludeGlobal(env,{filmId,origin})},
  restore_global:{keys:['filmId'],run:(env,{filmId})=>restoreGlobal(env,{filmId})},
+ batch:{keys:['change','collectionId','filmIds'],run:async(env,{change,collectionId,filmIds},{origin})=>applyMembers(env,await planMembers(env,{change,collectionId,filmIds}),{origin})},
  import:{keys:['importKey','collectionId','source','items'],async run(env,{importKey,collectionId,source,items},{readMovie,runUntil}){
   const opened=await startImport(env,{importKey,collectionId,source,items});
   // `runUntil` (server context, never a command key): the end of the owner's confirmation. With it one call takes several steps, without it one.
@@ -86,6 +89,13 @@ const COMMANDS={
   return {...out,...await importReport(env,{importKey,limit:200})};
  }},
 };
+// AIR-1324: the MCP batch action reads its plan once and writes exactly that plan.
+export const planBatch=(env,{change,collectionId,filmIds})=>planMembers(env,{change,collectionId,filmIds});
+export async function applyBatch(env,plan,ctx){
+ const out=await applyMembers(env,plan,ctx);
+ await evaluateAfter(env,{action:'batch',collectionId:out.collectionId??undefined},out);
+ return out;
+}
 export async function runCollectionCommand(env,command,ctx){
  const spec=command&&typeof command==='object'&&Object.hasOwn(COMMANDS,command.action)?COMMANDS[command.action]:null;
  if(!spec||Object.keys(command).some(key=>key!=='action'&&!spec.keys.includes(key)))throw new CollectionsError('collection_invalid','command');
@@ -97,6 +107,8 @@ export async function runCollectionCommand(env,command,ctx){
 async function evaluateAfter(env,{action,collectionId},out){
  if(action==='delete')return;
  if(action==='exclude_global'||action==='restore_global')return evaluateForFilms(env,[out.filmId]);
+ // Once per batch, after the final composition: a global one over the collections that hold one of its Films.
+ if(action==='batch'&&out.collectionId===null)return evaluateForFilms(env,out.changedFilmIds);
  const id=collectionId??out.import?.collectionId??out.collection?.id;
  if(id)await evaluateCollection(env,id);
 }
