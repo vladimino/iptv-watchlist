@@ -44,6 +44,7 @@ A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `C
 | `delete` | `collectionId` |
 | `add`, `exclude`, `restore` | `collectionId`, `filmId` |
 | `exclude_global`, `restore_global` | `filmId` |
+| `batch` | `change` (`add`, `remove`, `restore`, `exclude_global`, `restore_global`), `filmIds`, `collectionId` (the first three only); see [one change to many Films](#one-change-to-many-films-collection_members) |
 | `import` | `importKey`, `collectionId`, `source`, `items` |
 | `import_close` | `importKey` |
 
@@ -89,7 +90,20 @@ The report: `import`, `counts` by outcome (`added`, `already_member` with `sourc
 
 Read-only tools: `collection_list`, `collection_get` (`id`), `collection_exclusions` and `collection_import_get` (`importKey`), with the arguments of the matching GET. An answer above 512 KiB is refused.
 
-`run` takes only the returned `confirmation`, not the action's arguments ([what it accepts](admin-actions.md#mcp-admin_preview-and-admin_execute)). Writes are [`admin_preview` / `admin_execute`](admin-actions.md#mcp-admin_preview-and-admin_execute) actions: `collection_create` (the id is derived from the `idempotencyKey`), `collection_rename`, `collection_delete`, `collection_member` (`add`, `remove` = local exclusion, `restore`), `collection_global_exclusion`, `collection_import`, `collection_import_close`. A repeated `run` of an executed confirmation answers `replayed: true` and writes nothing, except `collection_import`, where each `run` takes the next steps of the same items. Its confirmation lasts one hour (others ten minutes). That holds only until the confirmation expires: afterwards `run` is `confirmation_expired` and writes nothing, and the import is read with `collection_import_get`. `collection_delete` refuses (`state_changed`) a collection renamed since `confirm`.
+`run` takes only the returned `confirmation`, not the action's arguments ([what it accepts](admin-actions.md#mcp-admin_preview-and-admin_execute)). Writes are [`admin_preview` / `admin_execute`](admin-actions.md#mcp-admin_preview-and-admin_execute) actions: `collection_create` (the id is derived from the `idempotencyKey`), `collection_rename`, `collection_delete`, `collection_member` (`add`, `remove` = local exclusion, `restore`), `collection_global_exclusion`, [`collection_members`](#one-change-to-many-films-collection_members), `collection_import`, `collection_import_close`. A repeated `run` of an executed confirmation answers `replayed: true` and writes nothing, except `collection_import`, where each `run` takes the next steps of the same items. Its confirmation lasts one hour (others ten minutes). That holds only until the confirmation expires: afterwards `run` is `confirmation_expired` and writes nothing, and the import is read with `collection_import_get`. `collection_delete` refuses (`state_changed`) a collection renamed since `confirm`.
+
+### One change to many Films: `collection_members`
+
+AIR-1324. The batch form of `collection_member` and `collection_global_exclusion`: one preview, one `confirm`, one `run` for the whole list, with no per-Film step. Creating a collection stays its own action (`collection_create`), so filling a new list takes two confirmed actions.
+
+- Arguments of preview and confirm: `collectionBatchChange` (`add`, `remove`, `restore`, `exclude_global`, `restore_global`), `collectionFilmIds` (1 to 1000 `film:` ids) and `collectionId` (required for the first three, refused for the global two). 1000 ids are about 44 KB of the 64 KiB request.
+- The client chooses the Films with [`film_search`](mcp.md) (filters by year, own rating, genre; 50 a page, its items carry `year` but not the rating or genres) or `collection_get` (items carry `year`, `rating`, `genres`; 200 a page) and follows `next` to the end. The server takes ids only.
+- All or nothing: an unknown id refuses the list (`collection_film_unknown` with `filmIds`). A merged id resolves to its survivor, and a Film named twice counts once. No admission, TMDB read or prediction.
+- Each Film follows the single-Film rules: an addition records manual provenance and lifts no exclusion; `remove` is a sticky local exclusion; global and local exclusions are independent.
+- The preview answers `requested`, `films`, `changing`, visibility counts `before` and `after`, `size {before, after}` of the collection and per Film `{filmId, title, year, before, after, write}`. Visibility is `active`, `not_member`, `excluded_local`, `excluded_global` or `hidden_removed`.
+- The confirmation holds each Film's resolved identity and stored facts. At `run` a merged Film, or a Film that still needs the change and whose facts moved, refuses the whole list (`state_changed` with `filmIds`). A Film already as asked is a no-op. A write that wins between that read and the batch is `collection_write_conflict` and nothing of the package is written. Preview and confirm again.
+- The writes and the one [`batch` Event](../domain/events.md#collection-events-списки-air-1265) are one D1 batch. Milestones are evaluated once afterwards.
+- The answer: `changed`, `changedFilmIds`, `unchangedFilmIds`, `size`, and `readback` (`films` as `[filmId, visibility]`, `members`). A repeated `run` answers `replayed: true`.
 
 An MCP request is at most 64 KiB, so a long list is split into several import keys; the source key stays the same.
 

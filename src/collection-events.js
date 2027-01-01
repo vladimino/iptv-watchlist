@@ -9,10 +9,12 @@ export const COLLECTION_EVENT_TYPE='collection';
 const UNAVAILABLE=new Set(['event_authority_legacy','event_record_schema_absent']);
 
 // A collection Event: `details` is what happened, the `collection` source is the indexed way back to it, a Film is a reference (no film_id column: a later merge must stay possible).
-export function collectionEventInput({id=crypto.randomUUID(),at=new Date().toISOString(),kind,collectionId=null,name=null,film=null,...facts}){
+// A batch change (AIR-1324) names its Films as `member` references, so the served Event keeps all of them.
+const filmRef=(role,ord,film)=>({role,ord,sourceKind:film.lid?'letterboxd':film.tmdb?'tmdb':'film_id',sourceRef:film.lid||(film.tmdb?'tmdb_'+film.tmdb:film.filmId),
+ title:film.title??null,year:film.year??null,...(film.tmdb?{tmdb:String(film.tmdb)}:{})});
+export function collectionEventInput({id=crypto.randomUUID(),at=new Date().toISOString(),kind,collectionId=null,name=null,film=null,films=null,...facts}){
  const details={kind,...(collectionId?{collectionId,name}:{}),...(film?{filmId:film.filmId}:{}),...facts};
- const refs=film?[{role:'film',ord:0,sourceKind:film.lid?'letterboxd':film.tmdb?'tmdb':'film_id',sourceRef:film.lid||(film.tmdb?'tmdb_'+film.tmdb:film.filmId),
-  title:film.title??null,year:film.year??null,...(film.tmdb?{tmdb:String(film.tmdb)}:{})}]:[];
+ const refs=film?[filmRef('film',0,film)]:(films??[]).map((item,ord)=>filmRef('member',ord,item));
  return {id,type:COLLECTION_EVENT_TYPE,occurredAt:at,phase:null,details,refs,sources:collectionId?[{kind:'collection',ord:0,ref:collectionId}]:[]};
 }
 // The identity of an Event that a retry must not repeat. Ids of any length hash into the Event id bound.
@@ -24,11 +26,11 @@ export async function readEventFilm(db,filmId){
  return {filmId,lid:row?.lid??null,tmdb:row?.tmdb??null,title:row?.title??null,year:row?.year==null?null:Number(row.year)};
 }
 
-// `statement` = [sql,params] that changes exactly one row when there is something to announce.
+// `statement` = [sql,params] that changes exactly `changes` rows (one by default) when there is something to announce.
 // An Event already stored under a deterministic id means a concurrent caller committed the change with it (the loser's body differs only in its own `at` or counts).
 // -> 1 (change and Event committed) | 0 (the statement changes nothing, nothing committed) | null (no Events here: the caller writes the change alone).
-export async function publishChange(env,db,[sql,params],input){
- try{await publishEvent(env,input,{witness:[db.prepare(sql).bind(...params)]});return 1;}
+export async function publishChange(env,db,[sql,params],input,changes=1){
+ try{await publishEvent(env,input,{witness:[{statement:db.prepare(sql).bind(...params),changes}]});return changes;}
  catch(error){
   if(error?.code==='event_witness_unmatched'||error?.code==='event_identity_conflict')return 0;
   if(UNAVAILABLE.has(error?.code))return null;

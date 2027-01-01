@@ -11,6 +11,8 @@ export const MEMBERSHIP_ROW_MAX=20000;
 export const IMPORT_ITEM_MAX=2000;
 export const COLLECTION_MAX=500;
 export const IMPORT_PAGE_MAX=200;
+// One batch change (AIR-1324): 1000 `film:<uuid>` ids fit the 64 KiB MCP request, and one Event holds 1000 Film references inline.
+export const BATCH_FILM_MAX=1000;
 const ORIGINS=['site','mcp'];
 
 export class CollectionsError extends Error{
@@ -163,6 +165,82 @@ export async function restoreGlobal(env,{filmId}){
  const db=handle(env),film=await survivorOf(db,filmId);
  const changed=await announced(env,db,['DELETE FROM collection_global_exclusion WHERE film_id=?',[film]],{kind:'restored_global',film:await readEventFilm(db,film)});
  return {changed:changed>0,filmId:film};
+}
+
+// ---- one change over a chosen set of Films (AIR-1324) ----
+// The single-Film rules applied to a list: set reads, one guarded statement, at most one Event. `write` says whether a Film's stored fact changes, `news` in which visibility before it is news.
+const BATCH={
+ add:{local:true,write:f=>!f.manual,news:['not_member','active'],after:f=>({...f,manual:true}),
+  statement:(c,json,by,now)=>['INSERT INTO collection_manual_addition (collection_id,film_id,origin,added_at) SELECT ?,value,?,? FROM json_each(?) WHERE 1 ON CONFLICT(collection_id,film_id) DO NOTHING',[c,by,now,json]]},
+ remove:{local:true,write:f=>!f.local,news:['active'],after:f=>({...f,local:true}),
+  statement:(c,json,by,now)=>['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) SELECT ?,value,?,? FROM json_each(?) WHERE 1 ON CONFLICT(collection_id,film_id) DO NOTHING',[c,by,now,json]]},
+ restore:{local:true,write:f=>f.local,after:f=>({...f,local:false}),
+  statement:(c,json)=>['DELETE FROM collection_exclusion WHERE collection_id=? AND film_id IN (SELECT value FROM json_each(?))',[c,json]]},
+ exclude_global:{write:f=>!f.global,after:f=>({...f,global:true}),
+  statement:(c,json,by,now)=>['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) SELECT value,?,? FROM json_each(?) WHERE 1 ON CONFLICT(film_id) DO NOTHING',[by,now,json]]},
+ restore_global:{write:f=>f.global,after:f=>({...f,global:false}),
+  statement:(c,json)=>['DELETE FROM collection_global_exclusion WHERE film_id IN (SELECT value FROM json_each(?))',[json]]},
+};
+// The order of VISIBILITY_SQL.
+const standing=f=>f.removed?'hidden_removed':f.global?'excluded_global':f.local?'excluded_local':f.manual||f.recommended?'active':'not_member';
+const BATCH_FACTS_SQL='SELECT f.id,f.original_title,m.year,NOT ('+notRemoved('f.id')+') AS removed,'
+ +'EXISTS (SELECT 1 FROM collection_global_exclusion g WHERE g.film_id=f.id) AS global,'
+ +'EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=? AND e.film_id=f.id) AS local,'
+ +'EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=? AND a.film_id=f.id) AS manual,'
+ +'EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=? AND r.film_id=f.id) AS recommended'
+ +' FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
+// What the change would do, reading only. An unknown Film refuses the whole list; merged ids resolve to their survivors and a Film named twice is one Film.
+// -> {change,collection,resolved:[survivor per requested id],films:[{filmId,title,year,version,before,after,write,news}],size:{before,after}|null}
+export async function planMembers(env,{change,collectionId,filmIds}){
+ const db=handle(env),spec=Object.hasOwn(BATCH,change)?BATCH[change]:null;
+ if(!spec)throw fail('collection_invalid','change');
+ if(Boolean(spec.local)!==(collectionId!==undefined))throw fail('collection_invalid','collectionId');
+ if(!Array.isArray(filmIds)||!filmIds.length||filmIds.length>BATCH_FILM_MAX)throw fail('collection_invalid','films');
+ const requested=filmIds.map(filmIdOf);
+ const collection=spec.local?await requireCollection(db,collectionId):null;
+ const survivors=await survivorsOf(db,requested);
+ const unknown=[...new Set(requested.filter(id=>!survivors.get(id)))];
+ if(unknown.length)throw Object.assign(fail('collection_film_unknown',unknown.length+' of the list'),{filmIds:unknown});
+ const resolved=requested.map(id=>survivors.get(id)),ids=[...new Set(resolved)];
+ const rows=new Map((await many(db,BATCH_FACTS_SQL,[collection?.id??null,collection?.id??null,collection?.id??null,JSON.stringify(ids)])).map(row=>[row.id,row]));
+ if(ids.some(id=>!rows.has(id)))throw fail('collection_write_conflict');
+ const films=ids.map(filmId=>{
+  const row=rows.get(filmId),facts=Object.fromEntries(['removed','global','local','manual','recommended'].map(key=>[key,Number(row[key])===1]));
+  const before=standing(facts),write=spec.write(facts);
+  return {filmId,title:row.original_title??null,year:row.year==null?null:Number(row.year),version:Object.values(facts).map(Number).join(''),
+   before,after:write?standing(spec.after(facts)):before,write,news:write&&(!spec.news||spec.news.includes(before))};
+ });
+ let size=null;
+ if(collection){
+  const held=(await readActiveMembers(env,[collection.id])).get(collection.id).length;
+  size={before:held,after:held+films.reduce((sum,film)=>sum+(film.after==='active')-(film.before==='active'),0)};
+ }
+ return {change,collection:collection&&shape(collection),resolved,films,size};
+}
+const IDENTITY_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb')";
+// Writes the plan: every changed Film and the one Event in one D1 batch, or nothing. The statement must change exactly the planned rows, else a concurrent write won and the call is refused.
+export async function applyMembers(env,plan,{origin,at}={}){
+ const db=handle(env),by=originOf(origin),now=stamp(at),spec=BATCH[plan.change];
+ const writing=plan.films.filter(film=>film.write),changedFilmIds=writing.map(film=>film.filmId);
+ const out={changed:writing.length>0,change:plan.change,collectionId:plan.collection?.id??null,changedFilmIds,unchangedFilmIds:plan.films.filter(film=>!film.write).map(film=>film.filmId),size:plan.size};
+ if(!writing.length)return out;
+ const statement=spec.statement(plan.collection?.id,JSON.stringify(changedFilmIds),by,now),news=writing.filter(film=>film.news);
+ if(news.length){
+  const identity=new Map();
+  for(const row of await many(db,IDENTITY_SQL,[JSON.stringify(news.map(film=>film.filmId))]))identity.set(row.film_id,{...identity.get(row.film_id),[row.scheme]:row.value});
+  const input=collectionEventInput({at:now,kind:'batch',...(plan.collection?{collectionId:plan.collection.id,name:plan.collection.name}:{}),change:plan.change,count:news.length,
+   films:news.map(film=>({filmId:film.filmId,lid:identity.get(film.filmId)?.letterboxd??null,tmdb:identity.get(film.filmId)?.tmdb??null,title:film.title,year:film.year}))});
+  let published;
+  try{published=await publishChange(env,db,statement,input,writing.length);}
+  catch(error){
+   if(/FOREIGN KEY constraint failed/i.test(String(error?.message)+' '+String(error?.cause?.message)))throw fail('collection_write_conflict');
+   throw error;
+  }
+  if(published===0)throw fail('collection_write_conflict');
+  if(published!==null)return out;
+ }
+ await write(db,[statement]);
+ return out;
 }
 
 // ---- composition reads ----
