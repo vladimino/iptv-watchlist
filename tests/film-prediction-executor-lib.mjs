@@ -6,7 +6,7 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,verifyFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
+import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,verifyFacts,parseAnswer,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {ARM_FACTS_SYSTEM,ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
@@ -455,12 +455,26 @@ function provenanceCases(){
  assert.deepEqual([one('The crew plans a heist.','crew plans a hei'),one('The screw plans a heist.','crew plans a heist'),one('A wonderful, unforgettable film.','wonderful, unforgettable'),one('The crew plans a heist.','plans a heist','[1]'),
   one('The cre\u00ADw pla\u200Bns a heist at the cafe´.','crew plans a heist at the cafe'),one('この映画の結末は本当に見事だった。','結末は本当に見事だった'),one('この映画の結末は本当に見事だった。','結末は見事')],[false,false,false,true,true,true,false]);
  assert.deepEqual(verifyFacts({aspects:{action:['seen',1,'the crew plans'],humor:['memory',1,'not in this text'],finale:['bare',1]}},{texts:{1:'The crew plans a heist.'},reviews:new Set()}).aspects,{action:['seen',1],humor:['memory',null],finale:['bare',null]});
+ // the asked named keys, and the other spellings that still say which part is the claim, the source and the quote; the checks are the same
+ const said='The heroes think on their feet.',read={texts:{1:said+' The pacing never lets up.',2:'A plot summary only.',wiki:'The crew robs the vault at night.'},reviews:new Set([1])};
+ const value=(entry,key='decision_logic')=>verifyFacts({execution:{[key]:entry}},read).execution[key]?.join(' ')??null;
+ assert.deepEqual([{value:'strong',source:1,quote:said},{value:'strong',number:'1',citation:said},{strong:['1',said]},{strong:'1, рецензия, '+said},{strong:'1','рецензия':'1',cit:said},
+  {strong:'1','1':'рецензия',quote:said},{strong:[said,'1',said]},['strong','1 (рецензия)',said]].map(entry=>value(entry)),Array(8).fill('strong 1'));
+ assert.deepEqual(['strong',{unknown:''},{value:'unknown',number:null,citation:''},{strong:'unknown'},{value:'strong',source:2,quote:'A plot summary only'},{value:'strong',source:1,quote:'nobody ever wrote this'},
+  {strong:['1',said],weak:['1',said]},{strong:'1'}].map(entry=>value(entry)),Array(8).fill(null),'a bare word, a plot page, an unwritten quote or two values prove nothing');
+ const shaped=verifyFacts({plotMechanics:['heist','wiki','robs the vault at night'],strengths:[{name:'wits',source:'1',citation:said},['pace','1, рецензия, the pacing never lets up'],['drive','1','The pacing never lets up','1'],'bare'],
+  risks:{'конкретная слабая сторона':'slack','номер выдержки':1,'цитата':'the pacing never lets up'},aspects:{action:{text:'seen',source:1,quote:said},humor:{text:''}}},read);
+ assert.deepEqual([shaped.plotMechanics,shaped.strengths,shaped.risks,shaped.aspects],[[['heist','wiki']],['wits','pace','drive'],['slack'],{action:['seen',1],humor:['',null]}]);
+ assert.deepEqual(verifyFacts({plotMechanics:['heist','siege'],strengths:['a plain strength','another one']},read).strengths,[]);
+ assert.deepEqual(parseAnswer('x {"execution":{"pace":{"unknown","unknown"}},"setup":"a {b}"} y'),{execution:{pace:['unknown','unknown']},setup:'a {b}'});
  const japanese={original:'七人の侍',year:1954},page=(name,text,url='https://example.test/x')=>({url,name,text});
  assert.ok(relevantPage(page('映画「七人の侍」の感想','黒澤監督の1954年の作品。'),japanese),'a title inside running text');
  assert.ok(!relevantPage(page('映画の感想','1954年の作品。'),japanese));
  const target={title:'Kill Command',year:2016},is=(name,text,url)=>reviewPage(page(name,text,url),target);
  assert.deepEqual([is('Kill Command (2016) review','The action drags.'),is('Kill Command (2016)','In my opinion the action drags.'),is('Kill Command (2016)','A unit fights a machine.'),
-  is('Kill Command (2016) review','Watch Kill Command online free in HD.'),is('Kill Command 2016 смотреть онлайн','Отзывы зрителей.')],[true,true,false,false,false]);
+  is('Kill Command (2016) review','Watch Kill Command online free in HD.'),is('Kill Command 2016 смотреть онлайн','Отзывы зрителей.'),
+  is('Kill Command (2016) preview','The action drags.'),is('Kill Command (2016) review','The crew download the enemy plans.'),is('Kill Command (2016) review','Download the full movie.'),
+  is('Kill Command (2016) Filmkritik','The action drags.')],[true,true,false,false,false,false,true,false,true]);
  const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown',1]]));
  Object.assign(execution,{plot_engine:['strong','wiki'],pace:['slow',1],stakes:['high','own'],payoff:['strong','meta'],ending_quality:['strong',9],
   action_readability:['high',1],hero_vulnerability:['unknown',1],comedy_gross_out:['not_applicable',1]});
