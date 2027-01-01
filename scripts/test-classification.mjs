@@ -1268,6 +1268,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1065. The shared operator window v103 to v104 for numbered 0104 (retire the legacy projector tables and the enrichment row of projection_run; 0103 must already be applied): pins and reference, status, one atomic apply, refusals before any write, live projection_run rows kept, lost-response classification."
  },
+ "migration-0127-retire-catalog-enrichment-film-scopes.mjs": {
+  "suite": "core",
+  "note": "AIR-822. Numbered 0127: refusals (wrong version, partial shape, flag off, held row, referencing object, repeat), only the retired objects removed, kept triggers work, merge before and after. Assignment is not an apply GO."
+ },
  "migration-0104-retire-legacy-projector-tables.mjs": {
   "suite": "core",
   "note": "AIR-1065. Numbered 0104: refusals (wrong version, partial shape, open window, live or unreadable lease, fence row, referencing objects, repeat), only the three tables and one row removed, no downgrade. Assignment is not an apply GO."

@@ -469,11 +469,11 @@ export async function mergeFilms(env,input){
  const trace={};
  for(const item of await reconcile(db,from,to,input?.resolve||{},at,discarded,meta,trace))s.push(item);
  // Catalog Enrichment (schema 47): the retired Film's state rows go in the SAME batch as the delete (they reference the Film, so the delete would otherwise be refused). The survivor gets its `check_anchors` row (ADR 0244),
- // and the anchor_changed signal of the redirect trigger plans it from its anchors. The inert membership table still references the Film, so its rows are deleted too.
+ // and the anchor_changed signal of the redirect trigger plans it from its anchors. The membership table (dropped by 0127) references the Film too, so while it exists its rows are deleted.
  if(await hasTable(db,'catalog_enrichment_state')){
   s.push(["INSERT OR IGNORE INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at,plan_epoch) SELECT ?,'film','*',0,'active','check_anchors',?,?,0",[to,at,at]]);
   s.push(['DELETE FROM catalog_enrichment_state WHERE film_id=?',[from]]);
-  s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);
+  if(await hasTable(db,'catalog_enrichment_member'))s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);
  }
  s.push(...shadow.retire);
  // ADR 0285 decision 5 (AIR-1047): the owner's «Особо жду» row follows the merge to the survivor in this SAME batch, before the retired Film's delete (the foreign key would refuse it). None while the table is absent.

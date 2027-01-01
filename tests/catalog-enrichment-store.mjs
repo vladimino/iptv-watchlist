@@ -99,7 +99,6 @@ const present=(subject,armed=T)=>`INSERT INTO enrichment_signal (kind,subject,so
  const runnable=await S.runnableSignals(env,{now:at(1)});
  assert.deepEqual(runnable.map(item=>item.subject),['film:a'],'a signal of no Film and an `admitted` signal are not work');
  assert.deepEqual(await S.consumeSignal(env,{signal:runnable[0],generation,leaseId:id,now:at(1)}),{consumed:true});
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM catalog_enrichment_member')[0].n,0,'no membership is written');
  assert.deepEqual(rows(file,"SELECT part,source,status FROM catalog_enrichment_state"),[{part:'film',source:'*',status:'active'}]);
  const row=signalOf(file,'present','film:a');
  assert.deepEqual([row.state,row.acked_version],['consumed',1]);

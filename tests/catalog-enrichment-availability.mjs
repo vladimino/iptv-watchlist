@@ -271,8 +271,7 @@ const total=due=>Object.values(lists(due)).reduce((sum,list)=>sum+list.length,0)
   const stateSql=(n,{terminal,old})=>{const part=(name,source,status)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES (${q(film(n))},'${name}','${source}',0,'${status}',${q(n%2?'live':'history')},${n%3||status!=='due'?'NULL':q(stamp(0))},${q(stamp((old?0:200)+(label.startsWith('only')?n:(n*71)%count)))},${q(AT)})`;
    return terminal?[part('core','letterboxd','complete'),part('credits','tmdb','due')]:[part('core','tmdb','due')];};
   const terminal=n=>n%7<3,old=n=>n%5<3;
-  exec(file,...all.flatMap(n=>stateSql(n,{terminal:terminal(n),old:old(n)})),
-   ...all.map(n=>`INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES (${q(film(n))},${q(n%2?'discovery':'c3a')},${q(AT)},'k${n}')`));
+  exec(file,...all.flatMap(n=>stateSql(n,{terminal:terminal(n),old:old(n)})));
   // the catch-up preference for marked Films, which reorders the pick (on in every second layout)
   if(layouts.findIndex(item=>item[0]===label)%2===0)exec(file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,revision,updated_at) VALUES (1,'',1,${q(AT)},${q(AT)},1,${q(AT)})`,
    ...all.filter(n=>n%11===0).map(n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES (${q(film(n))},'film','*',0,'active','check_anchors',${q(n%2?'live':'history')},${q(stamp(150+n%13))},${q(AT)})`));

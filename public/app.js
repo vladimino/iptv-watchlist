@@ -4678,10 +4678,11 @@ function collectionHeadline(event,film,linked=false){
   case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
   case 'restored_global':return {title:`Возвращён во все списки: ${film}`};
   case 'imported':{const c=event.counts||{};
-   // `added` counts new members, `sourceAdded` members that got this source's recommendation: never one sum. A field the Event does not carry is not shown as zero.
-   const line=[c.added?`добавлено ${eventCount(c.added)}`:'',c.sourceAdded?`обновлено ${eventCount(c.sourceAdded)}`:'',c.unresolved?`не распознано ${eventCount(c.unresolved)}`:''].filter(Boolean).join(', ');
-   const rows=[['Добавлено','added'],['Обновлено','sourceAdded'],['Исключено','excluded'],['Скрыто','hidden'],['Не распознано','unresolved'],['Отклонено','refused'],['Не обработано','pending']]
-    .filter(([,key])=>eventInt(c[key])&&(c[key]>0||key==='added'||key==='sourceAdded')).map(([label,key])=>[label,eventCount(c[key])]);
+   // `added` counts new members, `sourceAdded` members that got this source's recommendation: never one sum. Zero and absent counts are not drawn.
+   // Each count is shown once: results and what still needs attention up front, only the other outcomes under «Подробности».
+   const shown=keys=>keys.filter(([,key])=>eventInt(c[key])&&c[key]>0);
+   const line=shown([['Добавлено','added'],['Обновлено','sourceAdded'],['Не распознано','unresolved'],['Отклонено','refused'],['Не обработано','pending']]).map(([label,key])=>`${label}: ${c[key]}`).join(' · ');
+   const rows=shown([['Исключено','excluded'],['Скрыто','hidden']]).map(([label,key])=>[label,String(c[key])]);
    return {title:`Импорт в ${list}`,lines:[typeof event.source==='string'&&event.source?`Источник: ${escapeHTML(event.source)}`:'',line],rows};}
   case 'progress_half':return {title:`${list}: просмотрена половина`,lines:[`Просмотр${percent}`]};
   case 'progress_three_quarters':return {title:`${list}: просмотрено 75%`,lines:[`Просмотр${percent}`]};
