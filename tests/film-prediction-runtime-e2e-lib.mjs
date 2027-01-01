@@ -86,9 +86,9 @@ export function readyFilms(file){
 
 async function scenario({file,tool,env,worker,jwt,site}){
  readyFilms(file);
- // AIR-946: only the calls that judge compatibility read the recovery facts (one pass over every predicted Film)
+ // AIR-946: only the calls that judge compatibility read the recovery facts (the material-change rows)
  let material=0;const prepare=env.DB.prepare.bind(env.DB);
- env.DB.prepare=text=>{if(text.includes('CROSS JOIN film_metadata_field f'))material++;return prepare(text);};
+ env.DB.prepare=text=>{if(/CROSS JOIN film_metadata_field f|FROM film_stale_prediction_input/.test(text))material++;return prepare(text);};
  const reads=async(name,args)=>{material=0;await tool(name,args);return material;};
  // rows the legacy runner held before the cutover: stored-id keys, the legacy body, and a body size measured over the body only (smaller than the row)
  const legacyRow=n=>{const body={filmId:'tmdb_'+n,prediction:{predictedRating:3}},row={...body,itemDigest:'legacy-digest-'+n,origin:{runId:'legacy-run'},stagedAt:'2026-12-20T10:00:00.000Z'};return [row.filmId,row.itemDigest,JSON.stringify(body).length,JSON.stringify(row)];};

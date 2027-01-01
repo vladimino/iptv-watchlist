@@ -1504,6 +1504,19 @@ Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` l
 
 The only writers are the Person maintenance seam (`src/person-search-index-writer.js`, in the fenced batch of the Person write) and the owner-approved backfill (`scripts/person-display-name.mjs`). The triggers `person_display_name_*` delete the row of every affected holder on an insert, delete or real value change of `person_record` membership, a `localization` row of `person_dimension`, `person_localization_source`, or a `name` alias in `person_record_alias` (not its observation time or provenance). A rebuild of one of these tables recreates the triggers and empties the table.
 
+## Material-change rows of predictions (migration 0128, not applied)
+
+[`migrations/0128_film_stale_prediction_input.sql`](../../../migrations/0128_film_stale_prediction_input.sql) (AIR-1313; [ADR 0336](../../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Accepted; [apply runbook](../../runbooks/film-stale-prediction-input-0128-apply.md)) follows a complete version 127. It adds the STRICT `WITHOUT ROWID` table `film_stale_prediction_input`:
+
+| Column | Holds |
+| --- | --- |
+| `film_id`, `field` | Primary key; `field` is `year`, `runtime`, `synopsis` or `genres` |
+| `version_id` | The version the present pointer names |
+| `stored_digest` | The digest in that version's basis (`generated_with`, else `observed_baseline`) |
+| `current_digest` | `film_metadata_field.value_digest` |
+
+A row exists exactly when both digests exist and differ. The seven triggers `film_stale_prediction_input_*` on `film_metadata_field` (insert, update, delete of the four fields), `film_prediction_pointer` (insert, update, delete) and `film_prediction_basis` (insert) rewrite the rows of one Film; nothing else writes the table. Readers use it only at `schema_contract.version` 128 or later. A migration that rebuilds one of those tables recreates its triggers and refills the table.
+
 ## Retirement of the Catalog Enrichment Film membership (migration 0127, applied 1 January 2027)
 
 [`migrations/0127_retire_catalog_enrichment_film_scopes.sql`](../../../migrations/0127_retire_catalog_enrichment_film_scopes.sql) (AIR-822, [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 9; [apply runbook](../../runbooks/catalog-enrichment-film-scope-retirement-0127-apply.md)) follows a complete version 126. It drops `catalog_enrichment_member`, the triggers `catalog_enrichment_member_released`, `catalog_enrichment_scope_enabled`, `catalog_enrichment_scope_inserted_enabled`, `catalog_enrichment_scope_disabled`, `catalog_enrichment_rated_admitted`, `discovery_enrichment_staged`, `discovery_enrichment_admitted`, `discovery_enrichment_loading` and `discovery_enrichment_settle`, and deletes `staged` `admitted` signals. `catalog_enrichment_scope` with its rows and fences, `held`, `universal_enabled`, `discovery_transfer.origin` and `origin_batches` stay.
