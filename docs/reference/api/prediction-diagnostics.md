@@ -28,7 +28,7 @@ The owner Admin card does not serve this diagnostic: its [film prediction read](
 
 ## Production impact and rollback
 
-The tools are read-only and stay behind the existing `IPTV MCP` Access application. Deploying the Worker does not start sync, prediction, a retry, or a Scheduled Task, and it does not change a feature flag or the queue.
+The tools are read-only and stay behind the `IPTV MCP Ops` Access application. Deploying the Worker does not start sync, prediction, a retry, or a Scheduled Task, and it does not change a feature flag or the queue.
 
 Rollback is reverting this change. The previous tool list comes back. There is no stored migration to undo.
 

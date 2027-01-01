@@ -49,7 +49,7 @@ Derive the diagnostic prompt from the **live, approved production prompt** and a
 When the deployed contract still supports it, use the read-only manifest path, after verifying its side effects and deployed schema. For batch v2 the example is:
 
 ```text
-enrichment_runner({taskId: "<approved diagnostic label>"})
+GET /api/enrichment/runner?taskId=<approved diagnostic label>
 prediction_batch_start({trigger: "scheduled", taskId: "<same label>",
                         manifestSize: <approved size>, dryRun: true})
 ```

@@ -6,7 +6,7 @@
 //  POST /api/admin/settings/values                  {key, value|null, expectedRevision}: one owner setting (ADR 0291 amendment 5)
 //  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Панель управления», only once the attention index exists (AIR-1178)
 //  POST /api/admin/settings/catalog-enrichment      {action:'pause'|'resume', expectedRevision, requestId}  or  {action:'retry', filmId, part?, source?, expectedRows, requestId}
-// The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
+// The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier of the MCP publications) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
 // content type; unconfigured is closed (503). Pause and resume are ONE compare-and-swap on the control row's `revision` through the store's own function, and the answer is a READBACK: `applied`, `rejected` (409, the current
 // state) or `uncertain` (503 with `outcome: unknown`, as the channel policy import). A retry has its own compare-and-swap on the state rows the owner saw (`expectedRows`: status and updated_at per row), never changes the
 // control revision (so it cannot race pause or resume), resets the selected rows to `due`, raises `refresh_epoch` and the Film's `plan_epoch` (every batch of an older plan fails), keeps `due_since` and writes no metadata.

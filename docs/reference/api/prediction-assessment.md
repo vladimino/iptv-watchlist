@@ -69,7 +69,7 @@ enrichment/films/<filmId>/predictions/assessments/<predictionSha256>.json      (
 
 ## Dry run, preflight and the published contract
 
-`dryRun: true` validates the assessment and reports `assessment: would_write` without any write, lease, run, queue or storage effect; its zero-write isolation test covers the new field. The removed `prediction_batch_validate` took the same optional `assessment` and reports `assessment.*` issues beside `fingerprint` and `prediction`; the 56 KiB request bound includes it. `enrichment_schema` publishes `contract.assessment` (version, bounds, serialized cap, `required: false`). `PREDICTION_PROMPT_VERSION`, the fingerprint versions and freshness are unchanged.
+`dryRun: true` validates the assessment and reports `assessment: would_write` without any write, lease, run, queue or storage effect; its zero-write isolation test covers the new field. The removed `prediction_batch_validate` took the same optional `assessment` and reports `assessment.*` issues beside `fingerprint` and `prediction`; the 56 KiB request bound includes it. `GET /api/enrichment/schema` publishes `contract.assessment` (version, bounds, serialized cap, `required: false`). `PREDICTION_PROMPT_VERSION`, the fingerprint versions and freshness are unchanged.
 
 ## Exposure and privacy
 

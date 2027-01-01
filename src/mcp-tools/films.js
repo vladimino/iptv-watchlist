@@ -139,5 +139,5 @@ mcpPublish('/mcp/site',{instructions:'Films, Persons and taste: find an id with 
   minPredictedRating:{type:'number',minimum:0.5,maximum:5,description:'Predicted rating from.'},order:oneOf(['new','old'],'By year.'),limit:int(1,50,'Page size, default 25.'),cursor:str(2000,'`next` of the previous page.'),
  },['personId']),filmography),
  tool('taste_profile','Taste profile','The published taste profile. Same body as GET /api/enrichment/profile.',schema({}),
-  async(args,{env,execution,protocolVersion})=>bounded(await mcpCallTool({name:'enrichment_profile',arguments:{}},protocolVersion,env,execution))),
+  async(args,{env,execution})=>bounded(env.BUCKET?await mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/profile')):{result:mcpToolError('Storage unavailable')})),
 ]});

@@ -3,7 +3,7 @@
 //  GET  /api/admin/films/<id>/metadata   a PURE read (registered in the GET write baseline): each value with its field row, its effective rank and the language bound to it (ADR 0224), the locks, the Film's C1 state rows with
 //                                         their conflicts and hints, the Films redirected into it (one hop) and the history, newest first, 50 rows per page, cursor `(at, id)`.
 //  POST /api/admin/films/<id>/metadata   {action:'set'|'lock'|'release'|'revert'|'refresh', field?, value?, historyRef?, expectedRevision, expectedRows?, requestId}
-// The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner subject (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
+// The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier of the MCP publications) and the owner subject (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
 // content type; unconfigured is closed. A metadata action is ONE `writeFilmFacts` batch with owner authority (the single writer owns every rule: locks, history, fences, the language bound to a value), compare-and-swap on
 // `expectedRevision`, and the immutable `film_metadata_owner_command` row in the same batch. `refresh` is epoch-only (the C1 `core` rows and that command row; no metadata, no history, no Film revision bump).
 // The command row is read BEFORE anything else: the same request id with the same digest answers `already_applied` from it, a different digest is `request_mismatch`, no row means the command has not committed yet.

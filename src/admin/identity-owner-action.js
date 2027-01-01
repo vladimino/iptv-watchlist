@@ -1,7 +1,7 @@
 // AIR-599 / ADR 0207 decision 4b. The owner `requeue` and `dismiss` of the shared Letterboxd check: Diary entries, backlog ids and Watchlist ledger rows.
 //  POST /api/admin/identity-work/owner-action
 //   {action:'requeue'|'dismiss', lane:'diary_identity'|'diary_backlog'|'watchlist_admission', lids:[1..50], why, version?, rows?, slugs?}
-// The Worker itself verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner subject (`ADMIN_OWNER_EMAIL`), plus its own
+// The Worker itself verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier of the MCP publications) and the owner subject (`ADMIN_OWNER_EMAIL`), plus its own
 // Origin, the action header and a JSON content type. Unconfigured is closed (503). Every write is one compare-and-swap on the token the owner saw (the document's stored `version`, or each ledger row's
 // `state`, `attempts` and `updatedAt`); a moved token refuses the whole request (`stale_revision`, 409) and nothing is written. The answer carries a readback. It starts no check, no run and no Task.
 const IDENTITY_OWNER_ACTION='letterboxd_check_owner_action';

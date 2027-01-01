@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -24,10 +25,10 @@ const fetch=async url=>{
 };
 const bucketAccess=[];
 const BUCKET=new Proxy({},{get(_,property){bucketAccess.push(String(property));throw new Error('MCP must not touch R2');}});
-const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
 
 const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console,ASSETS:{}});
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);vm.runInContext(mcpPublicationSources(),context);
 
 const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
 async function accessJwt({header={},claims={},key=signing.privateKey}={}){
@@ -38,7 +39,7 @@ async function accessJwt({header={},claims={},key=signing.privateKey}={}){
 }
 const validJwt=await accessJwt();
 const POST_HEADERS={'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'};
-function mcp(body,{jwt=validJwt,method='POST',headers={},environment=env,path='/mcp'}={}){
+function mcp(body,{jwt=validJwt,method='POST',headers={},environment=env,path='/mcp/ops'}={}){
  const merged={...(method==='POST'?POST_HEADERS:{}),...(jwt?{'Cf-Access-Jwt-Assertion':jwt}:{}),...headers};
  for(const [name,value] of Object.entries(merged))if(value===undefined)delete merged[name];
  const init={method,headers:merged};
@@ -64,9 +65,9 @@ let body=await response.json();
 assert.equal(body.id,1);
 assert.equal(body.result.protocolVersion,'2025-11-25');
 assert.deepEqual(body.result.capabilities,{tools:{listChanged:true}});
-assert.equal(body.result.serverInfo.name,'iptv-watchlist-probe');
+assert.equal(body.result.serverInfo.name,'iptv-watchlist-ops');
 assert.match(body.result.instructions,/probe_read only tests the connection/);
-assert.doesNotMatch(body.result.instructions,/prediction_(start|next|submit|validate|batch_|heartbeat|complete)/,'the instructions name no retired runner tool');
+assert.doesNotMatch(body.result.instructions,/prediction_(start|next|submit|validate|batch_|heartbeat|complete)\b|enrichment_/,'the instructions name no removed tool');
 assert.equal((await result(rpc(2,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'c',version:'1'}}))).protocolVersion,'2025-06-18');
 assert.equal((await result(rpc(3,'initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'c',version:'1'}}))).protocolVersion,'2025-11-25');
 assert.equal((await result(rpc(4,'initialize',{protocolVersion:'2025-11-25'}),{headers:{'MCP-Protocol-Version':'2026-07-28'}})).protocolVersion,'2025-11-25');
@@ -75,10 +76,8 @@ response=await mcp({jsonrpc:'2.0',method:'notifications/initialized'});
 assert.equal(response.status,202);assert.equal(await response.text(),'');
 assert.deepEqual(await result(rpc(6,'ping')),{});
 
-// Tool discovery keeps the probe read-only. Domain tools are covered in tests/mcp-tools.mjs.
+// Tool discovery keeps the probe read-only. The domain tools are covered in tests/mcp-tools.mjs and tests/mcp-ops-tools.mjs.
 const {tools}=await result(rpc(7,'tools/list'));
-// AIR-1093 (ADR 0293), AIR-1235 (ADR 0318): the prediction reads and nothing else.
-assert.deepEqual(tools.map(tool=>tool.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile'].sort());
 for(const tool of tools.filter(tool=>tool.name==='probe_read')){
  assert.equal(tool.inputSchema.type,'object');assert.equal(tool.inputSchema.additionalProperties,false);
  assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
@@ -158,20 +157,12 @@ for(const [label,options] of denied){
 }
 assert.equal((await mcp(undefined,{method:'GET',jwt:null})).status,403);
 assert.equal((await mcp('{broken',{jwt:null})).status,403);
-// AIR-1093: the operators and diagnostics moved to /mcp/ops (tests/mcp-ops-tools.mjs holds their guards). `/mcp` neither lists nor runs them: the owner gets Unknown tool before any handler.
-const MOVED={discovery_workflow_rollover:'handleDiscoveryRolloverTool',epg_workflow_rollover:'handleEpgRolloverTool',person_search_index_operator:'handlePersonSearchIndexOperatorTool'};
-let operatorCalls=0;for(const handler of Object.values(MOVED))context[handler]=async()=>{operatorCalls++;return {status:200,body:{ok:true}};};
-for(const name of [...Object.keys(MOVED),'prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']){
- assert.deepEqual((await expectError(await mcp(rpc(28,'tools/call',{name,arguments:{mode:'dry_run'}})),200,-32602)).error,{code:-32602,message:'Unknown tool'},name);
-}
-assert.equal(operatorCalls,0,'no moved tool call reaches an operator through /mcp');
-for(const handler of Object.values(MOVED))delete context[handler];
 assert.deepEqual(await result(rpc(28,'ping'),{jwt:await accessJwt({claims:{aud:AUD}})}),{});
 assert.deepEqual(await result(rpc(29,'ping'),{jwt:await accessJwt({claims:{exp:now-30}})}),{});
 assert.deepEqual(await result(rpc(30,'ping'),{environment:{...env,MCP_ACCESS_TEAM_DOMAIN:TEAM+'/'}}),{});
 
 // Missing or invalid configuration and unreachable signing keys fail closed.
-for(const environment of [{...env,MCP_ACCESS_AUD:undefined},{...env,MCP_ACCESS_AUD:''},{...env,MCP_ACCESS_TEAM_DOMAIN:undefined},{...env,MCP_ACCESS_TEAM_DOMAIN:'http://probe-team.cloudflareaccess.com'},{...env,MCP_ACCESS_TEAM_DOMAIN:TEAM+'.evil.example'},{...env,MCP_ACCESS_TEAM_DOMAIN:'https://evil.example'}]){
+for(const environment of [{...env,MCP_OPS_ACCESS_AUD:undefined},{...env,MCP_OPS_ACCESS_AUD:''},{...env,MCP_ACCESS_TEAM_DOMAIN:undefined},{...env,MCP_ACCESS_TEAM_DOMAIN:'http://probe-team.cloudflareaccess.com'},{...env,MCP_ACCESS_TEAM_DOMAIN:TEAM+'.evil.example'},{...env,MCP_ACCESS_TEAM_DOMAIN:'https://evil.example'}]){
  body=await expectError(await mcp(rpc(31,'ping'),{environment}),503,-32603);
  assert.equal(body.error.message,'MCP authorization is not configured');
 }
@@ -180,8 +171,12 @@ for(const team of [OFFLINE_TEAM,EMPTY_TEAM]){
  assert.equal(body.error.message,'Access signing keys are unavailable');
 }
 
-// Exact /mcp only; signing keys are cached; no R2 access or other network calls.
-response=await mcp(rpc(33,'ping'),{path:'/mcp/'});
+// ADR 0335 (AIR-1235): `/mcp` is gone, whoever asks and however; it is an ordinary unknown path that fetches no key and touches no storage.
+for(const path of ['/mcp','/mcp/'])for(const options of [{},{jwt:null},{method:'GET'}]){
+ response=await mcp(options.method?undefined:rpc(33,'tools/list'),{...options,path,environment:{...env,MCP_ACCESS_AUD:AUD,BUCKET:undefined}});
+ assert.notEqual(response.status,200,path);assert.doesNotMatch(await response.text(),/jsonrpc|tools/,path);
+}
+response=await mcp(rpc(33,'ping'),{path:'/mcp/ops/'});
 assert.equal(response.status,404);assert.deepEqual(await response.json(),{error:'Not found'});
 assert.equal(certRequests.get(TEAM+'/cdn-cgi/access/certs'),1);
 assert.deepEqual(unexpectedRequests,[]);

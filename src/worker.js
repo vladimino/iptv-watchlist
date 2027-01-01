@@ -4089,7 +4089,7 @@ async function observeUserRead(request,response,counter){
  }catch{/* a log line is never part of the answer */}
  return response;
 }
-// AIR-648: the internal Film aggregate route. The Worker itself verifies the Access JWT through the verifier `/mcp` uses (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry) and the owner (`ADMIN_OWNER_EMAIL`),
+// AIR-648: the internal Film aggregate route. The Worker itself verifies the Access JWT through the verifier of the MCP publications (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry) and the owner (`ADMIN_OWNER_EMAIL`),
 // the same two dashboard variables the other owner routes read, as defense in depth BEHIND the edge Access policy (which is unchanged and stays the primary control). Unconfigured is closed (503). The
 // only outbound read of this check is the Access signing-keys fetch of the verifier (auth only, never domain data). A refusal answers before the handler, so it reads no D1 and no R2; the handler
 // (`FilmAggregateRoute.handleFilmAggregateRoute`) is GET/HEAD only with one typed id, answers 405 to any other method before reading, and sets no-store on every answer.
@@ -4105,7 +4105,6 @@ async function filmAggregateInternalRoute(request,env){
 async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
- if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
  // AIR-1083 (ADR 0293): the site and ops publications, each with its own Access audience and the owner check; unconfigured refuses every request.
  if(url.pathname==='/mcp/site'||url.pathname==='/mcp/ops')return await mcpRoute(request,env,execution,mcpPublication(url.pathname));
  // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.

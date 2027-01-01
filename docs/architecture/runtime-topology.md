@@ -5,9 +5,9 @@
 ```mermaid
 flowchart TB
     web["Browser: UI and API"]
-    mcpClient["ChatGPT MCP client"]
+    mcpClient["MCP client"]
     webAccess["Access: All Workers"]
-    mcpAccess["Access: IPTV MCP"]
+    mcpAccess["Access: IPTV MCP Site, IPTV MCP Ops"]
     cron["Cloudflare cron trigger: 8 * * * *"]
     fastCron["Cloudflare cron trigger: 1-59/2 * * * * (recovery paths)"]
     subgraph worker["Single Worker: iptv"]
@@ -22,7 +22,7 @@ flowchart TB
         route --> sync
         route -->|GET /api/d1/*| catalogD1
         route --> prediction
-        route -->|exact /mcp| mcp
+        route -->|exact /mcp/site or /mcp/ops| mcp
         mcp -->|allowlisted tool call| sync
         mcp -->|allowlisted tool call| prediction
         workflow["Discovery Workflow class, no schedule"]

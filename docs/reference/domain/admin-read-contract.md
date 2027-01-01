@@ -10,7 +10,7 @@ The site is personal. Cloudflare Access Zero Trust is the only authentication bo
 
 - Keep the existing Access application in front of the Worker hostname. Do not add an Access bypass, a service token for the browser, or a public `/admin` route.
 - A static `/admin` page is covered by that same application. Shipping the page does not by itself authorize a new API.
-- `/mcp` stays the separate Access application `IPTV MCP` from [ADR 0004](../../adr/0004-mcp-access-boundary.md). Admin search must not call MCP write tools (`epg_sync_start`, `epg_sync_step`, `prediction_batch_start`, `prediction_batch_hold`, `prediction_batch_submit`, `prediction_heartbeat`, `prediction_complete`).
+- MCP is not part of Admin search: `/mcp/site` and `/mcp/ops` are separate Access applications ([MCP](../api/mcp.md#publications)). Admin search must not call MCP write tools.
 - Do not put an admin token, a Letterboxd URL, or an R2 key in the page or in fixtures.
 
 ## What can be read without a model or a recompute
@@ -86,7 +86,7 @@ The authoritative inventory is [GET and HEAD read side effects](../api/read-side
 
 No GET route writes storage since [AIR-416](https://trello.com/c/f7FX4Elk): `GET /api/events` reads the journal page and no longer delivers a stop event (the Predictions writer does, on `prediction_batch_start`).
 
-`GET /api/enrichment/status` and `GET /api/enrichment/runs` no longer write ([AIR-415](https://trello.com/c/NHyIKM6z)). MCP `enrichment_status` is the same body as status.
+`GET /api/enrichment/status` and `GET /api/enrichment/runs` no longer write ([AIR-415](https://trello.com/c/NHyIKM6z)). 
 
 These GETs do not write, and they still are not an admin query:
 
@@ -96,7 +96,7 @@ These GETs do not write, and they still are not an admin query:
 - `GET /api/status`, `GET /api/integrations/tmdb/status`, `GET /api/ui/filter-presets`, `GET /api/enrichment/schema`, `GET /api/enrichment/profile`, `GET /api/enrichment/runner`, `GET /api/enrichment/queue/status`, `GET /api/enrichment/footer/status`, `GET /api/enrichment/pipeline/status`, `GET /api/enrichment/discovery/status`, `GET /api/enrichment/moods/diagnostics`, and the frozen diagnostic snapshot/accuracy GETs are status reads. They do not search Film or Person.
 - `GET /api/started` lists the entire `started/` prefix. It does not write, and it is not bounded by a cursor. Do not copy that pattern.
 - `GET /api/enrichment/diagnostics/export` does not write. `group=global` reads a fixed key list that includes `programme.json` and `epg/discovered-films.json`. `group=films` lists `enrichment/films/` 24 keys at a time; while D1 serves the prediction domain it skips the retired mutable copies (`<id>/fingerprint.json`, `<id>/predictions.json`), so a page holds only immutable versions and bodies and may hold fewer than 24 records, even none, with a `nextCursor` (AIR-893). `group=runs` answers from the D1 run records, newest first, 24 per page, with a row cursor; the R2 `enrichment/runs/` copies are not served. `group=predictions` answers the current relational film predictions from D1 (`film_prediction_*`, ADR 0245): one record per Film that has a pointer, in `film_id` order, 24 per page with the last `film_id` as the cursor; each holds the pointer state, the current version with its payload and assessment (none for a `conflict` pointer) and the current fingerprint with its features. Removed Films are left out. A local stand-in whose prediction domain is not D1 lists the R2 objects for `films` and `runs` and no predictions. A listing of `enrichment/films/` is a prefix scan, not a search index. Admin search must not use it.
-- MCP reads that stay off the write tools: `probe_read`, `epg_status`, `epg_pipeline_status`, `enrichment_schema`, `enrichment_profile`, `enrichment_runner`, `enrichment_queue`, `prediction_queue_overview`, `prediction_film_diagnostics` (one stored film id), `prediction_pending` (one page of queue ids, limit 1–20). None of them is a Film/Person text search. `prediction_pending` is the pagination shape to copy: a pinned snapshot, an opaque cursor, and no storage list.
+- MCP reads that stay off the write tools: `probe_read`, `epg_status`, `epg_pipeline_status`, `prediction_queue_overview`, `prediction_film_diagnostics` (one stored film id), `prediction_pending` (one page of queue ids, limit 1–20). None of them is a Film/Person text search. `prediction_pending` is the pagination shape to copy: a pinned snapshot, an opaque cursor, and no storage list.
 
 The live admin route is `GET /api/admin/*` ([contract](../api/admin.md)). Its reads are [live reads](#live-reads-of-owning-facts-accepted-target-adr-0273). There is still no in-Worker call to `readLifecycle`.
 

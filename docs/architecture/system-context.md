@@ -5,9 +5,9 @@
 ```mermaid
 flowchart LR
     viewer["Owner / browser"]
-    agent["ChatGPT client and external Scheduled Tasks"]
+    agent["MCP client: owner assistant"]
     accessWeb["Cloudflare Access: All Workers"]
-    accessMcp["Cloudflare Access: IPTV MCP, owner only"]
+    accessMcp["Cloudflare Access: IPTV MCP Site and Ops, owner only"]
     worker["Cloudflare Worker: iptv"]
     d1[("Cloudflare D1: iptv, authoritative per domain")]
     r2[("Cloudflare R2: iptv, blobs, inputs and mirrors")]
@@ -35,7 +35,7 @@ flowchart LR
 
 ## Reading this diagram
 
-All browser and MCP HTTP routes use **one Worker**, but the exact `/mcp` path has its own Access application and in-Worker JWT verification. The normal site remains covered by `All Workers`. External Tasks are not Worker cron triggers; invocation and authorization are separate from deploying code. Source reads happen when an approved sync or discovery operation invokes the corresponding path, not on deployment.
+All browser and MCP HTTP routes use **one Worker**, but the exact `/mcp/site` and `/mcp/ops` paths each have their own Access application and in-Worker JWT verification. The normal site remains covered by `All Workers`. External Tasks are not Worker cron triggers; invocation and authorization are separate from deploying code. Source reads happen when an approved sync or discovery operation invokes the corresponding path, not on deployment.
 
 The dotted legacy line signifies *historical transfer provenance*, **not** an active data replication process or an operational path. The historical Site remains a separate reserve and must not be used as a writer. Authority is per domain: D1 `iptv` is authoritative for canonical Film/Person, the metadata cache, mutable predictions, published EPG and watchlist, Discovery, ratings documents and owner reviews, and R2 holds immutable bodies, raw inputs, archive segments and compatibility mirrors. See [authority per domain](persistence-and-migration.md#authority-per-domain).
 

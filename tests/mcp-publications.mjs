@@ -1,5 +1,5 @@
-// AIR-1083 (ADR 0293): the three MCP publications. `/mcp` answers byte for byte its golden files (the prediction reads since AIR-1235; regenerate only for an intended change of `/mcp` with
-// UPDATE_MCP_GOLDEN=1 node tests/mcp-publications.mjs). `/mcp/site` and `/mcp/ops` need their own Access audience and the owner, and publish only probe_read plus what a module registers.
+// AIR-1083 (ADR 0293), ADR 0335: the two MCP publications. `/mcp/site` and `/mcp/ops` need their own Access audience and the owner, and publish only probe_read plus what a module
+// registers; `/mcp` is gone.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ const signing=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modul
 const publicJwk={...await webcrypto.subtle.exportKey('jwk',signing.publicKey),kid:'kid-1',alg:'RS256',use:'sig'};
 const fetch=async url=>{assert.equal(String(url),TEAM+'/cdn-cgi/access/certs','only the signing keys are fetched');return Response.json({keys:[publicJwk]});};
 const BUCKET=new Proxy({},{get(_,property){throw new Error('these calls must not touch R2: '+String(property));}});
-// `/mcp` is configured exactly as in tests/mcp.mjs; the owner variable and the two new audiences are what the new paths add.
+// MCP_ACCESS_AUD stays configured, as in production: no publication may accept it.
 const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:RUNNER_AUD,MCP_SITE_ACCESS_AUD:SITE_AUD,MCP_OPS_ACCESS_AUD:OPS_AUD,ADMIN_OWNER_EMAIL:' Owner@Example.Test '};
 
 // The exact tool lists below are asserted against the foundation alone (no module), so a new file of src/mcp-tools/ never edits this test. The real modules are checked at the end.
@@ -43,16 +43,8 @@ const post=(at,message,{token=tokens[at],environment=env}={})=>context.worker.fe
 const rpc=(id,method,params)=>({jsonrpc:'2.0',id,method,...(params===undefined?{}:{params})});
 const call=async(at,name,args,options)=>(await post(at,rpc(9,'tools/call',{name,arguments:args}),options)).json();
 
-// `/mcp` answers byte for byte its golden files: since the AIR-1093 cut, the prediction reads only.
-for(const [file,message] of [['initialize',rpc(1,'initialize',{protocolVersion:'2025-11-25'})],['tools-list',rpc(2,'tools/list')]]){
- const at='tests/fixtures/mcp-runner-golden/'+file+'.json',actual=await (await post('/mcp',message)).text();
- if(process.env.UPDATE_MCP_GOLDEN==='1')fs.writeFileSync(at,actual);
- assert.equal(actual,fs.readFileSync(at,'utf8'),'/mcp '+file+' changed');
-}
-const runnerProbe=(await call('/mcp','probe_read',{})).result.structuredContent;
-assert.deepEqual({...runnerProbe,time:'t'},{status:'ok',server:'iptv-watchlist-probe',version:'0.4.0',transport:'streamable-http',protocolVersion:'2025-11-25',authorization:'cloudflare-access-jwt-verified',storage:'not_accessed',sideEffects:'none',time:'t'});
-// `/mcp` needs no owner variable and no new audience.
-assert.equal((await post('/mcp',rpc(1,'ping'),{environment:{BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:RUNNER_AUD}})).status,200);
+// ADR 0335: `/mcp` is gone, even with its old audience configured and presented.
+assert.equal((await post('/mcp',rpc(1,'initialize',{protocolVersion:'2025-11-25'}))).status,404);
 
 const PATHS={'/mcp/site':{key:'site',variable:'MCP_SITE_ACCESS_AUD',aud:SITE_AUD,other:OPS_AUD},'/mcp/ops':{key:'ops',variable:'MCP_OPS_ACCESS_AUD',aud:OPS_AUD,other:SITE_AUD}};
 for(const [at,{key,variable,aud,other}] of Object.entries(PATHS)){
@@ -77,9 +69,8 @@ for(const [at,{key,variable,aud,other}] of Object.entries(PATHS)){
    assert.deepEqual(await response.json(),{jsonrpc:'2.0',id:null,error:{code:-32603,message:'MCP authorization is not configured'}});
   }
  }
- // An unknown tool, and every tool of the `/mcp` publication but probe_read, is unknown here and never runs.
- const runnerNames=JSON.parse(fs.readFileSync('tests/fixtures/mcp-runner-golden/tools-list.json','utf8')).result.tools.map(tool=>tool.name);
- for(const name of ['no_such_tool',...runnerNames.filter(name=>name!=='probe_read')])assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},at+' '+name);
+ // An unknown tool, and every removed tool of `/mcp`, is unknown here and never runs.
+ for(const name of ['no_such_tool','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_batch_start','prediction_complete'])assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},at+' '+name);
  assert.equal((await post(at+'/',rpc(1,'ping'))).status,404,'only the exact path');
  lines.length=0;await call(at,'probe_read',{});
  const logged=lines.filter(line=>line.startsWith('{"event":"mcp_tool_call"')).map(line=>JSON.parse(line));
@@ -101,16 +92,16 @@ fs.rmSync(modules,{recursive:true,force:true});
 assert.deepEqual((await (await post('/mcp/ops',rpc(2,'tools/list'))).json()).result.tools.map(tool=>tool.name),['probe_read','fixture_one','fixture_two']);
 assert.deepEqual(JSON.parse((await call('/mcp/ops','fixture_one',{q:'x'})).result.content[0].text),{args:{q:'x'},principal:{email:OWNER,subject:'owner-identity'}});
 assert.equal((await call('/mcp/ops','fixture_one',{other:1})).result.isError,true);
-for(const at of ['/mcp','/mcp/site'])assert.deepEqual((await call(at,'fixture_one',{})).error,{code:-32602,message:'Unknown tool'},'a tool of ops is not callable on '+at);
+for(const at of ['/mcp/site'])assert.deepEqual((await call(at,'fixture_one',{})).error,{code:-32602,message:'Unknown tool'},'a tool of ops is not callable on '+at);
 for(const [published,message] of [[`'/mcp/ops',{tools:[{definition:{name:'probe_read'},handler:()=>({})}]}`,/published twice/],[`'/mcp/ops',{tools:[{definition:{name:'open',inputSchema:{type:'object'},annotations:{}},handler:()=>({})}]}`,/closed inputSchema/],[`'/mcp',{tools:[]}`,/Unknown MCP publication/]])assert.throws(()=>vm.runInContext('mcpPublish('+published+')',context),message);
 
-// The real modules of src/mcp-tools/ load and keep the invariants, whatever they publish: probe_read stays, names are unique per path, and `/mcp` is untouched.
+// The real modules of src/mcp-tools/ load and keep the invariants, whatever they publish: probe_read stays, names are unique per path, and `/mcp` stays gone.
 const real=load();
 const listed=async at=>(await (await real.worker.fetch(new Request(HOST+at,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':tokens[at]},body:JSON.stringify(rpc(2,'tools/list'))}),env)).text());
-assert.equal(await listed('/mcp'),fs.readFileSync('tests/fixtures/mcp-runner-golden/tools-list.json','utf8'),'a module never changes /mcp');
+assert.equal((await real.worker.fetch(new Request(HOST+'/mcp',{method:'POST'}),env)).status,404,'a module never brings /mcp back');
 for(const at of Object.keys(PATHS)){
  const names=JSON.parse(await listed(at)).result.tools.map(tool=>tool.name);
  assert.ok(names.includes('probe_read'),at+' publishes probe_read');assert.equal(new Set(names).size,names.length,at+' names are unique');
 }
 
-console.log('MCP publications: /mcp unchanged; /mcp/site and /mcp/ops closed without their audience and the owner; module registration scoped per path');
+console.log('MCP publications: /mcp gone; /mcp/site and /mcp/ops closed without their audience and the owner; module registration scoped per path');

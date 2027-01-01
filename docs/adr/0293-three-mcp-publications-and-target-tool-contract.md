@@ -6,7 +6,7 @@
 **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2140#issuecomment-8034456058) (the record accepted as written, 2026-12-24)  
 **Related work:** [AIR-972](https://trello.com/c/5RREDn8F), [AIR-971](https://trello.com/c/z5CFPMnS)  
 **Supersedes:** When delivered, in part ADR 0004, 0039, 0164, 0176 and 0270, and every record that binds an admin write to its browser route (0061, 0068, 0165, 0181, 0207, 0211, 0214, 0273, 0292), as listed in [Amendments](#amendments-to-earlier-records)  
-**Superseded by:** None
+**Superseded by:** in part [ADR 0335](0335-the-mcp-publication-of-the-retired-prediction-runner-is-removed.md) (the `/mcp` publication and its tool table)
 
 This record is a target. It delivers no code, endpoint, Access application or connector.
 
