@@ -206,7 +206,7 @@ A card shows the poster, the title with the Letterboxd mark, original title and 
 
 ## Admin section «Списки» (ADR 0321, AIR-1264)
 
-`/admin/collections` is a static page over `/api/collections`: exclusions (searched by Film title, filtered by collection), sources and imports, and unsettled import items. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is an existing Collections command ([contract](../reference/api/collections.md#admin-section-списки)). Progress and membership stay derived. The current state of an unsettled item is computed on read and never stored. The form «Пороги обзора» on the same page reads and writes the two [overview limits](../reference/api/collections.md#limits) through the Admin settings values route, not through `/api/collections`.
+`/admin/collections` is a static page over `/api/collections`: exclusions and waiting import items, paged and searched on the server. Its reads are set reads of the Collections domain with current titles ([`src/collections-admin.js`](../../src/collections-admin.js)) and write nothing; every write is a Collections command ([contract](../reference/api/collections.md#admin-section-списки)). A waiting item is matched with the «Лимб» cards ([`src/admin/match-cards.js`](../../src/admin/match-cards.js)) and TMDB search; the match is a one-item import, so admission and identity stay the domain's. Progress and membership stay derived. The two [overview limits](../reference/api/collections.md#limits) are the section «Списки» of `/admin/settings`.
 
 ## Loading long lists by scrolling
 

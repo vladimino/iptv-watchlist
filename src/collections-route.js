@@ -6,6 +6,22 @@ const collectionsDeps=()=>({origin:'site',readMovie:collectionsReadMovie});
 // The facts of the read model that need the Worker's own readers: the «Прогноз» filter uses the reader of the Person page.
 const collectionsReadDeps=()=>({predictionRatings:(env,filmIds)=>personPageRatings(env,filmIds)});
 const collectionsReadMovie=(env,tmdb)=>tmdbRequest(env,'movie/'+tmdb+'?language=ru-RU&append_to_response=translations,keywords');
+// AIR-1264: TMDB movies to match a waiting import item with, by «Лимб»'s own search and card facts (src/admin/limb-stuck.js), each said to be in the catalogue or not. Writes nothing.
+async function collectionsCandidates(env,{importKey,itemKey,q}){
+ const item=await CollectionsApi.readOpenItem(env,{importKey,itemKey});
+ const typed=String(q||'').trim().slice(0,200),query=typed||item.title||'';
+ const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(typed)?.[1]);
+ let results=[];
+ try{if(!linked&&query)results=await limbSearch(env,query);}
+ catch{return {query,candidates:[],searchFailed:true};}
+ const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
+ // With no typed query the id the source supplied comes first.
+ const own=linked?[linked]:typed||!item.tmdbId?[]:[item.tmdbId];
+ const ids=[...new Set([...own,...hits.keys()])].slice(0,LIMB_CANDIDATES_MAX);
+ const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
+ const films=await CollectionsApi.readTmdbFilms(env,ids);
+ return {query,searchFailed:false,candidates:ids.map((id,index)=>details[index]||hits.has(id)?{...limbCandidate(id,details[index],hits.get(id)),filmId:films.get(id)?.filmId??null,removed:films.get(id)?.removed===true}:null).filter(Boolean)};
+}
 async function collectionsRoute(request,env,url){
  const refuse=(error,status)=>json({error},status);
  const read=request.method==='GET'||request.method==='HEAD';
@@ -26,8 +42,8 @@ async function collectionsRoute(request,env,url){
    :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)
    :!parts.length?()=>CollectionsApi.readOverview(env,query,collectionsReadDeps())
    :parts.length===1&&parts[0]==='limits'?()=>CollectionsApi.readLimits(env)
-   :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env):CollectionsApi.readExcluded(env,query)
-   :parts.length===1&&parts[0]==='history'?()=>CollectionsApi.readImportHistory(env,query)
+   :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env,query):CollectionsApi.readExcluded(env,query)
+   :parts.length===1&&parts[0]==='candidates'?()=>collectionsCandidates(env,query)
    :parts.length===1&&parts[0]==='unsettled'?()=>CollectionsApi.readOpenItems(env,query)
    :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]},collectionsReadDeps())
    :parts.length===2&&parts[0]==='imports'?()=>CollectionsApi.readImportReport(env,{...query,importKey:parts[1]})

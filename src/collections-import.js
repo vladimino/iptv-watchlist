@@ -3,7 +3,7 @@
 // A definite answer ends an item. A temporary failure (TMDB, the coordinator, a lost race) leaves it pending, so a later call tries it again.
 import {database,many,one} from './film-person-authority.js';
 import {callBudget,inTmdbGroups,withOneWake} from './call-budget.js';
-import {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,settleImportItems,survivorsOf} from './collections-store.js';
+import {CollectionsError,answerImportItem,finishImport,getCollection,openImport,readActiveMembers,readImport,readImportItem,settleImportItems,survivorsOf} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest} from './film-admission-unified.js';
 import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
@@ -222,6 +222,35 @@ async function importRun(env,{importKey},{readMovie,expiresAt,queryBudget=env.CO
  run.temporary=skip.size;
  run.pendingReasons=Object.fromEntries(Object.entries(reasons).slice(0,REASONS_SHOWN));
  return run;
+}
+
+// AIR-1264: the owner's match of a waiting item with a Film (`filmId`) or a TMDB movie (`tmdbId`). It runs as a one-item import of the same source into the same collection, so the
+// recommendation, the admission proof (ADR 0321 decision 6) and the outcome rules are the import's own; the waiting item then takes that result. Its key starts with MATCH_KEY.
+export const MATCH_KEY='match:';
+const MATCHED=new Set(['added','already_member','excluded_local','excluded_global','hidden_removed']);
+export async function matchImportItem(env,{importKey,itemKey,filmId,tmdbId},{readMovie}){
+ if((filmId==null)===(tmdbId==null))throw invalid('filmId or tmdbId');
+ const item=await readImportItem(env,{importKey,itemKey});
+ const answer=(changed,more)=>({changed,collectionId:item.collectionId,...more});
+ // Already answered (a repeated call, or another tab): nothing is done again.
+ if(!item.waiting)return answer(false,{outcome:item.outcome,filmId:item.filmId,reason:item.reason});
+ const key=MATCH_KEY+crypto.randomUUID();
+ await startImport(env,{importKey:key,collectionId:item.collectionId,source:item.source,items:[{itemKey,...(filmId==null?{tmdbId}:{filmId}),...(item.title===null?{}:{title:item.title})}]});
+ let step,result;
+ try{step=await runImportStep(env,{importKey:key},{readMovie});}
+ finally{
+  result=await readImportItem(env,{importKey:key,itemKey});
+  // A temporary failure leaves no open import behind: the owner answers again.
+  if(result.outcome==='pending')await finishImport(env,{importKey:key,state:'closed'});
+ }
+ if(!MATCHED.has(result.outcome))return answer(false,{outcome:result.outcome,filmId:null,reason:result.reason??step.pendingReasons[itemKey]??step.stoppedBy});
+ await answerImportItem(env,{importKey,itemKey,ended:result});
+ return answer(true,{outcome:result.outcome,filmId:result.filmId});
+}
+// «Не фильм»: the waiting item leaves the queue for good.
+export async function dismissImportItem(env,{importKey,itemKey}){
+ const item=await readImportItem(env,{importKey,itemKey});
+ return {changed:item.waiting&&await answerImportItem(env,{importKey,itemKey})>0,collectionId:item.collectionId};
 }
 
 // Films this import admitted, from the claim provenance its admissions wrote: the same answer after any retry.

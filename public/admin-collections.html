@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Админка: Списки · В эфире</title>
-  <meta name="description" content="Страница владельца: списки фильмов, исключения, источники и импорты.">
+  <meta name="description" content="Страница владельца: исключения из списков фильмов и нерешённые позиции импортов.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/filters.css">
@@ -22,19 +22,11 @@
     </section>
     <div class="admin-workspace">
       <nav class="admin-views" aria-label="Разделы"><a href="/admin" data-return-carry>Панель управления</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/collections" aria-current="page" data-return-carry>Списки</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
-      <div class="admin-main ch cl">
-        <form id="cl-limits" class="cl-limits" aria-labelledby="cl-limits-title" novalidate>
-          <h2 id="cl-limits-title">Пороги обзора</h2>
-          <label>Почти завершены: остаток меньше, %<input id="cl-near" class="pc-input" type="number" min="1" max="50" step="1" inputmode="numeric" disabled></label>
-          <label>Осталось мало: остаток меньше, фильмов<input id="cl-few" class="pc-input" type="number" min="1" max="999" step="1" inputmode="numeric" disabled></label>
-          <button type="submit" class="pc-button" id="cl-limits-save" disabled>Сохранить</button>
-          <p id="cl-limits-status" class="pl-note" role="status">Читаю…</p>
+      <div class="admin-main cl">
+        <form id="cl-search" class="search-panel" role="search">
+          <label class="search-box"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="cl-q" type="search" placeholder="Название фильма" aria-label="Название фильма" autocomplete="off" enterkeyhint="search" maxlength="200"></label>
         </form>
-        <div class="ch-filters">
-          <div id="cl-tabs" class="f-seg" role="group" aria-label="Что показать"><button type="button" data-tab="exclusions" aria-pressed="true">Исключения</button><button type="button" data-tab="history" aria-pressed="false">Источники и импорты</button><button type="button" data-tab="unsettled" aria-pressed="false">Нерешённые</button></div>
-          <select id="cl-collection" class="ch-select" aria-label="Список"><option value="">Все списки</option></select>
-          <input id="cl-q" class="pc-input cl-q" type="search" placeholder="Название фильма" aria-label="Название фильма" autocomplete="off">
-        </div>
+        <div id="cl-tabs" class="f-seg cl-tabs" role="group" aria-label="Что показать"><button type="button" data-tab="exclusions" aria-pressed="true">Исключения<small></small></button><button type="button" data-tab="unsettled" aria-pressed="false">Нерешённые<small></small></button></div>
         <p id="cl-message" class="admin-note" role="status" tabindex="-1" hidden></p>
         <p id="cl-loading" class="pl-note" role="status">Читаю…</p>
         <div id="cl-content"></div>

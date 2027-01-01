@@ -58,7 +58,7 @@ assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type
 assets['/admin-overview.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('src/admin/channels-client.js','utf8'),sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['EVENT_TYPE_FILTERS','eventMatchesType','eventPresentationStatus','eventToastDetail','KNOWN_EVENT_TYPES']),fs.readFileSync('public/admin-overview.js','utf8')]),type:'text/javascript'};
 // ADR 0306: «Лимб» is the «Застряло» list and «Мои ответы».
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limb.html','utf8'),type:'text/html'};
-assets['/admin-limb.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('public/admin-limb.js','utf8')]),type:'text/javascript'};
+assets['/admin-limb.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('src/admin/match-cards.js','utf8'),fs.readFileSync('public/admin-limb.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 assets['/admin-settings.js']={body:fs.readFileSync('public/admin-settings.js','utf8'),type:'text/javascript'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
@@ -70,7 +70,7 @@ assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html'
 assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
 // AIR-1264: the owner's section «Списки»: exclusions with restore, sources and imports, unsettled import items.
 assets['/admin/collections']={body:fs.readFileSync('public/admin-collections.html','utf8'),type:'text/html'};
-assets['/admin-collections.js']={body:bundleAdmin([fs.readFileSync('src/admin/collections-client.js','utf8'),fs.readFileSync('public/admin-collections.js','utf8')]),type:'text/javascript'};
+assets['/admin-collections.js']={body:bundleAdmin([fs.readFileSync('src/admin/match-cards.js','utf8'),fs.readFileSync('src/admin/collections-client.js','utf8'),fs.readFileSync('public/admin-collections.js','utf8')]),type:'text/javascript'};
 // Every page carries the one site header (src/site-header.html); a page without its marker fails the build.
 for(const asset of new Set(Object.values(assets)))if(asset.type==='text/html')asset.body=withSiteHeader(asset.body);
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
@@ -854,7 +854,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  // ADR 0321 (AIR-1260): the Collections writer, read model, bounded import and the one command layer of /api/collections and the collection_* tools.
  scoped('src/domain/collections.js','CollectionsDomain'),
  scopedImports('src/collection-events.js','CollectionEvents','const {many,one}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {sha256Hex}=Sha256Sync;'),
- scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;\nconst {collectionEventId,collectionEventInput,publishChange,readEventFilm}=CollectionEvents;'),
+ scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;\nconst {collectionEventId,collectionEventInput,publishChange,readEventFilm}=CollectionEvents;\nconst {publishEvent}=EventRecordStore;'),
  scopedImports('src/collection-evaluator.js','CollectionEvaluator','const {database,many,one}=FilmPersonAuthority;\nconst {eventWitnessStatements,planEventInsert}=EventRecordStore;\nconst {requireD1Route}=EventAuthority;\nconst {readPersonalMarks}=PersonFilmFacts;\n'+
   'const {finishImport,readActiveMembers}=CollectionsStore;\nconst {collectionEventId,collectionEventInput}=CollectionEvents;\nconst {milestonePlan}=CollectionsDomain;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
@@ -865,14 +865,14 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers}=CollectionsDomain;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {CollectionsError,finishImport,getCollection,openImport,readActiveMembers,readImport,registerSource,settleImportItems,survivorsOf}=CollectionsStore;\n'+
+  'const {CollectionsError,answerImportItem,finishImport,getCollection,openImport,readActiveMembers,readImport,readImportItem,registerSource,settleImportItems,survivorsOf}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest}=FilmAdmissionUnified;\nconst {callBudget,inTmdbGroups,withOneWake}=CallBudget;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
-  'const {resolveItems}=CollectionsImport;\nconst {CollectionsError,IMPORT_PAGE_MAX,MEMBERSHIP_ROW_MAX,getCollection}=CollectionsStore;'),
- scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {readExclusionBoard,readHistory,readUnsettled}=CollectionsAdmin;\n'+
-  'const {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
-  'const {listCollections,readCollection,readSelection,titlesOf}=CollectionsRead;\nconst {readCollectionLimits}=OwnerSettings;\nconst {importReport,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
+  'const {MATCH_KEY}=CollectionsImport;\nconst {CollectionsError,MEMBERSHIP_ROW_MAX,OPEN_ITEM_SQL,survivorsOf}=CollectionsStore;'),
+ scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {filmsByTmdb,readExclusionPage,readUnsettled}=CollectionsAdmin;\n'+
+  'const {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal}=CollectionsStore;\n'+
+  'const {listCollections,readCollection,readSelection,titlesOf}=CollectionsRead;\nconst {readCollectionLimits}=OwnerSettings;\nconst {dismissImportItem,importReport,matchImportItem,runImportRun,runImportStep,startImport}=CollectionsImport;\nconst {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS}=CollectionsDomain;\nconst {evaluateCollection,evaluateForFilms}=CollectionEvaluator;'),
  fs.readFileSync('src/collections-route.js','utf8'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
