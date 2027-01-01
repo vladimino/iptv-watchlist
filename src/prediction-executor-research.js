@@ -33,21 +33,72 @@ export const TARGETED_LIMIT=10;
 // Fewer review pages than this from the targeted query adds the general one.
 export const MIN_RELEVANT=2;
 
-const phrase=value=>' '+(String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]).join(' ')+' ';
+// NFC after the marks are gone only puts Hangul syllables back together, so one syllable never matches as the start of another.
+const wordsIn=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+const phrase=value=>' '+wordsIn(value).join(' ')+' ';
+const escaped=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const decoded=url=>{try{return decodeURIComponent(url);}catch{return url;}};
 const NOT_A_REVIEW_HOST=/(^|\.)(wikipedia|wikiwand|wikimedia|amazon|ebay|ozon|wildberries|aliexpress|walmart|bestbuy)\.[a-z.]+$|^(market\.yandex|play\.google|itunes\.apple)\./;
 // Chinese, Japanese and Thai are written without spaces and Korean attaches particles to a word, so there a title, a year or a name sits inside a longer run.
 const UNSPACED=/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Hangul}]/u;
 const holds=(text,name)=>text.includes(name)||UNSPACED.test(name)&&name.trim().length>=2&&text.includes(name.trim());
 const NOT_A_REVIEW_PAGE=/ (interviews?|интервью|shop|store|product|купить) /;
-// A page about this Film: its title (any stored one) as a phrase in the result title or URL, its year or a director's surname somewhere in the
+// The title must be the subject of the result title or of one address segment, not part of a longer title or of a person's name: on each side of it
+// stands the end, punctuation, the Film's year or a word of the review itself. A sequel number, «chapter», «part» or a subtitle after a colon names
+// another Film. An unspaced script has no such boundaries, so there the title only has to be there and not be followed by a number.
+const BREAK=/\s[-‐-―]+\s|[|:;,.!?()\[\]{}<>«»"“”„\/\\•·~*=+–—―]/u;
+const REVIEW_WORD=/^(?:reviews?|reviewed|critique|kritik|cr[ií]tica|recensione|рецензия|обзор|отзывы?|movie|film|фильм[а]?|dvd|blu|bluray|uhd|4k)$/u;
+const SEQUEL=/^(?:\d{1,2}|ii|iii|iv|v|vi|chapter|part|часть|глава)$/;
+const ARTICLE=/^(?:a|an|the)$/;
+const GENRE=new Set(wordsIn('thriller drama comedy horror action western mystery documentary animation триллер драма комедия хоррор боевик вестерн детектив мелодрама мультфильм'));
+// «: A Review», «a retrospective review», «thriller review»: words of a review after the title, not a subtitle or another title.
+function reviewTail(words,from){
+ let at=from;
+ if(ARTICLE.test(words[at]))at++;
+ while(GENRE.has(words[at]))at++;
+ if(words[at]==='retrospective')at++;
+ if(words[at]==='film'||words[at]==='movie')at++;
+ return at>from&&/^(?:reviews?|critique)$/.test(words[at]);
+}
+// Every place the title stands in the parts of a text split by punctuation: {subject} or, when the words after it make it another title, {extended}.
+function placesOf(text,name,year){
+ const words=[],breaks=[];
+ for(const part of String(text??'').normalize('NFKC').split(new RegExp('('+BREAK.source+')','u'))){
+  if(BREAK.test(part)&&!wordsIn(part).length){breaks[words.length]=(breaks[words.length]??'')+part;continue;}
+  words.push(...wordsIn(part));
+ }
+ const title=wordsIn(name),places=[];
+ for(let at=0;at+title.length<=words.length;at++){
+  if(!title.every((word,index)=>words[at+index]===word))continue;
+  const end=at+title.length,next=words[end],tail=reviewTail(words,end);
+  // an article or a genre word may stand between a review word and the title («Рецензия на триллер X»)
+  let from=at;
+  while(from&&breaks[from]===undefined&&(ARTICLE.test(words[from-1])||GENRE.has(words[from-1])))from--;
+  const before=words[from-1]==='of'||words[from-1]==='на'?words[from-2]:words[from-1];
+  const left=at===0||breaks[at]!==undefined||REVIEW_WORD.test(before)||before===year;
+  const colon=next!==undefined&&breaks[end]?.includes(':')&&next!==year&&!REVIEW_WORD.test(next)&&!tail;
+  const sequel=next!==year&&SEQUEL.test(next??'')&&!(breaks[end]&&!/^(?:chapter|part|часть|глава)$/.test(next));
+  const right=end===words.length||breaks[end]!==undefined||next===year||REVIEW_WORD.test(next)||tail;
+  places.push({subject:left&&right&&!colon&&!sequel,extended:colon||sequel});
+ }
+ return places;
+}
+function titled(row,url,names,year){
+ const spaced=names.filter(name=>!UNSPACED.test(name)),head=phrase(row.name),path=decoded(url.pathname+url.search);
+ // the page text is normalised, so the stored title is too
+ if(names.map(phrase).some(name=>UNSPACED.test(name)&&[head,phrase(path)].some(value=>holds(value,name)&&!new RegExp(escaped(name.trim())+'\\s*(?:\\d{1,2}(?!\\d)|ii)').test(value))))return true;
+ const heads=spaced.flatMap(name=>placesOf(row.name,name,year));
+ if(heads.some(place=>place.subject))return true;
+ return !heads.some(place=>place.extended)&&path.split(/[\/?&=]/).some(segment=>spaced.some(name=>placesOf(segment.replace(/\.[a-z]{2,5}$/i,'').replace(/[-_+.]+/g,' '),name,year).some(place=>place.subject)));
+}
+// A page about this Film: its title (any stored one) as the subject of the result title or URL, its year or a director's surname somewhere in the
 // result, no other year in the result title, and not an encyclopedia, a social network, a shop or an interview. `row` carries the unfiltered result title as `name`.
 export function relevantPage(row,metadata,titles=[]){
  let url;
  try{url=new URL(row.url);}catch{return false;}
  const names=[...new Set([metadata.original,metadata.title,...titles].map(phrase).filter(name=>name.trim()))];
  const head=phrase(row.name),path=phrase(decoded(url.pathname+url.search)),whole=head+phrase(decoded(url.href))+phrase(row.text);
- if(!names.some(name=>holds(head,name)||holds(path,name)))return false;
+ if(!titled(row,url,[metadata.original,metadata.title,...titles].filter(value=>phrase(value).trim()),String(metadata.year??'')))return false;
  // the Film's own title may hold a year or a word such as "interview"
  const [restHead,restPath]=[head,path].map(value=>names.reduce((rest,name)=>rest.replaceAll(UNSPACED.test(name)?name.trim():name,' '),value));
  const host=url.hostname.toLowerCase();

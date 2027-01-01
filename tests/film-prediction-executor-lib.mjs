@@ -486,6 +486,20 @@ function provenanceCases(){
   is('Kill Command (2016) review','Watch Kill Command online free in HD.'),is('Kill Command 2016 смотреть онлайн','Отзывы зрителей.'),
   is('Kill Command (2016) preview','The action drags.'),is('Kill Command (2016) review','The crew download the enemy plans.'),is('Kill Command (2016) review','Download the full movie.'),
   is('Kill Command (2016) Filmkritik','The action drags.')],[true,true,false,false,false,false,true,false,true]);
+ // the title is the subject of the result title or of the address, not a piece of another title or of a name
+ const harbor={title:'Harbor',year:2018},about=(name,path='x',text='Released in 2018.')=>relevantPage(page(name,text,'https://example.test/'+path),harbor);
+ assert.deepEqual(['Harbor (2018) review','Review: Harbor | Film Desk','Movie review of Harbor','Harbor - Film Desk','Harbor 2018, a quiet thriller','[6/10] Harbor'].map(name=>about(name)),Array(6).fill(true));
+ assert.deepEqual(['Harbor II review','Harbor 2 - Film Desk','Harbor: Chapter Two review','Harbor: The Return - Film Review','Review: Close Harbor Brandt tells it softly','My year 2018 | Harbor Brandt',
+  'A House Is Not a Harbor (2018)','Sweet Harbor: February 2018','Harbor School Journal 2018'].map(name=>about(name)),Array(9).fill(false));
+ assert.deepEqual([about('Quiet water','2019/harbor-review-cast/'),about('Quiet water','reviews/harbor-2018'),about('Quiet water','film-review-harbor-the-return'),about('Harbor: The Return','reviews/harbor')],[true,true,false,false]);
+ assert.deepEqual(['Harbor: A Review','Harbor: A Retrospective Review','Harbor a review','Harbor thriller review','Review of the thriller Harbor','Рецензия на триллер Harbor'].map(name=>about(name)),Array(6).fill(true));
+ assert.deepEqual(['Harbor: A Return Review','Harbor: The Movie','Harbor 2: A Review','Harbor thriller 2 review','The Harbor Brandt Review','Рецензия на триллер Harbor 2'].map(name=>about(name)),Array(6).fill(false));
+ // stored titles of unspaced scripts are normalised like the page text: dakuten, Hangul, full-width
+ for(const title of ['がらすの庭','ガラスの庭','바다의 정원','ＡＢの庭','สวนแก้ว']){
+  const film={original:title,year:2018},found=name=>relevantPage(page(name,'2018.'),film);
+  assert.deepEqual([found('「'+title+'」の感想'),found(title.normalize('NFKC')+' 리뷰'),found(title+'２ の感想'),found('別の映画の感想')],[true,true,false,false],title);
+ }
+ assert.ok(!relevantPage(page('한 리뷰','2018.'),{original:'하',year:2018})&&!relevantPage(page('바단 리뷰','2018.'),{original:'바다',year:2018}),'a syllable is not the start of another one');
  const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown',1]]));
  Object.assign(execution,{plot_engine:['strong','wiki'],pace:['slow',1],stakes:['high','own'],payoff:['strong','meta'],ending_quality:['strong',9],
   action_readability:['high',1],hero_vulnerability:['unknown',1],comedy_gross_out:['not_applicable',1]});
