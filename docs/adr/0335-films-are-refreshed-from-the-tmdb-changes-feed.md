@@ -49,7 +49,7 @@ Without this, a reopened `core` would make a Film with one core source "lack cor
 
 - The drainer reads `/movie/changes` one completed UTC day at a time, with explicit start and end dates, and matches each page of ids against trusted TMDB claims by indexed lookup.
 - A matched Film's next recheck is set to now only where `recheck_at` is empty or later than now; the `release` row is created if absent. A row backing off after a failed answer keeps its backoff. Unreleased Films and Watchlist Films get an earlier due time (the start of the day read), so they are rechecked first. Ids outside the catalog are discarded; nothing is admitted from the feed.
-- The cursor (day and page) is the `summary_json` of one `projection_run` row of its own, written under the drainer lease and matched on its previous value. A page's marks are written before the cursor passes it. A failed, unreadable or rate-limited page leaves the cursor; a page still failing after a few separate runs is skipped, counted and left to the safety pass. An empty result is accepted only as a well-formed answer.
+- The cursor (day and page) is the `summary_json` of one `projection_run` row of its own, written under the drainer lease and matched on its previous value. A page's marks are written before the cursor passes it. A failed, unreadable or rate-limited page leaves the cursor. A network error, a 5xx, a refused credential, a cooldown or a 429 never skips a day: the page is retried with a growing delay of up to 6 hours. Only a page TMDB keeps answering with a malformed or otherwise refused document is skipped after a few separate runs, counted and left to the safety pass. A day that is never readable therefore holds the cursor until it is 90 days old; the safety pass still covers its Films meanwhile. A failing lane, feed or safety pass keeps a persisted retry time as control state. An empty result is accepted only as a well-formed answer.
 - Missed days are read in order. Days more than 90 days old are skipped. How far back TMDB serves the feed is not verified; a refused day is left to the safety pass.
 - The read only marks. It runs a bounded number of pages per drainer step without waiting for an idle queue. A due feed day is runnable work for the kick, the reconcile and the parked wake, and the parked wake also includes the next `recheck_at`.
 
@@ -113,7 +113,7 @@ ADR 0224 is not further amended: Discovery still observes nothing, and Catalog E
 
 ## Evidence
 
-- **Direction:** Product Owner, 2027-01-01, through [AIR-1322](https://trello.com/c/iPCwMXm2). Accepted on 2027-01-01 (option «Да, принять»); **TODO (Controller):** add the link to the recorded owner decision before merge.
+- **Direction:** Product Owner, 2027-01-01, through [AIR-1322](https://trello.com/c/iPCwMXm2). Accepted on 2027-01-01 (option «Да, принять»). On the same day the owner changed decision 4: transport failures wait instead of skipping a feed day (option «Ждать и поправить ADR»); **TODO (Controller):** add the link to the recorded owner decision before merge.
 - **Implementation:** AIR-1322, behind `FILM_SOURCE_REFRESH` (default `off`): [`src/film-source-refresh.js`](../../src/film-source-refresh.js), [runbook](../runbooks/film-source-refresh-activation.md).
 - **Dated verification:** not recorded.
 - **Uncertainty:** the change volume is a one-day sample; feed size, feed history depth and every cost figure are unmeasured.

@@ -714,14 +714,17 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
    if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))break;
    done++;counts.releaseChecks++;
    if(mode==='on'&&await capped(env,{now:clock()}))break;
+   let stalled=false;
    try{
     const outcome=await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator,source:mode==='on'?fullSource:null});
     // ADR 0335 decision 6: a timeout or an upstream error of one Film pauses the whole lane, not only this step
-    if(outcome==='stalled'){laneEnded=true;await pause('lane');break;}
+    if(outcome==='stalled'){laneEnded=stalled=true;}
     if(outcome==='transport'){laneEnded=mode==='on';break;}
     if(outcome==='written'&&pauses.lane)await unpause('lane');
    }
    catch(error){logFilmFailure(row.film_id,filmFailure(error,'fetch'),{part:'release'});await deferRelease(env,{row,leaseId,generation,now:clock()});}
+   // outside the try: a failed pause write fails the run, it is not that Film's failure
+   if(stalled){await pause('lane');break;}
   }
   // a batch the budget cut to nothing is handed over by the loop head
   return {done:done||1};
