@@ -1930,7 +1930,7 @@ async function presentCollectionLinks(env,events){
  const named=(events||[]).filter(event=>event?.type==='collection'&&typeof event.collectionId==='string');
  if(!named.length)return;
  try{
-  const {results}=await env.DB.prepare('SELECT id FROM collection WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(named.map(event=>event.collectionId))])).all();
+  const results=await FilmPersonAuthority.many(FilmPersonAuthority.database(env),'SELECT id FROM collection WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify([...new Set(named.map(event=>event.collectionId))])]);
   const live=new Set(results.map(row=>row.id));
   for(const event of named)if(live.has(event.collectionId))event.collectionLive=true;
  }catch{}
