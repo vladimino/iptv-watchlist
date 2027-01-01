@@ -946,6 +946,7 @@ function findsPageInput(publication,query,now,predictionScope){
   minRating:Math.max(query.home?.minRating??AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(query.home?.minProbability??AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
+  ...(query.facetOffset?{offset:query.facetOffset}:{}),
   predictionAuthority:predictionScope?'film_id':'legacy'
  };
 }
@@ -1011,7 +1012,7 @@ const FINDS_RARE_CANDIDATES=5;
 // Conditions on the Film of a show (`pe.film_id`) of different owners combine by AND.
 const andFilmPredicate=(a,b)=>a?{sql:a.sql+' AND '+b.sql,params:[...a.params,...b.params]}:b;
 async function findsRareCandidates(env,input,query,options,now){
- if(query.rareOnly||options.pageLimit||typeof AiringRarityRead==='undefined')return [];
+ if(query.rareOnly||query.collectionFacet||options.pageLimit||typeof AiringRarityRead==='undefined')return [];
  const rare=await AiringRarityRead.rarityFilter(env,{nowMs:now});
  if(!rare.available)return [];
  // Priority only: a failed read leaves the ordinary page.
@@ -1047,9 +1048,10 @@ async function catalogAvailableRoute(env,request,options={}){
    query.filmPredicate=rare.where('pe.film_id');
   }
   // AIR-1263: the collections filter (OR) cuts by canonical film.id before the page LIMIT. An unread membership is refused, never an unfiltered or empty page.
-  if(query.collections&&d1Page){
+  if(query.collectionFacet){query.pageLimit=AVAILABLE_PAGE_CAP;query.capped=false;}
+  if((query.collections||query.collectionFacet)&&d1Page){
    let filmIds;
-   try{filmIds=await CollectionsRead.selectedFilmIds(env,query.collections);}
+   try{filmIds=await CollectionsRead.selectedFilmIds(env,query.collectionFacet?(await CollectionsRead.readCollectionIds(env)):query.collections);}
    catch{return json({error:'The collection filter is not available right now',code:'collections_unavailable'},503);}
    query.filmPredicate=andFilmPredicate(query.filmPredicate,{sql:'pe.film_id IN (SELECT value FROM json_each(?))',params:[JSON.stringify(filmIds)]});
   }
@@ -1116,6 +1118,7 @@ async function catalogAvailableRoute(env,request,options={}){
      if((showings.carry??null)===(page.carryRunId??null)&&page.tmdbIds.every(id=>asked.has(id)))break;
     }
     if(options.observe)options.observe.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
+    if(query.collectionFacet)query.capped=page.tmdbIds.length>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=[...new Set([...page.tmdbIds,...rareIds])];
@@ -1354,6 +1357,8 @@ function availablePageQuery(request){
   // AIR-1272 «Редкие гости»: present only when asked for.
   ...(params.get('rare')==='1'?{rareOnly:true}:{}),
   ...(collections.length?{collections}:{}),
+  // AIR-1263: the counting read of the «Списки» group: every eligible Find that is in any collection, up to the SQL cap, and whether the cap cut it.
+  ...(params.get('facet')==='collections'?{collectionFacet:true,...(/^[1-9]\d{0,5}$/.test(params.get('facetOffset')||'')?{facetOffset:Number(params.get('facetOffset'))}:{})}:{}),
   anticipatedOnly:params.get('anticipated')==='1',
   minPrediction:[3.5,4,4.5].includes(prediction)?prediction:null,
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
@@ -1373,6 +1378,7 @@ function availablePageEmpty(query,d1Page){
 }
 // The answer names the block's floor and card count only when the owner changed them, so the page applies the same ones.
 function withFindsRules(answer,query){
+ if(query?.collectionFacet){answer.capped=!!query.capped;if(query.capped)answer.next=(query.facetOffset||0)+query.pageLimit;}
  if(query?.home?.custom)answer.finds={minRating:query.home.minRating,minProbability:query.home.minProbability,cards:query.home.cards};
  return answer;
 }

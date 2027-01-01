@@ -1376,12 +1376,13 @@ function hasAnyCountry(codes,selected){return !selected.size||(codes||[]).some(c
 const countryName=code=>typeof Countries==='undefined'?code:Countries.name(code);
 // The films of the current selection; `except` drops one OR facet (channels, countries or one execution dimension) from it.
 function filmsMatching(except){
- const backup={channels:state.channels,execution:state.execution,countries:state.countries};
+ const backup={channels:state.channels,execution:state.execution,countries:state.countries,lists:state.lists};
  if(except==='channels')state.channels=new Set();
  else if(except==='countries')state.countries=new Set();
+ else if(except==='lists')state.lists=new Set();
  else if(except?.startsWith('execution:'))state.execution={...backup.execution,[except.slice(10)]:new Set()};
  try{return films.filter(film=>eligible(film)&&inSelectedScope(film));}
- finally{state.channels=backup.channels;state.execution=backup.execution;state.countries=backup.countries;}
+ finally{state.channels=backup.channels;state.execution=backup.execution;state.countries=backup.countries;state.lists=backup.lists;}
 }
 // A count is the number of films that stay (for genres, mechanics and moods: after the value is added to the selection, AND). A value with none is left out unless selected.
 function countedOptions(matching,valuesOf,selected,known){
@@ -1420,13 +1421,64 @@ function buildFacetCatalog(){
   execution:EXECUTION_FILTERS.map(dimension=>{const counts=executionCounts(dimension);return {id:dimension.id,label:dimension.label,options:dimension.values.map(([value,text])=>({value,label:text,count:counts.get(value)||0})).filter(item=>item.count>0||state.execution[dimension.id].has(item.value))};}).filter(group=>group.options.length),
  };
 }
+// AIR-1263: the count beside a list is the number of Films of the current Home selection in it (the programme cards and every eligible Find, the group's own
+// choice left out as for countries). The Finds are read apart, before the card limit (`facet=collections`). While any part is unknown or cut, no number is shown
+// and no list is hidden; a chosen list always stays.
+let listsFinds={key:'',status:'idle',films:[]};
+const LISTS_FINDS_PAGES=10;
+function listNames(){return typeof FilmLists!=='undefined'?FilmLists.options(state.lists):[];}
+function listFacetItems(){
+ const names=listNames(),counts=names.length&&(openFacets.has('lists')||state.lists?.size)?listCounts():null;
+ if(!counts)return names;
+ return names.map(item=>({...item,count:counts.get(item.value)||0})).filter(item=>item.count||state.lists.has(item.value)).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label,'ru'));
+}
+function listsFindsUrl(){const url=new URL(catalogAvailableUrl(),'https://iptv.local');url.searchParams.delete('collection');url.searchParams.set('facet','collections');return url.pathname+url.search;}
+function wantListsFinds(){
+ // The Finds are cut to the members of the lists, so a membership change reads them again.
+ const key=listsFindsUrl()+'\n'+(report?.runId||'')+'\n'+FilmLists.facet().version;
+ if(listsFinds.key===key)return;
+ listsFinds={key,status:'loading',films:[]};
+ heavyTurn('lists-facet',async signal=>{
+  const wanted=listsFinds.key;
+  let next={key:wanted,status:'unavailable',films:[]};
+  try{
+   // Page by page until the last one, so no count is cut; past LISTS_FINDS_PAGES, or on a page of another programme run, nothing is counted.
+   const url=wanted.split('\n')[0],films=[];
+   let offset=0;
+   for(let page=0;page<LISTS_FINDS_PAGES&&listsFinds.key===wanted;page++){
+    const response=await fetchUserRead(offset?url+'&facetOffset='+offset:url,{signal});
+    const data=response.ok?await response.json():null;
+    if(!Array.isArray(data?.films)||data.programmeRunId!==report?.runId)break;
+    films.push(...data.films);
+    if(data.capped===false){next={key:wanted,status:'ready',films};break;}
+    if(data.capped!==true||!(data.next>offset))break;
+    offset=data.next;
+   }
+  }catch{}
+  if(listsFinds.key!==wanted)return;
+  listsFinds=next;renderFacet('lists');
+ });
+}
+function listCounts(){
+ if(typeof FilmLists==='undefined'||!report)return null;
+ const facet=FilmLists.facet(),context=findsContext();
+ if(facet.status!=='ready'||!context.valid||state.anticipatedOnly&&anticipatedState()!=='ready'||rarityGap())return null;
+ wantListsFinds();
+ if(listsFinds.status!=='ready')return null;
+ const present=new Set(),add=film=>{for(const id of [film.filmId,...anticipationIds(film)]){const filmId=facet.aliases.get(String(id))||id;if(filmId)present.add(String(filmId));}};
+ filmsMatching('lists').forEach(add);
+ // The people filters of the Finds were already applied by the server.
+ const now=nowMs(),scope=findsScope(),known=watchlistIdentities(),open={...context,lists:new Set(),person:false};
+ for(const film of listsFinds.films)if(findsEligible(film,now,known,scope)&&findsMatchesContext(film,open,now,scope))add(film);
+ return new Map([...facet.members].map(([id,films])=>[id,films.filter(film=>present.has(film)).length]));
+}
 // The sidebar pickers (`ccountries` is the one of «Фильмы», drawn in that page's own sidebar): a collapsed group shows its selected chips, an open one every option (a long list first shows FACET_LIMIT of them).
 const FACET_KINDS=['genres','countries','mechanics','moods','channels','execution','ccountries','lists'];
 const FACET_LIMIT=8,FACET_SEARCH_MIN=12;
 let facetCatalog={genres:[],countries:[],mechanics:[],moods:[],channels:[],execution:[]};
 // «Фильмы» keeps its selection and options in catalog-search.js; its options carry no counts, as its other filters.
 function facetItems(kind){
- if(kind==='lists')return typeof FilmLists!=='undefined'?FilmLists.options(state.lists):[];
+ if(kind==='lists')return listFacetItems();
  if(kind!=='ccountries')return facetCatalog[kind]||[];
  const listed=catalogSearch?.countryOptions()||[],selected=[...facetSelected(kind)];
  return [...selected.filter(code=>!listed.includes(code)),...listed].map(value=>({value,label:countryName(value)}));
@@ -1434,7 +1486,7 @@ function facetItems(kind){
 function facetSelected(kind){return kind==='ccountries'?new Set(catalogSearch?.countries()||[]):state[kind];}
 const openFacets=new Set(),fullFacets=new Set();
 function facetSelectedCount(kind){return kind==='execution'?Object.values(state.execution).reduce((n,set)=>n+set.size,0):facetSelected(kind).size;}
-function facetChip(item,selected,dimension){return `<button type="button" class="f-chip facet-chip" data-chip-value="${escapeHTML(item.value)}"${dimension?` data-chip-dimension="${escapeHTML(dimension)}"`:''} aria-pressed="${selected}">${escapeHTML(item.label)}${selected?' <span aria-hidden="true">✓</span>':''}${item.count===undefined?'':` <span class="facet-count">${item.count}</span>`}</button>`;}
+function facetChip(item,selected,dimension,mark=true){return `<button type="button" class="f-chip facet-chip" data-chip-value="${escapeHTML(item.value)}"${dimension?` data-chip-dimension="${escapeHTML(dimension)}"`:''} aria-pressed="${selected}">${escapeHTML(item.label)}${selected&&mark?' <span aria-hidden="true">✓</span>':''}${item.count===undefined?'':` <span class="facet-count">${item.count}</span>`}</button>`;}
 function facetChips(list){return `<div class="facet-chips">${list}</div>`;}
 function facetBodyHtml(kind,open,query){
  const found=label=>!query||normalizeTitle(label).includes(query);
@@ -1442,7 +1494,7 @@ function facetBodyHtml(kind,open,query){
  // The chips of one list: closed shows the selected ones only; open and without a search, the first `limit` and every selected one.
  const list=(items,selected,limit,dimension)=>{
   const shown=items.filter((item,index)=>{const on=selected.has(item.value);if(!open)return on;if(query)return true;if(on||fullFacets.has(kind)||index<limit)return true;hidden++;return false;});
-  return shown.length?facetChips(shown.map(item=>facetChip(item,selected.has(item.value),dimension)).join('')):'';
+  return shown.length?facetChips(shown.map(item=>facetChip(item,selected.has(item.value),dimension,kind!=='lists')).join('')):'';
  };
  let html;
  if(kind==='execution')html=facetCatalog.execution.map(group=>{const items=list(group.options.filter(item=>found(item.label)||found(group.label)),state.execution[group.id],Infinity,group.id);return items?`<section class="execution-facet"><h3 class="execution-name">${escapeHTML(group.label)}</h3>${items}</section>`:'';}).join('');
@@ -1470,7 +1522,7 @@ function renderFacet(kind){
  const after=buttons();
  (after.find(node=>facetKey(node)===key)||after[Math.max(0,Math.min(index,after.length-1))]||$('#facet-trigger-'+kind))?.focus();
 }
-function syncFacetPicker(kind){if(kind==='lists'){const group=$('#facet-group-lists');if(group)group.hidden=!facetItems(kind).length;}const node=$('#summary-'+kind),count=facetSelectedCount(kind);if(node)node.textContent=count?String(count):'';renderFacet(kind);}
+function syncFacetPicker(kind){if(kind==='lists'){const group=$('#facet-group-lists');if(group)group.hidden=!listNames().length;}const node=$('#summary-'+kind),count=facetSelectedCount(kind);if(node)node.textContent=count?String(count):'';renderFacet(kind);}
 function syncFacetPickers(){
  facetCatalog=buildFacetCatalog();
  for(const kind of FACET_KINDS)syncFacetPicker(kind);
@@ -1479,6 +1531,9 @@ function setFacetOpen(kind,open){
  if(open)openFacets.add(kind);else{openFacets.delete(kind);fullFacets.delete(kind);const search=$('#facet-search-'+kind);if(search)search.value='';}
  $('#facet-trigger-'+kind)?.setAttribute('aria-expanded',String(open));
  if(open&&kind==='ccountries')catalogSearch?.loadCountries();
+ // A failed counting read is tried again when the group is opened anew.
+ if(!open&&kind==='lists'&&listsFinds.status==='unavailable')listsFinds={key:'',status:'idle',films:[]};
+ if(open&&kind==='lists'&&typeof FilmLists!=='undefined'&&FilmLists.facet().status==='unavailable')FilmLists.refreshFacet();
  if(open)syncFacetPickers();else renderFacet(kind);
 }
 function toggleFacetValue(kind,value,dimension){
@@ -1517,8 +1572,8 @@ function onFilmListsChange(){
  // A Finds read already in flight was cut with the old memberships: it is read once more when it ends.
  if(state.lists?.size&&catalogFilterKey!==null){findsListsStale=true;loadCatalog();}
 }
-// The «Входит в списки» section and the header button of the open Film page.
-function paintFilmLists(){const film=currentFilm();if(!film||typeof FilmLists==='undefined')return;setFilmHtml('film-screen-actions',filmActions(film));setFilmHtml('film-screen-lists',FilmLists.section(filmPermalinkId(film)));}
+// The «В списках:» line and the header button of the open Film page.
+function paintFilmLists(){const film=currentFilm();if(!film||typeof FilmLists==='undefined')return;setFilmHtml('film-screen-actions',filmActions(film));setFilmHtml('film-screen-lists',FilmLists.line(filmPermalinkId(film)));}
 // AIR-1273 (ADR 0322): «Редкий гость». The server decides; a card without `rarity` (the projection gives no answer) or with `unknown` is neither rare nor «not rare» and gets no mark.
 function isRare(film){return film?.rarity?.status==='rare';}
 function rarityAvailable(){return (films||[]).some(film=>!!film.rarity)||(findsSource.films||[]).some(film=>!!film.rarity);}
@@ -2178,7 +2233,7 @@ function fillFilmPage(film){
  fillFilmCountries(film);
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;
  setFilmHtml('film-screen-actions',filmActions(film));
- if(typeof FilmLists!=='undefined'){FilmLists.ensure(filmPermalinkId(film));setFilmHtml('film-screen-lists',FilmLists.section(filmPermalinkId(film)));}
+ if(typeof FilmLists!=='undefined'){FilmLists.ensure(filmPermalinkId(film),{title:filmTitleView(film).text,original:film.original,year:film.year});setFilmHtml('film-screen-lists',FilmLists.line(filmPermalinkId(film)));}
  setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));
  if($('#film-compare')?.open)renderFilmCompare();
  setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();
@@ -3716,7 +3771,7 @@ async function init(){
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
- if(typeof FilmLists!=='undefined'){FilmLists.onChange(onFilmListsChange);FilmLists.start();}
+ if(typeof FilmLists!=='undefined'){FilmLists.onChange(onFilmListsChange);FilmLists.onFacet(()=>renderFacet('lists'));FilmLists.start();}
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');

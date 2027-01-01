@@ -55,7 +55,7 @@ server.down=false;
 
 // ---- the Film page ----
 lists.ensure('film:x');await settle();
-assert.match(lists.section('film:x'),/Входит в списки<\/h2><p>Не входит ни в один список/);
+assert.equal(lists.line('film:x'),'','no active list: no line');
 lists.open();await settle();
 assert.equal(dialog.open,true);
 const toast=()=>/film-lists-toast" role="status">Сохранено</.test(dialog.innerHTML),checked=id=>new RegExp(`data-collection="collection:${id}" checked`).test(dialog.innerHTML);
@@ -64,7 +64,14 @@ await lists.save('collection:a',true);await settle();
 assert.deepEqual(posts.map(post=>post.action),['add'],'an addition records the owner\'s own provenance');
 assert.ok(toast()&&checked('a'));
 assert.equal(journalReads,1,'a saved change reads the Events journal');
-assert.match(lists.section('film:x'),/href="\/collections\/collection%3Aa">A &lt;b&gt;</);
+assert.match(lists.line('film:x'),/В списках:<\/span> <ul class="film-lists"><li><a href="\/collections\/collection%3Aa">A &lt;b&gt;</,'the header line follows a saved change');
+assert.match(dialog.innerHTML,/Управление списками[\s\S]*Входит в списки: 1 из 2/);
+assert.doesNotMatch(dialog.innerHTML,/сохраняются автоматически/);
+// The search is by part of the name, whatever the case, and survives a repaint.
+lists.search('a <');await lists.save('collection:a',true);await settle();
+assert.match(dialog.innerHTML,/<li data-name="B" hidden>/);assert.match(dialog.innerHTML,/<li data-name="A &lt;b&gt;"><label>/);assert.match(dialog.innerHTML,/value="a &lt;"/);
+lists.search('zzz');await lists.save('collection:a',true);await settle();assert.match(dialog.innerHTML,/<p class="film-lists-none">Ничего не найдено/);
+lists.search('');posts.length=1;
 // Unchecking is a local exclusion; checking a recommended one again only restores it.
 posts.length=0;
 await lists.save('collection:a',false);await settle();
@@ -73,7 +80,7 @@ assert.deepEqual(posts.map(post=>post.action),['exclude','restore']);
 // A refused write: no «Сохранено», the box returns to the stored state, «Повторить» saves.
 server.fail=true;posts.length=0;
 await lists.save('collection:a',true);await settle();
-assert.equal(toast(),false);assert.equal(checked('a'),false);assert.equal(journalReads,3,'a refused write reads no journal');
+assert.equal(toast(),false);assert.equal(checked('a'),false);assert.equal(journalReads,5,'a refused write reads no journal');
 assert.match(dialog.innerHTML,/Не удалось сохранить\. <button[^>]*data-film-lists="retry" data-collection="collection:a"/);
 handlers.click({target:{closest:()=>({dataset:{filmLists:'retry',collection:'collection:a'}})}});await settle();
 assert.ok(toast()&&checked('a'));assert.doesNotMatch(dialog.innerHTML,/Не удалось сохранить/);
@@ -85,15 +92,16 @@ assert.equal(toast(),false);assert.equal(checked('a'),false);assert.match(dialog
 await lists.save('global',true);await settle();
 assert.match(dialog.innerHTML,/Фильм исключён из всех списков[\s\S]*data-film-lists="restore-global"/);
 assert.match(dialog.innerHTML,/type="checkbox" data-collection="collection:b" disabled/);
-assert.match(lists.section('film:x'),/исключён из всех списков/);
+assert.equal(lists.line('film:x'),'','excluded everywhere: no line');
+assert.match(dialog.innerHTML,/Входит в списки: 0 из 2/);
 await lists.save('global',false);await settle();
 assert.match(dialog.innerHTML,/type="checkbox" data-collection="collection:b" checked>/);
 // Another Film closes the popup; an unknown list is an error, never an empty one.
 server.down=true;
 lists.ensure('film:y');await settle();
 assert.equal(dialog.open,false);
-assert.match(lists.section('film:y'),/Не удалось прочитать списки/);
-assert.match(lists.section(''),/Фильм ещё не в каталоге/);
+assert.match(lists.line('film:y'),/В списках:[\s\S]*не удалось прочитать[\s\S]*Повторить/,'an unread membership is never shown as none');
+assert.equal(lists.line(''),'');
 assert.match(lists.button(''),/ disabled>/);
 assert.ok(changes>0);
 
@@ -149,4 +157,32 @@ assert.match(fs.readFileSync(new URL('../public/filter-memory.js',import.meta.ur
 assert.match(fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),/film-lists\.js"><\/script>\s*[\s\S]*app\.js/);
 assert.match(app,/finally\{findsLoading=false;if\(findsListsStale\)loadCatalog\(\);\}/,'a Finds read overtaken by a membership change is repeated');
 assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.meta.url),'utf8'),/FilmLists|'collection'/,'«Программа» has no collection filter');
+// ---- the facet: counts of unique Films of the Home selection, zero hidden, unknown never zero ----
+{
+ const block=app.slice(app.indexOf('let listsFinds='),app.indexOf('// The sidebar pickers (`ccountries`'));
+ const names=[{value:'a',label:'А'},{value:'b',label:'Б'},{value:'none',label:'Пусто'},{value:'z',label:'Я'}];
+ const answers={capped:false},asked=[];
+ const context={URL,state:{lists:new Set(),anticipatedOnly:false},openFacets:new Set(['lists']),report:{runId:'run'},renderFacet(){},
+  FilmLists:{options:()=>names,facet:()=>({status:'ready',version:context.version||1,members:new Map([['a',['f1','f2']],['b',['f2','f3']],['none',['f9']],['z',['f1','f2','f3']]]),aliases:new Map([['lid1','f1'],['lid2','f2'],['tmdb_2','f2'],['tmdb_3','f3']])})},
+  findsContext:()=>({valid:true}),anticipatedState:()=>'ready',rarityGap:()=>false,catalogAvailableUrl:()=>'/api/catalog/available?genre=x&collection=a',
+  fetchUserRead:async url=>{context.asked=url;asked.push(url);const second=url.includes('facetOffset=80');return {ok:true,json:async()=>({capped:answers.capped&&!second,next:80,programmeRunId:'run',films:[{id:second?'tmdb_3':'tmdb_2'},...(answers.capped?[]:[{id:'tmdb_3'}])]})};},
+  heavyTurn:(key,load)=>load(),nowMs:()=>0,findsScope:()=>null,watchlistIdentities:()=>({}),findsEligible:()=>true,findsMatchesContext:()=>true,
+  filmsMatching:except=>{assert.equal(except,'lists');return [{id:'lid1'},{id:'lid2'},{id:'other'}];},inSelectedScope:()=>true,anticipationIds:film=>[film.id]};
+ vm.createContext(context);vm.runInContext(block,context);
+ const items=()=>Array.from(context.listFacetItems(),item=>[item.value,item.count]);
+ assert.deepEqual(items(),[['a',undefined],['b',undefined],['none',undefined],['z',undefined]],'while the Finds are read: no numbers, nothing hidden');
+ await settle();
+ assert.equal(context.asked,'/api/catalog/available?genre=x&facet=collections','the own choice is left out');
+ assert.deepEqual(items(),[['z',3],['a',2],['b',2]],'unique Films of cards and Finds; zero is hidden');
+ context.state.lists=new Set(['none']);
+ assert.deepEqual(items().at(-1),['none',0],'a chosen list stays');
+ // A membership change reads the Finds again; a capped read goes on page by page, so nothing is cut.
+ context.state.lists=new Set();asked.length=0;context.version=2;answers.capped=true;
+ context.listFacetItems();await settle();
+ assert.deepEqual(asked,['/api/catalog/available?genre=x&facet=collections','/api/catalog/available?genre=x&facet=collections&facetOffset=80']);
+ assert.deepEqual(items(),[['z',3],['a',2],['b',2]]);
+ context.fetchUserRead=async()=>({ok:false});context.version=3;context.listFacetItems();await settle();
+ assert.deepEqual(items().map(item=>item[1]),[undefined,undefined,undefined,undefined],'an unread page counts nothing');
+}
+assert.match(app,/facetChip\(item,selected\.has\(item\.value\),dimension,kind!=='lists'\)/,'no check mark on a list chip');
 console.log('collections-ui: ok');

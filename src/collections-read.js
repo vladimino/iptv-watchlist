@@ -91,18 +91,27 @@ const SAME_FILM=['programme','watchlist','release'];
 // AIR-1263: the names of all collections and the active members of the chosen ones (OR), as canonical film.id and as the typed ids a programme card carries
 // (Letterboxd id, `tmdb_<n>`, `tmdb_tv:<n>`). An unknown collection id has no members. Reads only.
 const ALIAS_PREFIX={letterboxd:'',tmdb:'tmdb_',tmdb_tv:'tmdb_tv:'};
-const ALIAS_SQL="SELECT scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb','tmdb_tv')";
+const ALIAS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb','tmdb_tv')";
 export async function selectedFilmIds(env,collectionIds){
  if(collectionIds.length>COLLECTION_MAX)throw fail('collection_invalid','collections');
  const members=await readActiveMembers(env,collectionIds);
  return [...new Set([...members.values()].flat().map(member=>member.filmId))];
 }
-export async function readSelection(env,{collectionIds=[]}={}){
+export const readCollectionIds=async env=>(await listCollectionRows(env)).map(row=>row.id);
+// With `facet` the members of every list are read by the same one statement: `facet.members` (collection -> film.id) and `facet.aliases` (typed id or film.id -> film.id).
+export async function readSelection(env,{collectionIds=[],facet=false}={}){
  const rows=await listCollectionRows(env);
- const films=await selectedFilmIds(env,collectionIds);
- const aliases=films.length?await many(database(env),ALIAS_SQL,[JSON.stringify(films)]):[];
- const collator=new Intl.Collator('ru');
- return {collections:rows.map(({id,name})=>({id,name})).sort((a,b)=>collator.compare(a.name,b.name)||(a.id<b.id?-1:1)),ids:[...films,...aliases.map(row=>ALIAS_PREFIX[row.scheme]+row.value)]};
+ let all=null,films;
+ if(facet){
+  if(collectionIds.length>COLLECTION_MAX)throw fail('collection_invalid','collections');
+  all=await readActiveMembers(env,rows.map(row=>row.id));
+  films=[...new Set(collectionIds.flatMap(id=>(all.get(id)||[]).map(member=>member.filmId)))];
+ }else films=await selectedFilmIds(env,collectionIds);
+ const wanted=all?[...new Set([...all.values()].flat().map(member=>member.filmId))]:films;
+ const aliases=wanted.length?await many(database(env),ALIAS_SQL,[JSON.stringify(wanted)]):[];
+ const chosen=new Set(films),collator=new Intl.Collator('ru');
+ return {collections:rows.map(({id,name})=>({id,name})).sort((a,b)=>collator.compare(a.name,b.name)||(a.id<b.id?-1:1)),ids:[...films,...aliases.filter(row=>chosen.has(row.film_id)).map(row=>ALIAS_PREFIX[row.scheme]+row.value)],
+  ...(all?{facet:{members:Object.fromEntries([...all].map(([id,members])=>[id,members.map(member=>member.filmId)])),aliases:Object.fromEntries([...wanted.map(id=>[id,id]),...aliases.map(row=>[ALIAS_PREFIX[row.scheme]+row.value,row.film_id])])}}:{})};
 }
 
 // The overview: every collection with its live progress and the counts of its unwatched Films, all from the one set of facts read for the request.

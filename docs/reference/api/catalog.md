@@ -430,7 +430,11 @@ The `/films` and filmography duration is `runtime` (minutes, only when known) in
 
 Home, «Что посмотреть», Finds and Similar films draw the rows of the first three reads. Of the MCP tools only `person_filmography` passes the field through. One statement per answer (`readCountriesByFilm`, one bind, the primary key of `film_production_country`), no write; before migration 0116 the field is absent. Event lines, the compare picker, the header popup and Admin do not show countries.
 
-### Country filter (AIR-1236)
+### Collection counting read (AIR-1263)
+
+`GET /api/catalog/available?facet=collections` ignores `collection`, cuts the Finds page to the active members of any collection, raises the page to its SQL cap (80 Films) and adds `capped` (the page reached the cap) with `next`, the `facetOffset` of the following page in the same order. It is the input of the [«Списки» counts](../domain/programme-filters.md#списки-main-page-only). It reads only; an unread membership answers `503 collections_unavailable`.
+
+## Country filter (AIR-1236)
 
 «Страны» is a multi-select of production countries on the main page and on `/films`. It is **OR**: a Film passes when it has any selected country, then AND with every other filter. A Film without stored countries (`film_production_country`, still being backfilled) matches no selected country.
 
