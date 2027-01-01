@@ -35,7 +35,8 @@ export const MATERIAL_SQL=`SELECT p.film_id AS film_id, p.version_id AS version_
 // AIR-1313 (ADR 0336): from schema 128 the triggers of migration 0128 keep the differing scalars in `film_stale_prediction_input` (the same rows as MATERIAL_SQL), so every reader reads them and nothing is
 // reused across requests. The synopsis excusal is computed at read.
 export const STALE_SQL='SELECT film_id,version_id,field,stored_digest AS stored,current_digest AS current FROM film_stale_prediction_input';
-const staleInstalled=db=>readSchemaFact(db,'film_stale_prediction_input',async()=>(await rowsOf(db)("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='film_stale_prediction_input'")).length>0);
+// The table alone is not enough: a partly applied 0128 would read as "nothing is stale". The file raises the version last, after the triggers and the fill; the version never goes back.
+const staleInstalled=db=>readSchemaFact(db,'film_stale_prediction_input',async()=>(await rowsOf(db)("SELECT 1 AS x FROM schema_contract WHERE id=1 AND version>=128 AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='film_stale_prediction_input')")).length>0);
 
 // FALLBACK before migration 0128: the pass over every predicted Film, with the reuse of a finished result for a short time in the ISOLATE on page reads (owner decision: a prediction may be hidden up to a
 // minute after a material change). Only a finished result is kept, never a pending read: one request must not wait on another request's I/O. A failed pass is not kept.

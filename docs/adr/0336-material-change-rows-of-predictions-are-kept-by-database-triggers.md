@@ -19,8 +19,8 @@ The owner chose the direction "triggers in the database" and assigned migration 
 1. The STRICT `WITHOUT ROWID` table `film_stale_prediction_input (film_id, field, version_id, stored_digest, current_digest)`, key `(film_id, field)`, holds one row per present prediction pointer and material field whose basis digest differs from the current `film_metadata_field.value_digest`. The basis is the one of the pointer's version (`generated_with`, else `observed_baseline`) at `basis_version` 1.
 2. It is a derived projection, never an authority. It is a pure function of `film_prediction_pointer`, `film_prediction_basis` and `film_metadata_field`. SQL triggers on those three tables are its only writer; migration 0128 fills it once. No application code writes it.
 3. The synopsis language-only excusal of [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) Amendment 2 is not stored. The reader computes it.
-4. Once the table exists, every reader of the material verdict reads it and reuses nothing across requests.
-5. Until migration 0128 is applied, the computed pass and its 60-second reuse on page reads stay as a fallback. They are removed after the apply is accepted; the schema version never goes back.
+4. Once the schema version is 128 or later and the table exists, every reader of the material verdict reads it and reuses nothing across requests.
+5. Until then (a partly applied file included, because the file raises the version last), the computed pass and its 60-second reuse on page reads stay as a fallback. They are removed after the apply is accepted; the schema version never goes back.
 
 ## Alternatives considered
 

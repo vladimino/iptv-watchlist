@@ -147,6 +147,14 @@ assert.deepEqual(equal(w.file,'a conflict has no rows'),[]);
  }
  const computed=sql(file,MATERIAL_SQL).sort(order);assert.ok(computed.length>0,'the predecessor has differing rows');
  const before=(await canonicalRecoveryProvider(d1Standin(file))).staleVersions().sort();
+ // a partial apply (the table and triggers without the fill or the version) is not installed: the reader keeps computing, on the same binding and after the apply finishes it reads the table
+ const partial=file+'.partial';fs.copyFileSync(file,partial);
+ exec(partial,M128.slice(M128.indexOf('CREATE TABLE film_stale_prediction_input'),M128.indexOf('-- The one-off fill')));
+ assert.deepEqual(sql(partial,STALE_SQL),[]);assert.ok(before.length>0);
+ const partialDb=d1Standin(partial);
+ assert.deepEqual((await canonicalRecoveryProvider(partialDb)).staleVersions().sort(),before,'an empty table below version 128 hides nothing');
+ exec(partial,M128.slice(M128.indexOf('-- The one-off fill')));
+ assert.deepEqual((await canonicalRecoveryProvider(partialDb)).staleVersions().sort(),before,'the negative probe was not kept');
  exec(file,M128);
  assert.equal(Number(sql(file,'SELECT version FROM schema_contract')[0].version),128);
  assert.deepEqual(sql(file,STALE_SQL).sort(order),computed,'the fill equals the computed comparison');

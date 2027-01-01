@@ -34,4 +34,12 @@ for(const personalFacts of [false,true]){
  const first=order.findIndex(name=>name==='m');
  assert.ok(first>=2&&order[first-1]==='lid'&&order[first-2]==='tmdb','the member is joined after its Letterboxd id: '+order.join(','));
 }
+// 2027-01-01 (d1_overloaded with a collection filter): the collections condition must stay a filter. `pe` is sought by the show's Film (the redirect subquery is its key, so it is the next plan line),
+// never by the listed ids, which tries every show against every listed Film.
+for(const carryRunId of [null,'Q']){
+ const query=PublishedEpg.findsPageQuery({programmeRunId:'R',carryRunId,from:0,to:99999999,now:1,minRating:0,minProbability:0,limit:16,predictionAuthority:'film_id',candidates:['a','b'],filmPredicate:PublishedEpg.findsFilmIdsPredicate(['a'])});
+ const plan=plansOf(query),at=plan.findIndex(line=>/SEARCH pe /.test(line));
+ assert.ok(at>=0,'the Film of the show is sought');
+ assert.match(plan[at+1],/CORRELATED SCALAR SUBQUERY/,'the seek key of `pe` is the show Film: '+plan.slice(at,at+3).join(' / '));
+}
 console.log('published-epg-finds-member-plan: ok');

@@ -4,7 +4,7 @@
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 127 ([0127](catalog-enrichment-film-scope-retirement-0127-apply.md)). A read on 2027-01-01 showed version 127; its acceptance record is checked before the merge and the apply.
+- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 127 ([0127](catalog-enrichment-film-scope-retirement-0127-apply.md)). 0127 was applied and accepted on 2027-01-01 ([evidence](../evidence/d1-migration/air-822-0127-apply-2027-01-01.md)).
 - File [`migrations/0128_film_stale_prediction_input.sql`](../../migrations/0128_film_stale_prediction_input.sql): SHA-256 `f71dab6343531aaf09abf9df2ca862df1ce803f51f917ef0cf41f71ef688b81b`, git blob `139a47da1fddfd9216315ce15d540d99bd5c28c3`.
 - Decision: [ADR 0336](../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md).
 - Execution actor: the coordinating session of the AIR-1313 stream, after the owner GO. Accountable Controller: the Controller of that stream, who accepts the readback independently.
@@ -16,7 +16,7 @@ One new table, seven triggers, `schema_contract` id 1 (127 to 128). The fill rea
 
 ## Code order
 
-The code works on both sides of the apply: before it the computed pass stays, after it the table is read. Deploy first. Code older than this release ignores the table.
+The code works on both sides of the apply: the table is read only when `schema_contract.version` is 128 or later and the table exists, otherwise the computed pass stays. Deploy first. Code older than this release ignores the table.
 
 ## Preflight (read-only)
 
@@ -47,6 +47,6 @@ Compare the last counts with the computed comparison (`MATERIAL_SQL` of [`src/fi
 
 ## Stop and recovery
 
-Stop on a live version other than 127, a failed preflight line or an ambiguous readback. The SQL guard aborts the whole batch. Recovery is forward: a new numbered file refills or drops the table and its triggers.
+Stop on a live version other than 127, a failed preflight line or an ambiguous readback. The SQL guard aborts the whole batch. A partly applied file leaves the version at 127, so readers keep the computed pass; the file then refuses to run again (the table exists), and the triggers already created stay live. Recovery is forward: a new numbered file refills or drops the table and its triggers.
 
 Offline proof: `tests/film-stale-prediction-input.mjs`.
