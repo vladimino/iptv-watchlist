@@ -56,6 +56,18 @@ await Store.addManual(env,{collectionId:'collection:b',filmId:'film:other',origi
  assert.equal((await call('/api/collections/selection?collection=nonsense')).status,400);
  assert.equal((await call('/api/collections/selection',{token:null})).status,403,'owner only');
 }
+// ---- the facet: every list's members from one read, and the Finds of any list before the card limit ----
+{
+ const {facet,ids}=(await call('/api/collections/selection?facet=1')).body;
+ assert.deepEqual(facet.members,{'collection:a':['film:tmdb:42'],'collection:b':['film:other'],'collection:empty':[]});
+ assert.deepEqual([facet.aliases.tmdb_42,facet.aliases.lidFortyTwo,facet.aliases.tmdb_77,facet.aliases['film:other'],ids],['film:tmdb:42','film:tmdb:42','film:other','film:other',[]]);
+ pages.length=0;
+ const answer=await call('/api/catalog/available?facet=collections&collection=collection%3Aa');
+ assert.deepEqual([answer.status,answer.body.capped],[200,false]);
+ assert.ok(pages.length&&pages.every(item=>item.values.includes(JSON.stringify(['film:other','film:tmdb:42']))||item.values.includes(JSON.stringify(['film:tmdb:42','film:other']))),'the union of all lists, whatever is chosen');
+ assert.ok(pages.every(item=>item.values.at(-1)===80),'the SQL cap, not the page of the block');
+ assert.equal((await call('/api/catalog/available')).body.capped,undefined);
+}
 // ---- the Film page: every list with the Film's standing ----
 {
  const film=async()=>(await call('/api/collections/film?filmId=film%3Atmdb%3A42')).body;

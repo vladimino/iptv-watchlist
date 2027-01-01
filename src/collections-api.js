@@ -57,7 +57,7 @@ export const readLimits=env=>readCollectionLimits(env);
 export const titles=(env,filmIds)=>titlesOf(env,filmIds);
 // AIR-1263: the Film page's memberships and the main page's collection filter.
 export const readFilm=(env,{filmId}={})=>readFilmMemberships(env,{filmId});
-export const readSelected=(env,{collectionIds}={})=>readSelection(env,{collectionIds});
+export const readSelected=(env,{collectionIds,facet}={})=>readSelection(env,{collectionIds,facet});
 export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
 // The Admin section «Списки» (AIR-1264).
 export const readBoard=env=>readExclusionBoard(env);
