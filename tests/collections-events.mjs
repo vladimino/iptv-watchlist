@@ -206,4 +206,49 @@ for(const state of ['processed','closed']){
  assert.equal(sql(off.file,'SELECT COUNT(*) AS n FROM collection_manual_addition')[0].n,1);
  assert.equal(sql(off.file,'SELECT COUNT(*) AS n FROM collection_baseline')[0].n,0);
 }
+// The served feed and the card: a list is linked only while it exists, and an import keeps its two counts apart.
+{
+ const {pathToFileURL}=await import('node:url');
+ const {workerBundle}=await import('./worker-bundle.mjs');
+ const fs=(await import('node:fs')).default,vm=(await import('node:vm')).default;
+ const {scoped}=await import('../scripts/bundle-scope.mjs');
+ const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
+ const w=world(),run=body=>runCollectionCommand(w.env,body,{origin:'site'});
+ await run({action:'create',id:C,name:'Noir <1>'});
+ await run({action:'add',collectionId:C,filmId:'film:a'});
+ await run({action:'create',id:'collection:gone',name:'Gone'});
+ await run({action:'delete',collectionId:'collection:gone'});
+ await run({action:'exclude_global',filmId:'film:d'});
+ let reads=0;
+ const DB=new Proxy(w.env.DB,{get:(db,key)=>key==='prepare'?text=>{if(/FROM collection WHERE id IN/.test(text))reads++;return db.prepare(text);}:typeof db[key]==='function'?db[key].bind(db):db[key]});
+ const response=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/events'),{DB,BUCKET:{get:async()=>null,head:async()=>null,list:async()=>({objects:[]})}},{waitUntil(){}});
+ const served=(await response.json()).events;
+ assert.equal(reads,1,'one existence read for the whole page');
+ assert.deepEqual(served.filter(e=>e.collectionLive).map(e=>e.collectionId),[C,C]);
+
+ const ctx=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+ const card=event=>{ctx.ev={id:'e',type:'collection',at:T,...event};return vm.runInContext('eventHTML(ev)',ctx);};
+ const kinds=['created','renamed','batch','added','excluded','restored','imported','progress_half','progress_three_quarters','completed','reopened'];
+ for(const kind of kinds)assert.match(card({kind,collectionId:C,name:'Noir <1>',collectionLive:true}),/<a href="\/collections\/collection%3A1">Noir &lt;1&gt;<\/a>|<a href="\/collections\/collection%3A1">«Noir &lt;1&gt;»<\/a>/,kind);
+ assert.doesNotMatch(served.filter(e=>!e.collectionLive).map(card).join(''),/href="\/collections/,'deleted and global Events');
+ assert.match(card(served.find(e=>e.kind==='added')),/href="\/film\/a"/,'the Film link stays');
+
+ const mixed=card({kind:'imported',collectionId:C,name:'Noir',source:'Кинопоиск',counts:{added:2,sourceAdded:3,excluded:1,hidden:0,unresolved:0,refused:0,pending:0}});
+ assert.match(mixed,/<p class="event-line">Источник: Кинопоиск<\/p><p class="event-line">добавлено 2, обновлено 3<\/p><details/);
+ assert.match(mixed,/<dt>Добавлено<\/dt><dd>2<\/dd>.*<dt>Обновлено<\/dt><dd>3<\/dd>.*<dt>Исключено<\/dt><dd>1<\/dd>/);
+ assert.doesNotMatch(mixed,/Скрыто|Отклонено/);
+ const updated=card({kind:'imported',name:'Noir',source:'S',counts:{added:0,sourceAdded:4}});
+ assert.match(updated,/<p class="event-line">обновлено 4<\/p>/);
+ assert.match(updated,/<dt>Добавлено<\/dt><dd>0<\/dd>/);
+ assert.doesNotMatch(card({kind:'imported',name:'Noir',counts:{added:1}}),/Обновлено|Источник/,'an unknown field is not a zero');
+ // A batch count is the Films the change was news for, never worded as new or returned members.
+ for(const [change,count,title] of [['add',32,'Ручное добавление в LIST: 32 фильма'],['add',1,'Ручное добавление в LIST: 1 фильм'],['add',5,'Ручное добавление в LIST: 5 фильмов'],
+  ['remove',21,'Убрано из LIST: 21 фильм'],['restore',2,'Снято исключение в LIST: 2 фильма'],['exclude_global',2,'Исключено из всех списков: 2 фильма'],['restore_global',11,'Снято исключение из всех списков: 11 фильмов']]){
+  const html=card({kind:'batch',change,count,...(change.endsWith('global')?{}:{collectionId:C,name:'Noir',collectionLive:true})});
+  assert.ok(html.includes('<p class="event-title">'+title.replace('LIST','<a href="/collections/collection%3A1">«Noir»</a>')+'</p>'),change+' '+count);
+ }
+ ctx.ev={type:'collection',kind:'imported',name:'Noir',collectionId:C,collectionLive:true};
+ assert.equal(vm.runInContext('eventToastDetail(ev)',ctx),'«Noir» импорт');
+}
 console.log('collections-events ok');

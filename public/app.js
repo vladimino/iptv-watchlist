@@ -4603,8 +4603,9 @@ function markCard(event){
  return {title:`${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»:'} ${eventFilmHTML(event.film,event.film?.filmId)}`};
 }
 // ADR 0321 (AIR-1265): the one card of the «Списки» category. The film link is plain HTML; `eventFilmText` words it for a toast.
-function collectionHeadline(event,film){
- const name=escapeHTML(typeof event.name==='string'?event.name:''),list=name?`«${name}»`:'',percent=event.total?` · ${event.watched} из ${event.total}`:'';
+// The list is a link only where this answer confirmed that it still exists (`collectionLive`); the card asks for one, a toast does not.
+function collectionHeadline(event,film,linked=false){
+ const name=escapeHTML(typeof event.name==='string'?event.name:''),quoted=name?`«${name}»`:'',list=linked&&quoted&&event.collectionLive===true&&event.collectionId?`<a href="/collections/${escapeHTML(encodeURIComponent(event.collectionId))}">${quoted}</a>`:quoted,percent=event.total?` · ${event.watched} из ${event.total}`:'';
  const byList=event.cause==='composition'?'изменён состав':'просмотр';
  switch(event.kind){
   case 'created':return {title:`Создан список ${list}`};
@@ -4612,13 +4613,19 @@ function collectionHeadline(event,film){
   case 'deleted':return {title:`Удалён список ${list}`};
   // AIR-1324: one Event for a change to a list of Films.
   case 'batch':{const films=eventInt(event.count)?countRu(event.count,'фильм','фильма','фильмов'):'фильмы';
-   return {title:{add:`Добавлено в ${list}: ${films}`,remove:`Убрано из ${list}: ${films}`,restore:`Возвращено в ${list}: ${films}`,exclude_global:`Исключено из всех списков: ${films}`,restore_global:`Возвращено во все списки: ${films}`}[event.change]||`Список ${list}`};}
+   // `count` is the Films the change was news for, not new or returned members: an addition also marks Films already held, a lifted exclusion may return none.
+   return {title:{add:`Ручное добавление в ${list}: ${films}`,remove:`Убрано из ${list}: ${films}`,restore:`Снято исключение в ${list}: ${films}`,exclude_global:`Исключено из всех списков: ${films}`,restore_global:`Снято исключение из всех списков: ${films}`}[event.change]||`Список ${list}`};}
   case 'added':return {title:`Добавлен в ${list}: ${film}`};
   case 'excluded':return {title:`Убран из ${list}: ${film}`,lines:[event.fromGlobal?'Был исключён из всех списков, теперь только из этого':'']};
   case 'restored':return {title:`Возвращён в ${list}: ${film}`};
   case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
   case 'restored_global':return {title:`Возвращён во все списки: ${film}`};
-  case 'imported':{const c=event.counts||{};return {title:`Импорт в ${list}`,lines:[[c.added?`добавлено ${eventCount(c.added)}`:'',c.sourceAdded?`источник добавлен ${eventCount(c.sourceAdded)}`:'',c.unresolved?`не распознано ${eventCount(c.unresolved)}`:''].filter(Boolean).join(', ')],notes:event.source?[`Источник: ${escapeHTML(event.source)}`]:[]};}
+  case 'imported':{const c=event.counts||{};
+   // `added` counts new members, `sourceAdded` members that got this source's recommendation: never one sum. A field the Event does not carry is not shown as zero.
+   const line=[c.added?`добавлено ${eventCount(c.added)}`:'',c.sourceAdded?`обновлено ${eventCount(c.sourceAdded)}`:'',c.unresolved?`не распознано ${eventCount(c.unresolved)}`:''].filter(Boolean).join(', ');
+   const rows=[['Добавлено','added'],['Обновлено','sourceAdded'],['Исключено','excluded'],['Скрыто','hidden'],['Не распознано','unresolved'],['Отклонено','refused'],['Не обработано','pending']]
+    .filter(([,key])=>eventInt(c[key])&&(c[key]>0||key==='added'||key==='sourceAdded')).map(([label,key])=>[label,eventCount(c[key])]);
+   return {title:`Импорт в ${list}`,lines:[typeof event.source==='string'&&event.source?`Источник: ${escapeHTML(event.source)}`:'',line],rows};}
   case 'progress_half':return {title:`${list}: просмотрена половина`,lines:[`Просмотр${percent}`]};
   case 'progress_three_quarters':return {title:`${list}: просмотрено 75%`,lines:[`Просмотр${percent}`]};
   case 'completed':return {title:`Список ${list} пройден`,lines:[`Причина: ${byList}${percent}`]};
@@ -4626,7 +4633,7 @@ function collectionHeadline(event,film){
   default:return {title:`Список ${list}`};
  }
 }
-function collectionCard(event){return collectionHeadline(event,event.filmId||event.film?eventFilmHTML(event.film,event.filmId):'');}
+function collectionCard(event){return collectionHeadline(event,event.filmId||event.film?eventFilmHTML(event.film,event.filmId):'',true);}
 const EVENT_ICONS={
  list:'<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
  play:'<path d="M7 5l12 7-12 7z"/>',bell:'<path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/>',bookmark:'<path d="M6 4h12v16l-6-4-6 4z"/>',tv:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',spark:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',sliders:'<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',layers:'<path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/>',info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.01"/>',image:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>'};
@@ -4696,7 +4703,7 @@ const toastSeen=new Set(),toastSeenGen=new Map(),toastQueue=[],toastActive=new M
 function eventToastDetail(event){
  const int=v=>Number.isInteger(v)&&v>=0,text=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,80):'';
  switch(event.type){
-  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||(event.kind==='batch'?{add:'добавлены фильмы',remove:'убраны фильмы',restore:'возвращены фильмы',exclude_global:'фильмы исключены из всех списков',restore_global:'фильмы возвращены во все списки'}[event.change]||'':'');return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
+  case 'collection':{const word={created:'создан',renamed:'переименован',deleted:'удалён',added:'фильм добавлен',excluded:'фильм убран',restored:'фильм возвращён',excluded_global:'фильм исключён из всех списков',restored_global:'фильм возвращён во все списки',imported:'импорт',progress_half:'просмотрена половина',progress_three_quarters:'просмотрено 75%',completed:'пройден',reopened:'снова открыт'}[event.kind]||(event.kind==='batch'?{add:'ручное добавление фильмов',remove:'убраны фильмы',restore:'исключение фильмов снято',exclude_global:'фильмы исключены из всех списков',restore_global:'исключение фильмов из всех списков снято'}[event.change]||'':'');return [typeof event.name==='string'&&event.name?`«${event.name}»`:'',word].filter(Boolean).join(' ');}
   case 'started':case 'unstarted':case 'anticipated':case 'unanticipated':{const f=event.film&&typeof event.film==='object'?event.film:{},status=f.titleState==='title_conflict'?'Названия расходятся':'',t=text(f.title),named=f.titleLabel==='original_title'&&t?t+', исходное название':'',label=status||named||t||'Название недоступно';return label+(f.year?` (${f.year})`:'');}
   case 'watchlist':{
    const status=eventPresentationStatus(event);
