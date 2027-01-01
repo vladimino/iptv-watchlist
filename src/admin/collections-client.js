@@ -18,7 +18,7 @@ const collectionsGet=(path,params)=>{
 const collectionsPost=command=>collectionsCall('',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'collections'},body:JSON.stringify(command)});
 // A write's outcome is unknown when no answer arrived or it cannot be read: a platform 5xx can follow a committed batch.
 const collectionsUnknown=result=>!result.ok&&(result.status===0||result.status>=500||result.error==='unreadable');
-// Catalogue search of the Film to add (GET /api/catalog/search, the public reader). A page may hold no Film and still have `next` (its work bound): it is followed a few times.
+// Catalogue search of the Film to match (GET /api/catalog/search, the public reader). A page may hold no Film and still have `next` (its work bound): it is followed a few times.
 // -> {films, more} or null when the search did not answer. `more` says an empty answer is not the end.
 async function collectionsFindFilm(query){
  try{
@@ -34,13 +34,3 @@ async function collectionsFindFilm(query){
   return {films:[],more:true};
  }catch{return null;}
 }
-// The «Списки» limits are owner settings: read with the other Admin values and written one key at a time by the settings write (compare-and-swap on the revision shown).
-async function collectionsSettingsCall(init){
- let response,body=null;
- try{response=await fetch('/api/admin/settings/values',{credentials:'same-origin',cache:'no-store',...init});}
- catch{return {status:0,body:null};}
- try{body=await response.json();}catch{body=null;}
- return {status:response.status,body};
-}
-const collectionsLimitsGet=()=>collectionsSettingsCall({headers:{Accept:'application/json'}});
-const collectionsLimitPost=command=>collectionsSettingsCall({method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'owner_setting'},body:JSON.stringify(command)});

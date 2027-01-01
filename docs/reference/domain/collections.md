@@ -27,6 +27,10 @@ Active members are the Films with a recommendation or a manual addition in the c
 
 `planMembers` and `applyMembers` (AIR-1324) apply the single-Film rules to up to 1,000 Films: set reads, one statement that must change exactly the planned rows, and one Event in the same D1 batch, so the package is written whole or not at all. An unknown Film refuses the list. The [action](../api/collections.md#one-change-to-many-films-collection_members) owns confirmation and replay. Offline, on 1,000 Films, `run` took about 30 reads and 170 batch statements.
 
+## Moving an exclusion and answering an item (AIR-1264)
+
+`moveExclusion` turns a local exclusion into the global one or back in one batch with one Event (`excluded_global`, or `excluded` with `fromGlobal`). `answerImportItem` is the one change of an ended item: the owner's match gives a waiting item the outcome of its own one-item import, and «Не фильм» stores `refused` / `owner_not_film`. Both need no schema change and work whatever the state of the import ([commands](../api/collections.md#admin-section-списки)).
+
 ## Imports
 
 `openImport` stores the items first. It is idempotent by key; the digest covers the collection, the source and the items regardless of their order, and a different content is refused. `settleImportItems` takes a list of items, each with a resolved `film.id` or a final `unresolved`/`refused` reason. It reads them with set reads and writes up to 25 items in one batch, each item with its own statements conditioned on the item being `pending` and the import `open`, so outcome and recommendation commit together and a settled item answers its stored outcome. A refused batch writes nothing and its items are written one by one. A supplied year more than one away from the Film's year leaves the item `unresolved` (`year_mismatch`). Outcome precedence: removed, excluded globally, excluded locally, already a member, added. The items travel to D1 in several statements of one batch, so no bound value nears its 2,000,000-byte limit.

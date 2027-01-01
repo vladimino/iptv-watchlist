@@ -2364,13 +2364,25 @@ function guideTimeColumn(show,runtime,now){
 }
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
-// AIR-1262: the collection page draws the same card. `options` there: {when (the time column), kind, tail, title, filmId}; `show` may be null.
+// AIR-1262: the collection page draws its own layout over the same facts, with no show. `options` there: {filmId, title, watched, programme ('archive'|'soon'|null),
+// watchlist, rating, sources (ready markup), remove (ready markup)}. The marks the list itself reads win over the card's, which may be older.
+// The description and the credits of both are public/card-about.js.
+const watchlistTag=listed=>listed?'<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>':'';
+const PROGRAMME_TAGS={archive:'В архиве',soon:'Скоро'};
+// The bottom row of a collection card: where the Film came from, then its actions.
+function collectionFoot(options,film,started){
+ const mark=started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'';
+ return `<div class="coll-foot">${options.sources}<div class="coll-actions">${mark}${bellHTML(film,{},film.id)}${options.remove}</div></div>`;
+}
 function guideCard(data,show,now,options=null){
- const column=options?{kind:options.kind,soon:'',html:options.when}:guideTimeColumn(show,data?.runtime??show.runtime,now);
+ const column=options?null:guideTimeColumn(show,data?.runtime??show.runtime,now);
  const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}>${column.soon}<div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
- if(!data)return article(' guide-skeleton','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'')}</h3></div>${options.tail}`:''}</div>`);
- if(data.state==='unavailable'||!data.filmId)return article('','',`<div class="guide-body">${options?`<div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div>`:''}<p class="guide-missing">Данные о фильме сейчас недоступны</p>${options?.tail||''}</div>`);
- const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
+ const collection=(classes,id,poster,body,film,started)=>`<article class="movie-card guide-card coll-card${options.watched?' is-watched':''}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="coll-poster">${poster}</div>${body}${collectionFoot(options,film,started)}</article>`;
+ // Without the card facts the collection still says what it knows and keeps the row of actions.
+ const bare=(classes,note)=>collection(classes,'','<div class="poster no-poster" aria-label="Постер недоступен">Кино</div>',`<div class="coll-head"><div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div></div><div class="coll-about">${note}</div>`,{id:options.filmId,title:options.title||''},'');
+ if(!data)return options?bare(' guide-skeleton',''):article(' guide-skeleton','','<div class="guide-body"></div>');
+ if(data.state==='unavailable'||!data.filmId){const note='<p class="guide-missing">Данные о фильме сейчас недоступны</p>';return options?bare('',note):article('','',`<div class="guide-body">${note}</div>`);}
+ const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=options?options.rating:data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
  const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show?.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,rarity:data.rarity,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
@@ -2389,13 +2401,17 @@ function guideCard(data,show,now,options=null){
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,cardCountries(film),film.genres.join(', ')].filter(Boolean).join(' · ');
  const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
- const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
-  .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
- const body=`<div class="guide-body">${corner?`<div class="guide-mine">${corner}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}${isRare(film)?`<span class="guide-rare">${rareMark(film)}</span>`:''}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>`
-  +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
-  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}${!options&&show?.correct?'<button type="button" class="guide-wrong" data-guide-wrong>Не тот фильм</button>':''}${options?.tail||''}</div>`;
- return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
+  .map(([list,key,one,many])=>[list.length>1?many:one,creditLinks(list,key,false)]);
+ const heading=`<h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}`;
+ const about=CardAbout.html(film.synopsis,people)+notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('');
+ const status=(options?watchlistTag(options.watchlist)+(PROGRAMME_TAGS[options.programme]?`<span class="collection-tag is-${options.programme}">${PROGRAMME_TAGS[options.programme]}</span>`:'')+rareMark(film)
+  :rareMark(film)+watchlistTag(data.watchlist?.state==='present'||data.watchlist?.member===true));
+ const mine=corner?`<div class="guide-mine">${corner}</div>`:'';
+ const startedClass=started&&startedIds.has(started)?' is-started':'';
+ if(options)return collection(startedClass,film.id,poster,`<div class="coll-head">${mine}<div class="guide-title">${heading}</div><p class="guide-facts">${escapeHTML(facts)}</p>${status?`<div class="coll-status">${status}</div>`:''}${moodTags(film,item)}</div><div class="coll-about">${about}</div>`,film,started);
+ const body=`<div class="guide-body">${mine}<div class="guide-title">${heading}${status?`<span class="guide-rare">${status}</span>`:''}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>${about}${show?.correct?'<button type="button" class="guide-wrong" data-guide-wrong>Не тот фильм</button>':''}</div>`;
+ return article(startedClass,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
@@ -4643,7 +4659,7 @@ function collectionHeadline(event,film){
   case 'batch':{const films=eventInt(event.count)?countRu(event.count,'фильм','фильма','фильмов'):'фильмы';
    return {title:{add:`Добавлено в ${list}: ${films}`,remove:`Убрано из ${list}: ${films}`,restore:`Возвращено в ${list}: ${films}`,exclude_global:`Исключено из всех списков: ${films}`,restore_global:`Возвращено во все списки: ${films}`}[event.change]||`Список ${list}`};}
   case 'added':return {title:`Добавлен в ${list}: ${film}`};
-  case 'excluded':return {title:`Убран из ${list}: ${film}`};
+  case 'excluded':return {title:`Убран из ${list}: ${film}`,lines:[event.fromGlobal?'Был исключён из всех списков, теперь только из этого':'']};
   case 'restored':return {title:`Возвращён в ${list}: ${film}`};
   case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
   case 'restored_global':return {title:`Возвращён во все списки: ${film}`};

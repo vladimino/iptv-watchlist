@@ -780,6 +780,7 @@ const GuidePage = (() => {
       const wrong = item.querySelector('[data-guide-wrong]');
       if (wrong) wrong.disabled = correction?.state === 'sending' && M.idOf(correction.show) === item.dataset.key;
     }
+    if (typeof CardAbout !== 'undefined') CardAbout.fit(root);
     // The picker keeps its input node while the results under it change.
     const results = root.querySelector('.guide-pick-results');
     if (results && correction) {

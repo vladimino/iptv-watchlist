@@ -1,11 +1,11 @@
 // ADR 0321 decision 7 (AIR-1260): the one command layer of /api/collections and the collection_* MCP tools and admin actions. Writes go to the one domain writer; reads write nothing.
 import {database,one} from './film-person-authority.js';
 import {readCollectionLimits} from './owner-settings.js';
-import {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
+import {CollectionsError,addManual,applyMembers,planMembers,createCollection,deleteCollection,excludeGlobal,excludeLocal,finishImport,moveExclusion,readImportItem,readExclusions,readFilmMemberships,readImportList,readSources,renameCollection,restoreGlobal,restoreLocal} from './collections-store.js';
 import {listCollections,readCollection,readSelection,titlesOf} from './collections-read.js';
-import {importReport,runImportRun,runImportStep,startImport} from './collections-import.js';
+import {dismissImportItem,importReport,matchImportItem,runImportRun,runImportStep,startImport} from './collections-import.js';
 import {evaluateCollection,evaluateForFilms} from './collection-evaluator.js';
-import {readExclusionBoard,readHistory,readUnsettled} from './collections-admin.js';
+import {filmsByTmdb,readExclusionPage,readUnsettled} from './collections-admin.js';
 import {MEMBER_FILTERS,PREDICTION_PRESETS,PROGRESS_FILTERS,RATING_FILTERS} from './domain/collections.js';
 
 const STATUS={collection_invalid:400,collection_unknown:404,collection_film_unknown:404,collection_source_unknown:404,collection_import_unknown:404,collection_import_item_unknown:404,
@@ -60,9 +60,10 @@ export const readFilm=(env,{filmId}={})=>readFilmMemberships(env,{filmId});
 export const readSelected=(env,{collectionIds,facet}={})=>readSelection(env,{collectionIds,facet});
 export const readExcluded=(env,{collectionId}={})=>readExclusions(env,{collectionId:collectionId||undefined});
 // The Admin section «Списки» (AIR-1264).
-export const readBoard=env=>readExclusionBoard(env);
-export const readImportHistory=(env,{collectionId}={})=>readHistory(env,{collectionId});
-export const readOpenItems=(env,{collectionId,afterImport,afterItem}={})=>readUnsettled(env,{collectionId,afterImport,afterItem});
+export const readBoard=(env,{q,offset,limit}={})=>readExclusionPage(env,{q,offset:numberOr(offset,0),limit:numberOr(limit,undefined)});
+export const readOpenItems=(env,{q,offset,limit}={})=>readUnsettled(env,{q,offset:numberOr(offset,0),limit:numberOr(limit,undefined)});
+export const readOpenItem=(env,{importKey,itemKey}={})=>readImportItem(env,{importKey,itemKey});
+export const readTmdbFilms=(env,ids)=>filmsByTmdb(env,ids);
 export const readImportReport=(env,{importKey,outcome,after,limit}={})=>importReport(env,{importKey,outcome:outcome||undefined,after:after||'',limit:numberOr(limit,100)});
 
 // The owner's commands. `ctx` is {origin:'site'|'mcp', readMovie}. Every command is a set-state or keyed by an id, so a repeated call repeats nothing.
@@ -76,6 +77,9 @@ const COMMANDS={
  exclude_global:{keys:['filmId'],run:(env,{filmId},{origin})=>excludeGlobal(env,{filmId,origin})},
  restore_global:{keys:['filmId'],run:(env,{filmId})=>restoreGlobal(env,{filmId})},
  batch:{keys:['change','collectionId','filmIds'],run:async(env,{change,collectionId,filmIds},{origin})=>applyMembers(env,await planMembers(env,{change,collectionId,filmIds}),{origin})},
+ exclusion_scope:{keys:['collectionId','filmId','scope'],run:(env,{collectionId,filmId,scope},{origin})=>moveExclusion(env,{collectionId,filmId,scope,origin})},
+ match:{keys:['importKey','itemKey','filmId','tmdbId'],run:(env,{importKey,itemKey,filmId,tmdbId},{readMovie})=>matchImportItem(env,{importKey,itemKey,filmId,tmdbId},{readMovie})},
+ dismiss:{keys:['importKey','itemKey'],run:(env,{importKey,itemKey})=>dismissImportItem(env,{importKey,itemKey})},
  import:{keys:['importKey','collectionId','source','items'],async run(env,{importKey,collectionId,source,items},{readMovie,runUntil}){
   const opened=await startImport(env,{importKey,collectionId,source,items});
   // `runUntil` (server context, never a command key): the end of the owner's confirmation. With it one call takes several steps, without it one.
@@ -106,10 +110,10 @@ export async function runCollectionCommand(env,command,ctx){
 // ADR 0321 decision 8: a best-effort evaluation after the write; the hourly tick repairs a miss. A deleted collection has nothing to evaluate.
 async function evaluateAfter(env,{action,collectionId},out){
  if(action==='delete')return;
- if(action==='exclude_global'||action==='restore_global')return evaluateForFilms(env,[out.filmId]);
+ if(action==='exclude_global'||action==='restore_global'||action==='exclusion_scope')return evaluateForFilms(env,[out.filmId]);
  // Once per batch, after the final composition: a global one over the collections that hold one of its Films.
  if(action==='batch'&&out.collectionId===null)return evaluateForFilms(env,out.changedFilmIds);
- const id=collectionId??out.import?.collectionId??out.collection?.id;
+ const id=collectionId??out.import?.collectionId??out.collection?.id??out.collectionId;
  if(id)await evaluateCollection(env,id);
 }
 // The state an MCP confirmation is bound to: the stored facts the chosen command would change.

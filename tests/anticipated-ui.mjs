@@ -206,7 +206,7 @@ for(const before of [[],[ITEM]]){
 // The bell places in app.js.
 {
  const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})}});
- vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+source+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+source+'\n'+fs.readFileSync('public/card-about.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  const film={id:'1Vuo',tmdbId:'603',title:'Матрица',original:'The Matrix',year:1999,runtime:136,genres:[],shows:[],directors:[],actors:[],url:'https://letterboxd.com/film/the-matrix/'};
  ctx.film=film;ctx.input={profile:null,films:{}};vm.runInContext('enrichment=input;films=[film]',ctx);
  for(const code of ['card(film)','findsCard({...film,canonicalIdentity:"tmdb:603"})','filmActions(film)'])assert.match(vm.runInContext(code,ctx),/class="anticipated-button"/,code);

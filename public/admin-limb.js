@@ -255,9 +255,7 @@ function gardenBed() {
   }).join('');
   return `<div class="gd-bed"><div class="gd-soil" role="img" aria-label="Пройдено ${done} из ${GARDEN_BED}">${cells}</div><span class="gd-count"><b>${done}</b> из ${GARDEN_BED}</span></div>`;
 }
-function gardenPoster(film) {
-  return film.poster ? `<img class="gd-poster" src="${gardenEscape(film.poster)}" alt="" width="185" height="278">` : `<span class="gd-poster" aria-hidden="true">${gardenEscape(film.title)}</span>`;
-}
+const gardenPoster = film => wzPoster(film);
 const gardenTmdb = film => `<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">Открыть в TMDB ↗</a>`;
 const gardenFacts = film => [film.original && film.original !== film.title ? film.original : null, film.year, film.runtime ? film.runtime + ' мин' : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · ');
 const gardenRefusal = film => film.refusal === 'already_current' ? 'Уже привязан' : film.refusal === 'film_removed' ? 'Убран из каталога' : 'Привязать нельзя';
@@ -316,9 +314,8 @@ function gardenFilm(film, choose) {
   const match = gardenMatch(film, p, gd.card.row);
   const mark = (value, agrees) => `<b${agrees === null ? '' : ` class="${agrees ? 'is-ok' : 'is-no'}"`}>${gardenEscape(value)}</b>`;
   const numbers = [film.year ? mark(film.year, match.year) : null, film.runtime ? mark(film.runtime + ' мин', match.runtime) : film.runtime === 0 ? mark(GARDEN_NO_RUNTIME, false) : null, gardenEscape(film.countries.map(gardenCountry).join(', '))].filter(Boolean).join(' · ');
-  const directors = film.directors.join(', '), cast = film.cast.join(', ');
   const side = choose ? `<div class="wz-side">${film.refusal === 'film_absent' ? '<em>добавится в каталог</em>' : ''}<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">TMDB ↗</a>${gardenPickable(film) ? `<button type="button" class="wz-btn" data-choose="${gardenEscape(film.tmdbId)}"${gd.busy ? ' disabled' : ''}>Выбрать</button>` : `<em>${gardenRefusal(film)}</em>${gardenBringBack(film)}`}</div>` : '';
-  return `<article class="wz-film">${gardenPoster(film)}<div class="wz-info"><h3>${gardenEscape(film.title)}${film.original && film.original !== film.title ? `<small>${gardenEscape(film.original)}</small>` : ''}</h3><p class="wz-num">${numbers}</p>${directors ? `<p class="wz-who">реж. ${gardenEscape(directors)}</p>` : ''}${cast ? `<p class="wz-who wz-cast">${gardenEscape(cast)}</p>` : ''}</div>${side}${film.overview ? `<p class="wz-ov">${gardenEscape(film.overview)}</p>` : ''}</article>`;
+  return wzFilmHtml(film, numbers, side);
 }
 const gardenGroup = (label, body, fresh) => `<p class="wz-group${fresh ? ' is-new' : ''}">${label}</p>${body}`;
 const gardenList = (films, fresh) => `<div class="wz-list${fresh ? ' is-new' : ''}">${films.map(film => gardenFilm(film, true)).join('')}</div>`;

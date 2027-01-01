@@ -68,14 +68,18 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-forecast.is-stale{opacity:.65}
 .guide-title .film-moods{display:flex;gap:4px;padding:0;margin:0}
 .guide-title .film-moods span{font-size:11px;padding:0 7px}
-.guide-synopsis,.guide-people{margin:3px 0 0;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
-.guide-synopsis{color:#d5dccf;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.guide-people{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.guide-people .credit-label{display:inline;font-size:12px;margin:0}
-.guide-people a{color:var(--text)}
-.guide-item.is-open .guide-synopsis{display:block}
-.guide-item.is-open .guide-people{white-space:normal}
-.guide-expand{border:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--lime);padding:0;min-height:24px}
+/* AIR-1262: the description and the credits of a card (card-about.js), shared with the collection page. */
+.card-synopsis,.card-people{margin:3px 0 0;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.card-synopsis{color:#d5dccf;line-height:19px}
+.card-synopsis:not(.is-fit){max-height:38px;overflow:hidden}
+.guide-card .card-more{border:0;background:transparent;cursor:pointer;font:inherit;font-weight:700;color:var(--lime);padding:0;position:relative}
+.card-more:after{content:"";position:absolute;inset:-6px -8px}
+.card-more[hidden]{display:none}
+.card-people{font-size:12px;color:var(--muted)}
+.card-people .credit-label{display:inline;font-size:12px;margin:0}
+.card-people a{color:var(--text)}
+.guide-title .guide-rare{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.guide-rare .rare-badge,.coll-status .rare-badge,.guide-rare .catalog-tag,.coll-status .catalog-tag{margin:0;font-size:11px}
 .guide-card a:not(.film-open),.guide-card button{position:relative;z-index:1}
 /* ADR 0333: «Не тот фильм» of a title-matched show, and the answer of the press with its «Отменить». */
 .guide-wrong{display:block;margin:4px 0 0 auto;min-height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
@@ -136,7 +140,7 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-body{grid-column:2}
 .guide-actions{position:absolute;top:3px;right:5px;margin:0}
 .guide-card .started-button{width:44px;height:44px;min-height:44px}
-.guide-expand{min-height:44px;min-width:44px;text-align:left}
+.card-more:after{inset:-13px -12px}
 .movie-card.guide-skeleton{min-height:110px}
 .guide-more .catalog-button{min-height:44px}
 .guide-wrong,.guide-correction .catalog-button,.guide-pick-input,.guide-pick-film{min-height:44px}}
