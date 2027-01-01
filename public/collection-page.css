@@ -1,4 +1,4 @@
-/* AIR-1262: the page of one collection. The layout, the sidebar and the card are those of «Программа» (guide-page.css). */
+/* AIR-1262: the page of one collection. The layout and the sidebar are those of «Программа» (guide-page.css); the card has its own layout. */
 html.collection-screen main>:not(#collection-screen):not(.status-footer){display:none!important}
 html.collection-screen main{padding-top:0}
 html.collection-screen .status-footer{margin-top:28px}
@@ -30,23 +30,66 @@ html.collection-screen .status-footer{margin-top:28px}
 .collection-add li>span{min-width:0;overflow-wrap:anywhere}
 .collection-status{margin:0;font-size:13px;color:var(--muted)}
 .collection-notice{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border:1px solid #35412f;border-radius:8px;padding:8px 13px;font-size:13px}
-.collection-tag{display:inline-block;font-size:11px;font-weight:700;border:1px solid var(--f-edge);border-radius:999px;padding:0 6px;margin-bottom:3px}
+.movie-card.guide-card.coll-card{grid-template-columns:82px minmax(0,1fr);grid-template-areas:"poster head" "poster about" "poster foot";grid-template-rows:auto auto 1fr;gap:4px 12px;border-color:var(--line);background:var(--surface)}
+.movie-card.guide-card.coll-card.is-watched{border-color:#3b5a40;background:#1a2a1d}
+.movie-card.guide-card.coll-card.is-started{background:#233029}
+.movie-card.guide-card.coll-card:has(details[open]){z-index:3}
+.coll-poster{grid-area:poster;min-width:0}
+.guide-card .coll-poster .poster{width:82px;height:123px}
+.coll-head{grid-area:head;min-width:0;display:flow-root}
+.coll-head .guide-facts{margin:2px 0 0}
+.coll-status{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:5px}
+.coll-head .film-moods{display:flex;flex-wrap:wrap;gap:4px;padding:0;margin:5px 0 0}
+.coll-head .film-moods span{font-size:11px;padding:0 7px}
+.coll-about{grid-area:about;min-width:0}
+.coll-about .card-synopsis{margin-top:0}
+.coll-card .guide-mine{width:60px}
+.coll-card .guide-mine .person-film-badge,.coll-card .guide-forecast{min-height:54px;border-radius:10px}
+.coll-card .guide-mine .person-film-badge b{font-size:21px}
+.coll-card .guide-mine .person-film-badge span{font-size:9px}
+.coll-card .guide-forecast b{font-size:19px}
+.coll-card .guide-forecast span{font-size:8px}
+.coll-foot{grid-area:foot;align-self:end;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;margin-top:4px;min-width:0}
+.collection-from{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;font-size:12px;color:var(--muted)}
+.coll-sources{position:relative}
+.coll-sources summary{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border:1px solid var(--line);border-radius:7px;color:var(--text);cursor:pointer;list-style:none;white-space:nowrap}
+.coll-sources summary::-webkit-details-marker{display:none}
+.coll-sources[open] summary svg:last-child{transform:rotate(180deg)}
+.coll-sources ul{position:absolute;z-index:4;left:0;top:calc(100% + 4px);width:max-content;max-width:min(320px,calc(100vw - 48px));max-height:240px;overflow-y:auto;margin:0;padding:6px 12px;list-style:none;background:var(--raised);border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.coll-sources li{padding:5px 0;font-size:13px}
+.coll-sources a{color:var(--text)}
+.collection-manual{color:var(--lime)}
+.coll-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto}
+.coll-card .coll-actions .started-action{padding:0}
+.coll-card .coll-actions .started-button,.coll-card .coll-actions .anticipated-button,.collection-remove{width:36px;height:36px;min-height:36px;border-radius:8px}
+.coll-card .coll-actions .anticipated{position:relative;right:auto;bottom:auto}
+.collection-remove{display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer}
+.collection-remove:hover{color:#ffcfbd;border-color:#88665b}
+.collection-remove:focus-visible,.coll-sources summary:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.collection-tag{display:inline-block;font-size:11px;font-weight:700;border:1px solid var(--f-edge);border-radius:999px;padding:1px 8px}
 .collection-tag.is-archive{color:var(--blue)}
 .collection-tag.is-soon{color:var(--lime)}
-.collection-when{margin:2px 0 0;font-size:11px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
-.collection-from{display:flex;flex-wrap:wrap;gap:2px 10px;margin:4px 0 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
-.collection-from a{color:var(--text)}
-.collection-manual{color:var(--lime)}
-.collection-remove{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:0;min-height:28px;cursor:pointer;text-decoration:underline}
-.collection-remove:hover{color:var(--text)}
-.collection-dialog{max-width:min(420px,calc(100vw - 32px));background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px}
+html.collection-locked{overflow:hidden;scrollbar-gutter:stable}
+.collection-dialog{width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 32px);background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:18px;overscroll-behavior:contain}
 .collection-dialog::backdrop{background:rgba(0,0,0,.6)}
-.collection-dialog label{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:10px 0 14px}
+.collection-dialog h2{margin:0 0 6px;font-size:18px}
+.collection-dialog-list{margin:0 0 12px;font-size:14px;color:var(--muted)}
+.collection-dialog-list strong{color:var(--text)}
+.collection-dialog-film{display:flex;gap:12px;padding:10px;border:1px solid var(--line);border-radius:8px}
+.collection-dialog-film .poster{flex:none;width:72px;height:108px;font-size:12px}
+.collection-dialog-film>div:last-child{min-width:0}
+.collection-dialog-title{margin:0;font-weight:700;overflow-wrap:anywhere}
+.collection-dialog-facts{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.collection-dialog label{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:12px 0}
+.collection-dialog-scope{margin:0 0 12px;font-size:13px;color:#e6dba8}
 .collection-dialog .catalog-actions{display:flex;gap:8px;justify-content:flex-end}
 .collection-danger{border-color:#88665b;color:#ffcfbd}
 @media(max-width:760px){.collection-select select,.collection-order select,.collection-add input{min-height:44px;font-size:16px}
-.collection-remove{min-height:44px}
+.movie-card.guide-card.coll-card{grid-template-columns:66px minmax(0,1fr);grid-template-areas:"poster head" "about about" "foot foot";grid-template-rows:auto auto auto;gap:8px 10px}
+.guide-card .coll-poster .poster{width:66px;height:99px}
+.coll-card .guide-mine{width:52px;margin-left:8px}
+.coll-sources summary{min-height:44px}
+.coll-card .coll-actions .started-button,.coll-card .coll-actions .anticipated-button,.collection-remove{width:44px;height:44px;min-height:44px}
 .collection-dialog input[type=checkbox]{width:22px;height:22px;flex:none}
-.guide-when .collection-tag{margin:0}
-.guide-when .collection-when{margin:0}}
+.collection-dialog .catalog-actions .catalog-button{min-height:44px}}
 #collection-screen .guide-heading h1:focus:not(:focus-visible){outline:none}
