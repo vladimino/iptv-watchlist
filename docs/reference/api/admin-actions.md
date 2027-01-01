@@ -313,7 +313,7 @@ An entry already as asked is reported as unchanged, not refused; a list with not
 
 ### «Особо жду» bell (AIR-1124)
 
-The [Collections actions](collections.md#mcpsite) `collection_*` are owner actions outside `/api/admin/` too.
+The [Collections actions](collections.md#mcpsite) `collection_*` are owner actions outside `/api/admin/` too; [`collection_members`](collections.md#one-change-to-many-films-collection_members) changes a list of Films under one confirmation.
 
 `anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It takes a **list** of 1 to 25 Films: one confirm, one run, **all or nothing**. It writes through `setAnticipationsVisible`, the list form in the module of the [`POST /api/anticipated`](anticipated.md#write) writer: every changed subscription and its Event land in one D1 batch with the same Events authority fence and witness. The cap is 25, not 200, because one Film costs about 35 D1 statements in a run (batched ones included) and D1 allows 1000 queries an invocation.
 

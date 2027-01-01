@@ -148,7 +148,7 @@ mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server
 
 ### Collections on `/mcp/site` (AIR-1260)
 
-`src/mcp-tools/collections.js`: the read tools `collection_list`, `collection_get`, `collection_exclusions`, `collection_import_get` and the admin actions `collection_create`, `collection_rename`, `collection_delete`, `collection_member`, `collection_global_exclusion`, `collection_import`, `collection_import_close` ([contract](collections.md#mcpsite)).
+`src/mcp-tools/collections.js`: the read tools `collection_list`, `collection_get`, `collection_exclusions`, `collection_import_get` and the admin actions `collection_create`, `collection_rename`, `collection_delete`, `collection_member`, `collection_global_exclusion`, `collection_members` (one change to a list of Films), `collection_import`, `collection_import_close` ([contract](collections.md#mcpsite)).
 
 ### Films, Persons and taste on `/mcp/site`
 

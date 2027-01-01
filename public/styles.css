@@ -513,3 +513,5 @@ html.events-screen .activity-event{padding:12px 14px;gap:12px}html.events-screen
 .film-lists-button:disabled{opacity:.45;cursor:not-allowed}
 /* AIR-1261: six sections in one row on a phone. */
 @media(max-width:480px){.main-nav a{padding:0 2px;font-size:12.5px}}
+/* AIR-1321: «Фильмы» reads no programme, so its heading carries no programme line. */
+html.films-screen .snapshot{display:none}

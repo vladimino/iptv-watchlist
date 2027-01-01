@@ -157,6 +157,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1263. Film page lists popup and section (autosave, «Сохранено» after success only, restore and retry, global exclusion) and the main page filter selection."
  },
+ "collections-batch.mjs": {
+  "suite": "core",
+  "note": "AIR-1324. The collection_members batch action: refusals, duplicates and redirects, exclusions, replay and expiry, concurrent change, one Event, 1000 Films within the D1 and MCP bounds."
+ },
  "collections-events.mjs": {
   "suite": "core",
   "note": "AIR-1265, ADR 0321 decision 8. Collection Events and the milestone evaluator on the real schema: silent fill, 50/75 once, completion and reopening by cause, import as one change, CAS, tick, no write on read."
@@ -3631,6 +3635,10 @@ export const FILES={
  },
  "limbo-inventory.mjs": {
   "suite": "core"
+ },
+ "screen-reads.mjs": {
+  "suite": "core",
+  "note": "AIR-1321: the programme, view and Finds requests of every screen on open, focus and client-side or Back/Forward transitions, and the badge."
  },
  "live-refresh.mjs": {
   "suite": "core"

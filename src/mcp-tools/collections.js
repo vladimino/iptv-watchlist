@@ -13,7 +13,7 @@ const bounded=async work=>{
 const tool=(name,title,description,properties,required,read)=>({definition:{name,title,description,inputSchema:{type:'object',properties,...(required.length?{required}:{}),additionalProperties:false},annotations:MCP_READ},handler:(args,{env})=>bounded(()=>read(env,args))});
 const string={type:'string'},flag={type:'boolean'},count={type:'integer'};
 
-mcpPublish('/mcp/site',{instructions:'collection_list, collection_get, collection_exclusions and collection_import_get read the Collections; change them with the admin actions collection_*.',tools:[
+mcpPublish('/mcp/site',{instructions:'collection_list, collection_get, collection_exclusions and collection_import_get read the Collections; change them with the admin actions collection_*; for more than one film use collection_members (one confirmation for the whole list).',tools:[
  tool('collection_list','Collections','Read-only. Every collection with its live progress. A filter whose facts cannot be read is refused, never answered empty.',{completed:flag,overHalf:flag,remainingPercentBelow:count,remainingCountBelow:count,programme:string,watchlist:flag,release:string,sort:string,direction:string},[],(env,args)=>CollectionsApi.readOverview(env,args,collectionsReadDeps())),
  tool('collection_get','One collection','Read-only. One collection: progress, its sources and imports, and one page of members (follow "next" through "offset").',{id:collectionIdSchema,watched:flag,watchlist:flag,programme:string,release:string,rated:flag,sourceKey:string,year:count,started:flag,anticipated:flag,rating:string,prediction:string,genre:string,country:string,sort:string,direction:string,offset:count,limit:count},['id'],(env,args)=>CollectionsApi.readOne(env,args,collectionsReadDeps())),
  tool('collection_exclusions','Collection exclusions','Read-only. The global exclusions, and the local ones of one collection when collectionId is given.',{collectionId:collectionIdSchema},[],(env,args)=>CollectionsApi.readExcluded(env,args)),
@@ -67,6 +67,56 @@ action({name:'collection_member',summary:'one Film in one collection: collection
 action({name:'collection_global_exclusion',summary:'hide one Film in every collection ("exclude") or lift that ("restore")',
  properties:{collectionFilmId:collectionFilmSchema,collectionGlobalChange:{type:'string',enum:['exclude','restore']}},preview:[],previewRead:(args,env)=>exclusions(env),confirm:['collectionFilmId','collectionGlobalChange'],
  subject:args=>({filmId:args.collectionFilmId}),command:args=>({action:args.collectionGlobalChange==='exclude'?'exclude_global':'restore_global',filmId:args.collectionFilmId}),readback:(args,env)=>exclusions(env)});
+// AIR-1324: one change over a chosen list of Films, one confirmation for all of it. The confirmation holds each Film's identity and stored facts, so a run never widens what was previewed.
+// BATCH_FILM_MAX of the store, which is declared later in the bundle.
+const BATCH_TITLE_SHOWN=80,BATCH_LIST_MAX=1000;
+const collectionFilmIds={type:'array',minItems:1,maxItems:BATCH_LIST_MAX,items:{type:'string',minLength:1,maxLength:300}};
+const batchArgs=args=>({change:args.collectionBatchChange,filmIds:args.collectionFilmIds,...(args.collectionId===undefined?{}:{collectionId:args.collectionId})});
+const batchTitles=async(env,films)=>{try{return await CollectionsApi.titles(env,films.map(film=>film.filmId));}catch{return new Map();}};
+const batchDetails=async(env,plan)=>{
+ const titles=await batchTitles(env,plan.films);
+ const count=pick=>plan.films.reduce((out,film)=>({...out,[pick(film)]:(out[pick(film)]??0)+1}),{});
+ return {change:plan.change,collection:plan.collection&&{id:plan.collection.id,name:plan.collection.name},requested:plan.resolved.length,films:plan.films.length,
+  changing:plan.films.filter(film=>film.write).length,before:count(film=>film.before),after:count(film=>film.after),...(plan.size?{size:plan.size}:{}),
+  items:plan.films.map(({filmId,title,year,before,after,write})=>{const shown=titles.get(filmId)?.value??title;
+   return {filmId,title:shown&&shown.length>BATCH_TITLE_SHOWN?shown.slice(0,BATCH_TITLE_SHOWN)+'…':shown,year,before,after,write};})};
+};
+const batchRead=async(args,env)=>answerOf(async()=>batchDetails(env,await CollectionsApi.planBatch(env,batchArgs(args))));
+const batchRefuse=(refusal,extra={})=>Response.json({error:refusal,refusal,...extra},{status:409});
+mcpAdminAction({
+ name:'collection_members',
+ summary:'one change to many Films at once, one confirm and one run for the whole list, all or nothing (never call collection_member or collection_global_exclusion per film for a list). collectionBatchChange: "add", "remove" (local exclusion) or "restore" (lift it) with collectionId; "exclude_global" or "restore_global" (EVERY collection) without collectionId. collectionFilmIds: 1 to '+BATCH_LIST_MAX+' "film:…" ids from film_search or collection_get, so 50-200 go in one call; follow their "next" until the selection is complete. Single-film rules: an addition lifts no exclusion',
+ properties:{collectionFilmIds,collectionBatchChange:{type:'string',enum:['add','remove','restore','exclude_global','restore_global']},collectionId:collectionIdSchema},
+ preview:{required:['collectionBatchChange','collectionFilmIds'],optional:['collectionId'],read:batchRead},
+ confirm:{required:['collectionBatchChange','collectionFilmIds'],optional:['collectionId']},
+ capability:{id:'collection_members',version:1,subjectKinds:['collection'],healthActionCode:'collection_members',budget:{maxRecords:1,maxWritesPerRecord:1},compensation:{kind:'manual'}},
+ async observe(args,env){
+  const answer=await CollectionsApi.collectionAnswer(()=>CollectionsApi.planBatch(env,batchArgs(args)));
+  if(answer.status!==200)return Response.json(answer.body,{status:answer.status});
+  const plan=answer.body,state={resolved:plan.resolved,versions:plan.films.map(film=>film.version)};
+  const digest=await adminDigest(JSON.stringify([batchArgs(args),state]));
+  return {pin:'collection.'+digest.slice(0,32),subject:{kind:'collection',id:'collection_members'},records:[{id:'collection_members',version:digest}],details:await batchDetails(env,plan),state};
+ },
+ applied:stored=>Boolean(stored.executedAt),
+ async run(confirmation,env,stored){
+  // An executed confirmation is only replayed, so it never undoes a later change.
+  if(stored.executedAt)return Response.json({...stored.outcome,replayed:true});
+  const answer=await CollectionsApi.collectionAnswer(()=>CollectionsApi.planBatch(env,batchArgs(stored.args)));
+  if(answer.status!==200)return Response.json(answer.body,{status:answer.status});
+  const plan=answer.body,confirmed=stored.state;
+  // A merge that moved a Film, or a Film that still needs the change and no longer stands as confirmed, refuses the whole list. A Film already as asked is a no-op.
+  const moved=stored.args.collectionFilmIds.filter((filmId,index)=>plan.resolved[index]!==confirmed.resolved[index]);
+  const stale=moved.length?moved:plan.films.filter((film,index)=>film.write&&film.version!==confirmed.versions[index]).map(film=>film.filmId);
+  if(stale.length)return batchRefuse('state_changed',{filmIds:stale});
+  return answerOf(()=>CollectionsApi.applyBatch(env,plan,ctx));
+ },
+ async readback(confirmation,env,stored){
+  return answerOf(async()=>{
+   const plan=await CollectionsApi.planBatch(env,batchArgs(stored.args));
+   return {films:plan.films.map(film=>[film.filmId,film.before]),...(plan.size?{members:plan.size.before}:{})};
+  });
+ },
+});
 action({name:'collection_import',summary:'import films of one source into a collection, idempotent by collectionImportKey; collectionSource is {sourceKey,name,url}; collectionItems are {itemKey, filmId?, tmdbId?, externalScheme?, externalValue?, title?, year?} (title and year are never identity). One "run" takes as many bounded steps as fit in one call and reports counts, remaining and next: repeat the same run while the import is open. The confirmation lasts one hour. A request is at most 64 KiB',
  properties:{collectionImportKey:importKeySchema,collectionId:collectionIdSchema,collectionSource:{type:'object'},collectionItems:{type:'array',minItems:1,maxItems:2000,items:{type:'object'}}},
  preview:['collectionId'],previewRead:({collectionId},env)=>one(env,collectionId),confirm:['collectionImportKey','collectionId','collectionSource','collectionItems'],repeat:true,confirmTtlMs:3600000,
