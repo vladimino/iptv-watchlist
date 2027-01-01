@@ -66,7 +66,7 @@ export async function consumersAfterFlip({file,tool,env,worker,jwt,site}){
   runTools=started.data.status;
   for(const path of ['/api/enrichment/view','/api/enrichment/runner','/api/admin/films/film:1/prediction','/api/admin/films/prediction-stuck'])await call('GET',path);
   // the detailed diagnostics of the ops publication
-  const ops={...env,MCP_OPS_ACCESS_AUD:env.MCP_ACCESS_AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
+  const ops={...env,MCP_OPS_ACCESS_AUD:env.MCP_OPS_ACCESS_AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
   for(const [name,args] of [['prediction_queue_overview',{}],['prediction_pending',{limit:5}],['prediction_film_diagnostics',{filmId:'film--1',queueMembership:true}]]){
    const response=await worker.fetch(new Request(site+'/mcp/ops',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),ops,{waitUntil(){}});
    const answer=await response.json();

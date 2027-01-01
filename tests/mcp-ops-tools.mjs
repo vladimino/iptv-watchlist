@@ -45,8 +45,8 @@ const OPERATORS=[
 ];
 const NAMES=[...DIAGNOSTICS,...OPERATORS.map(([name])=>name)];
 
-// Exactly these, plus probe_read, with the definition `/mcp` publishes (name, description, schema, annotations).
-const runner=await list('/mcp'),ops=await list('/mcp/ops'),registry=JSON.parse(vm.runInContext('JSON.stringify(MCP_TOOLS)',context));
+// Exactly these, plus probe_read, with the registry definition (name, description, schema, annotations).
+const ops=await list('/mcp/ops'),registry=JSON.parse(vm.runInContext('JSON.stringify(MCP_TOOLS)',context));
 // The call `/mcp` made before the cut: the same branch of mcpCallTool.
 const direct=async(name,args,environment=env)=>{context.__call={name,args,environment};
  try{const outcome=await vm.runInContext('mcpCallTool({name:__call.name,arguments:__call.args},"2025-11-25",__call.environment,undefined)',context);return JSON.parse(JSON.stringify({jsonrpc:'2.0',id:1,result:outcome.result}));}
@@ -54,17 +54,18 @@ const direct=async(name,args,environment=env)=>{context.__call={name,args,enviro
 };
 assert.deepEqual(ops.map(tool=>tool.name).sort(),['probe_read',...NAMES].sort());
 for(const tool of ops.filter(tool=>tool.name!=='probe_read'))assert.deepEqual(tool,registry.find(item=>item.name===tool.name),tool.name);
-// After the AIR-1093 cut neither `/mcp` nor `/mcp/site` publishes them.
-for(const name of NAMES)for(const at of ['/mcp','/mcp/site']){
+// `/mcp/site` does not publish them.
+for(const name of NAMES)for(const at of ['/mcp/site']){
  assert.ok(!(await list(at)).some(tool=>tool.name===name),name+' is not listed on '+at);
  assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
 }
-assert.equal(runner.length,6);
 // AIR-1235: the removed runner tools are on no publication, and the sources hold none of their names as a tool.
 for(const name of ['prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete']){
- for(const at of ['/mcp','/mcp/ops','/mcp/site'])assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
+ for(const at of ['/mcp/ops','/mcp/site'])assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
  assert.ok(!registry.some(item=>item.name===name),name+' is not in the registry');
 }
+assert.ok(!registry.some(item=>item.name.startsWith('enrichment_')),'the enrichment reads are no longer tools');
+assert.equal((await post('/mcp','tools/list')).status,404,'/mcp is gone');
 assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8')+fs.readFileSync('src/enrichment.js','utf8'),/ownedBatchManifest|filmManifestPart|mcpBatchCandidate|mcpSubmitItem/);
 // Same handler: the answer of the mcpCallTool branch without storage (feature_flags needs none).
 const bare={...env,BUCKET:undefined};
@@ -96,11 +97,11 @@ for(const [name,operator,read,write] of OPERATORS){
  assert.match((await call('/mcp/ops',name,read)).result.content[0].text,/unavailable/);
 }
 assert.deepEqual(bucketAccess,[]);
-console.log('MCP ops tools: '+NAMES.length+' tools on /mcp/ops with the /mcp definitions, handlers and guards');
+console.log('MCP ops tools: '+NAMES.length+' tools on /mcp/ops with their registry definitions, handlers and guards');
 // AIR-1094 (ADR 0293): the finished operators are gone from every publication and their names are refused before any handler.
 for(const [name,handler] of [['watchlist_membership_operator','handleWatchlistMembershipOperatorTool'],['producer_chain_operator','handleProducerChainOperatorTool']]){
  let reached=0;context[handler]=async()=>{reached++;return {status:200,body:{}};};
- for(const at of ['/mcp','/mcp/site','/mcp/ops']){
+ for(const at of ['/mcp/site','/mcp/ops']){
   assert.ok(!(await list(at)).some(tool=>tool.name===name),name+' is not listed on '+at);
   assert.deepEqual((await call(at,name,{mode:'status'})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
  }

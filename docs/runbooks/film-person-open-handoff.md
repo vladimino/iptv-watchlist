@@ -6,7 +6,7 @@
 
 The one-time `prepared` to `open` flip was executed on 16 Nov 2026 UTC and is not repeatable: the flip SQL required `mode='prepared'`, and production is `d1`/`open`. The operator has been **removed**, so nothing on this page is an executable handoff instruction:
 
-- the owner-only MCP tool `film_person_open_handoff` (it no longer appears in `tools/list`, and `/mcp` answers it as an unknown tool);
+- the owner-only MCP tool `film_person_open_handoff` (it no longer appears in `tools/list`, and a call answers it as an unknown tool);
 - `src/film-person-open-handoff.js` (and its bundle entry in `build.mjs`), `scripts/film-person-open-handoff.mjs` and `tests/film-person-open-handoff.mjs`.
 
 It never supported `held` to `open` or any reverse move, so no recovery path depended on it. The record of what it did is the [16 Nov 2026 evidence](../evidence/d1-migration/air-499-film-person-open-2026-11-16.md) and the [AIR-537 slice 2 ledger](../evidence/d1-migration/air-537-film-person-operator-tooling-retirement-2026-11-18.md); the procedure itself is in git history before slice 2 and is historical, not a runbook.

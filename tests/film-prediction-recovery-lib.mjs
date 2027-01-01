@@ -87,7 +87,7 @@ export async function recoveryAtFilmId({file,profileHash}){
   assert.equal(byId(await preview('film--1'))['film--1'].outcome,'eligible');
 
   // AIR-1298 «Вернуть в очередь»: owner only, and only the exhausted row the owner saw.
-  Object.assign(env,{ADMIN_OWNER_EMAIL:'owner@example.test',ADMIN_ACCESS_AUD:env.MCP_ACCESS_AUD});
+  Object.assign(env,{ADMIN_OWNER_EMAIL:'owner@example.test',ADMIN_ACCESS_AUD:env.MCP_OPS_ACCESS_AUD});
   const command={action:'requeue',requestId:'requeue-0000001',attempts:10,version:(await card('film:2')).failure.version};
   for(const [headers,status,code] of [[{Origin:'https://elsewhere.example'},403,'Origin not allowed'],[{'X-IPTV-Admin-Action':'other'},403,'action_not_allowed'],[{'Cf-Access-Jwt-Assertion':'x.y.z'},403,'forbidden']]){
    const refused=await requeue('film:2',command,headers);assert.deepEqual([refused.status,refused.data.error],[status,code]);

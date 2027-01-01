@@ -1,12 +1,7 @@
-// MCP endpoint (Streamable HTTP, JSON responses, stateless).
-// Cloudflare Access application "IPTV MCP" (Managed OAuth) authenticates every
-// request before it reaches the Worker. This module re-verifies the signed Access
-// JWT. probe_read and feature_flags do not touch storage. The prediction diagnostic
-// tools only read the existing queue and one requested film. The other tools call
-// the existing Worker functions; they do not accept a URL, an R2 key, or an API path.
+// MCP transport (Streamable HTTP, JSON responses, stateless) of the publications of src/mcp-publications.js, `/mcp/site` and `/mcp/ops`; `/mcp` itself is removed (ADR 0335).
+// Each publication's Cloudflare Access application authenticates every request before it reaches the Worker, and this module re-verifies the signed Access JWT. The tools call the
+// existing Worker functions; they do not accept a URL, an R2 key, or an API path. MCP_TOOLS below is the registry of the definitions and mcpCallTool branches that /mcp/ops reuses.
 const MCP_PROTOCOL_VERSIONS=['2025-11-25','2025-06-18'];
-const MCP_SERVER_INFO={name:'iptv-watchlist-probe',title:'IPTV Watchlist MCP',version:'0.4.0'};
-const MCP_INSTRUCTIONS='IPTV Watchlist MCP: read-only prediction state. probe_read only tests the connection and does not touch stored data. enrichment_schema, enrichment_profile, enrichment_runner, enrichment_queue and enrichment_status read the prediction contract, Taste Profile, queue and run state and write nothing. Predictions are computed by the Worker (ADR 0318); the external prediction runner tools are removed. Operators and detailed diagnostics are on /mcp/ops and the site, status and admin tools on /mcp/site; neither is served here.';
 const MCP_ALLOWED_ORIGINS=['https://chatgpt.com'];
 const MCP_MAX_BODY_BYTES=64*1024;
 const MCP_MAX_JWT_LENGTH=8192;
@@ -22,11 +17,6 @@ const MCP_TOOLS=[
  {name:'feature_flags',title:'Feature flags',description:'Read the registered Worker feature flags from the deployed environment in one call: for each flag whether it is set or absent, its literal value when it is made of known tokens (otherwise only its shape), whether the value is valid, the effective mode the code uses, and unmet requirements on other flags. Only the registered flags are read; no other binding, secret or token is returned. It does not read storage, change a flag or start anything. AIR-233.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
  {name:'epg_status',title:'EPG sync status',description:'Read the current EPG/watchlist sync stage, runId and remaining count. Same body as GET /api/status. It does not start sync. AIR-58; the following write steps depend on AIR-60, and AIR-62 enables the schedule.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
  {name:'epg_pipeline_status',title:'EPG pipeline status',description:'Read normalized EPG candidate, resolver and hot/cold queue counts. Same body as GET /api/enrichment/pipeline/status. It does not scan, resolve or write. view "operational" reads only the small Discovery records (authority, continuation, workflow, lease, last checkpoint) and stays readable while Discovery commits; the default "detailed" view reads the whole ledger under a snapshot fence and can answer discovery_fence during commits, which is not a failure of Discovery. AIR-58, AIR-60 and AIR-430.',inputSchema:{type:'object',properties:{view:{type:'string',enum:['operational','detailed'],description:'operational: bounded light status. detailed (default): full ledger statistics.'}},additionalProperties:false},annotations:MCP_READ},
- {name:'enrichment_schema',title:'Prediction schema',description:'Read the taste-profile and fingerprint schema the model must follow, including contract: the exact rules the batch submit validates with (required fields, enum values, list sizes, lengths) and the issue codes it reports. Same body as GET /api/enrichment/schema. Nothing is stored. AIR-58, AIR-152.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
- {name:'enrichment_profile',title:'Taste profile',description:'Read the published taste profile. Same body as GET /api/enrichment/profile. A missing profile means stop; this tool does not publish one. AIR-58.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
- {name:'enrichment_runner',title:'Prediction runner contract',description:'Read the current prediction runner contract. Same body as GET /api/enrichment/runner. AIR-58.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
- {name:'enrichment_queue',title:'Prediction queue',description:'Read prediction queue counts and the last batch. Same body as GET /api/enrichment/queue/status. It does not reconcile or start a run. AIR-58.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
- {name:'enrichment_status',title:'Prediction status',description:'Read prediction runner state. Same body as GET /api/enrichment/status. An expired lease is projected as interrupted; the next batch start persists it. It does not start a run or deliver events. AIR-58.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
  {name:'prediction_queue_overview',title:'Prediction queue overview',description:'Read the existing prediction queue: pending, eligible, deferred and retry-exhausted counts, the next retry time in UTC, coverage, and whether the queue, profile and published generation agree. A drained queue is distinct from one that is only waiting on retry. retryExhausted films are excluded from automatic selection and are not counted as predicted. This does not refresh, retry or start a run. AIR-98.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
  {name:'prediction_film_diagnostics',title:'Film prediction diagnostics',description:'Read one film already in storage: fingerprint and prediction presence, whether the prediction matches the current profile, queue lane, retry summary, and index agreement. The requested id (a Letterboxd id or tmdb_<n>) is resolved to its canonical Film and authorized storage ids, and `identity` says present, none, partial, conflict or unavailable. With queueMembership true the response also carries `membership`, always not_comparable: there is no queue document to compare with. Missing facts stay unknown or not_recorded. This does not create a fingerprint or a prediction. AIR-98, AIR-657.',inputSchema:{type:'object',properties:{filmId:{type:'string',minLength:1,maxLength:80,pattern:'^[A-Za-z0-9_-]{1,80}$',description:'Film id, 1–80 letters, digits, "_" or "-".'},queueMembership:{type:'boolean',description:'Also answer the queue membership block. Default false.'}},required:['filmId'],additionalProperties:false},annotations:MCP_READ},
  {name:'prediction_pending',title:'Prediction pending page',description:'Read one page of outstanding prediction film ids from the existing queue. filter is all, eligible, deferred or exhausted. exhausted lists films whose stored retry attempts reached 10; they are not eligible or deferred. limit is 1–20. Pass the returned cursor for the next page of the same snapshot. This does not list storage or start a run. AIR-98.',inputSchema:{type:'object',properties:{filter:{type:'string',enum:['all','eligible','deferred','exhausted']},limit:{type:'integer',minimum:1,maximum:20},cursor:{type:'string',minLength:1,maxLength:500,description:'Page token returned by the previous pending page.'}},required:['limit'],additionalProperties:false},annotations:MCP_READ},
@@ -74,10 +64,9 @@ async function mcpAccessKey(teamDomain,kid){
 }
 // Trust only the signed Cf-Access-Jwt-Assertion header. Identity headers, the
 // CF_Authorization cookie and the client's opaque OAuth bearer token are ignored.
-// AIR-599: `audience` lets another owner-only route verify the same signed assertion against its own Access application (the `All Workers` AUD); the default is `IPTV MCP`.
-async function mcpVerifyAccess(request,env,{audience:audienceOf=null}={}){
+// AIR-599: the caller names the Access application (`audience`) the signed assertion must be for. There is no default: a missing audience refuses.
+async function mcpVerifyAccess(request,env,{audience:audienceRaw}={}){
  const forbidden={ok:false,status:403,message:'Forbidden'};
- const audienceRaw=audienceOf===null?env.MCP_ACCESS_AUD:audienceOf;
  const teamDomain=mcpTeamDomain(env.MCP_ACCESS_TEAM_DOMAIN),audience=typeof audienceRaw==='string'?audienceRaw.trim():'';
  if(!teamDomain||!/^[A-Za-z0-9_-]{16,256}$/.test(audience))return {ok:false,status:503,message:'MCP authorization is not configured'};
  const token=request.headers.get('Cf-Access-Jwt-Assertion');
@@ -148,10 +137,6 @@ function mcpProbeRead(serverInfo,protocolVersion){
 async function mcpCallTool(params,protocolVersion,env,execution){
  const args=params.arguments===undefined?{}:params.arguments;
  if(!mcpIsObject(args))return {error:'Invalid params: arguments must be an object'};
- if(params.name==='probe_read'){
-  if(Object.keys(args).length)return {result:mcpToolError('probe_read takes no arguments.')};
-  return mcpProbeRead(MCP_SERVER_INFO,protocolVersion);
- }
  if(!MCP_TOOLS.some(tool=>tool.name===params.name))return {error:'Unknown tool'};
  if(params.name==='feature_flags'){
   // AIR-233: the allowlisted env bindings only, read by name; no storage, so it answers without a bucket binding.
@@ -191,7 +176,7 @@ async function mcpCallTool(params,protocolVersion,env,execution){
   catch(error){return {result:mcpToolError('Film localization diagnosis unavailable'+(error?.code?' ('+error.code+')':''))};}
  }
  if(!env.BUCKET)return {result:mcpToolError('Storage unavailable')};
- const fields={epg_status:[],epg_pipeline_status:['view'],enrichment_schema:[],enrichment_profile:[],enrichment_runner:[],enrichment_queue:[],enrichment_status:[],prediction_queue_overview:[],prediction_film_diagnostics:['filmId','queueMembership'],prediction_pending:['filter','limit','cursor'],ratings_sync_status:[]};
+ const fields={epg_status:[],epg_pipeline_status:['view'],prediction_queue_overview:[],prediction_film_diagnostics:['filmId','queueMembership'],prediction_pending:['filter','limit','cursor'],ratings_sync_status:[]};
  const rejected=mcpRejectFields(params.name,args,fields[params.name]);if(rejected)return rejected;
  if(params.name==='prediction_queue_overview'||params.name==='prediction_film_diagnostics'||params.name==='prediction_pending'){
   try{
@@ -216,30 +201,20 @@ async function mcpCallTool(params,protocolVersion,env,execution){
   if(args.view!==undefined&&!['operational','detailed'].includes(args.view))return {result:mcpToolError('"view" must be "operational" or "detailed".')};
   return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/pipeline/status'+(args.view?'?view='+args.view:'')));
  }
- if(params.name==='enrichment_schema')return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/schema'));
- if(params.name==='enrichment_profile')return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/profile'));
- if(params.name==='enrichment_runner')return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/runner'));
- if(params.name==='enrichment_queue')return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/queue/status'));
- if(params.name==='enrichment_status')return mcpDomain(()=>mcpEnrichment(env,execution,'GET','/api/enrichment/status'));
  if(params.name==='ratings_sync_status')return mcpPayload(200,await LetterboxdRatings.status(env));
  return {error:'Unknown tool'};
 }
-// AIR-579. One structured log line per authorized `tools/call`, so a later read of the Worker logs can attribute D1 and R2 load to MCP tools (the request log names only `POST /mcp`).
+// AIR-579. One structured log line per authorized `tools/call`, so a later read of the Worker logs can attribute D1 and R2 load to MCP tools (the request log names only the path).
 // The line carries the tool NAME, the outcome and the elapsed time, and nothing else: never an argument, a result, an identity or a header. A name that is not a registered tool is logged as
 // `unregistered`, never as the caller's string. It runs after Access verification (an unauthenticated call logs nothing), it never throws into the call and it changes no response.
 function mcpLogToolCall(name,outcome,started,publication){
  try{
   const registered=publication.tools.some(tool=>tool.name===name);
   const kind=outcome===null?'failed':outcome.error?'rejected':outcome.result?.isError===true?'tool_error':'ok';
-  console.log(JSON.stringify({event:'mcp_tool_call',tool:registered?name:'unregistered',outcome:kind,ms:Math.max(0,Date.now()-started),...(publication.key?{publication:publication.key}:{})}));
+  console.log(JSON.stringify({event:'mcp_tool_call',tool:registered?name:'unregistered',outcome:kind,ms:Math.max(0,Date.now()-started),publication:publication.key}));
  }catch{/* a log line is never part of the call */}
 }
-// AIR-1093 (ADR 0293), AIR-1235 (ADR 0318): `/mcp` publishes the prediction reads only; the runner tools are retired. MCP_TOOLS stays the registry of the definitions and mcpCallTool branches that /mcp/ops and /mcp/site reuse; the publication refuses
-// every other name before mcpCallTool runs.
-const MCP_RUNNER_NAMES=new Set(['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile']);
-// AIR-1083 (ADR 0293): the publication of the exact path `/mcp`. `/mcp/site` and `/mcp/ops` are built by src/mcp-publications.js; the transport below serves all three.
-const MCP_RUNNER={key:null,info:MCP_SERVER_INFO,instructions:MCP_INSTRUCTIONS,tools:MCP_TOOLS.filter(tool=>MCP_RUNNER_NAMES.has(tool.name)),authorize:(request,env)=>mcpVerifyAccess(request,env),call:async(params,protocolVersion,env,execution)=>MCP_RUNNER_NAMES.has(params.name)?mcpCallTool(params,protocolVersion,env,execution):{error:'Unknown tool'}};
-async function mcpDispatch(message,protocolVersion,env,execution,publication=MCP_RUNNER,access=null){
+async function mcpDispatch(message,protocolVersion,env,execution,publication,access=null){
  const {id,method}=message,params=message.params===undefined?{}:message.params;
  const ok=result=>({jsonrpc:'2.0',id,result}),fail=(code,text)=>({jsonrpc:'2.0',id,error:{code,message:text}});
  if(!mcpIsObject(params))return fail(-32602,'Invalid params');
@@ -261,7 +236,7 @@ async function mcpDispatch(message,protocolVersion,env,execution,publication=MCP
  }
  return fail(-32601,'Method not found');
 }
-async function mcpRoute(request,env,execution,publication=MCP_RUNNER){
+async function mcpRoute(request,env,execution,publication){
  try{
   // Authorization runs first so that unauthenticated callers learn nothing else.
   const access=await publication.authorize(request,env);

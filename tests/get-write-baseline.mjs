@@ -55,10 +55,6 @@ export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/e
 export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
 export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin-limb.js','/admin/limbo','/admin/channels','/admin/collections','/admin-collections.js','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/countries.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
-// MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
-export const MCP_READ_TOOLS={
- probe_read:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
-};
 // Arguments of the /mcp/site and /mcp/ops read tools that need them, keyed "<path> <tool>".
 export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site film_get':{filmId:'tmdb_42'},'/mcp/site film_history':{filmId:'w1'},'/mcp/site film_prediction':{filmId:'tmdb_42'},
@@ -70,7 +66,6 @@ export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };
-export const MCP_WRITE_TOOLS=[];
 
 // ---- baseline ----
 // Every entry is an effect a read has today. After AIR-413 to AIR-416 no read writes storage: the only entry left is the registered outbound read. `effects` is the exact ordered effect list per scenario
@@ -81,4 +76,3 @@ export const BASELINE=[
   summary:'The TMDB status route sends one GET to TMDB (movie 11) with the Worker secret. It changes nothing of ours and spends provider quota; it is listed so a second or a non-GET request cannot appear unnoticed.',
   routes:['GET /api/integrations/tmdb/status'],effects:Object.fromEntries(['r2','r2-pending','empty','d1','d1-mirror-missing','d1-mirror-stale','d1-held','d1-pending'].map(name=>[name,['fetch:GET https://api.themoviedb.org/3/movie/11']])),sql:{}},
 ];
-export const MCP_BASELINE=[];

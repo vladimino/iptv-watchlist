@@ -1387,7 +1387,7 @@ async function armStepFailureRecovery(env,ownId,series,pinned,chunks){
 }
 // AIR-524 (ADR 0164). Controlled rollover of the Discovery Workflow onto the deployed Worker version. An existing instance keeps running the
 // version it was created on until its own natural rollover (instance_limit, invocation_budget). This owner-only operator, reached only through the
-// MCP tool `discovery_workflow_rollover` (Cloudflare Access JWT on /mcp), hands the executor record to the deterministic successor (series + 1) of
+// MCP tool `discovery_workflow_rollover` (Cloudflare Access JWT on /mcp/ops), hands the executor record to the deterministic successor (series + 1) of
 // the SAME generation, using the record's own compare-and-swap, the only place ownership lives. It is admitted only while the owner is provably
 // asleep: phase `waiting` with a durable sleep that ends later than the wake margin, no live lease, a saved continuation checkpoint,
 // no EPG-priority pause, an open authority and the published generation pinned. A sleeping instance holds no lease and runs no step, so

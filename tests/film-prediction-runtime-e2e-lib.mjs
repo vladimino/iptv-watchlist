@@ -30,20 +30,19 @@ export async function runtimeEndToEnd({file,db,profileHash,after=null,scenario:r
   const worker=(await import(pathToFileURL(bundle??workerBundle().index).href)).default;
   const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],email:'owner@example.test',exp:now+600,iat:now,nbf:now,iss:TEAM,sub:'owner',type:'app'});
   const jwt=input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input))).toString('base64url');
-  const env={DB:db,BUCKET:memoryBucket(),PREDICTION_DB_REQUIRED:'on',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
-  let calls=0;
+  const env={DB:db,BUCKET:memoryBucket(),PREDICTION_DB_REQUIRED:'on',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_OPS_ACCESS_AUD:AUD};
   const post=async(route,body)=>{
    const waiting=[],response=await worker.fetch(new Request(SITE+'/api/enrichment/'+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:SITE,'Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify(body)}),env,{waitUntil:promise=>waiting.push(promise)});
    const data=await response.json();await Promise.allSettled(waiting);return {status:response.status,data};
   };
   const tool=async(name,args)=>{
    if(RUNNER_ROUTES[name])return runnerCall(post,name,args);
-   const waiting=[],response=await worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:++calls,method:'tools/call',params:{name,arguments:args}})}),env,{waitUntil:promise=>waiting.push(promise)});
-   const body=await response.json();await Promise.allSettled(waiting);
-   assert.ok(body.result,name+': '+JSON.stringify(body));
-   const text=body.result.content?.[0]?.text;
-   let data=body.result.structuredContent;if(!data){try{data=JSON.parse(text);}catch{data={text};}}
-   return {isError:body.result.isError===true,data,text};
+   // The other names are reads: the HTTP route that holds the answer (the enrichment_* MCP reads are gone, ADR 0335).
+   const route={enrichment_schema:'schema',enrichment_status:'status',enrichment_queue:'queue/status'}[name];
+   assert.ok(route,name+' has no route');
+   const waiting=[],response=await worker.fetch(new Request(SITE+'/api/enrichment/'+route,{headers:{Accept:'application/json','Cf-Access-Jwt-Assertion':jwt}}),env,{waitUntil:promise=>waiting.push(promise)});
+   const text=await response.text();await Promise.allSettled(waiting);
+   return {isError:response.status>=400,data:JSON.parse(text),text};
   };
   // a complete profile, so a later publication can declare a selective change of one field
   const profile={version:3,profileHash,profile:{ratingScale:'Half stars',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Rules matter',scifiAdventurePreferences:'Concept driven',actionPreferences:'Readable action',anchorFilms:[{title:'Example',rating:4.5,reason:'Clever'}],hardSkips:['Gross-out'],calibration:'Be calibrated'}};

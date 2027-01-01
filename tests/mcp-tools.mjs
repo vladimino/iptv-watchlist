@@ -7,9 +7,9 @@ import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {MemoryBucket} from './memory-bucket.mjs';
 
-// AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
+// The operators and diagnostics are served by /mcp/ops (ADR 0293), under the owner's identity and that path's audience; `/mcp` is gone (ADR 0335).
 const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','taste_profile_store_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
-const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
+const mcpPath=()=>'/mcp/ops';
 const TEAM='https://probe-team.cloudflareaccess.com';
 const AUD='a1'.repeat(32);
 const SITE='https://iptv.example';
@@ -75,11 +75,6 @@ function domain(result){const {httpStatus,...body}=result.structuredContent;retu
 const readTools=[
  ['epg_status','/api/status','GET'],
  ['epg_pipeline_status','/api/enrichment/pipeline/status','GET'],
- ['enrichment_schema','/api/enrichment/schema','GET'],
- ['enrichment_profile','/api/enrichment/profile','GET'],
- ['enrichment_runner','/api/enrichment/runner','GET'],
- ['enrichment_queue','/api/enrichment/queue/status','GET'],
- ['enrichment_status','/api/enrichment/status','GET'],
 ];
 for(const [name,path,method] of readTools){
  const environment=env();
@@ -97,9 +92,6 @@ for(const view of ['operational','detailed']){
  else assert.deepEqual(domain(viaMcp.body.result),await http(env(),'/api/enrichment/pipeline/status','GET'),'detailed is the default body');
 }
 for(const bad of [{view:'everything'},{view:1},{path:'/api/enrichment/pipeline/status'}])assert.equal((await tool(env(),'epg_pipeline_status',bad)).body.result.isError,true,JSON.stringify(bad));
-assert.equal((await tool(env(),'enrichment_profile',{})).body.result.structuredContent.httpStatus,404);
-assert.equal((await tool(env(),'enrichment_profile',{})).body.result.isError,true);
-
 const forbidden=[
  ['epg_status',{key:'programme.json'}],
  ['prediction_queue_overview',{key:'enrichment/prediction-queue.json'}],
@@ -123,7 +115,7 @@ for(const [name,args] of forbidden){
  assert.deepEqual(fetches.filter(url=>url!==TEAM+'/cdn-cgi/access/certs'),[],name);
 }
 // AIR-452 (ADR 0167): the retired one-film v5 tools are unknown tools. A call is a JSON-RPC error, not a tool result, and reads or writes nothing, with or without arguments.
-const RETIRED_TOOLS=[['prediction_start',{trigger:'scheduled'}],['prediction_next',{runId:'run-1'}],['prediction_submit',{runId:'run-1',items:[{filmId:'film-1',failure:{kind:'parse_error'}}]}],['prediction_validate',{prediction:{}}],
+const RETIRED_TOOLS=[['enrichment_schema',{}],['enrichment_profile',{}],['enrichment_runner',{}],['enrichment_queue',{}],['enrichment_status',{}],['prediction_start',{trigger:'scheduled'}],['prediction_next',{runId:'run-1'}],['prediction_submit',{runId:'run-1',items:[{filmId:'film-1',failure:{kind:'parse_error'}}]}],['prediction_validate',{prediction:{}}],
  // AIR-971: tools removed from the registry are unknown too, rejected before any handler.
  ['probe_echo',{text:'x'}],['film_localization_repair',{mode:'preflight'}],['epg_sync_start',{}],['epg_sync_step',{runId:'run-1'}],['film_search_backfill',{mode:'status'}],['letterboxd_claim_backfill',{mode:'dry_run'}],['prediction_hot_parity',{}],
  // AIR-1235 (ADR 0318): the MCP surface of the Scheduled Task runner.
@@ -151,26 +143,21 @@ for(const route of ['start','next','submit']){
 
 const mismatch=await httpPost(env(),'/api/sync/epg',{runId:'missing-run'});
 assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
-const anonymous=await tool(env(),'enrichment_status',{},{assertion:null});
+const anonymous=await tool(env(),'feature_flags',{},{assertion:null});
 assert.equal(anonymous.response.status,403);
 assert.equal(anonymous.body.error.code,-32001);
 
-const listed=await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env());
-const runnerTools=(await listed.json()).result.tools;
-assert.deepEqual(runnerTools.map(item=>item.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile'].sort());
 const opsTools=(await (await context.worker.fetch(new Request(SITE+'/mcp/ops',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env())).json()).result.tools;
 assert.deepEqual(opsTools.map(item=>item.name).sort(),['probe_read',...OPS_TOOLS].sort());
-const tools=[...runnerTools,...opsTools.filter(item=>item.name!=='probe_read')];
+const tools=opsTools;
 for(const tool of tools){
  assert.equal(tool.inputSchema.additionalProperties,false,tool.name);
  const properties=JSON.stringify(tool.inputSchema.properties||{});
  assert.doesNotMatch(properties,/"url"|"key"|"path"|"prefix"|"bucket"/,tool.name);
 }
-assert.equal(tools.find(item=>item.name==='enrichment_status').annotations.readOnlyHint,true);
-// AIR-452: the retired v5 tools are not listed; every batch v2 tool and the shared heartbeat and completion stay.
 const toolNames=tools.map(item=>item.name);
 for(const name of ['prediction_start','prediction_next','prediction_submit','prediction_validate'])assert.ok(!toolNames.includes(name),name+' is retired');
-for(const name of ['enrichment_schema','enrichment_runner','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_pending'])assert.ok(toolNames.includes(name),name+' stays');
+for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_pending'])assert.ok(toolNames.includes(name),name+' stays');
 assert.ok(!toolNames.some(name=>/^prediction_(batch_|heartbeat|complete)/.test(name)),'no runner tool is published');
 assert.equal(new Set(toolNames).size,toolNames.length,'each tool is listed once');
 for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_pending']){
@@ -232,16 +219,6 @@ vm.runInContext('delete globalThis.RatingsD1',context);
 const predictionFields=Object.fromEntries(Object.entries(vm.runInContext('EXECUTION',context)).map(([key,values])=>[key,values.includes('unknown')?'unknown':values[0]]));
 const fingerprint={fingerprintSchemaVersion:2,plotMechanics:['investigation'],execution:predictionFields,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
 const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
-// AIR-152: a schema rejection names the field through the MCP result; the contract is published by enrichment_schema.
-const schemaTool=await tool(env(),'enrichment_schema',{});
-assert.equal(schemaTool.body.result.structuredContent.contract.version,1);
-assert.deepEqual(schemaTool.body.result.structuredContent.contract.fingerprint.rules.execution.fields.payoff,['weak','mixed','strong','unknown']);
-assert.ok(schemaTool.body.result.structuredContent.contract.issueCodes.includes('invalid_enum'));
-assert.doesNotMatch(JSON.stringify(schemaTool.body.result.structuredContent),/prediction_validate|prediction_submit\b|prediction_next|prediction_start\b/,'the schema names no retired tool');
-// The runner contract names batch v2 only.
-const runnerTool=domain((await tool(env(),'enrichment_runner',{})).body.result).body;
-assert.equal(runnerTool.protocol,'batch_v2');assert.deepEqual(runnerTool.retiredProtocols,['v5']);assert.equal(runnerTool.batchRunner.start,'/api/enrichment/batch/start');
-assert.doesNotMatch(JSON.stringify(runnerTool),/enrichment\/(?:start|next|submit)\b|next\/submit|maxBatchFilms|modelBatching/,'no retired route or v5 field');
 const diagnosticNow=Date.now();
 const diagnosticIds=['film-zz-1','film-zz-2','film-zz-3','film-zz-4','film-zz-5'];
 const diagnosticRetries=Object.fromEntries(diagnosticIds.map(id=>[id,{kind:id==='film-zz-2'?'Error: Bearer CANARY-TOKEN stack':'validation_error',scope:'item',attempts:2,failedAt:diagnosticNow-1000,retryAt:diagnosticNow+3600000,lastRunId:'run-zz-retry'}]));
@@ -306,4 +283,4 @@ assert.equal(diagnosticLists.length,0);
 assert.ok(diagnosticGets.length<=70,diagnosticGets.join(','));
 assert.ok(diagnosticGets.every(key=>/^(enrichment\/prediction-queue\.json|enrichment\/profile\/current\.json|enrichment\/view-index\.json|programme\.json|epg\/discovered-films\.json|epg\/published-generation\.json|epg\/generations\/run-zz\/(?:programme|discovered-films)\.json|enrichment\/films\/film-zz-[1-5]\/(?:fingerprint|predictions)\.json)$/.test(key)),diagnosticGets.join(','));
 
-console.log('MCP tools: read tools match the HTTP contracts, rejected arguments do not write or fetch, the retired v5 tools and routes are unknown and touch nothing, write tools stay behind the Access JWT, the removed runner tools are unknown, and the local EPG lifecycle passes');
+console.log('MCP ops tools: read tools match the HTTP contracts, rejected arguments do not write or fetch, the retired v5 tools and routes are unknown and touch nothing, write tools stay behind the Access JWT, the removed runner tools are unknown, and the local EPG lifecycle passes');

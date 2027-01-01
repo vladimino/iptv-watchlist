@@ -8,7 +8,7 @@ Status: **operator runbook for GO-gated steps; nothing on this page is authorize
 
 ## The operator
 
-Who can call it: whoever passes the owner-only `IPTV MCP` Access application and the Worker's own JWT check on `/mcp` (the owner, or an agent on the owner's IPTV connector under an explicit GO). Answers carry counts, a cursor (`next`) and pins, never a name or a term. The cursor is a base64url-encoded Person id: not readable at a glance, but not encrypted, and a Person id can spell a name.
+Who can call it: whoever passes the owner-only `IPTV MCP Ops` Access application and the Worker's own JWT check on `/mcp/ops` (the owner, or an agent on the owner's IPTV connector under an explicit GO). Answers carry counts, a cursor (`next`) and pins, never a name or a term. The cursor is a base64url-encoded Person id: not readable at a glance, but not encrypted, and a Person id can spell a name.
 
 | `mode` | Arguments | Writes |
 | --- | --- | --- |

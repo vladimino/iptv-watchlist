@@ -527,7 +527,7 @@ An instance keeps the Worker version it was created on until its own handover. T
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Owner as Owner via /mcp (Access JWT)
+    participant Owner as Owner via /mcp/ops (Access JWT)
     participant Op as Rollover operator in the Worker
     participant D1 as D1 executor record and gates
     participant CF as Cloudflare Workflows
@@ -573,7 +573,7 @@ A live EPG Workflow instance keeps the Worker version it was created on until it
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Owner as Owner via /mcp (Access JWT)
+    participant Owner as Owner via /mcp/ops (Access JWT)
     participant Op as Rollover operator in the Worker
     participant D1 as D1 control, mode and lease rows
     participant CF as Cloudflare Workflows

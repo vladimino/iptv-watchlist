@@ -1,6 +1,7 @@
 // AIR-579: one structured log line per authorized MCP `tools/call`, carrying the tool name, the outcome and the elapsed time and nothing else.
 // Local vm only; nothing here calls Cloudflare, R2 or production.
 import fs from 'node:fs';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -26,11 +27,11 @@ const fetch=async url=>{
 };
 const bucketAccess=[];
 const BUCKET=new Proxy({},{get(_,property){bucketAccess.push(String(property));throw new Error('MCP must not touch R2');}});
-const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
 
 const lines=[];const capture={log:(...parts)=>lines.push(parts.join(' ')),info(){},warn(){},error(){}};
 const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console:capture,ASSETS:{}});
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);vm.runInContext(mcpPublicationSources(),context);
 
 const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
 async function accessJwt({header={},claims={},key=signing.privateKey}={}){
@@ -41,7 +42,7 @@ async function accessJwt({header={},claims={},key=signing.privateKey}={}){
 }
 const validJwt=await accessJwt();
 const POST_HEADERS={'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'};
-function mcp(body,{jwt=validJwt,method='POST',headers={},environment=env,path='/mcp'}={}){
+function mcp(body,{jwt=validJwt,method='POST',headers={},environment=env,path='/mcp/ops'}={}){
  const merged={...(method==='POST'?POST_HEADERS:{}),...(jwt?{'Cf-Access-Jwt-Assertion':jwt}:{}),...headers};
  for(const [name,value] of Object.entries(merged))if(value===undefined)delete merged[name];
  const init={method,headers:merged};
@@ -58,7 +59,7 @@ const call=async(name,args)=>{lines.length=0;const response=await mcp(rpc(9,'too
 // A registered tool that succeeds: exactly one line, exactly these keys, no argument.
 let outcome=await call('probe_read',{});
 assert.equal(outcome.logged.length,1);
-assert.deepEqual(Object.keys(outcome.logged[0]).sort(),['event','ms','outcome','tool']);
+assert.deepEqual(Object.keys(outcome.logged[0]).sort(),['event','ms','outcome','publication','tool']);
 assert.equal(outcome.logged[0].tool,'probe_read');assert.equal(outcome.logged[0].outcome,'ok');assert.ok(Number.isInteger(outcome.logged[0].ms)&&outcome.logged[0].ms>=0);
 assert.ok(outcome.all.every(line=>!line.includes(CANARY)),'the argument is never logged');
 
@@ -90,19 +91,18 @@ assert.ok(lines.every(line=>!line.includes(CANARY)));
 
 // Every registered tool name is logged as itself (the inventory a log read attributes load to).
 const listed=(await result(rpc(6,'tools/list'))).tools.map(tool=>tool.name);
-assert.equal(listed.length,6);
-for(const name of ['probe_read','enrichment_status','enrichment_queue']){assert.ok(listed.includes(name),name);}
+for(const name of ['probe_read','feature_flags','epg_status']){assert.ok(listed.includes(name),name);}
 
 // A real tool exception emits one typed failure record, without the thrown message or arguments.
 // The public HTTP contract remains the original generic Internal error (500).
 const originalCallTool=context.mcpCallTool;
 context.mcpCallTool=async()=>{throw new Error(CANARY);};
 lines.length=0;
-const crashed=await mcp(rpc(10,'tools/call',{name:'probe_read',arguments:{text:CANARY}}));
+const crashed=await mcp(rpc(10,'tools/call',{name:'feature_flags',arguments:{}}));
 assert.equal(crashed.status,500);
 assert.equal((await crashed.json()).error.code,-32603);
 assert.equal(toolLines().length,1);
-assert.equal(toolLines()[0].tool,'probe_read');
+assert.equal(toolLines()[0].tool,'feature_flags');
 assert.equal(toolLines()[0].outcome,'failed');
 assert.ok(lines.every(line=>!line.includes(CANARY)),'a thrown message must not be logged');
 context.mcpCallTool=originalCallTool;

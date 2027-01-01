@@ -4,7 +4,7 @@
 // and a read route or MCP tool the inventory does not know all fail here. Nothing is mocked to hide a writer: see tests/get-write-audit-lib.mjs.
 import assert from 'node:assert/strict';
 import {loadBundle,buildScenario,Probe,effectsOf,SCENARIOS,AUD,OWNER} from './get-write-audit-lib.mjs';
-import {PAGES,PREFIX_ROUTES,QUERY,SAMPLES,MCP_READ_TOOLS,MCP_WRITE_TOOLS,MCP_PUBLICATION_ARGUMENTS,BASELINE,MCP_BASELINE} from './get-write-baseline.mjs';
+import {PAGES,PREFIX_ROUTES,QUERY,SAMPLES,MCP_PUBLICATION_ARGUMENTS,BASELINE} from './get-write-baseline.mjs';
 
 const bundle=await loadBundle(),source=bundle.source;
 const probe=Probe(bundle);
@@ -70,29 +70,7 @@ for(const name of names){
   noMirrorRead(method+' '+page+' @ '+name,result);
   if(found.length)failures.push(method+' '+page+' @ '+name+' has effects: '+found.join(', '));
  }
- // MCP: the tool list is the inventory; a tool the registry does not name fails; a read-only tool never has an effect.
- const listing=await probe.run(scenario,null,{mcp:{method:'tools/list'}});
- const tools=JSON.parse(listing.body).result.tools;
- for(const tool of tools){
-  const read=MCP_READ_TOOLS[tool.name],write=MCP_WRITE_TOOLS.includes(tool.name);
-  if(!read&&!write){failures.push('MCP tool '+tool.name+' is not registered in MCP_READ_TOOLS or MCP_WRITE_TOOLS');continue;}
-  if(read&&write){failures.push('MCP tool '+tool.name+' is registered as read and as write');continue;}
-  if(write){if(tool.annotations?.readOnlyHint===true)failures.push('MCP write tool '+tool.name+' is annotated readOnlyHint true');continue;}
-  const result=await probe.run(scenario,null,{mcp:{name:tool.name,arguments:read.arguments||{}}});
-  const found=effectsOf(result);
-  noMirrorRead(key('MCP',tool.name,name),result);
-  observed[key('MCP',tool.name,name)]=found;statuses[key('MCP',tool.name,name)]=result.status;
-  const {entry,effects,sql}=baselineFor(MCP_BASELINE,'MCP',tool.name,name),statements=[...new Set(result.statements)];
-  if(entry&&effects.length&&same(found,effects)&&same(statements,sql))consumed.add(entry.id+'@'+name);
-  if(!same(found,effects))failures.push(key('MCP',tool.name,name)+'\n   observed: '+JSON.stringify(found)+'\n   baseline: '+JSON.stringify(effects));
-  else if(!same(statements,sql))failures.push(key('MCP',tool.name,name)+' writes other SQL than the baseline lists\n   observed: '+JSON.stringify(statements)+'\n   baseline: '+JSON.stringify(sql));
-  // The annotation is a promise to the client: readOnlyHint true means no effect in any scenario, whatever the baseline says.
-  // A documented annotation defect (`annotationDefect` in the baseline) is a finding of this audit, not an exemption for a new one.
-  if(tool.annotations?.readOnlyHint===true&&found.length&&!entry?.annotationDefect)failures.push('MCP tool '+tool.name+' is annotated readOnlyHint true and has effects @ '+name+': '+found.join(', '));
-  if(entry?.annotationDefect&&tool.annotations?.readOnlyHint!==true)failures.push('MCP tool '+tool.name+' is registered as an annotation defect but is no longer annotated readOnlyHint true; drop annotationDefect');
-  if(name==='r2'&&tool.annotations?.readOnlyHint!==true&&!MCP_BASELINE.some(item=>item.routes.includes('MCP '+tool.name)))failures.push('MCP read tool '+tool.name+' is not annotated readOnlyHint true and has no baseline entry: annotate it readOnlyHint true or register its writer');
- }
- for(const registered of [...Object.keys(MCP_READ_TOOLS),...MCP_WRITE_TOOLS])if(!tools.some(tool=>tool.name===registered))failures.push('the registry names the MCP tool '+registered+', which tools/list no longer returns');
+ // MCP (ADR 0293, ADR 0335): `/mcp` is gone; the two publications are the inventory.
  // AIR-1083 (ADR 0293): the /mcp/site and /mcp/ops publications. Every tool annotated readOnlyHint true is called and must have no effect; a tool module needs no line here.
  // A tool with required arguments names them in MCP_PUBLICATION_ARGUMENTS of its own entry in the baseline.
  for(const path of ['/mcp/site','/mcp/ops']){
@@ -132,9 +110,9 @@ for(const name of names){
 probe.restore();
 
 // A baseline entry that no probe ever matched with a non-empty effect list was fixed (or never real): it has to go, so the fix turns the route into a prohibition.
-for(const entry of [...BASELINE,...MCP_BASELINE])for(const scenario of Object.keys(entry.effects))if(entry.effects[scenario].length&&!consumed.has(entry.id+'@'+scenario))failures.push('baseline '+entry.id+' lists effects for '+scenario+' that no request has any more; remove them');
-const known=new Set([...readRoutes.map(route=>'GET '+route),...Object.keys(MCP_READ_TOOLS).map(tool=>'MCP '+tool)]);
-for(const entry of [...BASELINE,...MCP_BASELINE]){
+for(const entry of BASELINE)for(const scenario of Object.keys(entry.effects))if(entry.effects[scenario].length&&!consumed.has(entry.id+'@'+scenario))failures.push('baseline '+entry.id+' lists effects for '+scenario+' that no request has any more; remove them');
+const known=new Set([...readRoutes.map(route=>'GET '+route)]);
+for(const entry of BASELINE){
  assert.ok(entry.owner&&entry.summary&&['d1-write','r2-write','r2-d1-write','outbound-read'].includes(entry.kind),entry.id+' needs an owner, a summary and a kind');
  for(const route of entry.routes)assert.ok(known.has(route),entry.id+' names a route that is not in the inventory: '+route);
 }
@@ -147,4 +125,4 @@ if(process.env.AUDIT_PRINT){
 }
 assert.ok(mirrorProbes>=names.length*readRoutes.length*2,'the mirror guard looked at every read');
 assert.equal(failures.length,0,failures.length+' read-side-effect finding(s):\n'+failures.join('\n'));
-console.log('GET/HEAD audit: '+readRoutes.length+' read routes, '+postOnly.size+' POST-only routes asked with GET, '+PAGES.length+' pages, '+Object.keys(MCP_READ_TOOLS).length+' MCP read tools and '+MCP_WRITE_TOOLS.length+' write tools, '+names.length+' scenarios; '+(BASELINE.length+MCP_BASELINE.length)+' documented writer families');
+console.log('GET/HEAD audit: '+readRoutes.length+' read routes, '+postOnly.size+' POST-only routes asked with GET, '+PAGES.length+' pages and the readOnlyHint tools of /mcp/site and /mcp/ops over '+names.length+' scenarios: no unlisted effect');

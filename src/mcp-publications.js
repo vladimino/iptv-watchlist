@@ -1,8 +1,8 @@
-// AIR-1083 (ADR 0293): the `/mcp/site` and `/mcp/ops` publications. Bundled after src/mcp.js, whose transport, Access verifier and `probe_read` they reuse; `/mcp` itself is not built here.
+// AIR-1083 (ADR 0293): the `/mcp/site` and `/mcp/ops` publications. Bundled after src/mcp.js, whose transport, Access verifier and `probe_read` they reuse.
 // Tools are added by the modules of src/mcp-tools/ through `mcpPublish` (see docs/reference/api/mcp.md). This file publishes only `probe_read`.
 const mcpNewPublication=(key,audienceVar,title,instructions)=>{
  const publication={key,audienceVar,info:{name:'iptv-watchlist-'+key,title,version:'0.1.0'},baseInstructions:instructions,instructions,tools:[],handlers:new Map()};
- // Both the path's own Access audience and the configured owner are required. A missing one refuses before the verifier runs: an absent audience must never fall back to the `/mcp` audience.
+ // Both the path's own Access audience and the configured owner are required. A missing one refuses before the verifier runs.
  publication.authorize=async(request,env)=>{
   const owner=typeof env.ADMIN_OWNER_EMAIL==='string'?env.ADMIN_OWNER_EMAIL.trim().toLowerCase():'';
   const audience=typeof env[audienceVar]==='string'?env[audienceVar].trim():'';

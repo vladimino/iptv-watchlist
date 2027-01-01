@@ -1,5 +1,5 @@
 // AIR-1084 (ADR 0293): the operators and detailed diagnostics of `/mcp/ops`. Each keeps the name it had on `/mcp` before the AIR-1093 cut: the same definition (schema and annotations) and the same
-// `mcpCallTool` branch, so every guard stays in one place. The definitions and branches stay in src/mcp.js; `/mcp` itself neither lists nor runs them.
+// `mcpCallTool` branch, so every guard stays in one place. The definitions and branches stay in src/mcp.js; `/mcp/ops` is their only publication.
 const OPS_TOOLS=[
  'discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','taste_profile_store_operator',
  'prediction_queue_overview','prediction_pending','prediction_film_diagnostics',

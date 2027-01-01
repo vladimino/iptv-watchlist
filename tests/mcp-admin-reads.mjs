@@ -94,9 +94,9 @@ for(const env of [{...access,ADMIN_OWNER_EMAIL:'other@example.test'},{ADMIN_OWNE
  const {status}=await call(scenario,'admin_inventory',{view:'health'},env);
  assert.ok(status===403||status===503,'refused, got '+status);
 }
-// `/mcp` does not publish them.
-const runner=await probe.run(scenario,null,{mcp:{name:'admin_settings',arguments:{}}});
-assert.match(runner.body,/Unknown tool/);
+// `/mcp` is gone (ADR 0335).
+const gone=await probe.run(scenario,null,{mcp:{path:'/mcp',name:'admin_settings',arguments:{}}});
+assert.equal(gone.status,404);
 
 probe.restore();
 

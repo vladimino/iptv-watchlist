@@ -41,7 +41,7 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 While fenced, every legacy prediction read and write is refused: predictions disappear from the pages, and the queue refresh of an EPG publication fails (the publication records `enrichmentQueueError` and completes). A fence ends with `--flip` or `--reopen`. Do not run it without a GO that names that effect.
 
-**After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the EPG publication, the other former callers, the hourly ordering writer and the policy exclusion no longer write it (ADR 0245 P12), and `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`. Queue counts (`enrichment_queue`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
+**After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the EPG publication, the other former callers, the hourly ordering writer and the policy exclusion no longer write it (ADR 0245 P12), and `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`. Queue counts (`GET /api/enrichment/queue/status`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
 
 ### Legacy run left open
 
@@ -111,7 +111,7 @@ Runs after the flip, by the owner or under the owner's GO. It authorizes no Task
 - Manifest `part=item` is refused (`item_not_served`), although the tool description still offers it; held items are committed with `useHeld`.
 - `unknownEligibility` lists Films left out because eligibility cannot be decided. The batch can be shorter than asked, or `idle`.
 - `manifestSize` defaults to 100.
-- The film.id runner writes no per-step diagnostics. `recentRuns` of `enrichment_status` lists its D1 run records ([row shape](../reference/api/run-diagnostics.md)); there is no `diagnostics` field.
+- The film.id runner writes no per-step diagnostics. `recentRuns` of `GET /api/enrichment/status` lists its D1 run records ([row shape](../reference/api/run-diagnostics.md)); there is no `diagnostics` field.
 
 ### Before the fence
 
@@ -135,7 +135,7 @@ All of these, for the canary Film:
 
 - the submit answer has `results[0].status` `created` with a `versionId` (`already_current` or a replay of an older version is not a new forecast);
 - `film_prediction` and `film_history` (`/mcp/site`) show that forecast with its new generation time;
-- `enrichment_status` `lastRun` names the run with `added` or `updated` = 1;
+- `GET /api/enrichment/status` `lastRun` names the run with `added` or `updated` = 1;
 - `--status` shows `serving.newCommits` = 1.
 
 Then enable the one Task. Accept its first natural run by the same four facts over its `lastRun`, with `failed` explained; then enable the others.
@@ -144,7 +144,7 @@ Then enable the one Task. Accept its first natural run by the same four facts ov
 
 `serving.newCommits` decides. A trigger of migration 0109 sets it on the first insert or change of a relational version, fingerprint generation, pointer, lineage **or retry** row.
 
-- **`newCommits` 0** (rollback open): on any unexpected answer, do not submit. `prediction_complete` the run so the lease is released and no film.id run stays `running` (or wait for the 12-minute lease to expire; then the run stays `running`), pause `predictions`, then with an owner GO `--unflip --confirm unflip --generation G [--stage-rows N]`. It refuses while a lease is live. The legacy runner starting after a completed or abandoned film.id canary run is tested offline (`tests/film-prediction-runtime-canary-lib.mjs`), not exercised in production: read `enrichment_status` and take a legacy dry-run start before resuming anything.
+- **`newCommits` 0** (rollback open): on any unexpected answer, do not submit. `prediction_complete` the run so the lease is released and no film.id run stays `running` (or wait for the 12-minute lease to expire; then the run stays `running`), pause `predictions`, then with an owner GO `--unflip --confirm unflip --generation G [--stage-rows N]`. It refuses while a lease is live. The legacy runner starting after a completed or abandoned film.id canary run is tested offline (`tests/film-prediction-runtime-canary-lib.mjs`), not exercised in production: read `GET /api/enrichment/status` and take a legacy dry-run start before resuming anything.
 - **`newCommits` 1** (no way back): `--unflip` is refused. Stop issuance by pausing `predictions` and keeping or disabling the Tasks (owner), let a live run finish or expire, and fix forward. `--fence` is refused at `film_id` (`serving_film_id`).
 - **Lost or unclear submit answer:** send the same body again; do not generate anew. Then read `--status` before deciding which of the two cases applies.
 

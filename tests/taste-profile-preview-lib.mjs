@@ -6,7 +6,7 @@ import {sql} from './prediction-d1-flow-lib.mjs';
 export async function tasteProfilePreviewCounts({file,env,worker,jwt,site}){
  const line=fs.readFileSync(new URL('./mcp-admin-taste-profile.mjs',import.meta.url),'utf8').split('\n').find(text=>text.startsWith('const profile={ratingScale'));
  const profile=JSON.parse(JSON.stringify(Function(line+';return profile')()));
- const siteEnv={...env,MCP_SITE_ACCESS_AUD:env.MCP_ACCESS_AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
+ const siteEnv={...env,MCP_SITE_ACCESS_AUD:env.MCP_OPS_ACCESS_AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
  const preview=async args=>{
   const waiting=[],response=await worker.fetch(new Request(site+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'admin_preview',arguments:{action:'taste_profile_publish',...args}}})}),siteEnv,{waitUntil:promise=>waiting.push(promise)});
   const body=await response.json();await Promise.allSettled(waiting);
