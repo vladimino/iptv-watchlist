@@ -5,7 +5,8 @@ import {database,many,one} from './film-person-authority.js';
 import {callBudget,inTmdbGroups,withOneWake} from './call-budget.js';
 import {CollectionsError,answerImportItem,finishImport,getCollection,openImport,readActiveMembers,readImport,readImportItem,settleImportItems,survivorsOf} from './collections-store.js';
 import {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest,excludedTmdbMovie} from './film-admission-unified.js';
-import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
+import {checkTmdbMovie} from './film-movie-check.js';
+import {ownerPolicyExcludedTmdb as ownerExcluded} from './presented-film-policy.js';
 
 // One step stays far under the Worker's D1 query and subrequest limits: an admission costs tens of queries and one TMDB request.
 export const IMPORT_STEP_ITEMS=50;
@@ -76,24 +77,15 @@ export async function resolveItems(db,items){
  });
 }
 
-// The shape the shared presented-film policy (documentary, concert) reads.
-const presented=(movie,tmdb)=>({title:movie.title,original:movie.original_title,overview:movie.overview,runtime:movie.runtime,year:Number(String(movie.release_date||'').slice(0,4))||null,tmdbId:tmdb,
- genres:(movie.genres||[]).map(genre=>genre.name),genreIds:(movie.genres||[]).map(genre=>genre.id)});
-
 // Verifies the TMDB movie of one item. -> {input} for the bulk admission | {outcome,reason} (ends the item) | {pending:reason}. `readMovie(env,tmdb)` answers the TMDB movie document.
 async function admissionOf(env,{importKey,sourceKey},item,readMovie){
  const tmdb=item.tmdb_id;
  // The owner's exclusion holds for an import too. Asked only for a movie no Film holds: an existing Film is resolved before this.
- if(ownerPolicyExcludedTmdb(tmdb)||await excludedTmdbMovie(env,tmdb))return {outcome:'refused',reason:'policy_excluded'};
- let movie;
- try{movie=await readMovie(env,tmdb);}
- catch(error){return error?.message==='TMDB HTTP 404'?{outcome:'refused',reason:'not_a_movie'}:{pending:'source_unavailable'};}
- if(!movie||String(movie.id)!==tmdb)return {pending:'source_unavailable'};
- if(movie.adult===true||presentedFilmPolicy(presented(movie,tmdb)))return {outcome:'refused',reason:'policy_excluded'};
- const title=String(movie.original_title||movie.title||'').trim();
- if(!title)return {outcome:'refused',reason:'title_missing'};
+ if(ownerExcluded(tmdb)||await excludedTmdbMovie(env,tmdb))return {outcome:'refused',reason:'policy_excluded'};
+ const checked=await checkTmdbMovie(env,tmdb,readMovie);
+ if(!checked.title)return checked;
+ const {title,year:released}=checked;
  // Checked before admission: a new Film has no stored year yet.
- const released=Number(String(movie.release_date||'').slice(0,4))||null;
  if(item.year!==null&&released!==null&&Math.abs(Number(item.year)-released)>1)return {outcome:'unresolved',reason:'year_mismatch'};
  const facts={sourceKey,tmdb,importKey,itemKey:item.item_key};
  return {input:{tmdb,proof:{...facts,kind:TMDB_COLLECTIONS_PROOF_KIND,source:'collections_import',canonicalIdentity:'tmdb:'+tmdb,title,proofDigest:await collectionsProofDigest(facts)}}};

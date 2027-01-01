@@ -114,6 +114,10 @@ For several records use `discovery_answer_packet` (AIR-1289, [ADR 0326](../../ad
 
 Progress is stored beside the confirmation under `admin/actions/mcp/v1/`. A refusal is final only when it is about the record. A busy writer or a closed authority stops the run; any other refusal (an unread source, a lost race) leaves that item `not_executed` with its `reason` and the run goes on; both are tried again by the next call. A finished item is never executed again, also after its answer was undone. Items are marked as begun per write batch, so a failure before a batch leaves its items `not_executed`; the programme run is checked again before each write batch, once for a group of film admissions (`generation_changed`). An item begun without a stored result is settled from stored proof. An assign or reject: its receipt is replayed; without one nothing was written (an intent left `running` by a dead run is returned to `approved` under the Discovery lease, `lease_held` while that run's lease lives) and it is executed while the confirmation lasts. A «Не фильм»: a mark the decision history shows as written and since taken back stays `unknown` (`outcome_unproven`); otherwise it was never written. After expiry nothing is executed: receipts are reported and unwritten items are `not_executed` (`confirmation_expired`); a confirmation under which nothing was begun is refused as expired. One run holds the packet for up to two minutes after its last save; another call answers `concurrent_run`. Each applied identity item has its own `requestId` for `discovery_identity_revoke`.
 
+### Film admission on `/mcp/site`
+
+The admin action `film_admit` (AIR-1326, [ADR 0337](../../adr/0337-an-approved-owner-command-is-an-admission-source.md)) adds films to the catalogue by TMDB movie ids, one confirmation for the whole list ([contract](admin-actions.md#owner-admission-of-films-film_admit-air-1326)).
+
 ### Favourite channels on `/mcp/site`
 
 AIR-1125, module `src/mcp-tools/favourites.js`: the read tool `favourite_channels_get`, the admin action `channel_favourite` and the `favouritesOnly` filter of `programme_search` ([contract](channel-favourites.md#mcp-mcpsite)).

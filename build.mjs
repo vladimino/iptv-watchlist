@@ -863,10 +863,15 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {readCountriesByFilm}=FilmTmdbDetail;\nconst {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {COLLECTION_MAX,CollectionsError,getCollection,listCollectionRows,readActiveMembers}=CollectionsStore;\n'+
   'const {COLLECTION_SORTS,MEMBER_FILTERS,MEMBER_SORTS,PROGRESS_FILTERS,countUnwatchedMatches,hasUnwatchedMatch,progressOf,segmentsOf,sortCollections,sortMembers,unwatchedCounts}=CollectionsDomain;'),
+ scopedImports('src/film-movie-check.js','FilmMovieCheck','const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/collections-import.js','CollectionsImport','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {CollectionsError,answerImportItem,finishImport,getCollection,openImport,readActiveMembers,readImport,readImportItem,registerSource,settleImportItems,survivorsOf}=CollectionsStore;\n'+
   'const {SYSTEMIC,TMDB_COLLECTIONS_PROOF_KIND,admitTmdbMany,collectionsProofDigest,excludedTmdbMovie}=FilmAdmissionUnified;\nconst {callBudget,inTmdbGroups,withOneWake}=CallBudget;\n'+
-  'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+  'const {checkTmdbMovie}=FilmMovieCheck;\nconst ownerExcluded=ownerPolicyExcludedTmdb;'),
+ scopedImports('src/film-owner-admit.js','FilmOwnerAdmit','const {database,many}=FilmPersonAuthority;\nconst {digestOf}=CanonicalReceipts;\n'+
+  'const {TMDB_PARALLEL,callBudget,inTmdbGroups,withOneWake}=CallBudget;\nconst {survivorsOf}=CollectionsStore;\n'+
+  'const {SYSTEMIC,TMDB_OWNER_PROOF_KIND,admitTmdbMany,ownerProofDigest}=FilmAdmissionUnified;\nconst {checkTmdbMovie}=FilmMovieCheck;\n'+
+  'const {removedFilmIds}=FilmRemoval;\nconst {admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst ownerExcluded=ownerPolicyExcludedTmdb;'),
  scopedImports('src/collections-admin.js','CollectionsAdmin','const {database,many,one}=FilmPersonAuthority;\nconst {titlesOf}=CollectionsRead;\n'+
   'const {MATCH_KEY}=CollectionsImport;\nconst {CollectionsError,MEMBERSHIP_ROW_MAX,OPEN_ITEM_SQL,survivorsOf}=CollectionsStore;'),
  scopedImports('src/collections-api.js','CollectionsApi','const {database,one}=FilmPersonAuthority;\nconst {filmsByTmdb,readExclusionPage,readUnsettled}=CollectionsAdmin;\n'+

@@ -93,6 +93,7 @@ const FILE_SITES={
  'src/admin/discovery-recovery.js':{r2:11,wrapper:0,dynamic:9},
  'src/admin/film-title-route.js':{r2:1,wrapper:0,dynamic:0},
  'src/mcp-tools/discovery-packet.js':{r2:1,wrapper:0,dynamic:1},   // AIR-1289: the progress of one confirmed packet (admin/actions/mcp/v1/<idempotencyKey>.progress.json, compare-and-swap); not a projector input
+ 'src/mcp-tools/film-admit.js':{r2:1,wrapper:0,dynamic:1},   // AIR-1326: the refused and tried ids of one confirmed film_admit command (admin/actions/mcp/v1/<idempotencyKey>.progress.json); not a projector input
  'src/mcp-admin-actions.js':{r2:2,wrapper:0,dynamic:1},   // AIR-1089: the confirmation issued by admin_execute (admin/actions/mcp/v1/<idempotencyKey>.json, create-only) and its executedAt mark on the same key; not a projector input
  'src/canonical-producer-events.js':{r2:1,wrapper:0,dynamic:1},   // AIR-594 / ADR 0208: the immutable canonical_producer events (events/items/<reverse-timestamp>-<id>.json, create-only) put by the hourly drain from the D1 outcome rows; not a projector input; the hourly Producer reconcile only
  'src/letterboxd-sync.js':{r2:1,wrapper:0,dynamic:1},   // ADR 0186: the create-only put of a slot Event (events/items/..., not a projector input)

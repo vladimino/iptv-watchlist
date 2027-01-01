@@ -131,6 +131,10 @@ export const TMDB_COLLECTIONS_PROOF_KIND='collections_import';
 export const collectionsProofDigest=({sourceKey,tmdb,importKey,itemKey})=>digestOf({source:'collections_import',collectionSource:sourceKey,tmdb:String(tmdb),importKey,itemKey});
 const COLLECTIONS_ITEM_SQL="SELECT 1 AS hit FROM collection_import p JOIN collection_import_item i ON i.import_key=p.import_key WHERE p.import_key=? AND p.source_key=? AND p.state='open' AND i.item_key=? AND i.tmdb_id=?";
 
+// ADR 0337: a movie id of an approved owner command, verified by a fresh TMDB movie document. It creates Films only; the digest binds the id, the command and the facts read.
+export const TMDB_OWNER_PROOF_KIND='owner_manual';
+export const ownerProofDigest=({tmdb,commandKey,manifestDigest,documentDigest,title})=>digestOf({source:'owner_manual',tmdb:String(tmdb),commandKey,manifestDigest,documentDigest,title});
+
 // Pure (async for the digest). The source-bound digest of a verified Discovery movie: source, TMDB id, canonical identity, committed generation, observation key
 // where one was recorded, and the title the producer's unit already reads. Never a hash of the bare id. The caller passes these facts; this function hashes them.
 export function tmdbMovieProofDigest(facts){
@@ -167,6 +171,15 @@ export async function verifiedTmdbMovie(input){
   if([sourceKey,importKey,itemKey].some(value=>typeof value!=='string'||!value))return refuse('import_item');
   if(input.proofDigest!==await collectionsProofDigest({sourceKey,tmdb,importKey,itemKey}))return refuse('proof_digest_mismatch');
   return {ok:true,proof:{tmdb,kind:input.kind,proofDigest:input.proofDigest,source:'collections_import',canonicalIdentity:'tmdb:'+tmdb,generation:null,observationKey:null,title:listed,sourceKey,importKey,itemKey}};
+ }
+ if(input.kind===TMDB_OWNER_PROOF_KIND){
+  const {commandKey,manifestDigest,documentDigest}=input,read=typeof input.title==='string'?input.title.trim():'';
+  if(input.source!=='owner_manual')return refuse('source_not_owner');
+  if(input.canonicalIdentity!=='tmdb:'+tmdb)return refuse('canonical_identity');
+  if(!read)return refuse('title');
+  if(typeof commandKey!=='string'||!commandKey||[manifestDigest,documentDigest].some(value=>typeof value!=='string'||!HEX64.test(value)))return refuse('owner_command');
+  if(input.proofDigest!==await ownerProofDigest({tmdb,commandKey,manifestDigest,documentDigest,title:read}))return refuse('proof_digest_mismatch');
+  return {ok:true,proof:{tmdb,kind:input.kind,proofDigest:input.proofDigest,source:'owner_manual',canonicalIdentity:'tmdb:'+tmdb,generation:null,observationKey:null,title:read,commandKey,manifestDigest,documentDigest}};
  }
  if(input.kind!==TMDB_MOVIE_PROOF_KIND)return refuse('proof_kind_not_allowed');
  if(input.source!=='discovery')return refuse('source_not_discovery');
@@ -634,13 +647,15 @@ function bindTmdbPlan(plan,proof){
 // The reservation digest of a TMDB-only admission. A pair digest never equals it (proof class, no lid), and a later pair attachment is not settled by it.
 export const tmdbAdmissionDigest=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,proofClass:'tmdb_movie',content:{tmdb:proof.tmdb,kind:proof.kind,proof:proof.proofDigest,source:proof.source,canonicalIdentity:proof.canonicalIdentity,generation:proof.generation,observationKey:proof.observationKey,title:proof.title,target:plan.id}});
 
-const tmdbProvenance=proof=>stable({source:proof.source,verified:true,adr:proof.source==='discovery'?'0256':proof.source==='collections_import'?'0321':'0275',...(proof.source==='collections_import'?{importKey:proof.importKey,itemKey:proof.itemKey}:{}),proofKind:proof.kind,proofDigest:proof.proofDigest,scheme:'tmdb',generation:proof.generation,canonicalIdentity:proof.canonicalIdentity,observationKey:proof.observationKey});
+const tmdbProvenance=proof=>stable({source:proof.source,verified:true,adr:proof.source==='discovery'?'0256':proof.source==='collections_import'?'0321':proof.source==='owner_manual'?'0337':'0275',...(proof.source==='owner_manual'?{commandKey:proof.commandKey,manifestDigest:proof.manifestDigest,documentDigest:proof.documentDigest}:{}),...(proof.source==='collections_import'?{importKey:proof.importKey,itemKey:proof.itemKey}:{}),proofKind:proof.kind,proofDigest:proof.proofDigest,scheme:'tmdb',generation:proof.generation,canonicalIdentity:proof.canonicalIdentity,observationKey:proof.observationKey});
 
 // Pure. The statements of ONE TMDB-only batch: the Film, the trusted tmdb claim, the proof digest, the single owned mark and the applied tail. Nothing about Letterboxd
 // (no claim, no alias, no admission row, no page-check evidence, no ledger veto). The committed Discovery admission row is re-asserted, including the exact payload the
 // proof was derived from, so a moved generation or a same-generation payload change writes nothing. The payload is a fence, not a stored document.
 export function tmdbOnlyStatements({plan,proof,at,requestId,admissionCondition,marks,digest}){
  bindTmdbPlan(plan,proof);
+ // ADR 0337 decision 5: an owner command creates Films only, it never writes on a Film that exists
+ if(proof.source==='owner_manual'&&plan.outcome!=='mint')throw invalidBecause('owner_creates_only');
  const stored=proof.source==='discovery';
  if(stored&&(typeof proof.payloadJson!=='string'||!proof.payloadJson))throw invalidBecause('source_payload_missing');
  if(typeof digest!=='string'||!HEX64.test(digest))throw invalidBecause('digest_or_evidence_missing');
@@ -687,7 +702,7 @@ async function storedTitleBlank(env,id){
 
 // A present TMDB plan whose stored title is blank and whose proof carries a title is a title fill, not a completed admission (the producer's blank-title write).
 async function tmdbTitleFill(env,plan,proof){
- return plan?.outcome==='present'&&!!proof.title&&await storedTitleBlank(env,plan.id);
+ return proof.source!=='owner_manual'&&plan?.outcome==='present'&&!!proof.title&&await storedTitleBlank(env,plan.id);
 }
 
 // Reads that are issued in the same turn travel as ONE D1 batch, so planning N Films costs the round trips of planning one, and every rule stays written once, per Film. Request-scoped: one instance per call.
@@ -724,10 +739,10 @@ async function prepareTmdbOnly(env,input,trace){
  const named=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
  const checked=await verifiedTmdbMovie(input.proof);
  if(!checked.ok)refuse(checked.reason);
- // The Diary proof has no stored row: the verified TMDB document it binds is its authority.
+ // The Diary and owner proofs have no stored row: the verified TMDB document they bind is their authority.
  // A Collections proof stands only while the import item committed before it is still open (ADR 0321 decision 6).
  const listed=async()=>await one(database(env),COLLECTIONS_ITEM_SQL,[checked.proof.importKey,checked.proof.sourceKey,checked.proof.itemKey,checked.proof.tmdb])?{ok:true,proof:checked.proof}:{ok:false,reason:'source_unavailable'};
- const stored=await(checked.proof.source==='letterboxd_diary'?{ok:true,proof:checked.proof}:checked.proof.source==='collections_import'?listed():authoritativeTmdbMovie(env,checked.proof.tmdb));
+ const stored=await(['letterboxd_diary','owner_manual'].includes(checked.proof.source)?{ok:true,proof:checked.proof}:checked.proof.source==='collections_import'?listed():authoritativeTmdbMovie(env,checked.proof.tmdb));
  if(!stored.ok)refuse(stored.reason);
  if(['proofDigest','title','generation','observationKey','canonicalIdentity'].some(field=>stored.proof[field]!==checked.proof[field]))refuse('proof_not_authoritative');
  const proof=stored.proof;

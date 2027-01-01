@@ -9,3 +9,5 @@ const context=vm.createContext({});
 vm.runInContext(fs.readFileSync(fileURLToPath(new URL('./domain/resolution-acceptance.js', import.meta.url)), 'utf8'), context, {filename:'resolution-acceptance.js'});
 export const policyExcludedPresentedFilm=context.policyExcludedPresentedFilm;
 if(typeof policyExcludedPresentedFilm!=='function')throw new Error('policyExcludedPresentedFilm is not a function');
+export const ownerPolicyExcludedTmdb=context.ownerPolicyExcludedTmdb;
+if(typeof ownerPolicyExcludedTmdb!=='function')throw new Error('ownerPolicyExcludedTmdb is not a function');
