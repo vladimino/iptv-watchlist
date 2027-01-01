@@ -1474,10 +1474,13 @@ async function summaryOrCensusStatus(env,reader){
 // An overloaded D1 gets ONE more attempt per tick after a short pause. A failed census is run again only if that attempt starts by `retryBy`, the tick's own census bound.
 // A failed write repeats the write alone; `keep` takes it over, so the step does not wait for it.
 const DISPLAY_CENSUS_RETRY_PAUSE_MS=30000;
+// AIR-1315: D1 refuses with «overloaded: too many resources consumed within a 10 second window», and both heavy steps of the tick started
+// straight after other heavy reads (the tick's head before the census, the census before the summary). Each first leaves that window empty of them.
+const DISPLAY_D1_QUIET_MS=15000;
 const d1Overloaded=error=>/overloaded|too many requests|queued for too long/i.test(String(error?.message??'')+' '+String(error?.cause?.message??''));
 async function refreshQueueCounts(env,{after=null,retryBy=0,keep=null,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  if(typeof DisplayCounts==='undefined'||typeof PredictionComputedDiagnostics==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return null;
- if(after)await after();
+ if(after){await after();await pause(DISPLAY_D1_QUIET_MS);}
  const startedAt=Date.now(),report=result=>console.log(JSON.stringify({event:'display_counts',group:'queue',...result,ms:Date.now()-startedAt}));
  const code=error=>String(error?.code||error?.message||'error').slice(0,80);
  let census=null,retried=false;
@@ -2426,10 +2429,11 @@ async function storedFooterIndex(env){
  return {...answer,summary:known?{computedAt:stored.computedAt,stale:stored.stale,profileVersion:stored.profileVersion,previousProfile:Number.isInteger(profile?.version)&&Number.isInteger(stored.profileVersion)?profile.version!==stored.profileVersion:null}:{computedAt:null,stale:null,profileVersion:null,previousProfile:null}};
 }
 // ADR 0315 decision 3: the only writer of the summary, run by the scheduled handler. It counts with the footer's own `part=index` computation; anything unread keeps the previous row and its time.
-// AIR-1315: an unread or failed computation is made once more after a pause: it starts right after the heavy queue census and met an overloaded D1.
+// AIR-1315: it follows the heavy queue census, so it waits out D1's resource window first; an unread or failed computation is made once more after a pause.
 async function refreshDisplayCounts(env,{now=Date.now(),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  if(typeof DisplayCounts==='undefined'||!(await DisplayCounts.displayCountsInstalled(env)))return {written:false,reason:'table_absent'};
  const report=result=>{console.log(JSON.stringify({event:'display_counts',group:'catalogue',...result,ms:Date.now()-now}));return result;};
+ await pause(DISPLAY_D1_QUIET_MS);
  for(let retried=false;;retried=true){
  const tally={},again=result=>{report({...result,...(retried?{}:{retry:true})});return !retried;};
  try{
