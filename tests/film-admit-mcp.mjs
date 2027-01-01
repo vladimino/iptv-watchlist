@@ -132,6 +132,32 @@ assert.deepEqual([dump()===settled,asked.length],[true,reads+1]);
  assert.deepEqual([outcomes(report),report.items.map(item=>item.filmId)],[{'300':'already_exists','301':'already_exists'},['film:other','film:late']]);
  assert.equal(count("film WHERE id LIKE 'film:tmdb:30%'"),0);
 }
+// Two runs of one confirmation overlap: the one that finds the Film already admitted by the command still answers `admitted`, and so does the stored answer.
+{
+ movies.set('310',movie('310'));
+ const twice=await confirm(['310']);
+ let inner;
+ onRead=async()=>{onRead=null;inner=good(await go(twice));};
+ const outer=good(await go(twice));
+ assert.deepEqual([outcomes(inner)['310'],outcomes(outer)['310'],outcomes(good(await go(twice)))['310']],['admitted','admitted','admitted']);
+}
+// The expiry passes inside the bulk admission: nothing is written and the run says why.
+{
+ movies.set('320',movie('320'));
+ const expiring=await confirm(['320']),prepare=env.DB.prepare,RealDate=Date;
+ onRead=async()=>{onRead=null;env.DB.prepare=function(...args){const later=RealDate.now()+61*60000;globalThis.Date=class extends RealDate{constructor(...given){super(...(given.length?given:[later]));}static now(){return later;}};env.DB.prepare=prepare;return prepare.apply(this,args);};};
+ let report;
+ try{report=good(await go(expiring));}finally{globalThis.Date=RealDate;env.DB.prepare=prepare;}
+ assert.deepEqual([outcomes(report)['320'],report.stopped,count("film WHERE id='film:tmdb:320'")],['not_processed','confirmation_expired',0]);
+}
+// A legal 2000-id preview with the longest titles stays under the MCP answer cap.
+{
+ const ids=Array.from({length:2000},(_,at)=>String(900000000000+at));
+ for(const id of ids)movies.set(id,{...movie(id),original_title:'映'.repeat(200),title:'映'.repeat(200)});
+ const large=await preview(ids);
+ assert.equal(large.items.length,2000);
+ for(const id of ids)movies.delete(id);
+}
 // The bulk admission itself never writes on an existing Film for this source (a blank title stays blank), and refuses an altered proof.
 {
  const facts={tmdb:'10',commandKey:'k',manifestDigest:'a'.repeat(64),documentDigest:'b'.repeat(64),title:'Filled'};

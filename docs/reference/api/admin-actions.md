@@ -331,7 +331,7 @@ Refusals (each refuses the whole list, nothing written): `invalid_request`, `inv
 
 | Stage | Arguments | Behaviour |
 | --- | --- | --- |
-| `admin_preview` | `admitTmdbIds`: 1–2000 TMDB movie ids | Writes no catalogue fact. Per id once: `existing` (with `filmId`, `removed`, title, year), `refused` with `reason`, `new` with the title and year TMDB answers, `unavailable`, or `unverified` (not read within 45 seconds; nothing is promised). `admission` is `open` or `closed`. |
+| `admin_preview` | `admitTmdbIds`: 1–2000 TMDB movie ids | Writes no catalogue fact. Per id once: `existing` (with `filmId`, `removed`, title, year), `refused` with `reason`, `new` with the title and year TMDB answers, `unavailable`, or `unverified` (not read within 45 seconds; nothing is promised). Titles are cut to 80 characters, and shorter when a long list would pass the answer cap. `admission` is `open` or `closed`. |
 | `confirm` | `admitTmdbIds` | Binds the exact list, for one hour. Reads no TMDB. |
 | `run` | `confirmation` | Per id: `admitted`, `already_exists` (`removed: true` for a removed Film, which is not restored), `refused`, `temporary`, `unknown`, `not_processed`; `filmId`, `totals`, `remaining`, `stopped`, and a readback of id to `filmId`. |
 

@@ -16,7 +16,17 @@ export const FILM_ADMIT_MAX=2000;
 export const FILM_ADMIT_QUERY_BUDGET=7500,FILM_ADMIT_ITEM_QUERIES=140,FILM_ADMIT_TIME_BUDGET_MS=45000;
 const TMDB_ID=/^[1-9]\d{0,11}$/;
 const TITLE_SHOWN=80;
-const shown=title=>title&&title.length>TITLE_SHOWN?title.slice(0,TITLE_SHOWN)+'…':title;
+// A long preview with long titles would pass the 512 KiB answer cap: its titles are then cut shorter. The room left over is for the answer around the items.
+const PREVIEW_ITEM_BYTES=480*1024,SHORTER_TITLES=[40,20,10];
+const shown=(title,limit=TITLE_SHOWN)=>title&&title.length>limit?title.slice(0,limit)+'…':title;
+const fitted=items=>{
+ let out=items;
+ for(const limit of SHORTER_TITLES){
+  if(new TextEncoder().encode(JSON.stringify(out)).length<=PREVIEW_ITEM_BYTES)break;
+  out=items.map(item=>item.title?{...item,title:shown(item.title,limit)}:item);
+ }
+ return out;
+};
 const listOf=ids=>JSON.stringify(ids);
 
 // The supplied ids once each, in the supplied order.
@@ -71,7 +81,7 @@ export async function previewFilmAdmission(env,{tmdbIds},{readMovie,timeBudget=e
   if(checked.title)return {tmdbId:id,status:'new',title:shown(checked.title),year:checked.year};
   return checked.pending?{tmdbId:id,status:'unavailable',reason:checked.pending}:{tmdbId:id,status:'refused',reason:checked.reason};
  });
- return {admission:await admissionOpen(env)?'open':'closed',requested:tmdbIds.length,totals:totalsOf(items),items};
+ return {admission:await admissionOpen(env)?'open':'closed',requested:tmdbIds.length,totals:totalsOf(items),items:fitted(items)};
 }
 const totalsOf=items=>items.reduce((out,item)=>({...out,[item.status??item.outcome]:(out[item.status??item.outcome]??0)+1}),{});
 
@@ -102,6 +112,8 @@ async function admissionRun(env,{tmdbIds,commandKey},{readMovie,expiresAt,progre
  const tried=new Set(progress.tried),open=ids.filter(id=>!results.has(id)),queue=[...open.filter(id=>!tried.has(id)),...open.filter(id=>tried.has(id))];
  const budget=callBudget({queries:env.FILM_ADMIT_QUERY_BUDGET??FILM_ADMIT_QUERY_BUDGET,ms:env.FILM_ADMIT_TIME_BUDGET_MS??FILM_ADMIT_TIME_BUDGET_MS});
  const expired=()=>!(Date.now()<=expiresAt);
+ // Films another writer admitted first, possibly an overlapping run of this same command: the claim decides, read after the pass.
+ const present=new Map();
  let stopped=queue.length&&!await admissionOpen(env)?'letterboxd_admission_closed':null;
  for(let at=0;!stopped&&at<queue.length;){
   if(expired()){stopped='confirmation_expired';break;}
@@ -120,21 +132,30 @@ async function admissionRun(env,{tmdbIds,commandKey},{readMovie,expiresAt,progre
   if(!inputs.length)continue;
   try{
    const done=await admitTmdbMany(env,inputs,{deadline:expiresAt});
-   for(const {index,...out} of done.results)results.set(inputs[index].tmdb,admittedOutcome(out));
+   for(const {index,...out} of done.results){
+    const outcome=admittedOutcome(out),{tmdb}=inputs[index];
+    if(outcome.outcome==='already_exists')present.set(tmdb,outcome);else results.set(tmdb,outcome);
+   }
+   // Without a stop, a Film has no result only when the deadline passed before its chunk started.
+   if(!done.stopped&&done.results.length<inputs.length)stopped='confirmation_expired';
    if(done.stopped){
     if(SYSTEMIC.has(done.stopped.code))stopped=done.stopped.code;
-    else for(const {tmdb} of inputs)if(!results.has(tmdb))results.set(tmdb,{outcome:'temporary',reason:done.stopped.code});
+    else for(const {tmdb} of inputs)if(!results.has(tmdb)&&!present.has(tmdb))results.set(tmdb,{outcome:'temporary',reason:done.stopped.code});
    }
   }catch(error){
    const code=typeof error?.code==='string'?error.code:'failed';
    if(SYSTEMIC.has(code))stopped=code;else for(const {tmdb} of inputs)results.set(tmdb,{outcome:'temporary',reason:code});
   }
  }
- // A write whose reply was lost (a stopped pass) is read back: the claim names the command that admitted it.
+ // Those, and a write whose reply was lost (a stopped pass), are read back: the claim names the command that admitted it.
  const unanswered=ids.filter(id=>!results.has(id));
  if(unanswered.length){
   const now=await readAdmissionState(env,unanswered);
-  for(const id of unanswered){const {status,filmId,by}=now.get(id);if(status==='existing')results.set(id,by===commandKey?{outcome:'admitted',filmId}:{outcome:'already_exists',filmId});}
+  for(const id of unanswered){
+   const {status,filmId,removed,by}=now.get(id);
+   if(status==='existing')results.set(id,by===commandKey?{outcome:'admitted',filmId}:{outcome:'already_exists',filmId,...(removed?{removed}:{})});
+   else if(present.has(id))results.set(id,present.get(id));
+  }
  }
  for(const [id,{outcome,reason}] of results){
   if(outcome==='refused')progress.refused[id]=reason;
