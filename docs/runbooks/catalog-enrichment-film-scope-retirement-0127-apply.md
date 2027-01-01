@@ -4,7 +4,7 @@
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 126 ([0126](person-display-name.md)). The registry records 0126 as applied with Controller acceptance not yet independently reviewed: **this migration does not merge until that acceptance is recorded.**
+- Target: production D1 `iptv`. Predecessor: a complete, **applied and accepted** version 126 ([0126](person-display-name.md)). The registry records the 0126 Controller acceptance PASS of 1 January 2027.
 - File [`migrations/0127_retire_catalog_enrichment_film_scopes.sql`](../../migrations/0127_retire_catalog_enrichment_film_scopes.sql): SHA-256 `d7ed6670f7d8d8e9378cf8d3e9302f64a55d8bcca7fec5f323ac83e330e4b42f`, git blob `ec540a1d1e11fff3366aa6c3d00ccace616d6951`.
 - Apply path: the named command of [Apply](#apply), the whole file in one attempt, never statement by statement. The shared window operator is not used (no window after v108).
 - Execution actor: the coordinating session of the AIR-822 stream, after the owner GO; an explicit owner assignment of another actor replaces it.
