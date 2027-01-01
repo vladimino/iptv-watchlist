@@ -182,7 +182,7 @@ One declarative contract drives both the `POST /api/enrichment/batch/submit` val
 
 **The prediction contract is closed (ADR 0132).** An undeclared key in `prediction` is rejected with `unknown_field`, never copied: only the six model fields reach the stored version, the D1 display document, the bundle and the view index. An undeclared top-level item key of `POST /api/enrichment/batch/submit` is ignored: it is not refused and not stored. Valid payloads of the six model fields are unchanged.
 
-The batch runner's `POST /api/enrichment/batch/submit` runs these same validators and issue codes once, per film, and answers a rejected film as `validation_failure` with the same `validation {stage, reportedBy, issues[{path, code}]}` body ([batch runner v2](prediction-runner.md#batch-runner-v2)); `prediction_batch_validate` is an optional read-only preflight before it.
+The batch runner's `POST /api/enrichment/batch/submit` runs these same validators and issue codes once, per film, and answers a rejected film as `validation_failure` with the same `validation {stage, reportedBy, issues[{path, code}]}` body ([batch runner v2](prediction-runner.md#batch-runner-v2)).
 
 `GET /api/enrichment/schema` returns its descriptive fields and `contract`:
 
