@@ -233,7 +233,7 @@ export async function matchImportItem(env,{importKey,itemKey,filmId,tmdbId},{rea
  const item=await readImportItem(env,{importKey,itemKey});
  const answer=(changed,more)=>({changed,collectionId:item.collectionId,...more});
  // Already answered (a repeated call, or another tab): nothing is done again.
- if(!item.waiting)return answer(false,{outcome:item.outcome,filmId:item.filmId,reason:item.reason});
+ if(!item.waiting)return answer(false,{answered:true,outcome:item.outcome,filmId:item.filmId,reason:item.reason});
  const key=MATCH_KEY+crypto.randomUUID();
  await startImport(env,{importKey:key,collectionId:item.collectionId,source:item.source,items:[{itemKey,...(filmId==null?{tmdbId}:{filmId}),...(item.title===null?{}:{title:item.title})}]});
  let step,result;
@@ -250,7 +250,8 @@ export async function matchImportItem(env,{importKey,itemKey,filmId,tmdbId},{rea
 // «Не фильм»: the waiting item leaves the queue for good.
 export async function dismissImportItem(env,{importKey,itemKey}){
  const item=await readImportItem(env,{importKey,itemKey});
- return {changed:item.waiting&&await answerImportItem(env,{importKey,itemKey})>0,collectionId:item.collectionId};
+ const changed=item.waiting&&await answerImportItem(env,{importKey,itemKey})>0;
+ return {changed,collectionId:item.collectionId,...(changed?{}:{answered:true})};
 }
 
 // Films this import admitted, from the claim provenance its admissions wrote: the same answer after any retry.

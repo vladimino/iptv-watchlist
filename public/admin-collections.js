@@ -4,6 +4,8 @@ const CL_TABS = ['exclusions', 'unsettled'];
 const CL_PAGE = 20;
 const CL_REASONS = {identity_mismatch: 'идентификаторы расходятся', film_unknown: 'нет в каталоге', external_id_unknown: 'неизвестный внешний id', no_trusted_identity: 'нет надёжного id', year_mismatch: 'год не совпадает', not_a_movie: 'не фильм', policy_excluded: 'такие фильмы не добавляются', title_missing: 'нет названия'};
 const CL_MATCH_FAILED = {not_a_movie: 'В TMDB это не фильм.', policy_excluded: 'Документальные фильмы и концерты в каталог не добавляются.', title_missing: 'У записи TMDB нет названия.', source_unavailable: 'TMDB не ответил. Попробуй ещё раз.'};
+const CL_MOVE_REFUSED = 'Исключения уже изменились, ничего не перенесено. Список перечитан.';
+const CL_ANSWERED = 'Эту позицию уже разобрали, например в другой вкладке. Сейчас ничего не изменено.';
 const CL_UNKNOWN = 'Неизвестно, сохранилось ли. Список перечитан: проверь его, прежде чем повторять.';
 const clState = {tab: 'exclusions', q: '', data: null, confirm: null, busy: false, turn: 0, find: null, timer: null};
 const clEl = selector => document.querySelector(selector);
@@ -36,7 +38,14 @@ function clExclusionHtml(item) {
   const name = `<a href="/admin/films?${new URLSearchParams({kind: 'film', id: item.filmId})}">${clEsc(item.title || 'Без названия')}</a>`;
   const where = (item.scope === 'global' ? 'везде' : `«${clEsc(item.name)}»`) + (item.removed ? ' · убран из каталога' : '');
   const move = 'move:' + key;
-  return clRow(name, item.year, where, clLink(key, 'Вернуть') + clLink(move, item.scope === 'global' ? 'Только в списке' : 'Везде'), clAsk(key) + clAsk(move));
+  // No move onto an exclusion that already exists: it would swallow this one.
+  const movable = item.scope === 'global' ? clChoices(item).length : !item.global;
+  return clRow(name, item.year, where, clLink(key, 'Вернуть') + (movable ? clLink(move, item.scope === 'global' ? 'Только в списке' : 'Везде') : ''), clAsk(key) + clAsk(move));
+}
+// The lists a global exclusion can be moved to: those without their own exclusion of the Film.
+function clChoices(item) {
+  const hidden = new Set(item.hiddenIn.map(list => list.collectionId));
+  return (item.memberOf.length ? item.memberOf : clState.data.lists).filter(list => !hidden.has(list.collectionId));
 }
 // A restore of the row, or the move of its exclusion between one list and everywhere.
 function clExclusionAsk(key) {
@@ -51,21 +60,21 @@ function clExclusionAsk(key) {
     text: `Снять общий запрет с «${name}»? ` + (back.length ? `Вернётся в ${clNames(back)}.` : 'Ни в один список он сейчас не вернётся.') + (item.hiddenIn.length ? ` Останется скрыт в ${clNames(item.hiddenIn)}: там отдельное исключение.` : '') + removed,
     done: () => `Общий запрет с «${name}» снят.`};
   if (!move) return {key, yes: 'Вернуть', command: {action: 'restore', collectionId: item.collectionId, filmId},
-    text: `Вернуть «${name}» в «${item.name}»?` + (hidden.size && clState.data.items.some(other => other.filmId === filmId && other.scope === 'global') ? ' Общий запрет сильнее: фильм не появится, пока он не снят.' : '') + removed,
+    text: `Вернуть «${name}» в «${item.name}»?` + (hidden.size && item.global ? ' Общий запрет сильнее: фильм не появится, пока он не снят.' : '') + removed,
     done: body => body.visibility === 'active' ? `«${name}» снова в «${item.name}».`
       : body.visibility === 'excluded_global' ? `Исключение в «${item.name}» снято, но фильм всё ещё скрыт во всех списках.`
       : body.visibility === 'hidden_removed' ? `Исключение в «${item.name}» снято, но фильм убран из каталога и не показывается.`
       : `Исключение в «${item.name}» снято. В этом списке фильм не записан.`};
   if (item.scope === 'list') return {key, yes: 'Скрыть везде', command: {action: 'exclusion_scope', filmId, collectionId: item.collectionId, scope: 'global'},
     text: `Скрыть «${name}» во всех списках, включая будущие? Записи о том, кто и куда его добавил, сохранятся. Вернуть можно здесь же.`,
-    done: body => body.changed ? `«${name}» теперь скрыт везде.` : 'Исключение уже изменилось. Список перечитан.'};
-  const choices = item.memberOf.length ? item.memberOf : clState.data.lists;
+    done: body => body.changed ? `«${name}» теперь скрыт везде.` : CL_MOVE_REFUSED};
+  const choices = clChoices(item);
   return {key, yes: 'Скрыть только там', choices, picked: choices.length === 1 ? choices[0].collectionId : '', command: collectionId => ({action: 'exclusion_scope', filmId, collectionId, scope: 'list'}),
     text: picked => {
       const returns = back.filter(list => list.collectionId !== picked);
       return `В каком списке оставить «${name}» скрытым? ` + (returns.length ? (picked ? `В ${clNames(returns)} он появится снова.` : 'В остальных он появится снова.') : 'Общий запрет будет снят.') + removed;
     },
-    done: body => body.changed ? `«${name}» теперь скрыт только в выбранном списке.` : 'Исключение уже изменилось. Список перечитан.'};
+    done: body => body.changed ? `«${name}» теперь скрыт только в выбранном списке.` : CL_MOVE_REFUSED};
 }
 
 // ---- waiting import items ----
@@ -97,14 +106,16 @@ function clUnsettledAsk(key) {
   if (key.startsWith('drop:')) {
     const item = clState.data.items.find(entry => clItemId(entry) === key.slice(5));
     return {key, yes: 'Убрать', command: {action: 'dismiss', importKey: item.importKey, itemKey: item.itemKey},
-      text: `Убрать «${clItemName(item)}» из нерешённых? В список он не попадёт.`, done: () => `«${clItemName(item)}» убран из нерешённых.`};
+      text: `Убрать «${clItemName(item)}» из нерешённых? В список он не попадёт.`, done: body => body.changed ? `«${clItemName(item)}» убран из нерешённых.` : CL_ANSWERED};
   }
   const item = clState.data.items.find(entry => clItemId(entry) === clState.find.id);
   const id = key.slice(5), film = clState.find.films.find(entry => (entry.tmdbId || entry.filmId) === id);
   const name = film.title || 'Без названия';
   return {key, yes: 'Добавить', command: {action: 'match', importKey: item.importKey, itemKey: item.itemKey, ...(film.filmId ? {filmId: film.filmId} : {tmdbId: film.tmdbId})},
     text: `Добавить «${name}»${film.year ? ' (' + film.year + ')' : ''} в «${item.collectionName}»?` + (film.filmId ? '' : ' Фильм добавится в каталог.'),
-    done: body => body.outcome === 'added' || body.outcome === 'already_member' ? `«${name}» в «${item.collectionName}».`
+    // An item answered earlier reports that answer's Film, which may not be the picked one.
+    done: body => body.answered ? (body.filmId && body.filmId === film.filmId ? `«${name}» уже записан по этой позиции. Сейчас ничего не изменено.` : CL_ANSWERED)
+      : body.outcome === 'added' || body.outcome === 'already_member' ? `«${name}» в «${item.collectionName}».`
       : body.outcome === 'excluded_global' ? `Записано, но «${name}» скрыт во всех списках.`
       : body.outcome === 'excluded_local' ? `Записано, но «${name}» скрыт в «${item.collectionName}».`
       : body.outcome === 'hidden_removed' ? `Записано, но «${name}» убран из каталога.`

@@ -252,23 +252,25 @@ export async function moveExclusion(env,{filmId,collectionId,scope,origin,at}){
  const collection=await requireCollection(db,collectionId),film=await survivorOf(db,filmId);
  const local=['FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]],global=['FROM collection_global_exclusion WHERE film_id=?',[film]];
  const toGlobal=scope==='global',from=toGlobal?local:global,to=toGlobal?global:local;
- // The new exclusion is written first, and only while the old one still stands; then the old one goes. It may already exist, so its postcondition is its presence.
+ // Two exclusions of one Film are independent decisions: a move never lands on an existing one, which would destroy the moved one without a trace.
+ // The new exclusion is written first, only while the old one stands and the new place is free; then the old one goes, in the same batch.
  const insert=toGlobal
-  ?['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') ON CONFLICT(film_id) DO NOTHING',[film,by,now,...from[1]]]
-  :['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') ON CONFLICT(collection_id,film_id) DO NOTHING',[collectionId,film,by,now,...from[1]]];
- const remove=['DELETE '+from[0],from[1]];
+  ?['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') AND NOT EXISTS (SELECT 1 '+to[0]+')',[film,by,now,...from[1],...to[1]]]
+  :['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') AND NOT EXISTS (SELECT 1 '+to[0]+')',[collectionId,film,by,now,...from[1],...to[1]]];
  const prepare=([sql,params])=>db.prepare(sql).bind(...params);
  const news=toGlobal?{kind:'excluded_global'}:{kind:'excluded',collectionId,name:collection.name,fromGlobal:true};
  const done=changed=>({changed,filmId:film,scope});
+ const refused=async()=>({...done(false),reason:await one(db,'SELECT 1 AS held '+from[0],from[1])?'already_excluded':'no_exclusion'});
  try{
-  await publishEvent(env,collectionEventInput({...news,at:now,film:await readEventFilm(db,film)}),{witness:[{statement:prepare(insert),settled:{sql:'EXISTS (SELECT 1 '+to[0]+')',binds:to[1]}},prepare(remove)]});
+  await publishEvent(env,collectionEventInput({...news,at:now,film:await readEventFilm(db,film)}),{witness:[prepare(insert),prepare(['DELETE '+from[0],from[1]])]});
   return done(true);
  }catch(error){
-  if(error?.code==='event_witness_unmatched')return done(false);
+  if(error?.code==='event_witness_unmatched')return refused();
   if(!['event_authority_legacy','event_record_schema_absent'].includes(error?.code))throw error;
  }
- const [,removed]=await write(db,[insert,remove]);
- return done(removed>0);
+ // Without Events: the delete runs only if the insert just before it wrote its row.
+ const [,removed]=await write(db,[insert,['DELETE '+from[0]+' AND changes()=1',from[1]]]);
+ return removed>0?done(true):refused();
 }
 
 // ---- composition reads ----

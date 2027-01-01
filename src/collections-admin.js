@@ -48,6 +48,7 @@ export async function readExclusionPage(env,{q,offset,limit}={}){
   items:page.items.map(({row,film})=>({filmId:row.film_id,title:film.title,year:film.year,removed:film.removed,scope:row.collection_id===null?'global':'list',collectionId:row.collection_id,name:row.name,
    memberOf:held.filter(list=>list.film_id===row.film_id).map(list=>({collectionId:list.id,name:list.name})),
    // Lists that hide the Film on their own, whatever the global exclusion does.
+   global:rows.some(other=>other.film_id===row.film_id&&other.collection_id===null),
    hiddenIn:rows.filter(other=>other.film_id===row.film_id&&other.collection_id!==null).map(other=>({collectionId:other.collection_id,name:other.name}))})),
   next:page.next,lists:lists.map(list=>({collectionId:list.id,name:list.name})),counts:{exclusions:rows.length,unsettled:await countWaiting(db)},
  };

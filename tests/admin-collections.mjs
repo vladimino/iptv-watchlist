@@ -97,18 +97,39 @@ assert.equal(dump(),before,'reads write nothing');
 const rowsOf=async film=>(await board('&q='+film)).items.map(item=>item.scope+':'+(item.name??''));
 const provenance=()=>sql(file,'SELECT collection_id,film_id,source_key FROM collection_recommendation UNION ALL SELECT collection_id,film_id,NULL FROM collection_manual_addition ORDER BY 1,2,3');
 const held=provenance();
-// Local to everywhere: the local row goes, the global one already stands.
-assert.equal((await post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'global'})).changed,true);
-assert.deepEqual(await rowsOf('alpha'),['global:']);
-// Without the local exclusion there is nothing to move from.
-assert.equal((await post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'global'})).changed,false);
-assert.equal((await post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'list'})).changed,true);
-assert.deepEqual(await rowsOf('alpha'),['list:Нуар']);
-assert.deepEqual([await members(noir),await members(fun)],[[],['film:a']],'the other list has the Film again');
-assert.equal((await post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'list'})).changed,false);
-assert.equal((await post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'global'})).changed,true);
-assert.deepEqual(await rowsOf('alpha'),['global:']);
-assert.deepEqual(await members(fun),[]);
+// The decision table: which exclusions stand (local in «Нуар», global) x direction of the move. A move never lands on an existing exclusion.
+{
+ const move=scope=>post({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope});
+ const state=async(local,global)=>{
+  await post({action:local?'exclude':'restore',collectionId:noir,filmId:'film:a'});
+  await post({action:global?'exclude_global':'restore_global',filmId:'film:a'});
+ };
+ const stored=()=>sql(file,"SELECT collection_id FROM collection_exclusion WHERE film_id='film:a' UNION ALL SELECT 'global' FROM collection_global_exclusion WHERE film_id='film:a' ORDER BY 1").map(row=>row.collection_id).join();
+ const events=()=>sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n;
+ // Both write paths: without Events, then with the Event journal on.
+ for(const journal of [false,true]){
+  if(journal){const run=sqliteSync(['-bail',file],{input:"UPDATE event_authority SET mode='d1',generation=1,switched_at='"+T+"';",encoding:'utf8'});assert.equal(run.status,0,run.stderr);}
+  for(const [local,global,scope,changed,after,reason] of [
+  [false,false,'global',false,'','no_exclusion'],[false,false,'list',false,'','no_exclusion'],
+  [true,false,'global',true,'global'],[true,false,'list',false,noir,'no_exclusion'],
+  [false,true,'global',false,'global','no_exclusion'],[false,true,'list',true,noir],
+  [true,true,'global',false,noir+',global','already_excluded'],[true,true,'list',false,noir+',global','already_excluded'],
+ ]){
+  await state(local,global);
+  const count=events(),answer=await move(scope),row=JSON.stringify([local,global,scope]);
+  assert.deepEqual([answer.changed,answer.reason,stored()],[changed,reason,after.split(',').sort().join()],row);
+  assert.equal(events()-count,changed&&journal?1:0,row+' events');
+  }
+ }
+ // Both stand: neither row offers a move onto the other, and lifting the global one leaves the local one.
+ await state(true,true);
+ const both=(await board('&q=alpha')).items;
+ assert.deepEqual(both.map(item=>[item.scope,item.global,item.hiddenIn.length]),[['global',true,1],['list',true,1]]);
+ await post({action:'restore_global',filmId:'film:a'});
+ assert.deepEqual([await members(noir),await members(fun)],[[],['film:a']]);
+ await post({action:'exclude_global',filmId:'film:a'});
+ await post({action:'restore',collectionId:noir,filmId:'film:a'});
+}
 assert.deepEqual(provenance(),held,'no switch touches a recommendation or an addition');
 assert.equal((await call('/api/collections',{method:'POST',headers:{'X-IPTV-Admin-Action':'collections','Content-Type':'application/json'},body:JSON.stringify({action:'exclusion_scope',filmId:'film:a',collectionId:noir,scope:'x'})})).status,400);
 
@@ -120,8 +141,12 @@ assert.deepEqual(await members(noir),[matched.filmId]);
 assert.deepEqual(sql(file,`SELECT source_key FROM collection_recommendation WHERE film_id='${matched.filmId}'`).map(row=>row.source_key),['s1']);
 assert.equal(JSON.parse(sql(file,"SELECT provenance_json FROM film_external_id WHERE scheme='tmdb' AND value='100'")[0].provenance_json).source,'collections_import');
 assert.deepEqual((await waiting()).items.map(item=>item.itemKey),['2','3','4']);
-// A repeat of the same answer does nothing.
-assert.equal((await post({action:'match',importKey:'k1',itemKey:'1',tmdbId:'100'})).changed,false);
+// A repeat, or another tab that picked another Film, does nothing and says which Film answered the item.
+for(const pick of [{tmdbId:'100'},{filmId:'film:c'}]){
+ const stale=await post({action:'match',importKey:'k1',itemKey:'1',...pick});
+ assert.deepEqual([stale.changed,stale.answered,stale.outcome,stale.filmId],[false,true,'added',matched.filmId]);
+}
+assert.deepEqual(await members(noir),[matched.filmId]);
 // A catalogue Film; one hidden everywhere is recorded and stays hidden.
 const hidden=await post({action:'match',importKey:'k1',itemKey:'2',filmId:'film:a'});
 assert.deepEqual([hidden.changed,hidden.outcome],[true,'excluded_global']);
@@ -131,7 +156,9 @@ assert.deepEqual([refused.changed,refused.reason],[false,'policy_excluded']);
 assert.deepEqual((await waiting()).items.map(item=>item.itemKey),['3','4']);
 // «Не фильм».
 assert.equal((await post({action:'dismiss',importKey:'k1',itemKey:'3'})).changed,true);
-assert.equal((await post({action:'dismiss',importKey:'k1',itemKey:'3'})).changed,false);
+assert.deepEqual((({changed,answered})=>[changed,answered])(await post({action:'dismiss',importKey:'k1',itemKey:'3'})),[false,true]);
+const gone=await post({action:'match',importKey:'k1',itemKey:'3',filmId:'film:c'});
+assert.deepEqual([gone.changed,gone.answered,gone.reason],[false,true,'owner_not_film']);
 assert.deepEqual([(await waiting()).items.map(item=>item.itemKey),(await waiting()).counts.unsettled],[['4'],1]);
 // A pending item of an open import: TMDB answers 503, so it stays pending, and answering it processes the import.
 {
@@ -174,6 +201,14 @@ assert.match(page.clState.confirm.text,/Вернётся в «Комедии», 
 await page.clConfirmed();
 assert.deepEqual(await members(fun),['film:a','film:b']);
 
+// With both exclusions standing no move onto the other one is offered.
+await post({action:'exclude',collectionId:noir,filmId:'film:a'});await post({action:'exclude_global',filmId:'film:a'});
+page.clState.q='alpha';await page.clLoad();
+assert.equal(page.clState.data.items.length,2);
+assert.doesNotMatch(node.innerHTML,/data-ask="move:local:/,'the local row offers no move');
+assert.deepEqual(page.clExclusionAsk('move:global:film:a').choices.map(list=>list.name),['Комедии'],'the global row offers only lists without their own exclusion');
+page.clState.q='';await post({action:'restore_global',filmId:'film:a'});await post({action:'restore',collectionId:noir,filmId:'film:a'});
+
 // The unresolved tab: the «Лимб» cards, a pick, and the queue empties.
 page.clState.tab='unsettled';await page.clLoad();
 assert.match(node.innerHTML,/Fourth.*«Нуар» · нет надёжного id.*Добавить.*Убрать/s);
@@ -185,6 +220,27 @@ assert.match(page.clState.confirm.text,/Добавить «Movie 10».* в «Н�
 await page.clConfirmed();
 assert.deepEqual([page.clState.data.items.length,page.clState.data.counts.unsettled],[0,0]);
 assert.match(node.innerHTML,/Нерешённых позиций нет/);
+
+// Stale tab: the page holds a row that was answered meanwhile. It never claims its own pick or its own removal.
+{
+ await post({action:'import',importKey:'k3',collectionId:noir,source,items:[{itemKey:'s1',title:'Stale one'},{itemKey:'s2',title:'Stale two'},{itemKey:'s3',title:'Stale three'}]});
+ const pickInPage=async itemKey=>{
+  page.clState.find={id:JSON.stringify(['k3',itemKey]),q:''};searched=['10'];await page.clSearch('Movie');
+  page.clState.confirm=page.clUnsettledAsk('pick:10');
+ };
+ await page.clLoad();await pickInPage('s1');
+ await post({action:'match',importKey:'k3',itemKey:'s1',filmId:'film:c'});
+ await page.clConfirmed();
+ assert.match(node.textContent,/уже разобрали/);assert.doesNotMatch(node.textContent,/Movie 10|остал/);
+ await pickInPage('s2');
+ await post({action:'dismiss',importKey:'k3',itemKey:'s2'});
+ await page.clConfirmed();
+ assert.match(node.textContent,/уже разобрали/);assert.doesNotMatch(node.textContent,/остал/);
+ page.clState.confirm=page.clUnsettledAsk('drop:'+JSON.stringify(['k3','s3']));
+ await post({action:'match',importKey:'k3',itemKey:'s3',filmId:'film:c'});
+ await page.clConfirmed();
+ assert.match(node.textContent,/уже разобрали/);assert.doesNotMatch(node.textContent,/убран/);
+}
 
 // A long title is cut to the catalogue search's limit.
 {
