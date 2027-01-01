@@ -8,7 +8,7 @@ The publications are `/mcp/site` and `/mcp/ops`. `/mcp` is removed ([ADR 0335](.
 
 The connector is connected. The 19–20 October 2026 `probe_read` and (since retired, AIR-971) `probe_echo` calls confirmed only interactive Managed OAuth, not unattended refresh or successful production work. [AIR-62](https://trello.com/c/CU71gW4c) subsequently accepted scheduled EPG and prediction operations on 21 October. On 24 October both external recurring tasks were observed enabled with recent execution timestamps. These dated observations do not guarantee today's authorization or job success.
 
-After a new MCP tool deployment, refresh or reconnect the connected clients if their cached schema is stale (`initialize` advertises `tools.listChanged: true` and server version `0.4.0`). Do not call writer tools against production without action-specific owner approval.
+After a new MCP tool deployment, refresh or reconnect the connected clients if their cached schema is stale (`initialize` advertises `tools.listChanged: true` and server version `0.1.0`). Do not call writer tools against production without action-specific owner approval.
 
 To connect a replacement server, use the publication's URL and OAuth with an empty client ID and secret, and sign in as the owner. The current allow-list already permits a ChatGPT connector callback under `https://chatgpt.com/connector/oauth/*` (requirement 2).
 

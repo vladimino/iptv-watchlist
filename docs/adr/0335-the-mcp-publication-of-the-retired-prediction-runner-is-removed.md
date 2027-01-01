@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2027-01-01
 **Recorded at:** 2027-01-01
-**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2690#issuecomment-8286000210 (the PR comment recording the owner decision; to be filled before merge)
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2690#issuecomment-8286000210
 **Related work:** [AIR-1235](https://trello.com/c/cKxH562i)
 **Supersedes:** in part [ADR 0293](0293-three-mcp-publications-and-target-tool-contract.md): the `/mcp` publication and its tool table. Its `/mcp/site` and `/mcp/ops` decisions stand.
 **Superseded by:** None
