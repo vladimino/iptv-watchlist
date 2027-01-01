@@ -4614,7 +4614,7 @@ function collectionHeadline(event,film){
   case 'batch':{const films=eventInt(event.count)?countRu(event.count,'фильм','фильма','фильмов'):'фильмы';
    return {title:{add:`Добавлено в ${list}: ${films}`,remove:`Убрано из ${list}: ${films}`,restore:`Возвращено в ${list}: ${films}`,exclude_global:`Исключено из всех списков: ${films}`,restore_global:`Возвращено во все списки: ${films}`}[event.change]||`Список ${list}`};}
   case 'added':return {title:`Добавлен в ${list}: ${film}`};
-  case 'excluded':return {title:`Убран из ${list}: ${film}`};
+  case 'excluded':return {title:`Убран из ${list}: ${film}`,lines:[event.fromGlobal?'Был исключён из всех списков, теперь только из этого':'']};
   case 'restored':return {title:`Возвращён в ${list}: ${film}`};
   case 'excluded_global':return {title:`Исключён из всех списков: ${film}`};
   case 'restored_global':return {title:`Возвращён во все списки: ${film}`};

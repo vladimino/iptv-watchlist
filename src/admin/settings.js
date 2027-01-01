@@ -275,7 +275,7 @@ async function catalogAttentionFilms(env){
 const OWNER_SETTING_ACTION='owner_setting';
 const OWNER_RULE_KEYS={'find.rating':'findRating','find.high_rating':'findHighRating','reminder.gap_days':'gapDays','reminder.anticipated_gap_days':'anticipatedGapDays'};
 const ownerRuleDefault=key=>NotificationReconciler.NOTIFICATION_RULE_DEFAULTS[OWNER_RULE_KEYS[key]];
-// The owner's numbers: the notification rules above and the home «Находки» block of /admin/settings, and the «Списки» limits of /admin/collections.
+// The owner's numbers: the notification rules above and the home «Находки» block of /admin/settings, and the «Списки» limits, edited on /admin/settings.
 const ownerNumberNames=()=>({...OWNER_RULE_KEYS,...OwnerSettings.HOME_FINDS_KEYS,...OwnerSettings.COLLECTION_LIMIT_KEYS});
 const ownerNumberDefault=key=>key in OWNER_RULE_KEYS?ownerRuleDefault(key):key in OwnerSettings.HOME_FINDS_KEYS?OwnerSettings.HOME_FINDS_DEFAULTS[OwnerSettings.HOME_FINDS_KEYS[key]]:OwnerSettings.COLLECTION_LIMIT_DEFAULTS[OwnerSettings.COLLECTION_LIMIT_KEYS[key]];
 async function ownerSettingsState(env){

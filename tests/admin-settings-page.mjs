@@ -163,7 +163,7 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
-    schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3, findsRating: 4, findsChance: 70, findsCards: 5},
+    schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3, findsRating: 4, findsChance: 70, findsCards: 5, collectionsNearPercent: 5, collectionsFewCount: 5},
     editable: {available: false, reason: 'schema_missing'},
     features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
@@ -209,8 +209,8 @@ const rows = view => view.panel().split('<li ').slice(1);
 // The owner's values: changed in place with no write; one bar saves them as single writes in an order the server takes; a failure stops, re-reads and waits; undo is new writes.
 {
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
-  const defaults = {'home_finds.rating': 4, 'home_finds.chance': 70, 'home_finds.cards': 5, 'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3};
-  const names = {'home_finds.rating': 'findsRating', 'home_finds.chance': 'findsChance', 'home_finds.cards': 'findsCards', 'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays'};
+  const defaults = {'home_finds.rating': 4, 'home_finds.chance': 70, 'home_finds.cards': 5, 'find.rating': 4.5, 'find.high_rating': 4, 'reminder.gap_days': 14, 'reminder.anticipated_gap_days': 3, 'collections.near_percent': 5, 'collections.few_count': 5};
+  const names = {'home_finds.rating': 'findsRating', 'home_finds.chance': 'findsChance', 'home_finds.cards': 'findsCards', 'find.rating': 'findRating', 'find.high_rating': 'findHighRating', 'reminder.gap_days': 'gapDays', 'reminder.anticipated_gap_days': 'anticipatedGapDays', 'collections.near_percent': 'collectionsNearPercent', 'collections.few_count': 'collectionsFewCount'};
   // A small server with the real pair rules. `fail(n)` answers the n-th write: 'lost' (stored, no answer), 'conflict', 'offline'.
   const open = async ({stored = {}, fail = () => null, readable = () => true} = {}) => {
     const rows = Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, {value, revision: 1}]));
@@ -254,7 +254,8 @@ const rows = view => view.panel().split('<li ').slice(1);
   };
 
   const page = await open({stored: {'reminder.gap_days': 21}});
-  assert.equal(page.html().match(/role="spinbutton"/g).length, 7);
+  assert.equal(page.html().match(/role="spinbutton"/g).length, 9);
+  assert.match(page.html(), /Списки[\s\S]*Почти завершены[\s\S]*Осталось мало[\s\S]*Порог исключительной находки/);
   assert.match(page.html(), /Порог исключительной находки[\s\S]*«Находки» на главной[\s\S]*Карточек/);
   page.step('c', -1, 2); page.step('n', 1);
   assert.deepEqual([page.node('#i-c').value, page.node('#i-n').value], ['60', '6']);
@@ -271,6 +272,16 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.equal(page.posts.length, 0, 'nothing is written before «Сохранить»');
   await page.press('data-cancel');
   assert.deepEqual([page.bar(), page.node('#i-h').value], ['', '4,0']);
+
+  // The «Списки» limits: a three-digit count is accepted, each is one write.
+  {
+    const lists = await open();
+    assert.match(lists.node('#w-p').innerHTML, /Осталось меньше.*5 %/);
+    lists.step('p', 1); lists.type('f', '120');
+    assert.match(lists.bar(), /2 изменения не сохранены.*Обзор списков изменится/);
+    await lists.press('data-save');
+    assert.deepEqual(lists.posts.map(p => [p.key, p.value]), [['collections.near_percent', 6], ['collections.few_count', 120]]);
+  }
 
   // Both of a pair down, then both up: each order keeps the pair valid (the server above checks every write).
   page.step('h', -1); page.step('r', -1, 2);
