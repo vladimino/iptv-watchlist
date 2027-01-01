@@ -167,6 +167,12 @@ export function reviewPage(row,metadata,titles){
 // Whether anything about execution came from a read page or from the excerpt of a review page; the encyclopedia and title cards tell the plot.
 // A plot-only excerpt of a real review site still counts: nothing here reads what the excerpt says.
 export const hasReviewObservations=(aspects,rows,metadata,titles)=>Object.values(aspects).some(one=>one.basis==='publication'||one.basis==='viewer_review'||one.basis==='snippet'&&reviewPage(rows[one.source-1],metadata,titles));
+// The excerpts the facts call may read: pages about this Film only, the new ones after the ones already chosen, within the usual size.
+export function relevantRows(chosen,found,metadata,titles,maxChars){
+ const rows=[...chosen];let chars=rows.reduce((total,row)=>total+row.text.length,0);
+ for(const row of found)if(chars+row.text.length<=maxChars&&!rows.some(other=>other.url===row.url)&&relevantPage(row,metadata,titles)){rows.push(row);chars+=row.text.length;}
+ return rows;
+}
 // A search excerpt is not a read review: the three bases are counted apart.
 export const observedBy=aspects=>Object.fromEntries(['wikipedia','snippet','publication','viewer_review'].map(basis=>[basis,Object.keys(aspects).filter(key=>aspects[key].basis===basis)]));
 export const missingAspects=aspects=>Object.keys(ASPECTS).filter(key=>['missing','unconfirmed'].includes(aspects[key].status));

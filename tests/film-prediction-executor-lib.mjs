@@ -6,7 +6,7 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
-import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
+import {FACTS_SYSTEM,PREDICT_SYSTEM,scrubTarget,withoutTarget,cleanFacts,verifyFacts,buildFingerprint,buildPrediction,DIMENSIONS,GENERAL_DIMENSIONS,GENRE_DIMENSIONS} from '../src/prediction-executor-prompt.js';
 import {readExamples,readCollectionBacklog,searchWeb} from '../src/prediction-executor-sources.js';
 import {ARM_FACTS_SYSTEM,ASPECTS,cleanAspects,withoutPublicSections,generalQuery,hasPublicOpinion,relevantPage,reviewPage,withoutScores,targetedQuery,pageText,rankCandidates,readPublication,readPublications,safePageUrl,withoutPublicOpinion} from '../src/prediction-executor-research.js';
 import {computeFilm,runPredictionExecutor,ensurePredictionExecutor,retryDelayMs,KICK_BUCKET_MS} from '../src/prediction-executor.js';
@@ -14,6 +14,7 @@ import {readyFilms,runtimeEndToEnd} from './film-prediction-runtime-e2e-lib.mjs'
 
 const PLANTED=['IMDb 7.9/10','92% on Rotten Tomatoes','grossed $300 million','critically acclaimed','won an Academy Award','Рейтинг Кинопоиска 8,1','4 out of 5 stars'];
 const planted=PLANTED.join('. ')+'.';
+const QUOTE='The crew plans a heist.';
 const PAGE_MARK='The keeper rebuilds the lamp from a broken engine and hides it from the captain.';
 const page=body=>new Response('<html><head><script>var x="<p>no</p>"</script></head><body><nav><p>menu</p></nav><article><p>'+body+'</p></article></body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});
 
@@ -35,7 +36,7 @@ async function armCases({env,run,prompts,predicted,count}){
   run:async(model,input)=>{
    inputs.push(input.messages);
    const extraction=input.messages[0].content.startsWith('Извлеки');
-   return {response:JSON.stringify(extraction?{setup:'A heist. '+planted,execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[planted],aspects:aspects(complete)}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};
+   return {response:JSON.stringify(extraction?{setup:'A heist. '+planted,execution:{plot_engine:['strong',1,QUOTE]},plotMechanics:[['heist',1,QUOTE]],moodLabels:['напряжённый'],strengths:[[planted,1,QUOTE]],aspects:aspects(complete)}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};
   },
  };
  globalThis.fetch=async(input,init)=>{
@@ -97,7 +98,7 @@ async function armCases({env,run,prompts,predicted,count}){
    const out=await answered(model,input);
    if(!input.messages[0].content.startsWith('Извлеки'))return out;
    const facts=JSON.parse(out.response);
-   facts.execution=Object.fromEntries(Object.entries(GENERAL_DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
+   facts.execution=Object.fromEntries(Object.entries(GENERAL_DIMENSIONS).map(([key,values])=>[key,[values[0],1,QUOTE]]));
    facts.aspects=Object.fromEntries(Object.keys(ASPECTS).map(key=>[key,['The crew opens the vault.',source]]));
    return {...out,response:JSON.stringify(facts)};
   };
@@ -351,9 +352,9 @@ async function onPromptCases({env,copy,sql,prompts}){
  const strength='Every step of the plan pays off.',risk='The rival has no goal of its own.';
  const factsOf=content=>JSON.parse(content.split('\nФАКТЫ:\n')[1]);
  env.AI={
-  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Some Film | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'B',description:dirty}],metadata:{}}),
+  websearch:async()=>Response.json({items:[{url:'https://example.test/a',title:'Target Film (2020) | IMDb',description:kept+' '+dirty},{url:'https://example.test/b',title:'Target Film (2020)',description:dirty},{url:'https://example.test/c',title:'Bwana Devil (1952)',description:'A foreign page about lions.'}],metadata:{}}),
   run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')
-   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1]},plotMechanics:['heist'],moodLabels:['напряжённый'],strengths:[strength,dirty],risks:[risk,dirty]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
+   ?{setup:'A heist. '+dirty,scenes:[observation,dirty],execution:{plot_engine:['strong',1,kept],payoff:['strong',1,'A quote that no source ever said.'],pace:['slow','wiki',observation],stakes:['high','own']},plotMechanics:[['heist','wiki','The keeper hides the lamp.'],['scam',1,'Nobody wrote this sentence.']],moodLabels:['напряжённый'],strengths:[[strength,1,kept],[dirty,1,kept],['Memory strength.','own','']],risks:[[risk,1,kept],[dirty,1,kept],['Encyclopedia risk.','wiki',observation]]}:{ratingBasis:'ok',probability4Plus:.6,predictedRating:4}),usage:{prompt_tokens:10,completion_tokens:10}};},
  };
  globalThis.fetch=async(input,init)=>{
   const url=String(input?.url??input);
@@ -372,12 +373,20 @@ async function onPromptCases({env,copy,sql,prompts}){
   for(const [name,text] of [['extraction',extraction],['prediction',prediction],['facts',stored],['item',JSON.stringify(out.item)]])for(const mark of [...PLANTED,'12 000 votes','25 тысяч голосов','It made five dollars'])assert.ok(!text.includes(mark),name+': '+mark);
   assert.ok(!stored.includes('example.test/b'),'an excerpt that was opinion only is not a source');
   for(const messages of prompts)assert.match(messages[0].content,/репутаци/);
+  // a page about another Film never reaches the facts call; only proven claims, with their kind of source, reach the prediction
+  assert.ok(!extraction.includes('lions')&&extraction.includes('[1] (рецензия)'),extraction);
+  const sent=factsOf(prediction);
+  assert.deepEqual([sent.execution.plot_engine,sent.execution.payoff,sent.execution.pace,sent.execution.stakes,sent.executionSources],['strong','unknown','unknown','unknown',{plot_engine:'рецензия'}]);
+  assert.deepEqual([sent.plotMechanics,sent.mechanicSources],[['heist'],{heist:'википедия'}]);
+  assert.ok(!stored.includes('no source ever said')&&!stored.includes(observation.slice(0,30)+'"'),'no quote is stored');
+  assert.match(prompts[1][0].content,/не плюс и не минус/);
   // the target's own rating is nowhere in its prompt; the skip rules of the profile arrive as written and become no rating
   assert.ok(!prediction.includes('1.5')&&!prediction.includes('"rating":1.5'),prediction);
   for(const rule of ['Сознательные пропуски не являются оценкой.','Сознательно пропускаю пытки.','Пропуск не равен низкой оценке.','Other anchor'])assert.ok(prediction.includes(rule),rule);
   // AIR-1285: the strengths and risks of the facts reach the prediction call without the planted opinions
   assert.deepEqual([factsOf(prediction).strengths,factsOf(prediction).risks],[[strength],[risk]]);
   assert.match(prompts[1][0].content,/strengths и risks в фактах/);
+  assert.ok(!JSON.stringify(out.item.assessment.sources).includes('model_knowledge'));
   // a recomputation reads the stored research: one model call, the reused fingerprint, the stored lists scrubbed again and an empty one left out
   sql(copy,"UPDATE film_prediction_research SET facts_json=json_set(facts_json,'$.strengths',json_array('"+strength+"','IMDb 7.9/10'),'$.risks',json_array()) WHERE film_id='film:1'");
   prompts.length=0;
@@ -385,6 +394,10 @@ async function onPromptCases({env,copy,sql,prompts}){
   assert.ok(!again.failed&&!again.item.fingerprint,JSON.stringify(again));
   assert.equal(prompts.length,1,'no facts call');
   assert.deepEqual([factsOf(prompts[0][1].content).strengths,'risks' in factsOf(prompts[0][1].content)],[[strength],false]);
+  // an older, reused fingerprint does not bring its unproven values into the request
+  const old=await computeFilm(env,{film:{...film,plan:'prediction_only',fingerprint:{confidence:'high',execution:{ending_quality:'strong'},plotMechanics:['siege']}},profile,filmId:'film:1',write:false,now:()=>new Date().toISOString()});
+  assert.ok(!old.failed);
+  assert.deepEqual([factsOf(prompts[1][1].content).execution.ending_quality,factsOf(prompts[1][1].content).plotMechanics],['unknown',['heist']]);
   assert.ok(!prompts[0][1].content.includes('1.5'),'the target rating stays out');
  }finally{env.AI=saved.ai;globalThis.fetch=saved.fetch;}
 }
@@ -428,28 +441,36 @@ function provenanceCases(){
  assert.equal(Object.keys(DIMENSIONS).length,21);assert.equal(Object.keys(GENRE_DIMENSIONS).length,8);
  const metadata={title:'A',synopsis:'A crew plans a heist.'},wiki='https://en.wikipedia.org/wiki/A',web='https://example.test/a';
  const sources={wiki,wikiChars:12000,wikiPartial:true,web:[web],webChars:100};
- const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown','own']]));
+ // the quote check: the words must be in the named source, whatever the case, spacing, ё or quote marks; quality needs a review
+ const texts={wiki:'The crew robs the «Grand»  vault at night.',meta:metadata.synopsis,1:'Ёлка: the finale feels “earned and clever”.',2:'A plot summary of the vault job.'},reviews=new Set([1]);
+ const checked=verifyFacts({events:['e'],ending:'x',execution:{pace:['slow',1,'елка: THE finale   feels "earned and clever"...'],payoff:['strong',1,'the finale is a complete mess'],plot_engine:['strong','wiki','the crew robs the Grand vault'],stakes:['high',2,'A plot summary of the vault'],ending_quality:['strong','own','from memory of the film'],decision_logic:['strong',1,'the'],problem_solving:['strong',1]},
+  plotMechanics:[['heist','wiki','robs the Grand vault at night'],['siege','meta','a crew plans a heist'],['mystery',2,'no such words here']],strengths:[['s',1,'earned and clever'],['w','wiki','robs the Grand vault'],'bare'],risks:[['r',2,'plot summary of the vault']]},{texts,reviews});
+ assert.deepEqual([checked.execution,checked.plotMechanics,checked.strengths,checked.risks,checked.ending],[{pace:['slow',1]},[['heist','wiki'],['siege','meta']],['s'],[],'x']);
+ const bare=verifyFacts({events:['e'],scenes:['s'],ending:'x',setup:'y'},{texts:{meta:metadata.synopsis},reviews:new Set()});
+ assert.deepEqual([bare.events,bare.scenes,bare.ending,bare.setup],[[],[],'','y'],'with nothing read the course of the Film is not told');
+ const execution=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map(key=>[key,['unknown',1]]));
  Object.assign(execution,{plot_engine:['strong','wiki'],pace:['slow',1],stakes:['high','own'],payoff:['strong','meta'],ending_quality:['strong',9],
   action_readability:['high',1],hero_vulnerability:['unknown',1],comedy_gross_out:['not_applicable',1]});
  const facts=cleanFacts({plotMechanics:[['heist','meta'],['scam','own'],['mystery','wiki'],['nope','wiki']],execution,moodLabels:[]}),built=buildFingerprint(facts,sources,metadata);
  const of=items=>[items[0].basis,items[0].refs[0]],claim=key=>of(built.evidence.execution[key]);
- assert.deepEqual(Object.entries(built.evidence.plotMechanics).map(([key,items])=>[key,...of(items)]),[['heist','metadata','metadata:synopsis'],['scam','model_knowledge','model_knowledge'],['mystery','web_research',wiki]]);
- assert.deepEqual([claim('plot_engine'),claim('pace'),claim('stakes'),claim('ending_quality')],[['web_research',wiki],['web_research',web],['model_knowledge','model_knowledge'],['model_knowledge','model_knowledge']]);
- assert.deepEqual([built.execution.payoff,built.execution.action_readability],['unknown','strong'],'metadata proves no execution quality; a genre value is normalised');
+ assert.deepEqual(Object.entries(built.evidence.plotMechanics).map(([key,items])=>[key,...of(items)]),[['heist','metadata','metadata:synopsis'],['mystery','web_research',wiki]]);
+ assert.deepEqual([claim('plot_engine'),claim('pace')],[['web_research',wiki],['web_research',web]]);
+ assert.deepEqual([built.execution.stakes,built.execution.ending_quality,built.execution.payoff,built.execution.action_readability],['unknown','unknown','unknown','strong'],'no source, no value; metadata proves no execution quality; a genre value is normalised');
+ assert.ok(!JSON.stringify(built).includes('model_knowledge'));
  assert.ok(!('hero_vulnerability' in built.execution)&&!('comedy_gross_out' in built.execution),'a genre dimension without a value is omitted');
- const known=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map((key,at)=>[key,at<4?['unknown','own']:[GENERAL_DIMENSIONS[key][1],'wiki']]));
+ const known=Object.fromEntries(Object.keys(GENERAL_DIMENSIONS).map((key,at)=>[key,at<4?['unknown',1]:[GENERAL_DIMENSIONS[key][1],1]]));
  assert.equal(buildFingerprint({execution:known},sources,metadata).confidence,'high','absent genre dimensions are not unknowns');
- assert.equal(buildFingerprint({execution:Object.fromEntries(Object.entries(known).map(([key,[value]])=>[key,[value,'own']]))},sources,metadata).confidence,'low','model knowledge alone is not high');
+ assert.equal(buildFingerprint({execution:Object.fromEntries(Object.entries(known).map(([key,[value]])=>[key,[value,'own']]))},sources,metadata).confidence,'low','claims without a source are unknown');
  const answer={predictedRating:4,probability4Plus:.5},access=extra=>buildPrediction(answer,{facts,sources:{...sources,...extra},confidence:'low',model:'m',metadata}).assessment.sources.map(source=>[source.kind,source.access??null]);
- assert.deepEqual(access({}),[['metadata',null],['web_research','partial_text'],['web_research','search_snippet'],['model_knowledge',null]]);
+ assert.deepEqual(access({}),[['metadata',null],['web_research','partial_text'],['web_research','search_snippet']]);
  assert.deepEqual(access({wikiPartial:false})[1],['web_research','full_text']);
  // ADR 0324: the executor builds schema 2 and keeps the three new mechanics
- const next=buildFingerprint(cleanFacts({plotMechanics:[['world_discovery','wiki'],['causal_mosaic','own'],['hidden_design',1]],execution}),sources,metadata);
+ const next=buildFingerprint(cleanFacts({plotMechanics:[['world_discovery','wiki'],['causal_mosaic','wiki'],['hidden_design',1]],execution}),sources,metadata);
  assert.deepEqual([next.fingerprintSchemaVersion,next.plotMechanics,Object.keys(next.evidence.plotMechanics)],[2,['world_discovery','causal_mosaic','hidden_design'],['world_discovery','causal_mosaic','hidden_design']]);
  const empty=buildFingerprint({execution:{}},sources,metadata);
  assert.deepEqual([empty.evidence,empty.sourceBasis,empty.confidence],[undefined,'web_research','low']);
  const long=n=>'https://example.test/'+n+'x'.repeat(470),all=Object.fromEntries(Object.entries(DIMENSIONS).map(([key,values])=>[key,[values[0],1]]));
- const big=buildFingerprint({execution:all,plotMechanics:['heist','scam','mystery','siege'],strengths:Array(3).fill('s'.repeat(300)),risks:Array(3).fill('r'.repeat(300))},{wiki:null,wikiChars:0,web:[long(1)],webChars:5000},metadata);
+ const big=buildFingerprint({execution:all,plotMechanics:[['heist',1],['scam',1],['mystery',1],['siege',1]],strengths:Array(3).fill('s'.repeat(300)),risks:Array(3).fill('r'.repeat(300))},{wiki:null,wikiChars:0,web:[long(1)],webChars:5000},metadata);
  assert.ok(JSON.stringify(big).length<12000,String(JSON.stringify(big).length));
 }
 
@@ -469,11 +490,11 @@ export async function executorCase({file,profileHash}){
   const {runPredictionExecutorWorkflow}=await import(pathToFileURL(workerBundle().index).href);
   const step={do:async(name,config,work)=>work()},waits=[];
   const prompts=[];let searches=0,creditsEmpty=false;
-  const facts={setup:'A heist',goals:'Steal',events:['plan'],scenes:['vault'],ending:'They escape',tone:'tense',plotMechanics:['heist','not_a_mechanic'],
-   execution:{plot_engine:['strong',1],decision_logic:['medium','wiki'],opposition_competence:['none',1],pace:['nonsense',1],stakes:['high','own'],action_readability:['strong',1],horror_rule_consistency:['weak','meta']},moodLabels:['напряжённый'],strengths:['план'],risks:[],confidence:'high'};
+  const facts={setup:'A heist',goals:'Steal',events:['plan'],scenes:['vault'],ending:'They escape',tone:'tense',plotMechanics:[['heist',1,QUOTE],['not_a_mechanic',1,QUOTE]],
+   execution:{plot_engine:['strong',1,QUOTE],decision_logic:['medium',1,QUOTE],opposition_competence:['none',1,QUOTE],pace:['nonsense',1,QUOTE],stakes:['high','own'],action_readability:['strong',1,QUOTE],horror_rule_consistency:['weak','meta']},moodLabels:['напряжённый'],strengths:[['план',1,QUOTE]],risks:[],confidence:'high'};
   const prediction={ratingBasis:'Хороший план',probability4PlusBasis:'Вероятно',probability4Plus:1.4,predictedRating:3.8,matchSignals:['heist'],mainRisk:'',moodLabels:[],tasteSignals:[{direction:'supports',signal:'план'}],risks:[],uncertainties:[]};
   env.AI={
-   websearch:async()=>{searches++;if(creditsEmpty)return new Response('',{status:402});return Response.json({items:[{url:'https://example.test/a',title:'A',description:'The crew plans a heist.'}],metadata:{query:'q'}});},
+   websearch:async({query})=>{searches++;if(creditsEmpty)return new Response('',{status:402});const [,name,year]=/^(.*?) ?(\d{4})? film plot ending review$/.exec(query)??[null,query];return Response.json({items:[{url:'https://example.test/a',title:name+' ('+year+')',description:QUOTE}],metadata:{query:'q'}});},
    run:async(model,input)=>{prompts.push(input.messages);return {response:JSON.stringify(input.messages[0].content.startsWith('Извлеки')?facts:prediction),usage:{prompt_tokens:1000,completion_tokens:500}};},
   };
   env.TMDB_API_READ_ACCESS_TOKEN='test';
