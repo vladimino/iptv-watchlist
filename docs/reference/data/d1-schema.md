@@ -1504,7 +1504,7 @@ Index `airing_press_intent_by_airing` `(channel_id, tmdb_id, anchor_start_ms)` l
 
 The only writers are the Person maintenance seam (`src/person-search-index-writer.js`, in the fenced batch of the Person write) and the owner-approved backfill (`scripts/person-display-name.mjs`). The triggers `person_display_name_*` delete the row of every affected holder on an insert, delete or real value change of `person_record` membership, a `localization` row of `person_dimension`, `person_localization_source`, or a `name` alias in `person_record_alias` (not its observation time or provenance). A rebuild of one of these tables recreates the triggers and empties the table.
 
-## Material-change rows of predictions (migration 0128, not applied)
+## Material-change rows of predictions (migration 0128, applied 1 January 2027)
 
 [`migrations/0128_film_stale_prediction_input.sql`](../../../migrations/0128_film_stale_prediction_input.sql) (AIR-1313; [ADR 0336](../../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Accepted; [apply runbook](../../runbooks/film-stale-prediction-input-0128-apply.md)) follows a complete version 127. It adds the STRICT `WITHOUT ROWID` table `film_stale_prediction_input`:
 
