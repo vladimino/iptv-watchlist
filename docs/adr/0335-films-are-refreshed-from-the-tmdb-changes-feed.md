@@ -24,43 +24,60 @@ The Product Owner chose on 2027-01-01: refresh from the changes feed daily, re-r
 The existing `release` lane becomes the Film source recheck. No new part, table, queue, Workflow or cron.
 
 - It requests the same full detail the producer requests, not the release-only document.
-- From one answer it writes the release facts and the countries and characters (both through their existing writers) and computes the part versions with the same projection the producer stores.
-- It reopens a part only when the part is `complete` or `complete_with_gaps`, its source is TMDB, and the stored `source_version` differs from the computed one. A part with no verified version in the answer is not compared. Equal parts are not touched, so unchanged credits are neither planned nor rewritten.
-- The reopening is the existing `source_changed` effect (part `due`, `refresh_epoch` raised once, the Film's `plan_epoch` raised), applied directly by the lane under its lease and generation fence. No inbox signal is written: the observer and the consumer are the same process, and the signal's remembered digest would ignore a value that TMDB later reverts to.
-- Every successful full TMDB answer is compared this way, including one the producer fetched for other work. `film_release.observed_at` therefore means "last compared with TMDB".
-- The producer's own fetch and writers then apply the change. This costs a second request for a Film that really changed, and keeps one writer path.
+- From one answer it writes the release facts and the countries and characters (both through their existing writers) and compares what the answer says with what is stored.
+- A version is computed with the producer's own projection and with the anchor **stored on the part row**, exactly as the producer hashes it (a missing anchor, a `tv:` token and an anchor kept through an identity correction included). The request uses the Film's current anchor. An unchanged movie, TV Film and identity-corrected Film must each reopen nothing; this is an acceptance condition.
+- It reopens a part only when the part is `complete` or `complete_with_gaps`, its source is TMDB, it is not a locked core, and the stored `source_version` differs. A part with no verified version in the answer is not compared. Equal parts are not touched, so unchanged credits are neither planned nor rewritten.
+- Two facts outside the versions are compared as well. An alternative title in the answer that the Film lacks as an alias reopens the TMDB `localization` part. The core part keeps, in its `film_json`, a digest of the original title TMDB last reported: a different digest reopens `core` (the writer's ranked order and protections still decide the stored title); a missing digest is recorded and reopens nothing.
+- The reopening raises `refresh_epoch` of the part and the Film's `plan_epoch`, under the lane's lease and generation fence. No inbox signal is written: the signal's remembered digest would ignore a value that TMDB later reverts to.
+- The comparison never runs inside a producer step, whose plan-epoch fence it would break. When a step has finished and holds a successful full TMDB answer, the drainer compares the parts that step did not process. A step cut short is not compared; the feed or the safety pass reaches the Film later.
+- The producer's fetch and writers then apply a change. A changed Film costs a second request and keeps one writer path.
 
-A lapsed or reverted value needs no new rule: owner locks (a locked metadata dimension is not reopened), [provenance](0214-film-metadata-per-field-provenance.md) precedence, Russian-first selection, "a blank never clears" and the credit rules of [ADR 0323](0323-tmdb-film-credits-follow-the-source.md) apply unchanged. Because Letterboxd precedes TMDB, a Letterboxd runtime, like any other Letterboxd value, is not replaced.
+### 2. A refresh reopening is not a first enrichment
 
-### 2. Changes feed
+Without this, a reopened `core` would make a Film with one core source "lack core": it would jump to the tier ahead of all other work (ADR 0281) and read as `not_ready`.
 
-- Once per completed UTC day the drainer reads `/movie/changes` from the last covered date (with one day of overlap) and matches each page of ids against trusted TMDB claims by indexed lookup.
-- A matched Film's next recheck is set to now (the `release` row is created if absent). A row that is backing off after a failed answer keeps its backoff. Ids outside the catalog are discarded. Nothing is admitted from the feed.
-- The cursor (covered date, window and page in progress) is the `summary_json` of one `projection_run` row of its own. The marks of a page are written before the cursor passes it; repeating a page changes nothing. A failed, unreadable or rate-limited page leaves the cursor where it is. An empty result is accepted only as a well-formed answer.
-- A gap longer than 14 days is read as successive 14-day windows. A gap longer than 90 days is skipped, because the safety pass covers it. How far back TMDB serves the feed is not verified; a refused window is also left to the safety pass.
-- The feed read is marking only. It runs, a bounded number of pages per drainer step, without waiting for the queue to be idle, and is a wake reason when a day is due.
+- The reopening sets `due_since` to now and marks the part row as a refresh in its `film_json`. The mark survives failures and repair states and is removed when the part settles, or when an anchor change or a protection release reopens the part.
+- Every predicate that derives "lacks core" or readiness (drain tiers, addressed and Diary selection, readiness readers) treats a marked `core` row as an already earned terminal core. The Film stays ready and the work is ordinary refresh work.
 
-### 3. The 90-day safety pass
+### 3. What a refresh may overwrite
 
-Due is computed, not stored (observation times written before the mode is `on` count as asked, so such a Film is compared at the latest 90 days after its last release recheck): a Film with a TMDB anchor whose `film_release` row is absent or has `observed_at` older than 90 days. Once a day, with the feed, the oldest such Films, at most 500, get their recheck set to now. Films the lane would skip (removed, identity disagreement) and rows in failure backoff are excluded. The steady load is about 190 a day for all 17,047 Films, and less because changed Films are compared anyway. The daily read scans the catalog once and needs no index.
+- Owner locks, [provenance](0214-film-metadata-per-field-provenance.md) precedence, Russian-first selection, "a blank never clears" and the credit rules of [ADR 0323](0323-tmdb-film-credits-follow-the-source.md) apply unchanged.
+- Existing values are replaced only in provenance mode `enforce`. It is a precondition of flag mode `on`; if the provenance mode is anything else, `on` behaves as `observe`.
+- The owner decided that a Letterboxd runtime stays. The comparator alone does not guarantee it: a confirmed TMDB value outranks an unattributed one and an unconfirmed Letterboxd one. Therefore a refresh-marked `core` part offers no TMDB runtime over a stored runtime that is attributed to Letterboxd, or that is unattributed on a Film with a Letterboxd anchor. A blank runtime is still filled.
 
-TV-anchored Films ([ADR 0328](0328-catalog-enrichment-enriches-an-admitted-tmdb-tv-film.md)) are covered by this pass and by their release rechecks only. `/tv/changes` is not read: the population is small and the feed is dominated by episode edits.
+### 4. Changes feed
 
-### 4. Priority and failures
+- The drainer reads `/movie/changes` one completed UTC day at a time, with explicit start and end dates, and matches each page of ids against trusted TMDB claims by indexed lookup.
+- A matched Film's next recheck is set to now only where `recheck_at` is empty or later than now; the `release` row is created if absent. A row backing off after a failed answer keeps its backoff. Unreleased Films and Watchlist Films get an earlier due time (the start of the day read), so they are rechecked first. Ids outside the catalog are discarded; nothing is admitted from the feed.
+- The cursor (day and page) is the `summary_json` of one `projection_run` row of its own, written under the drainer lease and matched on its previous value. A page's marks are written before the cursor passes it. A failed, unreadable or rate-limited page leaves the cursor; a page still failing after a few separate runs is skipped, counted and left to the safety pass. An empty result is accepted only as a well-formed answer.
+- Missed days are read in order. Days more than 90 days old are skipped. How far back TMDB serves the feed is not verified; a refused day is left to the safety pass.
+- The read only marks. It runs a bounded number of pages per drainer step without waiting for an idle queue. A due feed day is runnable work for the kick, the reconcile and the parked wake, and the parked wake also includes the next `recheck_at`.
 
-- The rechecks stay the drainer's lowest priority, in the existing small batches, ordered by due time, and hold for the EPG publication as now. A reopened part is ordinary refresh work and earns no precedence over Films that lack core or over addressed obligations (ADR 0219, ADR 0281).
-- Lowest priority means a busy queue delays refresh; the cursor and the marks are durable, so nothing is lost. The Russian and TV lanes below wait for the release lane to empty, by an estimated tens of minutes a day. No reserved share is added without observed lag.
-- A transport failure delays due rechecks as the lane does now. A failed answer backs the row off exponentially and changes no Film value. A `not found` answer also reopens the Film's completed TMDB `core` part once, so the existing dead-id handling ([ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md)) and the `not found` stop apply.
+### 5. The safety pass
 
-### 5. Rollout
+Due is computed, not stored: a Film with a TMDB anchor whose `film_release` row is absent, or has `observed_at` older than 90 days for a movie and **7 days for a TV-anchored Film** ([ADR 0328](0328-catalog-enrichment-enriches-an-admitted-tmdb-tv-film.md); `/tv/changes` is not read, being dominated by episode edits, and this population is small). Once a day the oldest such Films, at most 500, are marked under the same rule as the feed. Films the lane would skip (removed, identity disagreement) and rows in failure backoff are excluded. The movie load is about 190 a day at most. The daily read scans the catalog once and needs no index. Observation times written before `on` count as asked.
 
-One flag with `off` (default), `observe` and `on`. `off`: no feed read, no safety pass, the lane behaves as today. `observe`: feed, pass and comparison run and are counted; no part is reopened. `on`: parts are reopened. Merge and deploy are inert; each change of mode is a separate owner operation.
+### 6. Priority, load and failures
+
+- The rechecks stay the drainer's lowest priority, in the existing small batches, ordered by due time, and hold for the EPG publication. A reopened part earns no precedence over Films that lack core or over addressed obligations.
+- The drainer reports the age of the oldest due recheck and the feed cursor's lag, so delay by a busy queue is visible. No reserved share is added without observed lag. The Russian and TV lanes wait for this lane, by an estimated tens of minutes a day.
+- Reopenings are capped per day (provisional value 1,000, to protect the first cycle and a projection change). At the cap the lane stops until the next day and its due rows stay due.
+- An upstream cooldown or `429` defers all due rechecks, as the lane does now. Any other transport outcome (a timeout, a network error, a `5xx`) defers only its own row and ends the lane for that step.
+- A failed answer backs the row off exponentially and changes no Film value. The first `not found` for an anchor also reopens the Film's completed TMDB `core` part, so the dead-id handling ([ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md)) and the `not found` stop apply; the core row's `film_json` records that anchor so it is not repeated, until a successful answer clears it.
+
+### 7. Rollout
+
+One flag with `off` (default), `observe` and `on`. Merge and deploy are inert; each change of mode is a separate owner operation.
+
+- `off`: no feed read, no safety pass, the lane behaves as today.
+- `observe`: a separate observation cursor reads the feed, and a bounded sample of matched Films is fetched and compared. It writes only its cursor and counts: no marks, release facts, observation times or digests. The lane behaves as today.
+- `on`: the feed cursor of `on` starts at the first day `observe` read (or the day of activation), so nothing seen while observing is consumed unacted.
 
 ## Estimate (not measured in production)
 
-- TMDB requests a day: some tens of feed pages; about 2,200 rechecks (2,000 changed and up to 190 from the pass); about 650 producer fetches. At roughly a second each this is below an hour of drainer time.
-- D1 a day: an unchanged recheck writes the release fact and its state row, about 15,000 written rows in all with indexes; a changed Film adds its parts' writes, by estimate 50 to 100 rows, 30,000 to 65,000 in all. Reads are in the hundreds of thousands, including one catalog scan. Both are far inside the Workers Paid allowances.
-- The first cycle can reopen many more than 650: parts without a stored version, or with one from an older projection, differ once. `observe` measures this before `on`.
+- TMDB requests a day: some tens of feed pages; about 2,000 rechecks of changed Films, up to about 190 from the pass plus the TV Films every 7 days; about 650 producer fetches. At roughly a second each this is below an hour of drainer time.
+- D1 a day: an unchanged recheck writes the release fact and its state row, about 15,000 written rows in all with indexes; a changed Film adds its parts' writes, by estimate 50 to 100 rows. Reads are in the hundreds of thousands, including one catalog scan. Both are far inside the Workers Paid allowances.
+- The first cycle can reopen many more than 650: parts without a stored version, or with one from an older projection, differ once. The daily cap bounds it; `observe` estimates it before `on`.
 
 ## Alternatives considered
 
@@ -71,14 +88,16 @@ One flag with `off` (default), `observe` and `on`. `off`: no feed read, no safet
 
 ## Consequences
 
-- A TMDB change normally reaches the Film page within about two days; without a feed entry, within 90 days.
-- Not covered: Person names and portraits ([ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md)); IMDb, Wikidata and Letterboxd changes; a change only of original or alternative titles, which arrive when the `core` part is reopened for another reason.
+- A TMDB change normally reaches a Film page within about two days; without a feed entry, within 90 days (7 for a TV Film).
+- A later change of the version projection makes every Film differ once: parts are refetched over up to 90 days, at the daily cap.
+- The full detail of a very large Film may exceed the response size limit; the recheck then fails and backs off, as the producer's own fetch would.
+- Not covered: Person names and portraits ([ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md)); IMDb, Wikidata and Letterboxd changes.
 - The Russian recheck stays, since Wikidata has no place in this feed.
-- Retired once `on` is accepted: the release-only TMDB request and its parser path; the rule that a confirmed release is never asked again; the absence of any time-based refresh. The release cadences stay as the faster schedule for unreleased Films. The exit condition of the old path is the removal of `off` and `observe` after acceptance.
+- Retired once `on` is accepted: the release-only TMDB request and its parser path; the rule that a confirmed release is never asked again; the absence of any time-based refresh. The release cadences stay as the faster schedule for unreleased Films. The old path exits when `off` and `observe` are removed after acceptance.
 
 ## Recovery and migration boundary
 
-No migration and no new table: the cursor is a row of `projection_run`, marks are `recheck_at`, versions are `source_version`, observation time is `film_release.observed_at`. Setting the flag `off` stops feed reads, marking and reopening; already reopened parts finish as ordinary work. After a code rollback the marked rows are ordinary release rechecks and the cursor row is unread. Values already replaced are not restored by a rollback; their history stays in provenance. This record authorizes no production operation or flag change.
+No migration and no new table: the cursors are rows of `projection_run`, marks are `recheck_at`, versions are `source_version`, the refresh mark and the two small digests are keys of the part row's `film_json`, observation time is `film_release.observed_at`. Setting the flag `off` stops feed reads, marking and reopening; already reopened parts finish as ordinary work. After a code rollback the marked rows are ordinary release rechecks and the cursor rows are unread; a reopened core still due would read as lacking core under old code until it settles. Values already replaced are not restored by a rollback; their history stays in provenance. This record authorizes no production operation or flag change.
 
 ## Amendments to earlier records
 
@@ -86,7 +105,7 @@ Upon acceptance:
 
 | Record | Change |
 | --- | --- |
-| [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) | Its rule of no time-based upstream refresh no longer holds for TMDB data of a Film. The lane of this record is the refresh that its AIR-822 amendment (PR 2678) leaves to separate work. A comparison made by the drainer itself reopens parts without an inbox signal |
+| [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) | Its rule of no time-based upstream refresh no longer holds for TMDB data of a Film. The lane of this record is the refresh that its AIR-822 amendment (PR 2678) leaves to separate work. A comparison made by the drainer itself reopens parts without an inbox signal. Decisions 5 and 7 (readiness and "lacks core"): a refresh reopening counts as an earned core, also for ADR 0281 |
 | [ADR 0214](0214-film-metadata-per-field-provenance.md) | Decision 10: a changed TMDB version found by this recheck is a refresh trigger. Comparator and locks are unchanged |
 | [ADR 0321](0321-collections-are-derived-from-provenance-and-exclusions.md) | Decision 5: the release recheck reads the full detail and also compares part versions; a confirmed release is asked again by the feed or the 90-day pass |
 
