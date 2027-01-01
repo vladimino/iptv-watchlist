@@ -3230,6 +3230,9 @@ export const FILES={
  "film-prediction-runtime-e2e-lib.mjs": {
   "suite": "core"
  },
+ "prediction-runner-api-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runtime-consumers-lib.mjs": {
   "suite": "core"
  },
@@ -3591,9 +3594,6 @@ export const FILES={
  "prediction-aux-retirement.mjs": {
   "suite": "core"
  },
- "prediction-aux-bench-lib.mjs": {
-  "suite": "core"
- },
  "r2-fake-bucket-lib.mjs": {
   "suite": "support",
   "note": "Fake S3-compatible R2 bucket over loopback HTTP (paged listing, conditional HEAD and GET, signature check, write refusal) shared by tests/r2-snapshot-export.mjs, tests/r2-snapshot-export-scoped.mjs and tests/prediction-aux-export-convert.mjs. Executing this file runs no check."
@@ -3845,11 +3845,6 @@ export const FILES={
  },
  "prediction-task-id-lib.mjs": {
   "suite": "core"
- },
- "prediction-batch-validate.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Verdicts and the request-size cap stay in core. The p95 of 200 calls is scenario prediction-batch-validate-p95."
  },
  "prediction-compatibility.mjs": {
   "suite": "core"
@@ -4141,24 +4136,6 @@ export const FILES={
   "suite": "split",
   "kind": "performance",
   "note": "Partition, timeout, exit, cleanup and the one-byte-past capture report stay in core. The chunking sweep, the 7 MB report and the eight-file concurrency run are nightly."
- },
- "scheduled-task-s8-taskid-candidates.mjs": {
-  "suite": "core",
-  "note": "Offline exact candidate prompt integrity: S7 and S10 source and S8 SHA-256, fixed task ownership, and a three-occurrence manifestSize change from either baseline. No runtime, throughput or latency measurement."
- },
- "scheduled-task-s10-taskid-candidates.mjs": {
-  "suite": "core",
-  "note": "Offline exact candidate prompt integrity: S7 source and S10 SHA-256, fixed task ownership, and a three-occurrence S7-to-S10 change. No runtime, throughput or latency measurement."
- },
- "scheduled-task-air-588-envelope-candidates.mjs": {
-  "suite": "core"
- },
- "scheduled-task-s7-taskid-candidates.mjs": {
-  "suite": "core",
-  "note": "Offline exact candidate prompt integrity: SHA-256, fixed task ownership, and a three-occurrence S5-to-S7 change. No runtime, throughput or latency measurement."
- },
- "scheduled-task-prompt-v2.mjs": {
-  "suite": "core"
  },
  "scheduled-task-timing.mjs": {
   "suite": "core"

@@ -1,5 +1,7 @@
 # Prediction incident response and controlled diagnostics
 
+> **MCP runner tools removed (AIR-1235).** `prediction_batch_*`, `prediction_heartbeat` and `prediction_complete` are no longer MCP tools ([MCP](../reference/api/mcp.md#batch-runner-tools-removed-air-1235)). Where this page names one, it records the retired Task path; the Worker executor calls the matching `/api/enrichment/*` routes in-process.
+
 Use this runbook when the Predictions pipeline stops making durable progress, repeatedly loses an owned run, or Scheduled Tasks report completion without performing their required work. For isolated retryable film failures, ordinary backoff or a genuinely empty queue, use [normal prediction operations](prediction-operations.md) instead.
 
 **Operator entry point:** "Follow the prediction incident runbook" means execute the read-only triage below, maintain the active incident card, propose the smallest discriminating next experiment and report its outcome. It does not grant permission to create, run, edit, pause or resume a Task, execute a model producer, reset a lease or mutate production. Read [authorization and escalation](../process/authorization-and-escalation.md), [MCP safe probes](mcp-connectivity.md), the [runner contract](../reference/api/prediction-runner.md), [Scheduled Tasks](../reference/scheduled-tasks.md) and the live incident card. Use the current deployed contract and saved prompts, not the configuration in historical evidence.

@@ -8,10 +8,9 @@ A per-film diagnostic artifact for later analysis of the Taste Profile and of Pr
 
 ## Where it travels (v2 only)
 
-An optional `assessment` object on an item of `prediction_batch_submit` (a sibling of `prediction`, **not** inside it), validated identically in `prediction_batch_validate` and the `dryRun: true` submit. Nothing else accepts it:
+An optional `assessment` object on an item of the batch submit (a sibling of `prediction`, **not** inside it), validated identically in the `dryRun: true` submit. Nothing else accepts it:
 
 - The retired v5 single-film tools `prediction_validate` and `prediction_submit` ([ADR 0167](../../adr/0167-retire-prediction-runner-v5.md)) never took an assessment; no remaining path accepts one outside the batch tools.
-- `prediction_batch_validate` states in its description and answer that its assessment verdict applies to the v2 submit only; the answer carries `assessment {checked, issues}` per item beside `fingerprint` and `prediction`.
 
 ```
 {filmId, fingerprint?, prediction, assessment?}      // or {filmId, failure:{kind}}
@@ -70,7 +69,7 @@ enrichment/films/<filmId>/predictions/assessments/<predictionSha256>.json      (
 
 ## Dry run, preflight and the published contract
 
-`dryRun: true` validates the assessment and reports `assessment: would_write` without any write, lease, run, queue or storage effect; its zero-write isolation test covers the new field. `prediction_batch_validate` takes the same optional `assessment` and reports `assessment.*` issues beside `fingerprint` and `prediction`; the 56 KiB request bound includes it. `enrichment_schema` publishes `contract.assessment` (version, bounds, serialized cap, `required: false`). `PREDICTION_PROMPT_VERSION`, the fingerprint versions and freshness are unchanged.
+`dryRun: true` validates the assessment and reports `assessment: would_write` without any write, lease, run, queue or storage effect; its zero-write isolation test covers the new field. The removed `prediction_batch_validate` took the same optional `assessment` and reports `assessment.*` issues beside `fingerprint` and `prediction`; the 56 KiB request bound includes it. `enrichment_schema` publishes `contract.assessment` (version, bounds, serialized cap, `required: false`). `PREDICTION_PROMPT_VERSION`, the fingerprint versions and freshness are unchanged.
 
 ## Exposure and privacy
 
@@ -87,7 +86,7 @@ Optional at first. A version without an assessment object is "no assessment", ne
 ## Implemented behavior (as delivered)
 
 - **Validator** `assessmentIssues(assessment, metadata)` in `src/enrichment.js`; the contract is published as `contract.assessment` and `unknown_field` joins `contract.issueCodes`. The cap is checked first and alone (`assessment too_large`). Paths: `assessment.<field>`, `assessment.sources.access`, `assessment.research.status`, `assessment.research.attempts[.ref|.outcome|.note]`, `assessment.conflicts.positions[.source|.author|.stance]`, `assessment.model.<field>`; list items are reported at the list, not by index. Codes used beyond the table: an `access` on a non-`web_research` source is `invalid_enum`; a duplicated `(kind, ref)` source or a repeated conflict position source whose authors are not distinct is `invalid_ref` (a repeated source without an `author` on every such position is `assessment.conflicts.positions.author required`); a conflict position index that is not an integer is `invalid_type` and one outside `sources` is `out_of_range`; `attempted_found` without a `web_research` source is `assessment.sources too_few`, and any other status with one is `assessment.research.status invalid_enum`; `not_attempted` with attempts is `assessment.research.attempts too_many`. A `metadata:*` source ref must name a token the film's metadata really holds (the same rule as fingerprint evidence).
-- **Where checked.** `prediction_batch_validate` (per item `assessment {checked, issues}`, part of `valid`), the dry-run submit (stage `assessment_schema`, status `would_write`, `not_sent` or `not_applicable`, zero writes) and the real submit (an invalid assessment fails only its film as `validation_failure` with stage `assessment_schema`, retryable by the existing policy, nothing stored for it). The batch route answers `400` with `unknown_field` for any undeclared item key.
+- **Where checked.** the dry-run submit (stage `assessment_schema`, status `would_write`, `not_sent` or `not_applicable`, zero writes) and the real submit (an invalid assessment fails only its film as `validation_failure` with stage `assessment_schema`, retryable by the existing policy, nothing stored for it). The batch route answers `400` with `unknown_field` for any undeclared item key.
 - **Object.** `writePredictionAssessment`: create-only `put` with `onlyIf etagDoesNotMatch '*'`; on a collision the existing object is read and accepted as `present` only when its `confirmed.assessmentSha256` and `predictionSha256` equal the request's, otherwise the film is `conflict` and nothing is overwritten. A concurrent writer of the same body therefore ends `written` for one and `present` for the other.
 - **Crash window.** When the commit exists but the run record lost the result, the replay recomputes the digest (with `assessmentSha256`), writes a missing object (`written`) or confirms an existing one (`present`) and settles the film as before.
 - **Not added (by design).** `prediction_film_diagnostics` and the other MCP reads were **not** extended: no read path to the object exists beyond the controlled read-only R2 snapshot export, whose full-bucket listing and verified manifest already include the new prefix (no code change, no new endpoint). No D1 index, backfill, retention timer or `required: true`.

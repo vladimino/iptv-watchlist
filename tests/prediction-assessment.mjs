@@ -1,14 +1,11 @@
-// ADR 0132: the optional v2 assessment. Closed-key validation with every issue code, the preflight and the published contract. Synthetic data only; no model, network or production.
+// ADR 0132: the optional v2 assessment. Closed-key validation with every issue code (the Worker's pure validators, the ones the submit runs) and the published contract. Synthetic data only; no model, network or production.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
-import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 
 const w=await flowWorld({films:6});
 sql(w.file,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.synopsis','A crew plans a robbery and a detective closes in.','$.genres',json('[\"Crime\",\"Thriller\"]'),'$.runtime',120,'$.directors',json('[\"A Director\"]'),'$.actors',json('[\"An Actor\"]'))");
-vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
-const call=async(name,args)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;const r=await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx);const res=r.result;return {isError:!!res.isError,data:res.structuredContent||null,text:res.content?.[0]?.text||''};};
 const metadata={synopsis:'A crew plans a robbery and a detective closes in.',genres:['Crime'],runtime:120,directors:['A Director']};
 const SECRET='SYNTHETIC-ASSESSMENT-TEXT';
 const base=()=>({assessmentVersion:1,ratingBasis:SECRET+' premise and payoff',probability4PlusBasis:'Good fit, uncertain payoff',
@@ -16,17 +13,15 @@ const base=()=>({assessmentVersion:1,ratingBasis:SECRET+' premise and payoff',pr
  research:{status:'attempted_found',attempts:[{outcome:'blocked',ref:'https://example.com/blocked',note:'paywall'}]},
  sources:[{kind:'metadata',ref:'metadata:synopsis',usedFor:'premise'},{kind:'web_research',ref:'https://example.com/review',usedFor:'reception',access:'full_text'},{kind:'web_research',ref:'https://example.org/other',usedFor:'reception',access:'search_snippet'}],
  conflicts:[{topic:'Ending',positions:[{source:1,stance:'earned'},{source:2,stance:'weak'}],handling:'kept_unresolved'}],model:{status:'reported',id:'synthetic-model',version:'1'}});
-const verdict=async(a,pred)=>{const r=await call('prediction_batch_validate',{items:[{filmId:'f1',prediction:pred||w.prediction,assessment:a,metadata}]});assert.equal(r.isError,false,r.text.slice(0,200));return r.data.results[0];};
+const verdict=async(a,pred)=>{w.ctx.__v={a,metadata,prediction:pred||w.prediction};const out=JSON.parse(vm.runInContext('JSON.stringify({assessment:assessmentIssues(__v.a,__v.metadata),prediction:predictionIssues(__v.prediction)})',w.ctx));
+ return {assessment:{checked:true,issues:out.assessment},prediction:{checked:true,issues:out.prediction},valid:!out.assessment.length&&!out.prediction.length};};
 const issues=async a=>(await verdict(a)).assessment.issues.map(x=>x.path+' '+x.code);
 const same=(a,b)=>assert.equal(JSON.stringify(a),JSON.stringify(b));
 const mutate=fn=>{const a=base();fn(a);return a;};
 
-// 1. A valid assessment passes; an absent one is not checked; the retired prediction_validate is an unknown tool (ADR 0167).
+// 1. A valid assessment passes.
 {
  const ok=await verdict(base());assert.equal(ok.valid,true,JSON.stringify(ok.assessment));same(ok.assessment,{checked:true,issues:[]});
- const none=await call('prediction_batch_validate',{items:[{filmId:'f1',prediction:w.prediction}]});same(none.data.results[0].assessment,{checked:false,issues:[]});assert.equal(none.data.results[0].valid,true);
- w.ctx.__a={name:'prediction_validate',args:{prediction:w.prediction,assessment:base()}};w.ctx.__env=w.env;
- const single=await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx);assert.equal(single.error,'Unknown tool','prediction_validate is retired');
 }
 // 2. Every rule and issue code, at its path, without echoing a value.
 {
@@ -90,26 +85,11 @@ const mutate=fn=>{const a=base();fn(a);return a;};
  const bad=await verdict(mutate(a=>{a.extra=1;}));assert.equal(bad.valid,false);same(bad.prediction,{checked:true,issues:[]});
 }
 
-// 9. The published contract: enrichment_schema carries contract.assessment; the retired v5 submit route and tool are gone (ADR 0167).
+// 9. The published contract: the schema document carries contract.assessment.
 {
- const schema=await call('enrichment_schema',{});const a=schema.data?.contract?.assessment||JSON.parse(schema.text).contract.assessment;
+ const contract=JSON.parse(vm.runInContext('JSON.stringify(enrichmentSchemaDocument().contract)',w.ctx)),a=contract.assessment;
  assert.equal(a.version,1);assert.equal(a.required,false);assert.equal(a.maxSerializedBytes,3000);assert.ok(a.consistency.includes('attempted_found'));
- assert.ok((schema.data?.contract||JSON.parse(schema.text).contract).issueCodes.includes('unknown_field'));
- w.ctx.__a={name:'prediction_submit',args:{runId:'none',items:[]}};w.ctx.__env=w.env;
- assert.equal((await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).error,'Unknown tool');
-}
-// 10. The group limit: ten films with a full-size assessment exceed the 56 KiB request bound and are refused whole with nothing checked; the same films in two groups of five pass. Generation size and call size are independent.
-{
- const LIMIT=56*1024,enc=x=>new TextEncoder().encode(JSON.stringify(x)).length;
- const full=()=>({assessmentVersion:1,ratingBasis:'r'.repeat(700),probability4PlusBasis:'p'.repeat(400),tasteSignals:Array.from({length:5},(_,i)=>({direction:'supports',signal:'s'.repeat(215)+i})),risks:[{risk:'k'.repeat(100),severity:'low'}],uncertainties:['u'.repeat(100)],research:{status:'not_attempted'},sources:[{kind:'model_knowledge',ref:'model_knowledge',usedFor:'u'.repeat(60)}],conflicts:[],model:{status:'reported',id:'synthetic-model'}});
- const bytes=enc(full());assert.ok(bytes<=3000&&bytes>2900,'the test assessment is near the cap: '+bytes);
- const fat=()=>({...w.fingerprint,strengths:Array.from({length:6},(_,i)=>'a'.repeat(400)+i),risks:Array.from({length:6},(_,i)=>'b'.repeat(400)+i)});
- const items=n=>Array.from({length:n},(_,i)=>({filmId:'g'+i,fingerprint:fat(),prediction:w.prediction,assessment:full()}));
- const ten=items(10),tenBytes=enc({items:ten});assert.ok(tenBytes>LIMIT,'ten films with assessments are over the bound: '+tenBytes);
- const refused=await call('prediction_batch_validate',{items:ten});assert.equal(refused.isError,true);assert.ok(/byte limit/.test(refused.text));
- const five=items(5),fiveBytes=enc({items:five});assert.ok(fiveBytes<LIMIT,'five fit: '+fiveBytes);
- const ok=await call('prediction_batch_validate',{items:five});assert.equal(ok.isError,false,ok.text.slice(0,200));assert.equal(ok.data.counts.valid,5);
- console.log('group bounds: assessment '+bytes+' B, ten films '+tenBytes+' B (refused), five films '+fiveBytes+' B (accepted)');
+ assert.ok(contract.issueCodes.includes('unknown_field'));
 }
 
-console.log('prediction-assessment: closed validation with every code, the published contract and the group bound passed (dry run and submit: tests/film-prediction-runtime-e2e-lib.mjs)');
+console.log('prediction-assessment: closed validation with every code and the published contract passed (dry run and submit: tests/film-prediction-runtime-e2e-lib.mjs)');

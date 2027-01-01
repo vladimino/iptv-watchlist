@@ -1,5 +1,7 @@
 # Predictions cutover closure (ADR 0245, P18 contract; executed by P11)
 
+> **MCP runner tools removed (AIR-1235).** `prediction_batch_*`, `prediction_heartbeat` and `prediction_complete` are no longer MCP tools ([MCP](../reference/api/mcp.md#batch-runner-tools-removed-air-1235)). Where this page names one, it records the retired Task path; the Worker executor calls the matching `/api/enrichment/*` routes in-process. The procedure on this page can no longer be run through MCP.
+
 > **Historical and non-executable (AIR-892). The cutover to `film_id` has happened and the closure operator, the parity tools and the shadow operator named here were removed. Do not run any command on this page.**
 
 Executing any step is an L3 operation under the owner-approved P11 plan; this page authorizes none. The operator needs the relational schema, the writer integration, the enabled journal and the serving marker ([migration-control contract](../reference/data/prediction-migration-control-contract.md), [shadow backfill reference](../reference/data/prediction-shadow-backfill.md)); whether each is in place is read live, never taken from this page. The scan-based `catchUp` in [change capture](../reference/data/prediction-change-capture.md) is **historical only**.

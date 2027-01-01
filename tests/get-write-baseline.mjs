@@ -58,7 +58,6 @@ export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people',
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
- prediction_batch_validate:{arguments:{items:[{filmId:'w1',prediction:{}}]}},prediction_batch_manifest:{arguments:{runId:'w1'}},
 };
 // Arguments of the /mcp/site and /mcp/ops read tools that need them, keyed "<path> <tool>".
 export const MCP_PUBLICATION_ARGUMENTS={
@@ -71,7 +70,7 @@ export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };
-export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete'];
+export const MCP_WRITE_TOOLS=[];
 
 // ---- baseline ----
 // Every entry is an effect a read has today. After AIR-413 to AIR-416 no read writes storage: the only entry left is the registered outbound read. `effects` is the exact ordered effect list per scenario

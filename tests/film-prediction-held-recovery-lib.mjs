@@ -67,8 +67,6 @@ export async function heldRecovery({file,profileHash}){
    assert.equal(versions(copy),before+3,'the direct commit and the two held results');
    for(const film of [valid1,valid2])assert.equal(versions(copy,canonical(film.filmId)),1);
    assert.equal(stageRows(copy).length,0);
-   const holding=await step('manifest_hold','prediction_batch_manifest',{runId:run2,taskId:'task15',part:'hold'});
-   assert.deepEqual(holding.data.filmIds,[],holding.text);
    const wrongEpoch=await step('wrong_epoch','prediction_batch_submit',{runId:run2,epoch:epoch1,taskId:'task15',useHeld:true});
    assert.equal(wrongEpoch.isError,true,wrongEpoch.text);
    const used=await step('use_held','prediction_batch_submit',{runId:run2,epoch:epoch2,taskId:'task15',useHeld:true});

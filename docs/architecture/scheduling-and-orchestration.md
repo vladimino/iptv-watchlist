@@ -55,52 +55,13 @@ Prediction selection does not wait for the EPG Workflow to finish a seal: an uns
 
 The producer of personal predictions is the [Worker executor](#worker-prediction-executor-continuous-work-adr-0318-disabled) while `PREDICTION_EXECUTOR` is `on`. The external batch v2 Scheduled Tasks described in the next sections are retired and switched off; those sections and their diagram are a historical record. Batch v2 is the only prediction protocol, and the one-film v5 path (`prediction_start`, `prediction_next`, `prediction_validate`, `prediction_submit`) is retired ([ADR 0167](../adr/0167-retire-prediction-runner-v5.md)). Read any Task state from the live registry; the dated readback is in the [Scheduled Tasks reference](../reference/scheduled-tasks.md).
 
-The runner reads and writes predictions in D1 by `film.id` and writes no R2 body ([pipeline](prediction-pipeline.md)); it serves only the `d1` and `film_id` markers, and no rollback to `r2` exists ([ADR 0078](../adr/0078-d1-authoritative-prediction-domain.md)). A new `fingerprint_and_prediction` item carries `fingerprint.evidence` under fingerprint schema 2 ([ADR 0324](../adr/0324-fingerprint-schema-2-adds-three-plot-mechanics.md)), and the film's metadata is passed to `prediction_batch_validate` when an item cites a metadata token.
+The runner reads and writes predictions in D1 by `film.id` and writes no R2 body ([pipeline](prediction-pipeline.md)); it serves only the `d1` and `film_id` markers, and no rollback to `r2` exists ([ADR 0078](../adr/0078-d1-authoritative-prediction-domain.md)). A new `fingerprint_and_prediction` item carries `fingerprint.evidence` under fingerprint schema 2 ([ADR 0324](../adr/0324-fingerprint-schema-2-adds-three-plot-mechanics.md)).
 
 ### Four independent hourly Predictions v2 Tasks
 
 **Deferred start retired ([ADR 0193](../adr/0193-deferred-batch-start-with-server-issued-key.md), AIR-835 / P14).** [ADR 0195](../adr/0195-scheduled-task-id-as-run-owner-label.md) (Accepted) is the protocol of the four Tasks and is unchanged. The deferred start (issued key, receipt, Workflow preparation) was removed in runtime after the live registry read of 6 December 2026 found no Task using it ([evidence](../evidence/prediction/air-835-deferred-start-caller-trace-2026-12-05.md); the registry slice was not proven globally complete). The historical prompt delta is [a reference note](../reference/scheduled-task-prompts/hourly-predictions-batch-v2-deferred-start-delta.md).
 
-**Historical.** This section and its diagram record the four hourly Tasks as they ran; the Tasks are switched off and the stored queue they used is retired. Four batch v2 Tasks were enabled following the owner's separate GOs for the scale-out, and a fifth registry entry stayed disabled. The live registry, not this page, is the authority for their state. Nothing here creates, edits, enables or runs a Task ([authorization](../process/authorization-and-escalation.md#chatgpt-scheduled-task-authorization)). The contract is [ADR 0122](../adr/0122-prediction-batch-runner-v2-dual-protocol.md), [ADR 0136](../adr/0136-prediction-batch-manifest-size-and-spent-complete.md) and [ADR 0167](../adr/0167-retire-prediction-runner-v5.md).
-
-Four hourly Tasks, nominally offset by 15 minutes, each one a bounded invocation: A `:00`, B `:15`, C `:30`, D `:45` (Europe/Madrid). These are four independent hourly recurrences, not one 15-minute recurrence; scheduler drift can still produce overlaps. The Tasks share no memory and no orchestration; the only coordination is the one D1 queue and the one runner lease. The lease lives 12 minutes after its last write (since the [AIR-588](https://trello.com/c/vyxbU1l0) containment of 24 November 2026; 15 minutes before): a run that stops renewing within about the first 3 minutes of its slot frees the runner before the next quarter-hour slot, while a run that is still renewing keeps it, and that slot answers `already_running` as before. A fifth registry entry at `:48` is disabled. [Scheduled Tasks reference](../reference/scheduled-tasks.md#predictions-v2-four-active-hourly-tasks-00153045).
-
-```mermaid
-sequenceDiagram
-    participant Sched as ChatGPT Scheduler, Tasks A to D
-    participant Task as One v2 Task invocation
-    participant MCP as Worker MCP
-    participant D1 as D1 queue and lease
-    Sched->>Task: Nominal slot, may be early or late
-    Task->>MCP: prediction_batch_start with manifestSize 5
-    MCP->>D1: Acquire the one runner lease or read the holder
-    alt Another run holds the lease
-        MCP-->>Task: already_running
-        Note over Task: No adoption, no complete, the slot is lost
-    else Nothing eligible or blocked
-        MCP-->>Task: noop or blocked, no run and no Event
-    else Run created
-        MCP->>D1: Drain transferable stage onto this run when present
-        MCP-->>Task: Manifest of up to 5 new films, runId, epoch, drained counts
-        loop Until every selected film is settled
-            Task->>Task: Research and predict one film into the buffer
-            opt Buffer holds 5 items, next item would pass 56 KiB, or end of manifest
-                Task->>MCP: prediction_batch_validate, prediction_batch_hold, then prediction_batch_submit
-                MCP->>D1: Commit per film, settle queue, renew lease
-                MCP-->>Task: Per-film results, replay same body after a lost answer
-            end
-        end
-        alt All selected films settled
-            Task->>MCP: prediction_complete with reason manifest_spent
-            MCP->>D1: Normal complete Event once, release lease
-        else Unsettled films, deferred_budget, profile or contract drift, or lease lost
-            Note over Task,MCP: Existing fail-closed semantics, no manifest_spent, lease expires or systemic stop
-        end
-    end
-    Note over Sched,D1: Overlap gives already_running for the later Task, retries stay in the queue, no manual make-up
-```
-
-Boundaries (historical): the legacy v5 Task cannot run because its tools are retired; the Worker never reads the Task registry; `IPTV Scheduled Task Drift` was not edited. A fifth Task with 12-minute spacing was tried on 20 November 2026 and withdrawn by the owner the same evening; it is recorded in the [early-stop evidence](../evidence/prediction/air-544-five-task-early-stop-2026-11-20.md), with no throughput or research-quality acceptance claimed and no automatic rollback installed. The earlier four-Task rollout ran as one one-off canary Task, then `:00`, then `:15/:30/:45`, each a separate owner GO ([historical runbook](../runbooks/prediction-operations.md#planned-rollout-of-four-hourly-v2-tasks-air-451)).
+**Historical, removed.** The four hourly batch v2 Tasks are retired ([ADR 0318](../adr/0318-the-worker-computes-predictions-on-workers-ai.md)) and the MCP tools they called are removed (AIR-1235), so this path cannot run and its flow is no longer drawn. Their recorded configuration is in the [Scheduled Tasks reference](../reference/scheduled-tasks.md#predictions-v2-four-active-hourly-tasks-00153045); the contracts they followed are [ADR 0122](../adr/0122-prediction-batch-runner-v2-dual-protocol.md), [ADR 0136](../adr/0136-prediction-batch-manifest-size-and-spent-complete.md) and [ADR 0167](../adr/0167-retire-prediction-runner-v5.md).
 
 ### Read-only Scheduled Task registry drift
 

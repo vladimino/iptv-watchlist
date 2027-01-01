@@ -148,7 +148,6 @@ export const WEIGHTS={
  'fingerprint-source-derivation.mjs':3,
  'owner-review-d1.mjs':3,
  'published-epg.mjs':3,
- 'scheduled-task-prompt-v2.mjs':3,
  'canonical-catalog-reader.mjs':2,
  'canonical-catalog-titles.mjs':2,
  'canonical-epg-producer.mjs':2,

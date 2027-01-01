@@ -1,5 +1,7 @@
 # Prediction schedule and run diagnostics
 
+> **MCP runner tools removed (AIR-1235).** `prediction_batch_*`, `prediction_heartbeat` and `prediction_complete` are no longer MCP tools ([MCP](../reference/api/mcp.md#batch-runner-tools-removed-air-1235)). Where this page names one, it records the retired Task path; the Worker executor calls the matching `/api/enrichment/*` routes in-process.
+
 > **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
 
 > **Operator procedure:** safe verified status and queue diagnostics are standing-authorized L0 under [authorization policy](../process/authorization-and-escalation.md). Do not launch extra production predictions, clear/reset leases or edit Scheduled Tasks without the appropriate existing L2 execution contract or owner-approved L3 plan. This document grants no new automatic model runs.
