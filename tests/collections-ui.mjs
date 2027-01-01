@@ -186,3 +186,20 @@ assert.doesNotMatch(fs.readFileSync(new URL('../public/guide-page.js',import.met
 }
 assert.match(app,/facetChip\(item,selected\.has\(item\.value\),dimension,kind!=='lists'\)/,'no check mark on a list chip');
 console.log('collections-ui: ok');
+
+// ---- the Film page header (AIR-1263): no row of the header may keep a browser margin or take a gap while empty ----
+{
+ const read=name=>fs.readFileSync(new URL('../public/'+name,import.meta.url),'utf8');
+ const html=read('index.html'),css=read('styles.css').replace(/\/\*[\s\S]*?\*\//g,'');
+ const hero=html.slice(html.indexOf('<div class="film-hero-copy">'),html.indexOf('<div class="film-columns">'));
+ const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([,selectors,body])=>({selectors:selectors.split(',').map(s=>s.trim()),body}));
+ const has=(selector,declaration)=>rules.some(rule=>rule.selectors.includes(selector)&&rule.body.split(';').includes(declaration));
+ for(const parent of ['.film-hero-copy','.film-facts-line']){
+  assert.ok(has(parent+'>*','margin-block:0'),parent+': every child loses its vertical margins');
+  assert.ok(has(parent+'>:empty','display:none'),parent+': an empty child takes no place');
+ }
+ // No later id rule may give a header row its own vertical margin back.
+ const ids=[...hero.matchAll(/id="(film-[\w-]+)"/g)].map(match=>match[1]);
+ assert.ok(ids.includes('film-screen-other')&&ids.includes('film-screen-lists'));
+ for(const rule of rules)if(rule.selectors.some(selector=>ids.some(id=>new RegExp('^#'+id+'(:[\\w-]+)?$').test(selector))))assert.doesNotMatch(rule.body,/(^|;)margin(-top|-bottom|-block)?:/,rule.selectors.join(','));
+}

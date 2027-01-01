@@ -120,7 +120,11 @@ main[data-status-footer]>.status-footer,.admin-shell>.status-footer{margin-top:3
 .return-home[hidden]{display:none}
 @media(max-width:760px){.return-home{margin-bottom:14px}}
 .film-hero{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px;align-items:start;margin-top:18px}
-.film-hero-copy{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.film-hero-copy{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+/* One rhythm in the header: the gap alone spaces the rows, and an empty row takes none. */
+.film-hero-copy>*,.film-facts-line>*,.film-screen .film-title-row h1{margin-block:0}
+.film-hero-copy>:empty,.film-facts-line>:empty{display:none}
+.film-hero-copy>p,.film-facts-line>p{margin-inline:0;overflow-wrap:anywhere}
 .film-title-row{position:relative;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;width:100%}
 .film-title-row h1{min-width:0}
 .film-hero-actions{display:flex;flex:none;align-items:center;gap:8px}
@@ -130,8 +134,8 @@ main[data-status-footer]>.status-footer,.admin-shell>.status-footer{margin-top:3
 .film-screen .started-button.icon-action[aria-disabled=true]{opacity:.45;border-style:dashed;cursor:not-allowed}
 .icon-action:focus-visible,.film-link:focus-visible,.film-trait:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 .film-screen .letterboxd-link{width:40px;height:28px;margin:0;align-self:center}
-.film-facts-line{display:flex;flex-wrap:wrap;color:var(--muted);margin-left:-18px;clip-path:inset(0 0 0 18px)}
-.film-facts-line:empty{display:none}
+.film-facts-line{display:flex;flex-wrap:wrap;align-items:baseline;color:var(--muted);margin-left:-18px;clip-path:inset(0 0 0 18px)}
+.film-facts-line:not(:has(>:not(:empty))){display:none}
 /* Every fact carries its separator on the left; the one that starts a line falls into the clipped strip, so a wrap leaves no stray dot. */
 .film-facts-line>p:not(:empty){position:relative;padding-left:18px}
 .film-facts-line>p:not(:empty)::before{content:"·";position:absolute;left:6px}
@@ -222,14 +226,12 @@ main[data-status-footer]>.status-footer,.admin-shell>.status-footer{margin-top:3
 .film-screen h1{margin:0 0 6px;font-size:34px;line-height:1.12;letter-spacing:-.8px;overflow-wrap:anywhere}
 .film-page-poster{display:block;width:180px;height:270px;object-fit:cover;border-radius:12px;background:#2c342b}
 .film-page-poster.no-poster{display:grid;place-items:center;color:var(--muted)}
-#film-screen-original,#film-screen-meta,#film-screen-genres,#film-screen-status{margin:0 0 6px;overflow-wrap:anywhere}
 #film-screen-original{color:var(--muted);font-size:16px}
-#film-screen-countries{margin:0 0 6px;color:#d5dece;overflow-wrap:anywhere}
-#film-screen-countries:empty{display:none}
+#film-screen-countries{color:#d5dece}
+#film-screen-other{color:var(--muted);font-size:13px}
 .film-countries-label{color:var(--muted)}
 .film-info>.film-countries{display:block;font-size:13px;color:#d3ddcd}.shortlist-meta>.film-countries{display:block}
 #film-screen-meta,#film-screen-genres{color:#d5dece}
-#film-screen-original:empty,#film-screen-meta:empty,#film-screen-genres:empty,#film-screen-status:empty{display:none}
 #film-screen-status{color:var(--lime);font-size:13px;letter-spacing:.04em}
 .film-screen .started-action{position:static;right:auto;bottom:auto;padding:0;z-index:auto}
 .action-hint{position:absolute;right:0;top:100%;z-index:5;width:max-content;max-width:min(260px,100%);margin:0;padding:8px 11px;border:1px solid #88665b;border-radius:8px;color:#ffcfbd;background:#2a1d19;font-size:13px;pointer-events:none}
@@ -497,7 +499,7 @@ html.events-screen .activity-event{padding:12px 14px;gap:12px}html.events-screen
 @media(min-width:761px){html.events-screen .events-main{position:relative;min-height:calc(100dvh - 165px)}html.events-screen .events-main>.activity{position:absolute;inset:0;display:flex;flex-direction:column}html.events-screen .events-main .activity-scroll{flex:1;min-height:0;max-height:none}html.events-screen .filters>.events-results{margin-bottom:0}}
 .film-shows-head{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:36px;margin-bottom:6px}.film-section .film-shows-head h2{margin:0}.film-wrong{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font-size:13px;text-decoration:none;white-space:nowrap}
 /* AIR-1263: «Списки» on the Film page. */
-.film-lists-line{margin:0 0 6px;color:#d5dece;line-height:1.6;overflow-wrap:anywhere}
+.film-lists-line{color:#d5dece;line-height:1.6;overflow-wrap:anywhere}
 .film-lists-line svg{vertical-align:-3px;margin-right:4px;color:var(--muted)}
 .film-lists-line .film-link{padding:0;min-height:0}
 .film-lists{display:inline;list-style:none;margin:0;padding:0}
@@ -528,9 +530,9 @@ html:has(#film-lists-dialog[open]){overflow:hidden}
 .film-lists-error .film-link{padding:0;min-height:32px}
 .film-lists-global{margin:0 0 12px;padding:10px 12px;border:1px solid #8a6d2f;border-radius:8px;color:#e6c566;font-size:14px}
 .film-lists-global p{margin:0 0 8px}
-.film-lists-exclude{margin-top:10px;padding-top:6px;border-top:1px solid var(--line);color:#e6c566;font-size:14px}
-.film-lists-exclude .film-link{color:#e6c566}
-.film-lists-exclude .film-lists-action{border-color:#8a6d2f;color:#e6c566}
+.film-lists-exclude{margin-top:10px;padding-top:6px;border-top:1px solid var(--line);color:#ffcfbd;font-size:14px}
+.film-lists-exclude .film-link{color:#ffcfbd}
+.film-lists-exclude .film-lists-action{border-color:#88665b;color:#ffcfbd}
 .film-lists-action{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;cursor:pointer}
 .film-lists-toast{position:sticky;bottom:0;margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-left:4px solid #3fb950;border-radius:8px;background:var(--surface);font-size:14px}
 .film-lists-toast:empty{padding:0;border:0;margin:0}
