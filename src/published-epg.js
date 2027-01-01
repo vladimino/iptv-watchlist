@@ -587,6 +587,11 @@ async function findsCandidates(env,input,carryRunId){
 export function findsShowingsRows(tmdbIds){
  return {sql:" AND s.canonical_film_id IN (WITH page(id) AS (SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) SELECT id FROM page UNION ALL SELECT from_id FROM film_redirect WHERE to_film_id IN (SELECT id FROM page))",params:[JSON.stringify(tmdbIds.map(String))],index:'published_epg_show_by_film'};
 }
+// The collections condition of the page statement. The unary `+` keeps the id list a filter: without it SQLite seeks `pe` by the list instead of by the show's Film, so every window show is tried
+// against every listed Film (rows read grow with shows x members; 3-6M per request live on 2027-01-01, d1_overloaded).
+export function findsFilmIdsPredicate(filmIds){
+ return {sql:'+pe.film_id IN (SELECT value FROM json_each(?))',params:[JSON.stringify(filmIds)]};
+}
 export function findsPageQuery(input={}){
  const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
  const clock=Number.isFinite(now)?Math.trunc(now):0;
