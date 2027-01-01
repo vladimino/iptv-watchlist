@@ -234,14 +234,25 @@ for(const state of ['processed','closed']){
  assert.doesNotMatch(served.filter(e=>!e.collectionLive).map(card).join(''),/href="\/collections/,'deleted and global Events');
  assert.match(card(served.find(e=>e.kind==='added')),/href="\/film\/a"/,'the Film link stays');
 
- const mixed=card({kind:'imported',collectionId:C,name:'Noir',source:'Кинопоиск',counts:{added:2,sourceAdded:3,excluded:1,hidden:0,unresolved:0,refused:0,pending:0}});
- assert.match(mixed,/<p class="event-line">Источник: Кинопоиск<\/p><p class="event-line">добавлено 2, обновлено 3<\/p><details/);
- assert.match(mixed,/<dt>Добавлено<\/dt><dd>2<\/dd>.*<dt>Обновлено<\/dt><dd>3<\/dd>.*<dt>Исключено<\/dt><dd>1<\/dd>/);
- assert.doesNotMatch(mixed,/Скрыто|Отклонено/);
- const updated=card({kind:'imported',name:'Noir',source:'S',counts:{added:0,sourceAdded:4}});
- assert.match(updated,/<p class="event-line">обновлено 4<\/p>/);
- assert.match(updated,/<dt>Добавлено<\/dt><dd>0<\/dd>/);
- assert.doesNotMatch(card({kind:'imported',name:'Noir',counts:{added:1}}),/Обновлено|Источник/,'an unknown field is not a zero');
+ const imported=(counts,extra={})=>card({kind:'imported',collectionId:C,name:'Noir',source:'Кинопоиск',counts,...extra});
+ const main=line=>`<p class="event-line">Источник: Кинопоиск</p><p class="event-line">${line}</p>`;
+ const none={added:0,sourceAdded:0,excluded:0,hidden:0,unresolved:0,refused:0,pending:0};
+ // The three live payloads of the acceptance: no repeat under «Подробности», and no empty block.
+ for(const [counts,line] of [[{added:10,sourceAdded:10},'Добавлено: 10 · Обновлено: 10'],[{added:1,sourceAdded:0},'Добавлено: 1']]){
+  const html=imported({...none,...counts});
+  assert.ok(html.includes(main(line)),line);
+  assert.doesNotMatch(html,/<details|Подробности/,line);
+ }
+ const first=imported({...none,added:23,excluded:1});
+ assert.ok(first.includes(main('Добавлено: 23')+'<details class="event-details"><summary>Подробности</summary><dl><div><dt>Исключено</dt><dd>1</dd></div></dl></details>'));
+ // Unresolved, refused and pending are visible at once and not repeated below.
+ const mixed=imported({added:2,sourceAdded:3,excluded:1,hidden:4,unresolved:5,refused:6,pending:7});
+ assert.ok(mixed.includes(main('Добавлено: 2 · Обновлено: 3 · Не распознано: 5 · Отклонено: 6 · Не обработано: 7')+'<details'));
+ assert.equal(mixed.slice(mixed.indexOf('<details')).replace(/<[^>]+>/g,' ').replace(/ +/g,' ').trim(),'Подробности Исключено 1 Скрыто 4');
+ assert.ok(imported({added:0,sourceAdded:4}).includes(main('Обновлено: 4')));
+ // A legacy or damaged record: an absent or unknown count is neither a zero nor a number.
+ for(const counts of [undefined,{},{added:null,excluded:'1'}])assert.doesNotMatch(imported(counts),/Добавлено|Обновлено|Исключено|<details/);
+ assert.doesNotMatch(card({kind:'imported',name:'Noir',counts:{added:1}}),/Обновлено|Источник|<details/,'an unknown field is not a zero');
  // A batch count is the Films the change was news for, never worded as new or returned members.
  for(const [change,count,title] of [['add',32,'Ручное добавление в LIST: 32 фильма'],['add',1,'Ручное добавление в LIST: 1 фильм'],['add',5,'Ручное добавление в LIST: 5 фильмов'],
   ['remove',21,'Убрано из LIST: 21 фильм'],['restore',2,'Снято исключение в LIST: 2 фильма'],['exclude_global',2,'Исключено из всех списков: 2 фильма'],['restore_global',11,'Снято исключение из всех списков: 11 фильмов']]){
