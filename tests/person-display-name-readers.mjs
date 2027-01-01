@@ -140,4 +140,20 @@ for (const [name, read] of Object.entries({...ANY_MODE, ...CANONICAL_ONLY})) {
   assert.equal((await during(unshown)).credits.status, 'partial', 'an unshown actor does not move the section');
   assert.equal((await during(id(1000))).reason, 'generation_moved', 'a shown actor without a stored name does');
 }
+// ---- no reader's statement walks person_record: a record is looked up from the Film's credits ----
+{
+  const texts = new Set();
+  const env = {DB: d1Standin(filled, {onQuery: text => texts.add(text), onBatch: async list => list.forEach(item => texts.add(item.text))})};
+  for (const read of Object.values({...ANY_MODE, ...CANONICAL_ONLY})) await read(env);
+  const credits = [...texts].filter(text => text.includes('film_person_credit_record'));
+  assert.ok(credits.some(text => text.startsWith('WITH picked')), 'the fallback facts of the Film page are among them');
+  // EXPLAIN names the table by its alias in the statement
+  for (const text of credits) {
+    const aliases = ['person_record', ...[...text.matchAll(/\bperson_record (?:AS )?([a-z])\b/g)].map(match => match[1])];
+    const explained = sqliteSync(['-bail', filled], {input: 'EXPLAIN QUERY PLAN ' + text + ';', encoding: 'utf8', maxBuffer: 1 << 24});
+    assert.equal(explained.status, 0, explained.stderr);
+    const scans = explained.stdout.split('\n').filter(line => aliases.some(name => new RegExp('SCAN ' + name + '\\b').test(line)));
+    assert.deepEqual(scans, [], text.slice(0, 160));
+  }
+}
 console.log('person-display-name-readers: ok');
