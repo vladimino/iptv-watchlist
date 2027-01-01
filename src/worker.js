@@ -1925,6 +1925,16 @@ async function presentRemovalRatings(env,events){
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
+// AIR-1265: which of the named Collections still exist, one read for the whole page. Response only; a failed read offers no link.
+async function presentCollectionLinks(env,events){
+ const named=(events||[]).filter(event=>event?.type==='collection'&&typeof event.collectionId==='string');
+ if(!named.length)return;
+ try{
+  const {results}=await env.DB.prepare('SELECT id FROM collection WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(named.map(event=>event.collectionId))])).all();
+  const live=new Set(results.map(row=>row.id));
+  for(const event of named)if(live.has(event.collectionId))event.collectionLive=true;
+ }catch{}
+}
 // ADR 0311 decision 15: a stored Event about a removed Film keeps its text; its link to the Film is not offered. Response only.
 async function presentRemovedEventFilms(env,events){
  if(typeof FilmRemoval==='undefined'||typeof FilmRemoval.removedReferences!=='function')return;
@@ -1962,7 +1972,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);if(typeof PersonPath!=='undefined')await PersonPath.addStuckPersonPaths(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);await presentRemovedEventFilms(env,page.events);await presentCollectionLinks(env,page.events);if(typeof PersonPath!=='undefined')await PersonPath.addStuckPersonPaths(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
