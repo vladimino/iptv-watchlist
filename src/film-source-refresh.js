@@ -1,4 +1,4 @@
-// AIR-1322 (ADR 0335). Films are refreshed from TMDB: the `release` lane becomes the Film source recheck, the changes feed marks changed Films and a computed safety pass marks the long-unread ones.
+// AIR-1322 (ADR 0338). Films are refreshed from TMDB: the `release` lane becomes the Film source recheck, the changes feed marks changed Films and a computed safety pass marks the long-unread ones.
 // Nothing new is stored: marks are `recheck_at`, versions `source_version`, the refresh mark and the two small digests are keys of a part row's `film_json`, and the cursors and the day counter are rows of `projection_run`.
 // `FILM_SOURCE_REFRESH` absent or `off`: nothing here reads the feed, marks or reopens. `observe` writes only its own cursor row and counts. `on` needs provenance mode `enforce`, else it behaves as `observe`.
 // No signal is written and the comparison never runs inside a producer step.
@@ -15,7 +15,7 @@ export const FEED_PROJECTION='film_source_refresh';
 export const OBSERVE_PROJECTION='film_source_refresh_observe';
 export const DAY_PROJECTION='film_source_refresh_day';
 export const PAUSE_PROJECTION='film_source_refresh_pause';
-// Engineering defaults (ADR 0335); the daily cap is provisional.
+// Engineering defaults (ADR 0338); the daily cap is provisional.
 // one declaration each: the Worker bundle scope exports only the first name of a statement
 export const FEED_PAGES_PER_RUN=5;
 export const REOPEN_CAP=1000,FEED_PAGE_TRIES=3,FEED_RETRY_MS=15*60000,FEED_MAX_AGE_DAYS=90;
@@ -251,7 +251,7 @@ function requeueStatement({filmId,anchor,now,guard}){
  return [`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,anchor,due_since,updated_at,recheck_at) SELECT ?,'release','tmdb',0,'complete',?,?,?,? WHERE ${guard.sql} ON CONFLICT(film_id,part,source,slot) DO UPDATE SET recheck_at=excluded.recheck_at,updated_at=excluded.updated_at WHERE catalog_enrichment_state.failures=0 AND catalog_enrichment_state.held=0 AND catalog_enrichment_state.status IN ('complete','complete_with_gaps') AND (catalog_enrichment_state.recheck_at IS NULL OR catalog_enrichment_state.recheck_at>?)`,
   [filmId,anchor,now,now,next,...guard.params,next]];
 }
-// One part becomes ordinary due work, marked as a refresh: it has already earned its terminal state (ADR 0335 decision 2).
+// One part becomes ordinary due work, marked as a refresh: it has already earned its terminal state (ADR 0338 decision 2).
 function reopenStatement({filmId,row,set={},now,held,claim,guard}){
  const keys=Object.keys(set).map(key=>`,'$.${key}',?`).join('');
  return [`UPDATE catalog_enrichment_state SET status='due',reason=NULL,failures=0,transport_streak=0,failure_class=NULL,pending_since=NULL,retry_at=NULL,refresh_epoch=refresh_epoch+1,due_since=?,updated_at=?,expected_json=CASE WHEN part='credits' THEN NULL ELSE expected_json END,film_json=json_set(COALESCE(film_json,'{}'),'$.refresh',1${keys}) WHERE film_id=? AND part=? AND source='tmdb' AND slot=? AND status=? AND source_version IS ? AND held=0 AND ${held} AND ${guard.sql}`,

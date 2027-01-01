@@ -1,4 +1,4 @@
-// AIR-1322 (ADR 0335): the Film source recheck, the TMDB changes feed, the safety pass, the comparison and the flag, on the real migrated schema with injected fetches. Synthetic ids only.
+// AIR-1322 (ADR 0338): the Film source recheck, the TMDB changes feed, the safety pass, the comparison and the flag, on the real migrated schema with injected fetches. Synthetic ids only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

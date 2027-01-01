@@ -147,7 +147,7 @@ export const FILES={
   },
  "film-source-refresh.mjs": {
   "suite": "core",
-  "note": "AIR-1322, ADR 0335. Flag modes, changes feed cursor and failures, safety pass, comparison with unchanged movie, TV and corrected Films, refresh reopening as earned core, daily cap, observe writes nothing but its cursor."
+  "note": "AIR-1322, ADR 0338. Flag modes, changes feed cursor and failures, safety pass, comparison with unchanged movie, TV and corrected Films, refresh reopening as earned core, daily cap, observe writes nothing but its cursor."
  },
  "film-release.mjs": {
   "suite": "core",

@@ -98,7 +98,7 @@ async function readCore(db,filmId){
  const rows=coreRows.map(row=>({source:row.source,slot:Number(row.slot),status:row.status,updatedAt:row.updated_at,digest:row.coverage_digest,absent:row.coverage_absent}));
  const fields=fieldsOf(meta,await typedAbsent(rows,anchorRows.map(row=>({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!row.other_owner,retired:!!row.retired}))));
  const counted=rows.filter(row=>row.status!=='not_applicable');
- // ADR 0335: a refresh reopening counts as an earned core; the pin below keeps the stored status
+ // ADR 0338: a refresh reopening counts as an earned core; the pin below keeps the stored status
  const earned=counted.map((row,index)=>Number(coreRows.filter(item=>item.status!=='not_applicable')[index].refresh)===1?{...row,status:'complete'}:row);
  const terminal=earned.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
  const typedAll=CORE_NAMES.every(name=>fields[name]?.typedAbsence===true);

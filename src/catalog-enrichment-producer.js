@@ -111,7 +111,7 @@ export const rowView=row=>row&&{filmId:row.film_id,part:row.part,source:row.sour
 export async function readRows(env,filmId){return (await many(db(env),`SELECT ${COLUMNS} FROM catalog_enrichment_state WHERE film_id=?`,[filmId])).map(rowView);}
 const key=row=>[row.part,row.source,row.slot??0].join('|');
 // Insert a missing row or update the one the plan read, guarded by lease and control; an update is also matched on the row's `refresh_epoch` (an older plan changes nothing).
-// ADR 0335: the refresh mark and the `not found` anchor live until the part settles.
+// ADR 0338: the refresh mark and the `not found` anchor live until the part settles.
 const unmarkedRefresh=film=>{if(!film)return film;const {refresh:_refresh,notFound:_notFound,...rest}=film;return rest;}; // an anchor correction reopens a part as first work again
 const SETTLED_PART=new Set(['complete','complete_with_gaps','not_applicable']);
 function rowStatement(ctx,row,{expectEpoch=null}={}){
@@ -303,7 +303,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
  const dueNow=()=>[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
  let dueRows=dueNow();
- // ADR 0335: the TMDB rows this step works itself; the drainer compares the others with this step's answer
+ // ADR 0338: the TMDB rows this step works itself; the drainer compares the others with this step's answer
  const processed=new Set([...byKey.values()].filter(row=>row.source==='tmdb'&&row.part!=='film'&&['due','deferred_repair'].includes(row.status)).map(row=>row.part+'|'+row.slot));
  // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
  // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
@@ -540,7 +540,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const replacements=metadataEligible?Plan.planReplacements({provenance:context.provenance,applicable,hasLetterboxdAnchor:hasLb,agreed,stored,answers:coreAnswers,locked:context.locked,fills:core.writes}):{offers:{},pending:[],fillOverrides:{},supersededKept:[]};
  for(const [field,override] of Object.entries(replacements.fillOverrides))core.writes[field]={source:override.source,value:override.value};
  for(const [field,offer] of Object.entries(replacements.offers))core.writes[field]={source:offer.source,value:offer.value,offer:offer.mode};
- // ADR 0335 decision 3: a refresh offers no TMDB runtime over a Letterboxd one, attributed or (on a Film with a Letterboxd anchor) unattributed. A blank runtime is still filled.
+ // ADR 0338 decision 3: a refresh offers no TMDB runtime over a Letterboxd one, attributed or (on a Film with a Letterboxd anchor) unattributed. A blank runtime is still filled.
  const runtimeSource=context.provenance.fields.runtime?.source??null;
  if(rowOf('core','tmdb')?.film?.refresh&&core.writes.runtime?.source==='tmdb'&&!Plan.blank(stored.runtime)&&(runtimeSource==='letterboxd'||(!runtimeSource&&hasLb)))delete core.writes.runtime;
  const writeFields=Object.keys(core.writes);

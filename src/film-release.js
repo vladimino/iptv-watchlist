@@ -99,7 +99,7 @@ export async function dueReleaseRows(env,{now,limit=RELEASE_BATCH}){
 const later=(env,ctx,filmId,at,failures)=>{const guard=fence(ctx);return database(env).prepare(`UPDATE catalog_enrichment_state SET failures=?,recheck_at=?,updated_at=? WHERE ${ROW} AND ${guard.sql}`).bind(failures,at,ctx.now,filmId,...guard.params).run();};
 const after=(now,ms)=>new Date(Date.parse(now)+ms).toISOString();
 // One due row. -> 'written' | 'deferred' | 'closed' | 'transport' | 'stalled' (`source` only: this Film's answer failed in transport; the caller pauses the lane). A transport outcome is an outage, not the Film's: every other due row waits an hour and this one two, so the lane never loops on a provider that does not answer.
-// `source` (ADR 0335, flag `on`): the full detail in place of the release document, with `fetch`, `apply` (the comparison) and `notFound`. Without it the lane is the release recheck alone.
+// `source` (ADR 0338, flag `on`): the full detail in place of the release document, with `fetch`, `apply` (the comparison) and `notFound`. Without it the lane is the release recheck alone.
 export async function recheckRelease(env,{row,leaseId,generation,now,fetchImpl,coordinator=null,fetchRelease=fetchTmdbRelease,source=null}){
  const filmId=row.film_id,ctx={leaseId,generation,now},failures=Number(row.failures);
  const db=database(env);

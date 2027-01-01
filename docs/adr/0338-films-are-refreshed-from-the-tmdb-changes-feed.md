@@ -1,4 +1,4 @@
-# ADR 0335: Films are refreshed from the TMDB changes feed, with a 90-day safety pass
+# ADR 0338: Films are refreshed from the TMDB changes feed, with a 90-day safety pass
 
 **Status:** Accepted  
 **Original decision date:** 2027-01-01  

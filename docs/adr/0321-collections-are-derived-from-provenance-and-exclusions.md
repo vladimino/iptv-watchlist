@@ -163,6 +163,6 @@ It governs admission only. A Film that the catalogue already holds under that id
 
 ## Amendment of 2027-01-01: Films are refreshed from the TMDB changes feed (AIR-1322)
 
-**Status:** Accepted, 2027-01-01, with [ADR 0335](0335-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** **TODO (Controller):** add the link to the recorded owner decision before merge.
+**Status:** Accepted, 2027-01-01, with [ADR 0338](0338-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** **TODO (Controller):** add the link to the recorded owner decision before merge.
 
-Decision 5: with ADR 0335 on, the release recheck reads the full detail and also compares part versions; a confirmed release is asked again by the feed or the safety pass.
+Decision 5: with ADR 0338 on, the release recheck reads the full detail and also compares part versions; a confirmed release is asked again by the feed or the safety pass.

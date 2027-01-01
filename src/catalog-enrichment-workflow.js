@@ -387,7 +387,7 @@ export async function run(rawEnv,payload,step,deps={}){
    // ADR 0307: the owner's run under a pause ends here; waiting for later work would be automatic work again.
    if(verdict.value!=='runnable'&&await backgroundPaused(rawEnv,'enrichment')){await required('retire',round,()=>settle(env,id,'retired'));return {stop:'paused',rounds:round+1};}
    if(verdict.value==='runnable'){if(await required('park_resume',round,()=>settle(env,id,'running'))===false)return {stop:'superseded',rounds:round+1};continue;}
-   // ADR 0335: a park only for the next refresh time is an idle queue; the seal is attempted as at any idle recheck (it counts no refresh time as owed work)
+   // ADR 0338: a park only for the next refresh time is an idle queue; the seal is attempted as at any idle recheck (it counts no refresh time as owed work)
    if(result.scheduled)await guarded('park_recheck',round,()=>recheckVerdict(env,{clock,requireRetired:false}));
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);

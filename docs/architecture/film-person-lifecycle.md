@@ -462,7 +462,7 @@ flowchart LR
 
 Catalog Enrichment is the only writer. The part is never `due`, so it takes no place in the work queue; the lane runs inside the existing drain, under its lease, control, pause and publication hold.
 
-### Film source refresh (AIR-1322, [ADR 0335](../adr/0335-films-are-refreshed-from-the-tmdb-changes-feed.md), `FILM_SOURCE_REFRESH`, default `off`)
+### Film source refresh (AIR-1322, [ADR 0338](../adr/0338-films-are-refreshed-from-the-tmdb-changes-feed.md), `FILM_SOURCE_REFRESH`, default `off`)
 
 ```mermaid
 flowchart LR

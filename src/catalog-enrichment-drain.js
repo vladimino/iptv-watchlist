@@ -75,7 +75,7 @@ export function countingEnv(env,{now=Date.now}={}){
 // The same counting binding for a user read; null where the request has no D1 binding.
 export const countingRequestEnv=env=>env?.DB&&typeof env.DB==='object'?countingEnv(env):null;
 
-// ADR 0335 decision 2: a part reopened by a refresh has already earned its terminal state, for readiness and for "lacks core".
+// ADR 0338 decision 2: a part reopened by a refresh has already earned its terminal state, for readiness and for "lacks core".
 const REFRESH=alias=>`COALESCE(json_extract(${alias}film_json,'$.refresh'),0)=1`;
 const EARNED_STATUS=`CASE WHEN status<>'not_applicable' AND ${REFRESH('')} THEN 'complete' ELSE status END`;
 // The AUTHORITATIVE relevance facts of ADR 0219 decision 5, read for the Films one pick examined. UNKNOWN IS NOT FALSE: a fact that cannot be established is null, and a Film with a null fact is live.
@@ -634,7 +634,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
  const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,releaseChecks:0,russianRechecks:0,feedPages:0,refreshReopened:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
- // ADR 0335: the refresh mode of this run; `laneEnded` after a failing answer of one Film, `prepared` once the safety pass and the first feed pages of the run are done
+ // ADR 0338: the refresh mode of this run; `laneEnded` after a failing answer of one Film, `prepared` once the safety pass and the first feed pages of the run are done
  let mode='off',laneEnded=false,prepared=false,pauses={};
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -666,7 +666,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   await handle.prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>? AND ${lease.sql}`).bind(clock(),CODE_VERSION,...lease.params).run();
  }catch{/* a repair wake never blocks the run */}
  try{mode=await refreshMode(env);const report=await refreshReport(env,{mode,now:clock()});if(report)counts.refresh=report;if(mode!=='off')pauses=await refreshPauses(env);}catch{/* an unreadable refresh state leaves the lane as before */mode='off';}
- // ADR 0335: what the recheck does with the full detail: the countries and characters (the producer's own writers), then the comparison.
+ // ADR 0338: what the recheck does with the full detail: the countries and characters (the producer's own writers), then the comparison.
  const fullSource={
   fetch:fetchTmdb,
   notFound:({filmId,token})=>reopenNotFound(env,{filmId,token,leaseId,generation,now:clock()}),
@@ -717,7 +717,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
    let stalled=false;
    try{
     const outcome=await recheckRelease(env,{row,leaseId,generation,now:clock(),fetchImpl,coordinator,source:mode==='on'?fullSource:null});
-    // ADR 0335 decision 6: a timeout or an upstream error of one Film pauses the whole lane, not only this step
+    // ADR 0338 decision 6: a timeout or an upstream error of one Film pauses the whole lane, not only this step
     if(outcome==='stalled'){laneEnded=stalled=true;}
     if(outcome==='transport'){laneEnded=mode==='on';break;}
     if(outcome==='written'&&pauses.lane)await unpause('lane');
@@ -730,7 +730,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
   return {done:done||1};
  }
 
- // ADR 0335: a bounded number of feed pages per run, without waiting for an idle queue. A failed page keeps its cursor. -> true when a page moved
+ // ADR 0338: a bounded number of feed pages per run, without waiting for an idle queue. A failed page keeps its cursor. -> true when a page moved
  async function feedLane(){
   if(mode==='off'||counts.feedPages>=FEED_PAGES_PER_RUN||counter.statements+budget.reserve+budget.stepEstimate>=budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return false;
   if(paused(pauses,'feed',clock())||await publicationHold())return false;
@@ -889,7 +889,7 @@ async function drainRun(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,f
     continue;
    }
    counts.steps++;
-   // ADR 0335: the parts a finished step did not process are compared with the answer it holds; never inside the step, whose plan-epoch fence a reopening breaks
+   // ADR 0338: the parts a finished step did not process are compared with the answer it holds; never inside the step, whose plan-epoch fence a reopening breaks
    if(mode==='on'&&step.state==='done'&&step.tmdb){
     try{if((await compareFilm(env,{filmId:pick.filmId,...step.tmdb,leaseId,generation,now:clock()})).reopened)counts.refreshReopened++;}
     catch(error){logFilmFailure(pick.filmId,filmFailure(error,'outcomes'),{part:'refresh'});}

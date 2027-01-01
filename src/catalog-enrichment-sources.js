@@ -301,7 +301,7 @@ export async function fetchTmdbRelease(env,{id,tv=false,coordinator=null,fetchIm
  return {status:'ok',release:releaseOf(json,tv?'first_air_date':'release_date')};
 }
 
-// ADR 0335: one page of the ids TMDB changed on one day. Only a well-formed answer is accepted, an empty one included.
+// ADR 0338: one page of the ids TMDB changed on one day. Only a well-formed answer is accepted, an empty one included.
 export async function fetchTmdbChanges(env,{day,page,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
  const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
  const url='https://api.themoviedb.org/3/movie/changes?start_date='+day+'&end_date='+day+'&page='+page;

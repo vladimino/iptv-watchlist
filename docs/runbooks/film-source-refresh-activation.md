@@ -1,6 +1,6 @@
 # Film source refresh: `off` → `observe` → `on`
 
-Flag `FILM_SOURCE_REFRESH` of [ADR 0335](../adr/0335-films-are-refreshed-from-the-tmdb-changes-feed.md) ([flag contract](../reference/feature-flags.md)). Each change of the flag is a production settings change with its own owner approval. This page authorizes none. There is no migration and no data step.
+Flag `FILM_SOURCE_REFRESH` of [ADR 0338](../adr/0338-films-are-refreshed-from-the-tmdb-changes-feed.md) ([flag contract](../reference/feature-flags.md)). Each change of the flag is a production settings change with its own owner approval. This page authorizes none. There is no migration and no data step.
 
 ## Preconditions
 
