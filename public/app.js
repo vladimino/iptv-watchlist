@@ -384,6 +384,18 @@ function markNav(){
  }
  document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
  syncPageTitle(path);
+ // AIR-1321: the programme badge belongs to the screens that show the programme's facts: Home and a Film page.
+ // A navigation can pass through several screens in one step, so the reads of the new one are decided when the step is done.
+ if(typeof pageReads!=='function')return;
+ const badge=$('#connection-badge');if(badge)badge.hidden=!filmScreen&&pageReads()!=='live';
+ if(typeof pageStarted!=='undefined'&&pageStarted)Promise.resolve().then(syncScreenReads);
+}
+// AIR-1321: what the shown screen needs of the programme, the view and the Finds. `live`: Home, read and kept fresh. `once`: a Film page, read and not
+// refreshed. `none`: «Фильмы», Person, «Люди», «Программа», a collection and «События» show nothing of them.
+function pageReads(){
+ if(filmScreen)return 'once';
+ if(personScreen||eventsScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen)return 'none';
+ return currentPathname()==='/films'?'none':'live';
 }
 // AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
 function syncPageTitle(path){
@@ -3149,6 +3161,8 @@ async function loadCatalogNow(signal){
 }
 
 function render(){
+  // AIR-1321: a page that skipped the programme shows Home as a first load does until it arrives, not as an empty result.
+  if(programmeSkipped&&!report&&!programmeRefreshError&&!filmScreen)return;
   const validYear = Number.isInteger(state.from)&&Number.isInteger(state.to)&&state.from>=1900&&state.to<=MAX_YEAR&&state.from<=state.to;
   const validRuntime = state.maxRuntime===null||(Number.isInteger(state.maxRuntime)&&state.maxRuntime>0);
   const valid=validYear&&validRuntime;
@@ -3182,8 +3196,11 @@ function render(){
   renderShortlist(visible,valid);
   resultsView={visible:visible.length,valid};
   const filterKey=filterStateKey(state);
-  if(catalogFilterKey!==null&&catalogFilterKey!==filterKey)loadCatalog();
-  if(enrichmentFilterKey!==null&&enrichmentFilterKey!==filterKey)loadEnrichment();
+  // AIR-1321: a screen that shows nothing of them does not read them again for a restored filter; Home does when it is painted.
+  if(typeof pageReads!=='function'||pageReads()!=='none'){
+   if(catalogFilterKey!==null&&catalogFilterKey!==filterKey)loadCatalog();
+   if(enrichmentFilterKey!==null&&enrichmentFilterKey!==filterKey)loadEnrichment();
+  }
   renderFinds();
   armSoonTick();
   // A rating-based filter restored before the ratings arrive is not an empty result: say they are loading (AIR-585).
@@ -3454,7 +3471,13 @@ async function finishProgrammeUi(){
  initFilmCompare();
  refreshGenreOptions();
  const openingFilm=filmIdFromLocation();
- if(openingFilm)applyFilmScreen(openingFilm);
+ // AIR-1321: a Film page reached from a screen that skipped the programme takes the filters of its return target, which its sidebar writes back,
+ // and is repainted in place: opening it again would move its scroll and focus.
+ if(openingFilm&&programmeSkipped&&filmScreen){
+  restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
+  filmFiltersAtOpen=filterStateKey(state);renderFilmShell();
+ }
+ else if(openingFilm)applyFilmScreen(openingFilm);
  // AIR-1204: the address of «Программа» is the guide's own (its `channel` and `anticipated` are also programme keys), so the programme filters come from
  // the home it returns to.
  else if(guideRequested())restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
@@ -3472,13 +3495,13 @@ async function programmeFailureMessage(response){
  if(response.status===503&&body&&body.error==='Первое обновление ещё выполняется')return PROGRAMME_NOT_READY;
  return PROGRAMME_FAILED;
 }
-function loadProgramme(options={}){return heavyTurn('programme',signal=>loadProgrammeNow({...options,signal}));}
+function loadProgramme(options={}){programmeAsked=true;return heavyTurn('programme',signal=>loadProgrammeNow({...options,signal}));}
 const PROGRAMME_TIMED_OUT='Программа не загрузилась вовремя. Повторим автоматически.';
 async function loadProgrammeNow({quiet,signal}={}){
  if(programmeLoading)return 'busy';
  programmeLoading=true;
  try{
-  const response=await fetch(programmeUrl(),signal?{signal}:undefined);
+  const response=await fetchUserRead(programmeUrl(),{signal});
   if(!response.ok)throw new Error(await programmeFailureMessage(response));
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error(PROGRAMME_NOT_READY);
@@ -3606,11 +3629,13 @@ function heavyTurn(key,load){
 // The footer reader itself stays byte-identical to the admin pages' (public/status-footer.js); on this page it is called through its turn.
 function loadFooterTurn(options={}){return heavyTurn('footer',()=>loadPredictionQueue(options));}
 // The programme comes first, so the page shows it first; the small reads (events, started) still run beside them. Each loader keeps its own failure handling and answers true, false or 'busy'.
+// AIR-1321: only Home is kept fresh. A screen that reads once repeats here only a read that failed and left it without its facts.
 async function loadHeavyReads({quiet=true}={}){
- const done=[];
- done.push(await loadProgramme({quiet}));
- done.push(await loadEnrichment({quiet}));
- done.push(await loadCatalog());
+ const done=[],reads=pageReads(),live=reads==='live',once=reads==='once';
+ if(live)heavyReadAt=Date.now();
+ if(live||once&&!programmeReady&&programmeRefreshError)done.push(await loadProgramme({quiet}));
+ if(live||once&&!ratingsLoaded&&enrichmentUnavailable)done.push(await loadEnrichment({quiet}));
+ if(live||once&&!findsSource.ready&&findsSource.error)done.push(await loadCatalog());
  done.push(footerDue?await loadFooterTurn({quiet}):true);
  return done;
 }
@@ -3682,18 +3707,38 @@ async function init(){
  else if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
  else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation(),collection=typeof collectionRouteFromLocation==='function'?collectionRouteFromLocation():null;if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');else if(collection)applyCollectionScreen(collection,'load');}
  setYearBounds(true);
- let coldFailure=false;
- try{await loadProgramme();}
- catch(error){coldFailure=true;showProgrammeUnavailable(error);console.error(error);}
- loadStarted();
+ // AIR-1321: a screen that shows nothing of the programme does not read it; Home or a Film page reached later does (syncScreenReads).
+ if(pageReads()==='none'){programmeSkipped=true;loadStarted();}
+ else{await openProgramme();loadStarted();}
  // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
  // Events), so passing through several pages does not start all the large reads for each of them.
  if(filmScreen||personScreen||guideScreen||typeof collectionScreen!=='undefined'&&collectionScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
  else loadPageBackground();
  startLiveRefresh();
- // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
- if(coldFailure&&typeof setTimeout==='function')setTimeout(()=>{if(!programmeReady)requestLiveRefresh();},COLD_PROGRAMME_RETRY_MS);
+ shownReads=pageReads();pageStarted=true;
 }
+// The first read of the programme in a page. A failed one is retried once soon instead of waiting for the next poll; a later success restores the normal view.
+async function openProgramme(){
+ try{await loadProgramme();}
+ catch(error){
+  showProgrammeUnavailable(error);console.error(error);
+  if(typeof setTimeout==='function')setTimeout(()=>{if(!programmeReady)requestLiveRefresh();},COLD_PROGRAMME_RETRY_MS);
+ }
+}
+// AIR-1321: after a navigation, the shown screen gets what it needs and the page has not asked for yet. Home entered from another screen is read
+// again when its facts are older than one refresh interval, because nothing kept them fresh meanwhile.
+let pageStarted=false,programmeSkipped=false,programmeAsked=false,viewAsked=false,shownReads='live',heavyReadAt=0;
+function syncScreenReads(){
+ const reads=pageReads(),was=shownReads;shownReads=reads;
+ if(reads==='none')return;
+ if(!programmeAsked)openProgramme();
+ // A Film page still inside its dwell: the view and the Finds follow it.
+ if(deferredLoads)return;
+ if(!viewAsked){loadViewAndFinds();return;}
+ if(reads==='live'&&was!=='live'&&Date.now()-heavyReadAt>=LIVE_REFRESH_MS)requestLiveRefresh();
+}
+// AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
+function loadViewAndFinds(){viewAsked=true;heavyReadAt=Date.now();return Promise.allSettled([loadEnrichment(),loadCatalog()]);}
 const COLD_PROGRAMME_RETRY_MS=5000;
 const DEEP_PAGE_DWELL_MS=3000;
 let deferredLoads=null,deferredTimer=null;
@@ -3705,9 +3750,10 @@ function loadPageBackground(){
  if(castWaiting){castWaiting=false;loadProgrammeCast();}
  loadPresets();
  loadEvents();
- // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
  footerDue=false;
- Promise.allSettled([loadEnrichment(),loadCatalog()]).then(loadFooterLater);
+ if(pageReads()==='none'){loadFooterLater();return;}
+ if(!programmeAsked)openProgramme();
+ loadViewAndFinds().then(loadFooterLater);
 }
 // The footer numbers are not urgent and sit below the fold: the first read waits until the main blocks have loaded and the database has had a pause, or until the footer is scrolled near. «загрузка…» stays meanwhile.
 const FOOTER_FIRST_DELAY_MS=8000;
@@ -3718,7 +3764,7 @@ function loadFooterLater(){
  const start=()=>{if(started)return;started=true;footerDue=true;if(timer!==null)clearTimeout(timer);observer?.disconnect();loadFooterTurn();};
  timer=setTimeout(start,FOOTER_FIRST_DELAY_MS);
  // without a programme the page is short and the footer is in view at once: only the timer then
- const footer=programmeReady&&typeof IntersectionObserver==='function'?document.querySelector?.('.status-footer'):null;
+ const footer=(programmeReady||pageReads()==='none')&&typeof IntersectionObserver==='function'?document.querySelector?.('.status-footer'):null;
  if(footer){observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))start();},{rootMargin:'200px'});observer.observe(footer);}
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
