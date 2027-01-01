@@ -134,9 +134,9 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 - Never keep a mutable value: authority markers, modes, generations, seals and control rows stay fresh. A probe that mixes them with schema facts is split (receipts status) or left uncached. The Event authority install check, the prediction authority table list and the Watchlist listing-evidence catalogue stay uncached: all three are tested to refuse a domain damaged after an earlier good read. Uncached does not mean several scans: the Event authority read takes every marker object and the write-admission table from one `sqlite_master` statement.
 - Assertions inside a write batch are SQL in that batch and are not served from the cache.
 
-## Catalog Enrichment Film membership retirement (schema 0127, not applied)
+## Catalog Enrichment Film membership retirement (schema 0127, applied 1 January 2027)
 
-Migration 0127 drops the Film membership table and the Film `admitted` emitters that the universal lifecycle replaced; the `person` scope and its triggers stay ([schema contract](../reference/data/d1-schema.md#retirement-of-the-catalog-enrichment-film-membership-migration-0127-not-applied)). The code works before and after the apply.
+Migration 0127 drops the Film membership table and the Film `admitted` emitters that the universal lifecycle replaced; the `person` scope and its triggers stay ([schema contract](../reference/data/d1-schema.md#retirement-of-the-catalog-enrichment-film-membership-migration-0127-applied-1-january-2027)). The code works before and after the apply.
 
 ## Stored Person names (schema 0126, applied 31 Dec 2026)
 
