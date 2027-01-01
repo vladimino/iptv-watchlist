@@ -73,7 +73,7 @@ assert.equal(byId(stalled).predictions.state, 'y');
 assert.equal(byId(stalled).predictions.value, 'задерживается');
 assert.equal(byId(stalled).enrichment.value, 'на паузе');
 assert.ok(stalled.todo.some(row => row.kind === 'predictions' && row.state === 'y'));
-assert.deepEqual([item(stalled, 'predictions').title, item(stalled, 'predictions').runEnd, item(stalled, 'predictions').reason], ['Прогнозы задерживаются', 'оборвался', 'ошибка API на стороне ChatGPT']);
+assert.deepEqual([item(stalled, 'predictions').title, item(stalled, 'predictions').runEnd, item(stalled, 'predictions').reason], ['Прогнозы задерживаются', 'оборвался', 'ошибка API модели']);
 assert.equal(stalled.todo.filter(entry => entry.kind === 'predictions' || entry.kind === 'issue').length, 1, 'one row for one problem');
 assert.deepEqual([item(stalled, 'channels').count, item(stalled, 'channels').total], [3, 10]);
 assert.equal(item(stalled, 'paused').key, 'enrichment');
@@ -178,8 +178,8 @@ assert.match(todo, /Прогнозы задерживаются/);
 const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:[one]}})'.replace('one', JSON.stringify(one)));
 const later = {kind: 'predictions', state: 'y', title: 'Прогнозы задерживаются', lastSuccessAt: '2026-11-26T08:00:00Z', runAt: '2026-11-26T09:00:00Z', problems: []};
 assert.match(stall({...later, runEnd: 'прошёл'}), /<small>Запуск [^<]*10:00 прошёл, новых прогнозов нет<\/small>[\s\S]*Последний расчёт:<\/em> /);
-assert.match(stall({...later, runEnd: 'оборвался', reason: 'кончилась квота ChatGPT'}), /<small>Запуск [^<]*10:00 оборвался: кончилась квота ChatGPT<\/small>/);
-assert.match(todo, /ошибка API на стороне ChatGPT/);
+assert.match(stall({...later, runEnd: 'оборвался', reason: 'кончилась квота модели'}), /<small>Запуск [^<]*10:00 оборвался: кончилась квота модели<\/small>/);
+assert.match(todo, /ошибка API модели/);
 assert.match(todo, /data-switch="predictions"/);
 assert.match(todo, /data-switch="enrichment" aria-label="Возобновить: Обогащение фильмов"/);
 assert.match(todo, /data-channel-save="0"/);
@@ -190,9 +190,9 @@ assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скоп
 // A run that broke off within minutes of the last success keeps its reason; an older one moves into the opened row.
 {
   const stall = one => run('overviewTodoHtml({...overviewState,attention:null,data:{...overviewState.data,todo:['+JSON.stringify(one)+']}})');
-  const base = {kind: 'predictions', state: 'y', title: 'Прогнозы задерживаются', lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота ChatGPT', problems: []};
-  assert.match(stall({...base, runAt: '2026-11-26T08:02:00Z'}), /<small>Запуск [^<]*оборвался: кончилась квота ChatGPT<\/small>/);
-  assert.match(stall({...base, runAt: '2026-11-26T07:00:00Z'}), /<small>Новых прогнозов нет с [^<]*<\/small>[\s\S]*оборвался: кончилась квота ChatGPT, успешный расчёт был позже/);
+  const base = {kind: 'predictions', state: 'y', title: 'Прогнозы задерживаются', lastSuccessAt: '2026-11-26T08:00:00Z', runEnd: 'оборвался', reason: 'кончилась квота модели', problems: []};
+  assert.match(stall({...base, runAt: '2026-11-26T08:02:00Z'}), /<small>Запуск [^<]*оборвался: кончилась квота модели<\/small>/);
+  assert.match(stall({...base, runAt: '2026-11-26T07:00:00Z'}), /<small>Новых прогнозов нет с [^<]*<\/small>[\s\S]*оборвался: кончилась квота модели, успешный расчёт был позже/);
 }
 // «Повторить» per Film (AIR-1185). Unread is said and is never «nothing to sort».
 assert.match(todo, /Не прочитано: [^.]*фильмы, которые перестали обновляться/);
@@ -331,7 +331,7 @@ assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[
 // «Журнал»: the stored run record in technical words, escaped, with what is not stored said.
 page.record = {id: 'r1', type: 'enrichment', stage: 'partial', stopReason: 'api_error', runId: 'run-<7>', trigger: 'scheduled', startedAt: '2026-12-25T10:00:00.000Z', at: '2026-12-25T10:02:05.000Z', added: 3, failed: 1, error: '<script>'};
 const journal = run('overviewState.journal={type:"all",failed:false,events:[record,{id:"w",type:"watchlist",outcome:"committed",status:"success",added:[],removed:[],at:record.at}],cursor:"c",error:false,loading:false};overviewJournalHtml(overviewState)');
-for (const expected of [/2 мин 5 с/, /api_error: ошибка API на стороне ChatGPT/, /run-&lt;7&gt;/, /added=3 · failed=1/, /&lt;script&gt;/, /не записано/, /data-journal-more/]) assert.match(journal, expected);
+for (const expected of [/2 мин 5 с/, /api_error: ошибка API модели/, /run-&lt;7&gt;/, /added=3 · failed=1/, /&lt;script&gt;/, /не записано/, /data-journal-more/]) assert.match(journal, expected);
 assert.doesNotMatch(journal, /<script>/);
 assert.equal(run('overviewState.journal.failed=true;overviewJournalHtml(overviewState)').match(/class="ov-rec"/g).length, 1);
 // The route: a bounded page by the type index; anything else is refused.

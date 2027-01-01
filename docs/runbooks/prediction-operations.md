@@ -160,7 +160,7 @@ The Worker implements the batch-v2 protocol, and the four independent, owner-ena
 
 ## Batch v2 required `failure.reason` (cutover)
 
-A batch v2 failure item must include a closed `failure.reason`. Kind-only `{kind:'parse_error'}` is HTTP 400 for the **whole** `prediction_batch_submit` body and writes nothing. A valid claimed failure and a valid candidate in the same body are both processed. The canonical prompt in the repository is not the live Task. Task A is paused for this cutover: merge and deploy of the required-reason Worker may proceed while it stays paused; paste and resume are later owner GOs, not a Worker deploy. Roles, last documented SHA and rollback: [AIR-487 cutover](../evidence/prediction/air-487-reason-required-rollout-2026-11-15.md).
+A batch v2 failure item must include a closed `failure.reason`. Kind-only `{kind:'parse_error'}` is refused for that item only (`caller_failure_schema`) and records nothing for it; the other items of the body are processed. A valid claimed failure and a valid candidate in the same body are both processed. The canonical prompt in the repository is not the live Task. Task A is paused for this cutover: merge and deploy of the required-reason Worker may proceed while it stays paused; paste and resume are later owner GOs, not a Worker deploy. Roles, last documented SHA and rollback: [AIR-487 cutover](../evidence/prediction/air-487-reason-required-rollout-2026-11-15.md).
 
 ## Planned rollout of four hourly v2 Tasks (AIR-451)
 
