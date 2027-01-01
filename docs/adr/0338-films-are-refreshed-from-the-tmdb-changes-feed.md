@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2027-01-01  
 **Recorded at:** 2027-01-01  
-**Approval source:** **TODO (Controller):** add the link to the recorded owner decision before merge (option «Да, принять», 2027-01-01)  
+**Approval source:** [Controller record on PR 2706](https://github.com/vladimino/iptv-watchlist/pull/2706#issuecomment-8292790370) (option «Да, принять», 2027-01-01)  
 **Related work:** [AIR-1322](https://trello.com/c/iPCwMXm2), [AIR-822](https://trello.com/c/K3kzaO4U), [PR 2678](https://github.com/vladimino/iptv-watchlist/pull/2678)  
 **Supersedes:** None. Amends in part ADR 0214, 0219 and 0321, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
@@ -113,7 +113,7 @@ ADR 0224 is not further amended: Discovery still observes nothing, and Catalog E
 
 ## Evidence
 
-- **Direction:** Product Owner, 2027-01-01, through [AIR-1322](https://trello.com/c/iPCwMXm2). Accepted on 2027-01-01 (option «Да, принять»). On the same day the owner changed decision 4: transport failures wait instead of skipping a feed day (option «Ждать и поправить ADR»); **TODO (Controller):** add the link to the recorded owner decision before merge.
+- **Direction:** Product Owner, 2027-01-01, through [AIR-1322](https://trello.com/c/iPCwMXm2). Accepted on 2027-01-01 (option «Да, принять»). On the same day the owner changed decision 4: transport failures wait instead of skipping a feed day (option «Ждать и поправить ADR»); [Controller record on PR 2706](https://github.com/vladimino/iptv-watchlist/pull/2706#issuecomment-8292790370).
 - **Implementation:** AIR-1322, behind `FILM_SOURCE_REFRESH` (default `off`): [`src/film-source-refresh.js`](../../src/film-source-refresh.js), [runbook](../runbooks/film-source-refresh-activation.md).
 - **Dated verification:** not recorded.
 - **Uncertainty:** the change volume is a one-day sample; feed size, feed history depth and every cost figure are unmeasured.

@@ -443,6 +443,6 @@ The existing AIR-605 and AIR-607 (the common mechanism, then the approved rated 
 
 ## Amendment of 2027-01-01: Films are refreshed from the TMDB changes feed (AIR-1322)
 
-**Status:** Accepted, 2027-01-01, with [ADR 0338](0338-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** **TODO (Controller):** add the link to the recorded owner decision before merge.
+**Status:** Accepted, 2027-01-01, with [ADR 0338](0338-films-are-refreshed-from-the-tmdb-changes-feed.md) (option «Да, принять»). **Approval source:** [Controller record on PR 2706](https://github.com/vladimino/iptv-watchlist/pull/2706#issuecomment-8292790370).
 
 The rule of no time-based upstream refresh no longer holds for the TMDB data of a Film: the recheck of ADR 0338 is the refresh that the AIR-822 amendment leaves to separate work. The comparison made by the drainer reopens parts without an inbox signal. Decisions 5 and 7 (readiness and "lacks core"): a refresh reopening counts as an earned core, also for ADR 0281.
