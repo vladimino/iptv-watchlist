@@ -183,6 +183,6 @@ The cutover to `film.id` of [ADR 0245](../adr/0245-d1-native-predictions-film-id
 | Other earlier R2 objects | Still stored; removing them needs its own approval |
 | `PREDICTION_DB_REQUIRED` | Stays as a permanent fail-closed guard ([feature flags](../reference/feature-flags.md)) |
 
-**Material-change rows (AIR-1313, [ADR 0336](../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Proposed).** From schema 128 the Films whose year, runtime, synopsis or genres differ from the basis of their current prediction are kept in `film_stale_prediction_input` by triggers on the metadata field, pointer and basis tables; readers no longer compare every predicted Film. Before the apply the computed pass remains ([compatibility contract](../reference/domain/prediction-compatibility.md)).
+**Material-change rows (AIR-1313, [ADR 0336](../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Accepted).** From schema 128 the Films whose year, runtime, synopsis or genres differ from the basis of their current prediction are kept in `film_stale_prediction_input` by triggers on the metadata field, pointer and basis tables; readers no longer compare every predicted Film. Before the apply the computed pass remains ([compatibility contract](../reference/domain/prediction-compatibility.md)).
 
 The selection order and the composition of a manifest are decision 6 of ADR 0245: Hot, Watchlist, proven unwatched, unknown, then proven watched, with a protected recovery share and a migration share.

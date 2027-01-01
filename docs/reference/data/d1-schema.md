@@ -1506,7 +1506,7 @@ The only writers are the Person maintenance seam (`src/person-search-index-write
 
 ## Material-change rows of predictions (migration 0128, not applied)
 
-[`migrations/0128_film_stale_prediction_input.sql`](../../../migrations/0128_film_stale_prediction_input.sql) (AIR-1313; [ADR 0336](../../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Proposed; [apply runbook](../../runbooks/film-stale-prediction-input-0128-apply.md)) follows a complete version 127. It adds the STRICT `WITHOUT ROWID` table `film_stale_prediction_input`:
+[`migrations/0128_film_stale_prediction_input.sql`](../../../migrations/0128_film_stale_prediction_input.sql) (AIR-1313; [ADR 0336](../../adr/0336-material-change-rows-of-predictions-are-kept-by-database-triggers.md), Accepted; [apply runbook](../../runbooks/film-stale-prediction-input-0128-apply.md)) follows a complete version 127. It adds the STRICT `WITHOUT ROWID` table `film_stale_prediction_input`:
 
 | Column | Holds |
 | --- | --- |

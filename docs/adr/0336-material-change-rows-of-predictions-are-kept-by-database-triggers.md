@@ -1,9 +1,9 @@
 # ADR 0336: the material-change rows of predictions are kept by database triggers
 
-**Status:** Proposed
+**Status:** Accepted
 **Original decision date:** 2027-01-01
 **Recorded at:** 2027-01-01
-**Approval source:** not documented
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2698#issuecomment-8290698384
 **Related work:** [AIR-1313](https://trello.com/c/Fz1my6UX)
 **Supersedes:** None
 **Superseded by:** None
@@ -12,7 +12,7 @@
 
 On the `film_id` route a changed year, runtime, synopsis or genres makes a stored prediction materially stale. The Worker found these Films with one pass over every predicted Film. AIR-1313 first reused a finished pass for 60 seconds per database and isolate. That did not meet acceptance: the pass still ran about 0.5 times per page read, with bursts of about 198 passes a minute. Measured read-only on production on 2027-01-01 (schema 127): one pass read 83,519 rows (861 ms SQL) to return 568 differing rows (genres 370, runtime 159, year 30, synopsis 9).
 
-The owner chose the direction "triggers in the database" and assigned migration number 0128. Both are recorded here; the decision on this record is still open.
+The owner chose the direction "triggers in the database" and assigned migration number 0128. Both are recorded here; the owner accepted this record on 2027-01-01.
 
 ## Decision
 
