@@ -5,6 +5,7 @@ import {database,many,one} from './film-person-authority.js';
 import {notRemoved} from './film-removal-sql.js';
 import {sha256Hex} from './sha256-sync.js';
 import {collectionEventId,collectionEventInput,publishChange,readEventFilm} from './collection-events.js';
+import {publishEvent} from './event-record-store.js';
 
 // Engineering bounds: a request past one is refused, never truncated.
 export const MEMBERSHIP_ROW_MAX=20000;
@@ -243,6 +244,35 @@ export async function applyMembers(env,plan,{origin,at}={}){
  return out;
 }
 
+// AIR-1264: one exclusion moved between one list and everywhere, in one batch with one Event. `scope` 'global' turns the local exclusion of `collectionId` into the global one;
+// 'list' turns the global exclusion into a local one there. Recommendations and additions are untouched and other local exclusions stay. Without the exclusion it moves from, nothing changes.
+export async function moveExclusion(env,{filmId,collectionId,scope,origin,at}){
+ const db=handle(env),by=originOf(origin),now=stamp(at);
+ if(!['global','list'].includes(scope))throw fail('collection_invalid','scope');
+ const collection=await requireCollection(db,collectionId),film=await survivorOf(db,filmId);
+ const local=['FROM collection_exclusion WHERE collection_id=? AND film_id=?',[collectionId,film]],global=['FROM collection_global_exclusion WHERE film_id=?',[film]];
+ const toGlobal=scope==='global',from=toGlobal?local:global,to=toGlobal?global:local;
+ // Two exclusions of one Film are independent decisions: a move never lands on an existing one, which would destroy the moved one without a trace.
+ // The new exclusion is written first, only while the old one stands and the new place is free; then the old one goes, in the same batch.
+ const insert=toGlobal
+  ?['INSERT INTO collection_global_exclusion (film_id,origin,excluded_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') AND NOT EXISTS (SELECT 1 '+to[0]+')',[film,by,now,...from[1],...to[1]]]
+  :['INSERT INTO collection_exclusion (collection_id,film_id,origin,excluded_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 '+from[0]+') AND NOT EXISTS (SELECT 1 '+to[0]+')',[collectionId,film,by,now,...from[1],...to[1]]];
+ const prepare=([sql,params])=>db.prepare(sql).bind(...params);
+ const news=toGlobal?{kind:'excluded_global'}:{kind:'excluded',collectionId,name:collection.name,fromGlobal:true};
+ const done=changed=>({changed,filmId:film,scope});
+ const refused=async()=>({...done(false),reason:await one(db,'SELECT 1 AS held '+from[0],from[1])?'already_excluded':'no_exclusion'});
+ try{
+  await publishEvent(env,collectionEventInput({...news,at:now,film:await readEventFilm(db,film)}),{witness:[prepare(insert),prepare(['DELETE '+from[0],from[1]])]});
+  return done(true);
+ }catch(error){
+  if(error?.code==='event_witness_unmatched')return refused();
+  if(!['event_authority_legacy','event_record_schema_absent'].includes(error?.code))throw error;
+ }
+ // Without Events: the delete runs only if the insert just before it wrote its row.
+ const [,removed]=await write(db,[insert,['DELETE '+from[0]+' AND changes()=1',from[1]]]);
+ return removed>0?done(true):refused();
+}
+
 // ---- composition reads ----
 // AIR-1263: every collection with this Film's standing in it, for the Film page. `active`, `excluded_local` or `not_member`; a global exclusion is the Film's own flag. Reads only.
 const FILM_SQL='SELECT c.id,c.name,EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=c.id AND e.film_id=?) AS excluded,'
@@ -420,6 +450,28 @@ async function importNews(db,importKey,state,now){
  if((state==='processed'&&counts.pending)||!(counts.added||counts.sourceAdded))return null;
  return {kind:'imported',id:collectionEventId('import',importKey,parent.started_at),at:now,collectionId:parent.collection_id,name:parent.name,source:parent.source,counts};
 }
+// ---- the owner's answer to an item without a Film (AIR-1264) ----
+// The marker of «Не фильм»: a refusal by the owner, so no new column is needed. Items it marks leave the queue.
+export const OWNER_DISMISSED='owner_not_film';
+export const OPEN_ITEM_SQL="i.outcome IN ('pending','unresolved','refused') AND COALESCE(i.reason,'')<>'"+OWNER_DISMISSED+"'";
+export async function readImportItem(env,{importKey,itemKey}){
+ const row=await one(handle(env),'SELECT i.*,p.collection_id,p.source_key,p.state,s.name AS source_name,s.url AS source_url,c.name AS collection_name,('+OPEN_ITEM_SQL+') AS waiting FROM collection_import_item i'
+  +' JOIN collection_import p ON p.import_key=i.import_key JOIN collection_source s ON s.source_key=p.source_key JOIN collection c ON c.id=p.collection_id WHERE i.import_key=? AND i.item_key=?',[importKey,itemKey]);
+ if(!row)throw fail('collection_import_item_unknown',itemKey);
+ return {collectionId:row.collection_id,collectionName:row.collection_name,source:{sourceKey:row.source_key,name:row.source_name,url:row.source_url},parentState:row.state,waiting:Number(row.waiting)===1,
+  tmdbId:row.tmdb_id,title:row.title,year:row.year===null?null:Number(row.year),outcome:row.outcome,filmId:row.film_id,sourceIsNew:row.source_is_new,reason:row.reason};
+}
+// Ends a still waiting item with the owner's answer, whatever the state of its import: either `ended` (the stored result of the same Film's own import) or the refusal «Не фильм». -> rows changed.
+export async function answerImportItem(env,{importKey,itemKey,ended,at}){
+ const db=handle(env),now=stamp(at);
+ const set=ended?[ended.filmId,ended.outcome,ended.sourceIsNew,null]:[null,'refused',null,OWNER_DISMISSED];
+ const [changed]=await write(db,[['UPDATE collection_import_item AS i SET film_id=?,outcome=?,source_is_new=?,reason=? WHERE i.import_key=? AND i.item_key=? AND '+OPEN_ITEM_SQL,[...set,importKey,itemKey]],touch(importKey,now)]);
+ // An open import whose last waiting item this was is processed.
+ try{await finishImport(env,{importKey,state:'processed'});}
+ catch(error){if(!['collection_import_pending','collection_import_closed'].includes(error?.code))throw error;}
+ return changed;
+}
+
 // `processed` needs every item ended; `closed` ends an open import as it is. Both are final.
 export async function finishImport(env,{importKey,state,at}){
  const db=handle(env),now=stamp(at);

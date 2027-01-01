@@ -646,8 +646,8 @@ One type, `collection`; `kind` says what happened. [`src/collection-events.js`](
 | `kind` | When | Served fields besides `collectionId`, `name` |
 | --- | --- | --- |
 | `created`, `renamed`, `deleted` | The owner's command changed something | `previousName` on a rename |
-| `added`, `excluded`, `restored` | A manual addition that is active, a removal of an active member, a lifted local exclusion | `filmId`, `film` |
-| `excluded_global`, `restored_global` | A global exclusion set or lifted; no collection | `filmId`, `film` |
+| `added`, `excluded`, `restored` | A manual addition that is active, a removal of an active member, a lifted local exclusion; a move of the global exclusion to one list is `excluded` there | `filmId`, `film`, `fromGlobal` on that move |
+| `excluded_global`, `restored_global` | A global exclusion set or lifted; no collection. A move of a local exclusion to all lists is `excluded_global` | `filmId`, `film` |
 | `batch` | One [change to a list of Films](../api/collections.md#one-change-to-many-films-collection_members) that was news for at least one of them; no collection for a global change. The Films are `member` references | `change` (`add`, `remove`, `restore`, `exclude_global`, `restore_global`), `count` (Films it was news for) |
 | `imported` | An import ended (processed or closed, also by age) having added a Film or a source to one | `source`, `counts` |
 | `progress_half`, `progress_three_quarters` | Viewing took progress to the mark; once per collection | `cause` (`viewing`), `watched`, `total` |
