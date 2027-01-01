@@ -820,7 +820,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
   'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,closeMergedAwayWork,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),

@@ -91,6 +91,7 @@ export async function aiPage(env,{now,after=null,limit=AI_PAGE,ids=null,window=A
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${upper===null?'':' AND p.person_id<=?'}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND ((a.status IN ('complete','complete_with_gaps','not_applicable') AND NOT ${NOT_YET_STRONG}) OR COALESCE(a.retry_at,'')>? OR a.status='due'))
+  AND NOT EXISTS (SELECT 1 FROM person_redirect x WHERE x.from_id=p.person_id)
   AND NOT ${NAMED_SQL}${only}
   ORDER BY p.person_id LIMIT ?`,[after??'',...(upper===null?[]:[upper]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
