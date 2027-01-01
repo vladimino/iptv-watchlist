@@ -50,9 +50,9 @@ const overviewOf=async env=>{
 logs.length=0;
 assert.equal(plain(await inWorld('queueStatus')(envFor(file))).pendingCount,1);
 logs.length=0;
-let waited=false;
-const inputs=plain(await inWorld('refreshQueueCounts')(writerEnv(file),{after:async()=>{assert.deepEqual(censusRuns(),[]);waited=true;}}));
-assert.equal(waited,true);
+let waited=false;const quiet=[];
+const inputs=plain(await inWorld('refreshQueueCounts')(writerEnv(file),{after:async()=>{assert.deepEqual(censusRuns(),[]);waited=true;},pause:async ms=>{assert.equal(waited,true);assert.deepEqual(censusRuns(),[]);quiet.push(ms);}}));
+assert.deepEqual(quiet,[15000],'AIR-1315: the census leaves the D1 window of the tick head first');
 assert.deepEqual(censusRuns(),['summary']);
 assert.equal(inputs.pendingCount,1);assert.equal(inputs.slices.eligibleNow,1);
 logs.length=0;

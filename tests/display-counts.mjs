@@ -57,7 +57,7 @@ const counts=Object.fromEntries(CATALOGUE_COUNTS.map((name,i)=>[name,100-i]));
  assert.equal((await readCatalogueCounts(env,T0+4*3600000)).stale,true);
  // An unreadable computation (no programme, no catalog in this world) keeps the previous row and its time.
  assert.equal((await refresh()).written,false);
- assert.deepEqual(pauses,[30000],'AIR-1315: one more attempt after a pause, not a loop');
+ assert.deepEqual(pauses,[15000,30000],'AIR-1315: the D1 window after the census first, then one more attempt after a pause, not a loop');
  assert.equal((await readCatalogueCounts(env,T0)).computedAt,at);
  exec(file,"UPDATE display_count_summary SET counts_json='{}'");
  const bad=await index();
@@ -99,7 +99,7 @@ console.log('display counts: inert without the table, one row per group, GET rea
  const {ctx,env,refresh,pauses}=world(true),real=ctx.footerStatus;let calls=0;
  ctx.footerStatus=async()=>(calls+=1)===1?{degraded:['catalog']}:{collection:{state:'ok',total:4,watched:1,rated:1,watchlist:1},coverage:{confirmedFilmsTotal:3,currentPredictionsTotal:1,windowFilmsTotal:2,windowCurrentPredictions:1,cacheOffWindowTotal:1,pendingOffWindowTotal:1}};
  const first=ctx.footerStatus;ctx.footerStatus=async(e,part,capped,compute)=>{const answer=await first();if(compute)Object.assign(compute.tally,{profileVersion:7,stalePredictions:1});return answer;};
- assert.equal((await refresh()).written,true);assert.equal(calls,2);assert.deepEqual(pauses,[30000]);
+ assert.equal((await refresh()).written,true);assert.equal(calls,2);assert.deepEqual(pauses,[15000,30000]);
  assert.equal((await readCatalogueCounts(env,T0)).state,'ok');
  ctx.footerStatus=real;
 }
