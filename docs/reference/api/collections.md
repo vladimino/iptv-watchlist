@@ -33,7 +33,7 @@ The collection answer also carries `members` (active members before filters) and
 
 ## Collection page
 
-`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API, the [programme cards](catalog.md) and the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
+`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API and the [programme cards](catalog.md); it does not read the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
 
